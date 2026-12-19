@@ -733,7 +733,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
     assert_eq!(chain.bound(), Some(binding));
 
     // The binding reads the result its claim still owes.
-    let candidates = vec![state.runs[&child].clone()];
+    let candidates = vec![state.run_record(child).unwrap().clone()];
     let allowed = std::collections::HashSet::from([child]);
     let readable = neha_bot::run::deliveries_in_thread(
         &state,

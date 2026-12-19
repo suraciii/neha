@@ -14,7 +14,7 @@ use neha::time::Timestamp;
 
 pub use super::view::{StandingWorkFireView, StandingWorkView};
 
-use super::{ColdAccess, RunStatus, State, StateAccess, optional, required};
+use super::{ColdAccess, RunStatus, State, StateAccess, optional, required, run_at};
 
 /// Returns the deterministic quiet-check Run id for one scheduled firing.
 ///
@@ -209,10 +209,13 @@ where
         return Err("a Standing Work firing is written by its Bot for its creator".to_owned());
     }
     let (run_status, run_error) = match &data.outcome {
-        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => (
-            optional(state.run(run))?.map(|run| run.status),
-            optional(state.run(run))?.and_then(|run| run.error.clone()),
-        ),
+        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+            let run = run_at(state, cold, *run)?;
+            (
+                run.as_ref().map(|run| run.status),
+                run.and_then(|run| run.error.clone()),
+            )
+        }
         StandingOutcome::Skipped { .. } => (None, None),
     };
     let history = required(
@@ -323,7 +326,7 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let Some(record) = optional(state.run(&run))? else {
+    let Some(record) = run_at(state, cold, run)? else {
         return Ok(());
     };
     let Some(work_id) = record.standing_work else {

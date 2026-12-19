@@ -273,7 +273,7 @@ where
         bot: data.bot,
         chats: scope_chats,
     };
-    let preloaded_runs = match state.preloaded_run_ids() {
+    let preloaded_runs = match cold.cascaded_run_ids() {
         Some(preloaded) => Some(
             preloaded
                 .get(&scope)
@@ -287,10 +287,10 @@ where
     // would remove while it is still live therefore refuses the cascade,
     // unless an earlier event in this batch already ended or removed it. The
     // complete-State path keeps its historical walk.
-    let active = match state.preloaded_run_ids() {
+    let active = match cold.cascaded_run_ids() {
         Some(_) => {
-            let active = state
-                .preloaded_active_run_ids()
+            let active = cold
+                .cascaded_active_run_ids()
                 .and_then(|scopes| scopes.get(&scope))
                 .ok_or("the preload omitted the active Runs of a Bot deletion")?;
             let mut blocked = false;
@@ -377,6 +377,7 @@ where
         state.clear_discarded_run_state(&removed_runs);
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     }
+    cold.retain_terminal_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     cold.retain_approvals(|_, approval| approval.bot != data.bot);
     cold.retain_vault_requests(|_, request| request.bot != data.bot);
     // A deleted Bot leaves no grant behind: an entry that named it in a chosen

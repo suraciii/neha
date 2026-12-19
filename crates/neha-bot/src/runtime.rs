@@ -182,13 +182,13 @@ mod tests {
         }
     }
 
-    fn active_state() -> (State, BotToken) {
+    fn active_state() -> (neha_record::state::ReplayState, BotToken) {
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
         let run = Id::new();
-        let mut state = State::default();
+        let mut state = neha_record::state::ReplayState::default();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -245,7 +245,7 @@ mod tests {
         (state, binding)
     }
 
-    fn finish(state: &mut State, binding: &BotToken) -> Event {
+    fn finish(state: &mut neha_record::state::ReplayState, binding: &BotToken) -> Event {
         let event = event(
             EventKind::RunFinished,
             Author::Bot(binding.bot),

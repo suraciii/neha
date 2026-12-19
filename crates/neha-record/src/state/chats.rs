@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ChatStatus, ChatView, ColdAccess, CompactionView, FileView, Lookup, MessageView, RunStatus,
-    State, StateAccess, ThreadReplyView, ThreadView, optional, required,
+    State, StateAccess, ThreadReplyView, ThreadView, optional, required, required_run, run_at,
+    run_mut_at,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -207,7 +208,7 @@ where
             return Err("a handoff keeps its root, source, and target in the Group".to_owned());
         }
         if let Some(run_id) = data.run {
-            let run = required(state.run(&run_id), "a handoff names its source Run")?;
+            let run = required_run(state, cold, run_id, "a handoff names its source Run")?;
             let source_message = required(
                 cold.message(run.message, data.chat),
                 "a handoff source Message must exist",
@@ -271,7 +272,7 @@ where
         Some(match data.reply_to {
             None => {
                 let source = match data.run {
-                    Some(run) => optional(state.run(&run))?,
+                    Some(run) => run_at(state, cold, run)?,
                     None => None,
                 };
                 match source {
@@ -314,17 +315,18 @@ where
     // reuses an ID: the direct replay and a split batch must agree.
     if message.handoff.is_some()
         && let Some(run_id) = message.run
-        && optional(state.run(&run_id))?.is_some_and(|run| run.status.is_active())
+        && run_at(state, cold, run_id)?.is_some_and(|run| run.status.is_active())
     {
         state.insert_handed_off_run(run_id);
     }
     cold.push_message(message.clone());
     if let Some(tid) = message.thread_id {
         for run_id in message.run.into_iter().chain(message.runs.iter().copied()) {
-            let needs_thread = optional(state.run(&run_id))?.is_some_and(|run| {
+            let needs_thread = run_at(state, cold, run_id)?.is_some_and(|run| {
                 run.message == message.id && run.chat == message.chat && run.thread_id.is_none()
             });
-            if needs_thread && let Some(run) = optional(state.run_mut(&run_id))? {
+            if needs_thread {
+                let run = run_mut_at(state, cold, run_id, "a Thread run must exist")?;
                 run.thread_id = Some(tid);
             }
         }

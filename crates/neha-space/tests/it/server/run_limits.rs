@@ -891,7 +891,7 @@ async fn a_running_runs_usage_and_usage_seq_are_authoritative_and_replay() {
     for event in &events {
         replayed.apply(event).unwrap();
     }
-    let replayed_run = &replayed.runs[&run];
+    let replayed_run = &replayed.run_record(run).unwrap();
     assert_eq!(
         replayed_run.usage,
         Some(neha::usage::Usage {

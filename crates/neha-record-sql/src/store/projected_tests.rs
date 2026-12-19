@@ -1453,7 +1453,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
 }
 
 #[tokio::test]
-async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
+async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_preloaded_writes() {
     let (_directory, record, projected) = sqlite_store().await;
     let owner = Id::new();
     let member = Id::new();
@@ -1633,7 +1633,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
         assert_eq!(run_meta.acting, owner);
     }
 
-    // Hot state evicted cold history, the 6 large collections, and the terminal Run immediately.
+    // The reducer moved the cold collections and terminal Run out of Hot state immediately.
     {
         let shared = projected.shared_state();
         let hot = shared.read().unwrap();
@@ -1723,7 +1723,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     assert_eq!(root_thread.thread.reply_count, 1);
 
     // 3. Cold reopen hydrates Hot control state from space_entities only,
-    //    leaves cold history empty, and matches full event replay parity.
+    //    leaves cold collections out of Hot state, and matches full event replay parity.
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
@@ -2105,8 +2105,8 @@ async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_runs() {
         .await
         .unwrap();
 
-    // Commit evicted the terminal Subagent Run from Hot `state.runs`, so
-    // Hot State alone does not hold it anymore.
+    // `RunFinished` moved the terminal Subagent Run out of Hot `state.runs`
+    // into the cold snapshot, so Hot State alone does not hold it anymore.
     assert!(
         !projected
             .shared_state()
@@ -2114,7 +2114,7 @@ async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_runs() {
             .unwrap()
             .runs
             .contains_key(&child_run),
-        "evict_cold_history removes terminal Subagent Runs from Hot state"
+        "RunFinished removes terminal Subagent Runs from Hot state"
     );
     assert!(
         projected.checkpoint_for_drain().await.unwrap(),

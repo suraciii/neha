@@ -565,9 +565,8 @@ async fn context_is_redacted_bounded_and_carries_the_callers_own_view() {
     {
         let mut state = space.plane.state.write().unwrap();
         seed_secrets(&mut state, owner.id);
-        // Tasks and Memories are SQL-backed; the command must read both from
-        // the Store rather than from Hot state.
-        state.evict_cold_history();
+        // Tasks and Memories are SQL-backed; Hot state never holds them, and
+        // the command must read both from the Store.
     }
     // A real Message and File in another User's private Board must never leak
     // into the suggestion context either.
@@ -773,7 +772,6 @@ async fn a_shared_bot_keeps_owners_guidelines_out_of_another_users_context() {
         "OWNER-ONLY-GUIDELINE-SENTINEL",
     )
     .await;
-    space.state.write().unwrap().evict_cold_history();
 
     let result = result_of(&space, &member, command(bot, "zh")).await;
     assert_eq!(result.suggestions.len(), 3);

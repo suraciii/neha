@@ -55,7 +55,7 @@ where
     {
         return Err("a handoff Run keeps its Message, target, and command".to_owned());
     }
-    if present(state.run(&data.run))? {
+    if present_run(state, cold, data.run)? {
         return Err("a run is queued once".to_owned());
     }
     let source_message = optional(cold.message(data.message, data.chat))?;
@@ -171,7 +171,8 @@ where
 {
     let acting = event.acting.ok_or("a run names the User it acts for")?;
     let computer = state.bot(&data.bot).map(|bot| bot.computer);
-    if let Some(run) = optional(state.run_mut(&data.run))? {
+    if run_at(state, cold, data.run)?.is_some() {
+        let run = run_mut_at(state, cold, data.run, "a run must have started")?;
         run.status = RunStatus::Running;
         run.started = Some(event.seq);
         run.started_at = Some(event.at);
@@ -257,16 +258,20 @@ where
 }
 
 /// Projects one `RunContext` event into its Run and Conversation state.
-pub(super) fn apply_context<S>(
+pub(super) fn apply_context<S, C>(
     state: &mut S,
+    cold: &mut C,
     _event: &Event,
     data: RunContext,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a run context must belong to a queued run",
     )?;
     if run.status != RunStatus::Queued {
@@ -279,12 +284,20 @@ where
 }
 
 /// Projects one `RunAccess` event into its Run and Conversation state.
-pub(super) fn apply_access<S>(state: &mut S, _event: &Event, data: RunAccess) -> Result<(), String>
+pub(super) fn apply_access<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    _event: &Event,
+    data: RunAccess,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a run's access must belong to a started run",
     )?;
     if run.started.is_none() {
@@ -318,7 +331,14 @@ where
     // the answer or failure the record already holds. A later end with a
     // different status is ignored; the same status is replayed idempotently
     // because old fixtures and recovery replays may write it again.
-    if optional(state.run(&data.run))?.is_some_and(|run| run.status.is_terminal()) {
+    if let Some(run) = optional(state.run(&data.run))? {
+        if run.status.is_terminal() {
+            let run = run.clone();
+            retire_terminal_run(state, cold, data.run, run);
+            return Ok(());
+        }
+    } else if optional(cold.terminal_run(&data.run))?.is_some_and(|run| run.status.is_terminal()) {
+        // A repeated end for a Run that already left Hot state is harmless.
         return Ok(());
     }
     state.remove_recovered_run(&data.run);
@@ -345,10 +365,6 @@ where
     run.finished_at = Some(event.at);
     let error = data.error.clone();
     run.error = data.error;
-    state.update_questions_where(
-        |_, question| question.run == data.run && question.pending(),
-        |_, question| question.closed = true,
-    );
     // A finished run never resumes, so its live decision binding
     // and the screenshots it never finished are dead weight.
     state.remove_run_decision(&data.run);
@@ -381,19 +397,35 @@ where
     state.remove_run_observation(&data.run);
     state.retain_reply_seqs(|(run, _), _| *run != data.run);
     state.follow_run(data.run)?;
+    // A finished Run leaves Hot state: close its pending Questions and move
+    // every Question of the Run into the cold snapshot, where the historical
+    // rows SQL already wrote take over. A repeated end never reaches here.
+    state.update_questions_where(
+        |_, question| question.run == data.run && question.pending(),
+        |_, question| question.closed = true,
+    );
+    let finished_questions: Vec<(Id, QuestionView)> = state
+        .question_entries()
+        .filter(|(_, question)| question.run == data.run)
+        .map(|(id, question)| (*id, question.clone()))
+        .collect();
+    for (question_id, question) in finished_questions {
+        state.evict_question(&question_id);
+        cold.insert_question(question_id, question);
+    }
+    let finished_run = required(state.run(&data.run), "a finished run must have started")?.clone();
+    retire_terminal_run(state, cold, data.run, finished_run);
     Ok(())
 }
 
 /// Projects one `RunStep` event into its Run and Conversation state.
-pub(super) fn apply_step<S: StateAccess>(
+pub(super) fn apply_step<S: StateAccess, C: ColdAccess>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: RunStep,
 ) -> Result<(), String> {
-    let run = required(
-        state.run_mut(&data.run),
-        "a step must belong to a started run",
-    )?;
+    let run = run_mut_at(state, cold, data.run, "a step must belong to a started run")?;
     run.steps.push(StepView {
         index: data.step,
         usage: data.usage,
@@ -417,21 +449,25 @@ pub(super) fn apply_step<S: StateAccess>(
 }
 
 /// Projects one `ActionStarted` event into its Run and Conversation state.
-pub(super) fn apply_action_started<S>(
+pub(super) fn apply_action_started<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: ActionStarted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     // A script action carries the identity the Space dispatched,
     // resolved before it started. A call that never runs has none,
     // so it never consumes the first-run consent; a record written
     // before identities existed has none either.
     let acting = event.acting;
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "an action must belong to a started run",
     )?;
     let group = state.is_threaded_container(run.chat);
@@ -467,8 +503,10 @@ where
         let generation = state.screen_generation(pair.0, pair.1);
         state.insert_screenshot_generation(data.action, generation);
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "an action must belong to a started run",
     )?;
     run.once_grant = None;
@@ -498,16 +536,20 @@ where
 }
 
 /// Projects one `ActionFinished` event into its Run and Conversation state.
-pub(super) fn apply_action_finished<S>(
+pub(super) fn apply_action_finished<S, C>(
     state: &mut S,
+    cold: &mut C,
     _event: &Event,
     data: ActionFinished,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a finished action must belong to a started run",
     )?;
     let pair = run.computer.map(|computer| (computer, run.bot));
@@ -567,16 +609,20 @@ where
 }
 
 /// Projects the exact answer of one Subagent tool call.
-pub(super) fn apply_subagent_answered<S>(
+pub(super) fn apply_subagent_answered<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: neha::record::SubagentAnswered,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "a Subagent answer must belong to a started run",
     )?;
     if run.subagent.is_some() {
@@ -599,7 +645,12 @@ pub(super) fn apply_reply<S: StateAccess, C: ColdAccess>(
     event: &Event,
     data: RunReply,
 ) -> Result<(), String> {
-    let run = required(state.run(&data.run), "a reply must belong to a started run")?;
+    let run = required_run(
+        state,
+        cold,
+        data.run,
+        "a reply must belong to a started run",
+    )?;
     if event.author != Author::Bot(run.bot) || event.acting != Some(run.acting) {
         return Err("a reply is written by the Bot acting for its User".to_owned());
     }
@@ -655,19 +706,26 @@ pub(super) fn apply_reply<S: StateAccess, C: ColdAccess>(
     // A Subagent's last content is its result even after RunFinished removes
     // the reply history. A main reply marks each delivered child, so the
     // consumption ledger survives that same removal.
-    let (is_subagent, content) = match optional(state.run(&data.run))? {
+    let (is_subagent, content) = match run_at(state, cold, data.run)? {
         Some(run) => (run.subagent.is_some(), data.content.clone()),
         None => (false, None),
     };
     if is_subagent
         && data.calls.is_empty()
         && let Some(content) = content
-        && let Some(run) = optional(state.run_mut(&data.run))?
     {
+        let run = run_mut_at(
+            state,
+            cold,
+            data.run,
+            "a reply must belong to a started run",
+        )?;
         run.result = Some(content);
     }
     for child in &data.consumed_deliveries {
-        let child_run = required(state.run(child), "a delivery must name an existing Run")?;
+        let child_run = required_run(state, cold, *child, "a delivery must name an existing Run")?
+            .view()
+            .clone();
         let child_thread = optional(cold.message(child_run.message, child_run.chat))?
             .and_then(|message| message.thread_id);
         if child_run.subagent.is_none()
@@ -680,9 +738,8 @@ pub(super) fn apply_reply<S: StateAccess, C: ColdAccess>(
         {
             return Err("a reply consumes one terminal Subagent of its Thread".to_owned());
         }
-        if let Some(run) = optional(state.run_mut(child))? {
-            run.delivered = true;
-        }
+        let delivered = run_mut_at(state, cold, *child, "a delivery must name an existing Run")?;
+        delivered.delivered = true;
     }
     if state.record_run_reply_usage(data.run, data.step, data.usage) {
         state.refresh_run_usage(data.run, event.seq)?;
@@ -709,8 +766,10 @@ where
     let Author::User(sender) = event.author else {
         return Err("a steer is written by the User it came from".to_owned());
     };
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "a steer must belong to an existing Run",
     )?;
     if run.status != RunStatus::Running {
@@ -763,10 +822,7 @@ where
     C: ColdAccess,
 {
     let (author, acting) = (event.author, event.acting);
-    let run = required(
-        state.run_mut(&data.run),
-        "a wait must belong to a started run",
-    )?;
+    let run = run_mut_at(state, cold, data.run, "a wait must belong to a started run")?;
     let answering = data.answer.is_some();
     // The Bot writes the wait it stood aside with; the acting
     // User writes the answer.
@@ -807,7 +863,7 @@ where
     // historical records written before explicit `neha.task.state_changed`.
     if data.reason == RunWaitReason::Takeover || data.answer.is_some() {
         let waiting =
-            optional(state.run(&data.run))?.is_some_and(|run| run.status == RunStatus::Waiting);
+            run_at(state, cold, data.run)?.is_some_and(|run| run.status == RunStatus::Waiting);
         super::board::apply_run_waiting(state, cold, data.run, waiting);
     }
     state.follow_run(data.run)?;
@@ -825,8 +881,10 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a resume must belong to a started run",
     )?;
     if !matches!(event.author, Author::Bot(bot) if bot == run.bot)
@@ -891,14 +949,22 @@ where
 }
 
 /// Projects one `RunPlanned` event into its Run and Conversation state.
-pub(super) fn apply_planned<S>(state: &mut S, event: &Event, data: RunPlanned) -> Result<(), String>
+pub(super) fn apply_planned<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunPlanned,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     // Every check runs before anything changes: a refused event
     // leaves the projection exactly as it was.
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "a plan write must belong to an existing run",
     )?;
     let (bot, acting, status) = (run.bot, run.acting, run.status);
@@ -934,9 +1000,12 @@ where
         return Err("a plan write is recorded once".to_owned());
     }
     state.insert_plan_write((data.run, data.step, data.call), data.entries.clone());
-    let Some(run) = optional(state.run_mut(&data.run))? else {
-        return Err("a plan write must belong to an existing run".to_owned());
-    };
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
+        "a plan write must belong to an existing run",
+    )?;
     run.plan = data.entries;
     let chat = run.chat;
     state.project_chat_view(chat)?;

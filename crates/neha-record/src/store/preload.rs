@@ -1,10 +1,11 @@
 //! The historical state a commit batch reads before reducing its events.
 //!
-//! A Space that unloads cold history reads the Files and Messages one batch's
-//! reducer will point-read from the projection, before the append transaction
-//! opens. The preload records the
-//! projection snapshot's cursor and manifest, so [`crate::commit::CommitPlan`]
-//! can refuse a snapshot that is not the plan's expected sequence.
+//! A Space keeps Hot state to Class A entities, active Runs, and pending or
+//! active-Run Questions, so it preloads the cold collections one batch's reducer
+//! will point-read from the projection before the append transaction opens. The
+//! preload records the projection snapshot's cursor and manifest, so
+//! [`crate::commit::CommitPlan`] can refuse a snapshot that is not the plan's
+//! expected sequence.
 //!
 //! A File is keyed by `(id, chat)`: one ID may exist in two Conversations, so a
 //! point read names both. `file_scopes` stores exactly that key, which means a
@@ -779,8 +780,8 @@ pub fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
     pairs
 }
 
-/// One projection snapshot's preloaded historical rows, cascade Runs, and the
-/// cursor they describe.
+/// One projection snapshot's preloaded historical rows and the cursor they
+/// describe.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreloadBatch {
     /// The projection cursor the rows were read at.
@@ -789,16 +790,8 @@ pub struct PreloadBatch {
     pub stale: bool,
     /// The projected cold collections loaded for this batch.
     pub cold: ColdSnapshot,
-    /// The projected terminal Runs not resident in Hot `State::runs`.
-    pub runs: HashMap<Id, RunView>,
-    /// The projected historical Questions not resident in Hot `State::questions`.
-    pub questions: HashMap<Id, QuestionView>,
     /// The historical point reads the rows make available.
     pub read_set: ReadSet,
-    /// The Runs each cascade scope removes, as the projection named them.
-    pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-    /// The still-active Runs of each Bot scope's own Bot.
-    pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
 
 impl PreloadBatch {
@@ -808,11 +801,7 @@ impl PreloadBatch {
             watermark,
             stale: false,
             cold: ColdSnapshot::new(watermark),
-            runs: HashMap::new(),
-            questions: HashMap::new(),
             read_set,
-            run_ids: BTreeMap::new(),
-            active_run_ids: BTreeMap::new(),
         }
     }
 
@@ -827,23 +816,17 @@ impl PreloadBatch {
             std::iter::empty::<FileView>(),
             std::iter::empty::<(Id, Seq)>(),
         );
-        let mut run_ids = BTreeMap::new();
-        let mut active_run_ids = BTreeMap::new();
         for scope in request.run_scopes {
             if matches!(scope, RunScope::Bot { .. }) {
-                active_run_ids.entry(scope.clone()).or_default();
+                cold.active_run_ids.entry(scope.clone()).or_default();
             }
-            run_ids.entry(scope).or_default();
+            cold.run_ids.entry(scope).or_default();
         }
         Self {
             watermark,
             stale: false,
             cold,
-            runs: HashMap::new(),
-            questions: HashMap::new(),
             read_set: request.read_set,
-            run_ids,
-            active_run_ids,
         }
     }
 
@@ -854,7 +837,7 @@ impl PreloadBatch {
         run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
     ) -> Self {
         for (scope, ids) in run_ids {
-            self.run_ids.entry(scope).or_default().extend(ids);
+            self.cold.run_ids.entry(scope).or_default().extend(ids);
         }
         self
     }
@@ -866,16 +849,32 @@ impl PreloadBatch {
         active_run_ids: impl IntoIterator<Item = (RunScope, BTreeSet<Id>)>,
     ) -> Self {
         for (scope, ids) in active_run_ids {
-            self.active_run_ids.entry(scope).or_default().extend(ids);
+            self.cold
+                .active_run_ids
+                .entry(scope)
+                .or_default()
+                .extend(ids);
         }
         self
     }
 
     /// Attaches the projected cold snapshot.
     #[must_use]
-    pub fn with_cold(mut self, cold: ColdSnapshot) -> Self {
+    pub fn with_cold(mut self, mut cold: ColdSnapshot) -> Self {
         for file in cold.files.iter_loaded() {
             self.read_set.insert_file(file.id, file.chat);
+        }
+        for (scope, ids) in self.cold.run_ids {
+            cold.run_ids.entry(scope).or_default().extend(ids);
+        }
+        for (scope, ids) in self.cold.active_run_ids {
+            cold.active_run_ids.entry(scope).or_default().extend(ids);
+        }
+        if cold.terminal_runs.is_empty() {
+            cold.terminal_runs = self.cold.terminal_runs;
+        }
+        if cold.questions.is_empty() {
+            cold.questions = self.cold.questions;
         }
         self.cold = cold;
         self
@@ -884,14 +883,14 @@ impl PreloadBatch {
     /// Attaches preloaded terminal Runs.
     #[must_use]
     pub fn with_runs(mut self, runs: HashMap<Id, RunView>) -> Self {
-        self.runs = runs;
+        self.cold.terminal_runs = runs;
         self
     }
 
     /// Attaches preloaded historical Questions.
     #[must_use]
     pub fn with_questions(mut self, questions: HashMap<Id, QuestionView>) -> Self {
-        self.questions = questions;
+        self.cold.questions = questions;
         self
     }
 
@@ -1198,21 +1197,21 @@ mod tests {
             .with_active_run_ids([(bot_scope.clone(), BTreeSet::from([first]))]);
 
         assert_eq!(
-            batch.run_ids.get(&bot_scope),
+            batch.cold.run_ids.get(&bot_scope),
             Some(&BTreeSet::from([first, second]))
         );
         assert_eq!(
-            batch.run_ids.get(&chat_scope),
+            batch.cold.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([third]))
         );
         assert_eq!(
-            batch.active_run_ids.get(&bot_scope),
+            batch.cold.active_run_ids.get(&bot_scope),
             Some(&BTreeSet::from([first]))
         );
-        assert!(!batch.active_run_ids.contains_key(&chat_scope));
+        assert!(!batch.cold.active_run_ids.contains_key(&chat_scope));
         let stale = PreloadBatch::stale(seq(6), ReadSet::default());
-        assert!(stale.run_ids.is_empty());
-        assert!(stale.active_run_ids.is_empty());
+        assert!(stale.cold.run_ids.is_empty());
+        assert!(stale.cold.active_run_ids.is_empty());
     }
 
     #[test]

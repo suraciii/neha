@@ -94,6 +94,15 @@ pub enum Change<T> {
         /// The last event sequence that touched the removal.
         seq: Seq,
     },
+    /// The entity left Hot state without leaving the canonical record.
+    ///
+    /// Applying this delta removes the key from Hot state just like
+    /// [`Self::Delete`], but a projection materializer must not delete the
+    /// canonical row. The carried after-image is the entity's final value,
+    /// which a mixed Hot/cold collection moves to the cold store or keeps as
+    /// the row that was already written. Routing capture treats the key as
+    /// touched, using this after-image when the old row is no longer resident.
+    Evict(Touch<T>),
 }
 
 impl<T> Change<T> {
@@ -103,6 +112,10 @@ impl<T> Change<T> {
 
     fn delete(seq: Seq) -> Self {
         Self::Delete { seq }
+    }
+
+    fn evict(value: T, seq: Seq) -> Self {
+        Self::Evict(Touch::new(value, seq))
     }
 }
 
@@ -136,6 +149,9 @@ impl<K, V> MapDelta<K, V> {
                 Change::Delete { .. } => {
                     state.remove(key);
                 }
+                Change::Evict(_) => {
+                    state.remove(key);
+                }
             }
         }
     }
@@ -153,6 +169,9 @@ impl<K, V> MapDelta<K, V> {
                     state.insert(key.clone(), touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    state.remove(key);
+                }
+                Change::Evict(_) => {
                     state.remove(key);
                 }
             }
@@ -191,6 +210,9 @@ impl<K, V> BTreeMapDelta<K, V> {
                 Change::Delete { .. } => {
                     state.remove(key);
                 }
+                Change::Evict(_) => {
+                    state.remove(key);
+                }
             }
         }
     }
@@ -208,6 +230,9 @@ impl<K, V> BTreeMapDelta<K, V> {
                     state.insert(key.clone(), touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    state.remove(key);
+                }
+                Change::Evict(_) => {
                     state.remove(key);
                 }
             }
@@ -303,7 +328,7 @@ impl<T: Clone> VecDelta<T> {
         let removed = self
             .base
             .iter()
-            .filter(|change| matches!(change.change, Change::Delete { .. }))
+            .filter(|change| matches!(change.change, Change::Delete { .. } | Change::Evict(_)))
             .map(|change| change.index)
             .chain(
                 self.appended
@@ -333,7 +358,7 @@ impl<T: Clone> VecDelta<T> {
         let removed = self
             .base
             .iter()
-            .filter(|change| matches!(change.change, Change::Delete { .. }))
+            .filter(|change| matches!(change.change, Change::Delete { .. } | Change::Evict(_)))
             .map(|change| change.index)
             .chain(
                 self.appended
@@ -346,7 +371,7 @@ impl<T: Clone> VecDelta<T> {
             .iter()
             .filter_map(|change| match &change.change {
                 Change::Upsert(touch) => Some((change.index, &touch.value)),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             })
             .collect::<HashMap<_, _>>();
         let mut state = base
@@ -564,6 +589,11 @@ impl GroupThreadsDelta {
                         threads.remove(thread);
                     }
                 }
+                Change::Evict(_) => {
+                    if let Some(threads) = state.get_mut(group) {
+                        threads.remove(thread);
+                    }
+                }
             }
         }
     }
@@ -597,6 +627,11 @@ impl GroupThreadsDelta {
                         .insert(*thread, touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    if let Some(threads) = state.get_mut(group) {
+                        threads.remove(thread);
+                    }
+                }
+                Change::Evict(_) => {
                     if let Some(threads) = state.get_mut(group) {
                         threads.remove(thread);
                     }
@@ -658,7 +693,7 @@ where
         if let Some(change) = self.changes.get(key) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !read_set.contains::<H>(key) {
@@ -673,7 +708,7 @@ where
     pub fn get_resident(&self, key: &K) -> Option<&V> {
         match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.get(key),
         }
     }
@@ -693,7 +728,7 @@ where
         }
         match self.changes.get_mut(key) {
             Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -716,7 +751,7 @@ where
     pub fn insert(&mut self, key: K, value: V, seq: Seq) -> Option<V> {
         let previous = match self.changes.get(&key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.source_get(&key).cloned(),
         };
         self.changes.insert(key, Change::upsert(value, seq));
@@ -726,7 +761,7 @@ where
     pub fn remove(&mut self, key: &K, seq: Seq) -> Option<V> {
         let previous = match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.source_get(key).cloned(),
         };
         if self.source_contains(key) {
@@ -735,6 +770,21 @@ where
             self.changes.remove(key);
         }
         previous
+    }
+
+    /// Removes one key from Hot state while recording its final after-image.
+    ///
+    /// Used by the mixed Hot/cold collections whose entity keeps its
+    /// canonical row after it leaves resident state.
+    pub fn evict(&mut self, key: &K, seq: Seq) -> Option<V> {
+        let current = match self.changes.get(key) {
+            Some(Change::Upsert(touch) | Change::Evict(touch)) => touch.value.clone(),
+            Some(Change::Delete { .. }) => return None,
+            None => self.source_get(key)?.clone(),
+        };
+        self.changes
+            .insert(key.clone(), Change::evict(current.clone(), seq));
+        Some(current)
     }
 
     /// Removes a key the caller knows exists in the full collection.
@@ -760,7 +810,10 @@ where
     where
         V: Default,
     {
-        if matches!(self.changes.get(&key), Some(Change::Delete { .. })) {
+        if matches!(
+            self.changes.get(&key),
+            Some(Change::Delete { .. } | Change::Evict(_))
+        ) {
             self.changes
                 .insert(key.clone(), Change::upsert(V::default(), seq));
         }
@@ -772,7 +825,9 @@ where
         }
         match self.changes.get_mut(&key) {
             Some(Change::Upsert(touch)) => &mut touch.value,
-            Some(Change::Delete { .. }) | None => unreachable!("entry inserted an upsert"),
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => {
+                unreachable!("entry inserted an upsert")
+            }
         }
     }
 
@@ -780,7 +835,10 @@ where
     where
         V: Default,
     {
-        if matches!(self.changes.get(&key), Some(Change::Delete { .. })) {
+        if matches!(
+            self.changes.get(&key),
+            Some(Change::Delete { .. } | Change::Evict(_))
+        ) {
             self.changes
                 .insert(key.clone(), Change::upsert(V::default(), seq));
         }
@@ -795,7 +853,7 @@ where
         }
         match self.changes.get_mut(&key) {
             Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -805,7 +863,7 @@ where
             .filter(move |(key, _)| {
                 !matches!(
                     self.changes.get(*key),
-                    Some(Change::Delete { .. } | Change::Upsert(_))
+                    Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
                 )
             })
             .chain(
@@ -817,7 +875,7 @@ where
                         !self.base.contains_key(*key)
                             && !matches!(
                                 self.changes.get(*key),
-                                Some(Change::Delete { .. } | Change::Upsert(_))
+                                Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
                             )
                     }),
             )
@@ -826,7 +884,7 @@ where
                     .iter()
                     .filter_map(|(key, change)| match change {
                         Change::Upsert(touch) => Some((key, &touch.value)),
-                        Change::Delete { .. } => None,
+                        Change::Delete { .. } | Change::Evict(_) => None,
                     }),
             )
     }
@@ -880,7 +938,7 @@ where
                 Change::Upsert(touch) => {
                     state.insert(key.clone(), touch.value.clone());
                 }
-                Change::Delete { .. } => {
+                Change::Delete { .. } | Change::Evict(_) => {
                     state.remove(key);
                 }
             }
@@ -935,7 +993,7 @@ where
     pub fn get(&self, key: &K, _read_set: &ReadSet) -> Option<&V> {
         match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.source_get(key),
         }
     }
@@ -952,14 +1010,14 @@ where
         }
         match self.changes.get_mut(key) {
             Some(Change::Upsert(touch)) => Some(&mut touch.value),
-            Some(Change::Delete { .. }) | None => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => None,
         }
     }
 
     pub fn insert(&mut self, key: K, value: V, seq: Seq) -> Option<V> {
         let previous = match self.changes.get(&key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.source_get(&key).cloned(),
         };
         self.changes.insert(key, Change::upsert(value, seq));
@@ -969,7 +1027,7 @@ where
     pub fn remove(&mut self, key: &K, seq: Seq) -> Option<V> {
         let previous = match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.source_get(key).cloned(),
         };
         if self.source_contains(key) {
@@ -984,7 +1042,10 @@ where
     where
         V: Default,
     {
-        if matches!(self.changes.get(&key), Some(Change::Delete { .. })) {
+        if matches!(
+            self.changes.get(&key),
+            Some(Change::Delete { .. } | Change::Evict(_))
+        ) {
             self.changes
                 .insert(key.clone(), Change::upsert(V::default(), seq));
         }
@@ -996,7 +1057,9 @@ where
         }
         match self.changes.get_mut(&key) {
             Some(Change::Upsert(touch)) => &mut touch.value,
-            Some(Change::Delete { .. }) | None => unreachable!("entry inserted an upsert"),
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => {
+                unreachable!("entry inserted an upsert")
+            }
         }
     }
 
@@ -1005,7 +1068,7 @@ where
         entries.extend(self.base.iter().filter(|(key, _)| {
             !matches!(
                 self.changes.get(*key),
-                Some(Change::Delete { .. } | Change::Upsert(_))
+                Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
             )
         }));
         if let Some(preloaded) = self.preloaded {
@@ -1013,7 +1076,7 @@ where
                 !self.base.contains_key(*key)
                     && !matches!(
                         self.changes.get(*key),
-                        Some(Change::Delete { .. } | Change::Upsert(_))
+                        Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
                     )
             }));
         }
@@ -1022,7 +1085,7 @@ where
                 .iter()
                 .filter_map(|(key, change)| match change {
                     Change::Upsert(touch) => Some((key, &touch.value)),
-                    Change::Delete { .. } => None,
+                    Change::Delete { .. } | Change::Evict(_) => None,
                 }),
         );
         entries.sort_by_key(|(key, _)| *key);
@@ -1081,7 +1144,7 @@ where
                 Change::Upsert(touch) => {
                     state.insert(key.clone(), touch.value.clone());
                 }
-                Change::Delete { .. } => {
+                Change::Delete { .. } | Change::Evict(_) => {
                     state.remove(key);
                 }
             }

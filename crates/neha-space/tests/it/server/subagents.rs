@@ -25,8 +25,7 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
             .await
             .unwrap();
         if let Some(run) = replayed
-            .runs
-            .values()
+            .all_runs()
             .find(|run| run.chat == chat && run.subagent.is_some())
         {
             return run.id;
@@ -212,8 +211,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
         .unwrap();
 
     replayed
-        .runs
-        .get(&child)
+        .run_record(child)
         .and_then(|run| run.subagent)
         .expect("the child Run names its Subagent")
 }
@@ -577,7 +575,7 @@ async fn wait_for_next_turn(running: &Running, chat: Id, subagent: Id, first: Id
             .replay(&mut replayed)
             .await
             .unwrap();
-        if let Some(run) = replayed.runs.values().find(|run| {
+        if let Some(run) = replayed.all_runs().find(|run| {
             run.chat == chat
                 && run.subagent == Some(subagent)
                 && run.id != first
@@ -696,12 +694,12 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
         .await
         .unwrap();
     assert_eq!(
-        after.runs[&continuation].tainted,
+        after.run_record(continuation).unwrap().tainted,
         Some(true),
         "the restarted record keeps the continuation taint"
     );
     assert_eq!(
-        after.runs[&second].tainted,
+        after.run_record(second).unwrap().tainted,
         Some(true),
         "the restarted record keeps the delivery taint"
     );
@@ -840,8 +838,7 @@ async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
         let mut replayed = neha_space::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let run = replayed
-            .runs
-            .get(&continuation)
+            .run_record(continuation)
             .expect("the waiting continuation is in the replay");
         assert_eq!(
             run.status,
@@ -868,9 +865,11 @@ async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
             Some(tainted_prior),
             "the evidence flag the cold lookup must read"
         );
-        // Only the evidence turn leaves Hot; the scanned Run keeps its row.
-        assert!(replayed.runs.remove(&first).is_some());
-        assert_eq!(replayed.runs[&continuation].tainted, None);
+        // The terminal earlier turn already left Hot into the cold snapshot;
+        // the scanned Run keeps its row.
+        assert!(!replayed.runs.contains_key(&first));
+        assert!(replayed.terminal_run(first).is_some());
+        assert_eq!(replayed.run_record(continuation).unwrap().tainted, None);
         assert_eq!(
             neha_space::test_support::run_tainted(store, &replayed, continuation).await,
             tainted_prior,
@@ -909,8 +908,7 @@ async fn wait_for_children(running: &Running, chat: Id, count: usize) -> Vec<Id>
             .await
             .unwrap();
         let mut runs = replayed
-            .runs
-            .values()
+            .all_runs()
             .filter(|run| run.chat == chat && run.subagent.is_some())
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);

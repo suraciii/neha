@@ -76,6 +76,58 @@ impl ContractStores {
     }
 }
 
+/// Reads the canonical Question answer-context columns directly from the
+/// projection table for one contract backend.
+async fn question_answer_context(
+    fixture: &ContractStores,
+    question: Id,
+) -> (Option<i64>, Option<String>) {
+    match &fixture.rebuild {
+        RebuildMode::Runtime => {
+            let path = fixture
+                .store
+                .backend()
+                .database_file()
+                .expect("SQLite record path")
+                .to_path_buf();
+            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+            let mut connection =
+                <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+                    .await
+                    .unwrap();
+            sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+                "SELECT answer_app_context_seq, answer_app_context_json \
+                 FROM questions WHERE question_id = ?",
+            )
+            .bind(question.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+        }
+        #[cfg(feature = "postgres")]
+        RebuildMode::PostgresOffline { pool, space_id } => {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, *space_id)
+                .await
+                .unwrap();
+            let row = {
+                let mut exec = tx.exec();
+                let mut query = exec.sql();
+                query
+                    .push(
+                        "SELECT answer_app_context_seq, answer_app_context_json \
+                         FROM questions WHERE question_id = ",
+                    )
+                    .bind(question);
+                exec.fetch_optional(query).await.unwrap().unwrap()
+            };
+            (
+                row.get_opt_i64("answer_app_context_seq").unwrap(),
+                row.get_opt_str("answer_app_context_json").unwrap(),
+            )
+        }
+    }
+}
+
 #[cfg(feature = "postgres")]
 static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
@@ -6962,8 +7014,8 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert!(batch.cold.files.get_keyed(&(file_id, group)).is_some());
     assert!(batch.cold.messages.get_first(root_msg, group).is_some());
     assert!(batch.cold.pages[&page].versions.contains_key(&1));
-    assert_eq!(batch.runs[&finished_run].actions.len(), 1);
-    assert!(batch.questions.contains_key(&question));
+    assert_eq!(batch.cold.terminal_runs[&finished_run].actions.len(), 1);
+    assert!(batch.cold.questions.contains_key(&question));
     assert_eq!(
         batch.cold.standing_firings.get(&work).map(Vec::len),
         Some(1)
@@ -6976,7 +7028,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     );
     assert!(batch.cold.group_threads[&group].contains_key(&root_msg));
     assert_eq!(
-        batch.active_run_ids[&bot_scope],
+        batch.cold.active_run_ids[&bot_scope],
         BTreeSet::from([queued_run, running_run, question_run, approval_run])
     );
 
@@ -8856,6 +8908,381 @@ async fn terminal_run_finished_at_survives_event_pruning<F: ContractFixture>() {
     );
 }
 
+async fn finished_run_preserves_decided_question_answer_app_context<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let root = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let question = Id::new();
+    let card = Id::new();
+    let answer = Id::new();
+    let seed = fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "question-context:decide",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Helper", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": root,
+                            "origin": "user",
+                            "quiet": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": root}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": card,
+                            "chat": chat,
+                            "text": "Continue?",
+                            "run": run,
+                            "card": {
+                                "kind": "question",
+                                "question": question,
+                                "input": {"text": "Continue?"},
+                            },
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::QuestionRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "question": question,
+                            "message": card,
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "acting": owner,
+                            "step": 1,
+                            "index": 0,
+                            "call": "call-answer",
+                            "input": {"text": "Continue?"},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": answer,
+                            "chat": chat,
+                            "text": "yes",
+                            "run": run,
+                            "app_context": [{
+                                "message": card,
+                                "text": "Edited the diagram.",
+                            }],
+                        }),
+                    )
+                    .at_version(3),
+                    EventDraft::new(
+                        EventKind::QuestionDecided,
+                        Author::User(owner),
+                        json!({
+                            "question": question,
+                            "run": run,
+                            "user": owner,
+                            "message": answer,
+                            "decision": {"kind": "answered", "text": "yes"},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    let answer_seq = seed.last_seq.as_i64() - 1;
+    fixture.rebuild_projections().await;
+    let before = question_answer_context(&fixture, question).await;
+    assert_eq!(
+        before.0,
+        Some(answer_seq),
+        "the decided Question row carries its answer context cursor"
+    );
+    assert!(
+        before
+            .1
+            .as_deref()
+            .is_some_and(|json| json.contains("Edited the diagram.")),
+        "the decided Question row carries its answer context: {:?}",
+        before.1
+    );
+
+    // Append the finish batch through a live projection over the rows rebuilt
+    // for the decide batch, matching two separate production appends.
+    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "question-context:finish",
+            vec![EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+            )
+            .acting(owner)],
+        ))
+        .await
+        .unwrap();
+    let after = question_answer_context(&fixture, question).await;
+    assert_eq!(
+        after, before,
+        "RunFinished must not rewrite an unchanged decided Question's answer context"
+    );
+    let reader = fixture.store.reader();
+    let decided = reader
+        .question_by_id(question)
+        .await
+        .unwrap()
+        .expect("the decided Question keeps its row");
+    assert!(decided.decision.is_some());
+    assert!(!decided.closed);
+    assert_eq!(
+        reader
+            .run_snapshot(run)
+            .await
+            .unwrap()
+            .expect("the finished Run keeps its row")
+            .run
+            .status,
+        RunStatus::Succeeded
+    );
+}
+
+async fn finished_run_and_questions_move_cold_and_keep_canonical_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let root = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let (decided, expired, pending) = (Id::new(), Id::new(), Id::new());
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Owner", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot": bot, "owner": owner, "name": "Helper", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": root, "chat": chat, "text": "hello"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": root,
+                "origin": "user",
+                "quiet": false,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": root}),
+        )
+        .acting(owner),
+    ];
+    let ask = |question: Id, step: i64| {
+        let message = Id::new();
+        vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                json!({
+                    "question": question,
+                    "message": message,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": step,
+                    "index": 0,
+                    "call": format!("call-{step}"),
+                    "input": {"text": "Continue?"},
+                }),
+            )
+            .acting(owner),
+        ]
+    };
+    drafts.extend(ask(decided, 1));
+    drafts.push(
+        EventDraft::new(
+            EventKind::QuestionDecided,
+            Author::User(owner),
+            json!({
+                "question": decided,
+                "run": run,
+                "user": owner,
+                "message": null,
+                "decision": {"kind": "skipped"},
+            }),
+        )
+        .acting(owner),
+    );
+    drafts.extend(ask(expired, 2));
+    drafts.push(
+        EventDraft::new(
+            EventKind::QuestionExpired,
+            Author::Bot(bot),
+            json!({"question": expired, "run": run}),
+        )
+        .acting(owner),
+    );
+    drafts.extend(ask(pending, 3));
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+        )
+        .acting(owner),
+    );
+
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "cold-run:finish", drafts))
+        .await
+        .unwrap();
+
+    let (rebuilt, _) = fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+    let run_row = reader
+        .run_snapshot(run)
+        .await
+        .unwrap()
+        .expect("the finished Run keeps its canonical row")
+        .run;
+    assert_eq!(run_row.status, RunStatus::Succeeded);
+    let decided_row = reader.question_by_id(decided).await.unwrap().unwrap();
+    assert!(decided_row.decision.is_some());
+    assert!(!decided_row.closed);
+    let expired_row = reader.question_by_id(expired).await.unwrap().unwrap();
+    assert!(expired_row.expired);
+    assert!(!expired_row.closed);
+    let pending_row = reader.question_by_id(pending).await.unwrap().unwrap();
+    assert!(pending_row.closed);
+    assert!(!pending_row.pending());
+
+    assert!(!rebuilt.runs.contains_key(&run));
+    for question in [decided, expired, pending] {
+        assert!(!rebuilt.questions.contains_key(&question));
+    }
+    assert!(rebuilt.runs.values().all(|run| run.status.is_active()));
+    assert!(
+        rebuilt
+            .questions
+            .values()
+            .all(|question| question.pending() || rebuilt.runs.contains_key(&question.run))
+    );
+
+    let mut replay = neha_record::state::ReplayState::default();
+    fixture.store.replay(&mut replay).await.unwrap();
+    assert_eq!(rebuilt.runs, replay.hot().runs);
+    assert_eq!(rebuilt.questions, replay.hot().questions);
+    assert!(!replay.hot().runs.contains_key(&run));
+    assert!(replay.hot().questions.is_empty());
+    assert_eq!(
+        replay.cold().terminal_run_value(&run).map(|run| run.status),
+        Some(RunStatus::Succeeded)
+    );
+    assert!(replay.cold().question_value(&decided).is_some());
+    assert!(replay.cold().question_value(&expired).is_some());
+    assert!(
+        replay
+            .cold()
+            .question_value(&pending)
+            .is_some_and(|question| question.closed)
+    );
+}
+
 /// Appends the minimal owner, Computer, Bot, Chat, and Group keyset tests read.
 async fn append_keyset_scope(
     fixture: &ContractStores,
@@ -9336,6 +9763,9 @@ macro_rules! contract_tests {
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 
             contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+
+            contract_case!(finished_run_and_questions_move_cold_and_keep_canonical_rows);
+            contract_case!(finished_run_preserves_decided_question_answer_app_context);
 
             contract_case!(terminal_run_finished_at_survives_event_pruning);
 

@@ -1181,7 +1181,10 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
         .await
         .unwrap();
     assert!(replayed.approval(approval).unwrap().expired);
-    assert_eq!(replayed.runs[&run].status, neha_space::RunStatus::Succeeded);
+    assert_eq!(
+        replayed.run_record(run).unwrap().status,
+        neha_space::RunStatus::Succeeded
+    );
     fixture.shutdown().await;
 }
 
@@ -1221,7 +1224,10 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         replayed.question_answer(run, 1, &replayed.question(question).unwrap().call),
         Some("expired".to_owned())
     );
-    assert_eq!(replayed.runs[&run].status, neha_space::RunStatus::Succeeded);
+    assert_eq!(
+        replayed.run_record(run).unwrap().status,
+        neha_space::RunStatus::Succeeded
+    );
     fixture.shutdown().await;
 }
 
@@ -1309,7 +1315,10 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
         .await
         .unwrap();
     assert!(replayed.question(question).unwrap().expired);
-    assert_eq!(replayed.runs[&run].status, neha_space::RunStatus::Running);
+    assert_eq!(
+        replayed.run_record(run).unwrap().status,
+        neha_space::RunStatus::Running
+    );
     restarted_events.close(None).await.unwrap();
     restarted.shutdown().await;
 }

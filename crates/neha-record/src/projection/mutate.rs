@@ -108,7 +108,15 @@ impl ProjectionPlanner {
         collect_messages(cold_delta, &mut output)?;
         collect_files(cold_delta, &mut output)?;
         collect_pages(cold_delta, events, &mut output)?;
-        collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
+        collect_runs(
+            base,
+            cold_base,
+            delta,
+            cold_delta,
+            &mut event_rows,
+            scopes,
+            &mut output,
+        )?;
         for scope in scopes {
             output.delete(ProjectionMutation::RunScopeDelete {
                 scope: scope.clone(),
@@ -188,7 +196,7 @@ impl ProjectionPlanner {
         collect_vault_uses(cold_delta, &mut output)?;
         collect_core_entities(base, delta, &mut output)?;
         collect_config_entities(base, delta, &mut output)?;
-        collect_active_run_state(base, delta, scopes, &mut output)?;
+        collect_active_run_state(base, delta, cold_delta, scopes, &mut output)?;
         Ok(output.finish())
     }
 }
@@ -378,7 +386,7 @@ fn changed_value<K: Eq + std::hash::Hash, V: Clone>(
         .map(|(_, change)| change)
     {
         Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-        Some(Change::Delete { .. }) => None,
+        Some(Change::Delete { .. } | Change::Evict(_)) => None,
         None => base.cloned(),
     }
 }
@@ -601,7 +609,9 @@ fn action_row(
 
 fn collect_runs(
     base: &dyn ProjectionBase,
+    cold_base: &ColdSnapshot,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     event_rows: &mut EventRows,
     scopes: &[RunScope],
     output: &mut MutationSet,
@@ -609,64 +619,7 @@ fn collect_runs(
     for (run_id, change) in &delta.runs.changes {
         match change {
             Change::Upsert(touch) => {
-                let row = run_row(&touch.value)?;
-                output.upsert(&row, false)?;
-                let base_run = base.run(run_id);
-                let final_actions = touch
-                    .value
-                    .actions
-                    .iter()
-                    .map(|action| action.id)
-                    .collect::<BTreeSet<_>>();
-                let stale_actions = base_run
-                    .into_iter()
-                    .flat_map(|run| run.actions.iter())
-                    .map(|action| action.id)
-                    .filter(|action| !final_actions.contains(action))
-                    .collect::<Vec<_>>();
-                if final_actions.is_empty() || base_run.is_none() {
-                    output.delete(ProjectionMutation::RunActionsReconcile {
-                        run_id: touch.value.id,
-                        final_action_ids: Vec::new(),
-                        stale_action_ids: Vec::new(),
-                        delete_all: true,
-                    });
-                } else if !stale_actions.is_empty() {
-                    output.delete(ProjectionMutation::RunActionsReconcile {
-                        run_id: touch.value.id,
-                        final_action_ids: final_actions.iter().copied().collect(),
-                        stale_action_ids: stale_actions,
-                        delete_all: false,
-                    });
-                }
-                output.insert(ProjectionMutation::ResolveRunThread {
-                    run_id: touch.value.id,
-                    chat_id: touch.value.chat,
-                    message_id: touch.value.message,
-                    refresh_status: touch.value.subagent.is_none(),
-                });
-                for action in &touch.value.actions {
-                    let generation = changed_value(
-                        base.screenshot_generation(&action.id),
-                        &delta.screenshot_generations.changes,
-                        &action.id,
-                    );
-                    let seq = event_rows.action_seqs.get(&action.id).copied().or_else(|| {
-                        // Persist any in-flight `screenshot_generation` into
-                        // `run_actions` for active Runs (ON CONFLICT preserves
-                        // the original ActionStarted seq).
-                        (touch.value.status.is_active() && generation.is_some())
-                            .then_some(touch.value.seq)
-                    });
-                    if let Some(seq) = seq {
-                        output.upsert(&action_row(*run_id, action, seq, generation)?, false)?;
-                    }
-                }
-                if event_rows.finished_runs.contains(run_id) || !touch.value.status.is_active() {
-                    output.insert(ProjectionMutation::RunClearScreenshotGenerations {
-                        run_id: touch.value.id,
-                    });
-                }
+                emit_run_upsert(base, cold_base, delta, event_rows, output, &touch.value)?;
             }
             Change::Delete { .. } => {
                 // Every Run tombstone in a batch comes from the BotDeleted or
@@ -695,7 +648,90 @@ fn collect_runs(
                     run.subagent.is_none(),
                 );
             }
+            Change::Evict(_) => {
+                // A terminal Run leaves Hot state through the cold delta; its
+                // canonical row is emitted from `cold_delta.terminal_runs`.
+            }
         }
+    }
+    for (_, change) in &cold_delta.terminal_runs.changes {
+        match change {
+            Change::Upsert(touch) => {
+                emit_run_upsert(base, cold_base, delta, event_rows, output, &touch.value)?;
+            }
+            Change::Delete { .. } | Change::Evict(_) => {
+                // Leaving the cold snapshot means the Run moved back into Hot
+                // state (a late revival) or a cascade scope already deletes it.
+                // Neither removes the canonical row through this key.
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_run_upsert(
+    base: &dyn ProjectionBase,
+    cold_base: &ColdSnapshot,
+    delta: &StateDelta,
+    event_rows: &EventRows,
+    output: &mut MutationSet,
+    run: &RunView,
+) -> Result<(), ProjectionMaterializeError> {
+    let row = run_row(run)?;
+    output.upsert(&row, false)?;
+    let base_run = base
+        .run(&run.id)
+        .or_else(|| cold_base.terminal_runs.get(&run.id));
+    let final_actions = run
+        .actions
+        .iter()
+        .map(|action| action.id)
+        .collect::<BTreeSet<_>>();
+    let stale_actions = base_run
+        .into_iter()
+        .flat_map(|run| run.actions.iter())
+        .map(|action| action.id)
+        .filter(|action| !final_actions.contains(action))
+        .collect::<Vec<_>>();
+    if final_actions.is_empty() || base_run.is_none() {
+        output.delete(ProjectionMutation::RunActionsReconcile {
+            run_id: run.id,
+            final_action_ids: Vec::new(),
+            stale_action_ids: Vec::new(),
+            delete_all: true,
+        });
+    } else if !stale_actions.is_empty() {
+        output.delete(ProjectionMutation::RunActionsReconcile {
+            run_id: run.id,
+            final_action_ids: final_actions.iter().copied().collect(),
+            stale_action_ids: stale_actions,
+            delete_all: false,
+        });
+    }
+    output.insert(ProjectionMutation::ResolveRunThread {
+        run_id: run.id,
+        chat_id: run.chat,
+        message_id: run.message,
+        refresh_status: run.subagent.is_none(),
+    });
+    for action in &run.actions {
+        let generation = changed_value(
+            base.screenshot_generation(&action.id),
+            &delta.screenshot_generations.changes,
+            &action.id,
+        );
+        let seq = event_rows.action_seqs.get(&action.id).copied().or_else(|| {
+            // Persist any in-flight `screenshot_generation` into
+            // `run_actions` for active Runs (ON CONFLICT preserves
+            // the original ActionStarted seq).
+            (run.status.is_active() && generation.is_some()).then_some(run.seq)
+        });
+        if let Some(seq) = seq {
+            output.upsert(&action_row(run.id, action, seq, generation)?, false)?;
+        }
+    }
+    if event_rows.finished_runs.contains(&run.id) || !run.status.is_active() {
+        output.insert(ProjectionMutation::RunClearScreenshotGenerations { run_id: run.id });
     }
     Ok(())
 }
@@ -772,7 +808,9 @@ fn collect_approvals_and_questions(
             Change::Upsert(touch) => {
                 output.upsert(&approval_row(&touch.value)?, false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::ApprovalDelete(*id)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::ApprovalDelete(*id));
+            }
         }
     }
     for (id, change) in &delta.questions.changes {
@@ -781,6 +819,32 @@ fn collect_approvals_and_questions(
                 output.upsert(&question_row(base, delta, &touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::QuestionDelete(*id)),
+            Change::Evict(_) => {}
+        }
+    }
+    for (id, change) in &cold_delta.questions.changes {
+        match change {
+            Change::Upsert(touch) => {
+                // A finished Run moves every Question of the Run out of Hot
+                // state, including decided and expired ones that already have
+                // canonical rows. Skip the redundant upsert when the Question
+                // left Hot unchanged; re-writing it after the Run released its
+                // steer contexts would clear `answer_app_context_*`. A pending
+                // Question closed by `RunFinished` differs from its Hot view
+                // and is still written.
+                let evicted = delta
+                    .questions
+                    .changes
+                    .iter()
+                    .any(|(key, change)| key == id && matches!(change, Change::Evict(_)));
+                if evicted && base.state().questions.get(id) == Some(&touch.value) {
+                    continue;
+                }
+                output.upsert(&question_row(base, delta, &touch.value)?, false)?;
+            }
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::QuestionDelete(*id));
+            }
         }
     }
     Ok(())
@@ -900,7 +964,7 @@ fn collect_pages(
     for (id, change) in &cold_delta.pages.changes {
         match change {
             Change::Upsert(touch) => output.upsert(&page_row(&touch.value)?, false)?,
-            Change::Delete { .. } => output.delete_page(*id),
+            Change::Delete { .. } | Change::Evict(_) => output.delete_page(*id),
         }
     }
     let final_pages = cold_delta
@@ -966,11 +1030,13 @@ fn collect_compactions(
             Change::Upsert(touch) => {
                 output.upsert(&compaction_row(&touch.value), false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::CompactionDelete {
-                chat_id: key.0,
-                thread_key: key.1.map(|thread| thread.to_string()).unwrap_or_default(),
-                bot_id: key.2,
-            }),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::CompactionDelete {
+                    chat_id: key.0,
+                    thread_key: key.1.map(|thread| thread.to_string()).unwrap_or_default(),
+                    bot_id: key.2,
+                });
+            }
         }
     }
     let mut boundaries = BTreeMap::<(Id, Id), Seq>::new();
@@ -1032,7 +1098,9 @@ fn collect_tasks(
     for (id, change) in &cold_delta.tasks.changes {
         match change {
             Change::Upsert(touch) => output.upsert(&task_row(&touch.value)?, false)?,
-            Change::Delete { .. } => output.delete(ProjectionMutation::TaskDelete(*id)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::TaskDelete(*id));
+            }
         }
     }
     Ok(())
@@ -1088,7 +1156,9 @@ fn collect_threads(
                 });
                 output.upsert(&thread_row(&touch.value)?, false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::ThreadDelete(*thread)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::ThreadDelete(*thread));
+            }
         }
     }
     // Threads first created and then removed with their Group in this batch do
@@ -1225,7 +1295,9 @@ fn collect_memories(
     for (id, change) in &delta.memories.changes {
         match change {
             Change::Upsert(touch) => output.upsert(&MemoryRow::from_view(&touch.value)?, false)?,
-            Change::Delete { .. } => output.delete(ProjectionMutation::MemoryDelete(*id)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::MemoryDelete(*id));
+            }
         }
     }
     Ok(())
@@ -1240,7 +1312,9 @@ fn collect_vault_requests(
             Change::Upsert(touch) => {
                 output.upsert(&VaultRequestRow::from_view(&touch.value)?, false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::VaultRequestDelete(*id)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::VaultRequestDelete(*id));
+            }
         }
     }
     Ok(())
@@ -1267,6 +1341,7 @@ fn collect_core_entities(
         match change {
             Change::Upsert(touch) => output.upsert(&BotRow::from_view(&touch.value)?, false)?,
             Change::Delete { .. } => output.delete(ProjectionMutation::BotDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
     for (id, change) in &delta.computers.changes {
@@ -1275,6 +1350,7 @@ fn collect_core_entities(
                 output.upsert(&ComputerRow::from_view(&touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::ComputerDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
     for ((computer, bot), inserted, _) in &delta.computer_grants.changes {
@@ -1293,6 +1369,7 @@ fn collect_core_entities(
                 output.upsert(&StandingWorkRow::from_view(&touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::StandingWorkDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
 
@@ -1304,7 +1381,7 @@ fn collect_core_entities(
         .map(|(_, change)| change)
     {
         Some(Change::Upsert(touch)) => touch.value.failed,
-        Some(Change::Delete { .. }) => false,
+        Some(Change::Delete { .. } | Change::Evict(_)) => false,
         None => base.chat_run_failed(&id),
     };
     let resolve_chat = |id: Id| -> Option<&ChatView> {
@@ -1316,7 +1393,7 @@ fn collect_core_entities(
             .map(|(_, change)| change)
         {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => base.chat(&id),
         }
     };
@@ -1329,7 +1406,7 @@ fn collect_core_entities(
             .map(|(_, change)| change)
         {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => base.group(&id),
         }
     };
@@ -1342,7 +1419,7 @@ fn collect_core_entities(
             .map(|(_, change)| change)
         {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => base.board(&id),
         }
     };
@@ -1486,7 +1563,7 @@ fn collect_ordered_vec<T, R: ProjectionRow>(
         .iter()
         .filter_map(|change| match &change.change {
             Change::Upsert(touch) => Some((change.index, touch)),
-            Change::Delete { .. } => None,
+            Change::Delete { .. } | Change::Evict(_) => None,
         })
         .collect::<BTreeMap<_, _>>();
     let suffix_start = removed.first().copied();
@@ -1513,7 +1590,7 @@ fn collect_ordered_vec<T, R: ProjectionRow>(
                 output.upsert(&row, false)?;
                 emitted.insert(change.id);
             }
-            Change::Delete { .. } => {
+            Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(make_delete(change.id));
                 emitted.insert(change.id);
             }
@@ -1599,6 +1676,7 @@ fn collect_config_entities(
                 output.upsert(&SpaceUserRow::from_view(&touch.value, touch.seq)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::SpaceUserDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
     for (id, change) in &delta.providers.changes {
@@ -1607,6 +1685,7 @@ fn collect_config_entities(
                 output.upsert(&ProviderRow::from_view(&touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::ProviderDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
     for (id, change) in &delta.models.changes {
@@ -1615,6 +1694,7 @@ fn collect_config_entities(
                 output.upsert(&ModelRow::from_view(&touch.value)?, false)?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::ModelDelete(*id)),
+            Change::Evict(_) => {}
         }
     }
 
@@ -1757,7 +1837,7 @@ fn collect_config_entities(
                     false,
                 )?;
             }
-            Change::Upsert(_) | Change::Delete { .. } => {
+            Change::Upsert(_) | Change::Delete { .. } | Change::Evict(_) => {
                 // The record stores only muted scopes: an unmute deletes the
                 // row rather than writing a `muted = 0` tombstone.
                 output.delete(ProjectionMutation::NotificationMuteDelete {
@@ -1817,7 +1897,7 @@ fn collect_config_entities(
                     false,
                 )?;
             }
-            Change::Delete { .. } => {
+            Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::ScreenGenerationDelete {
                     computer_id: *computer,
                     bot_key: bot.map(|id| id.to_string()).unwrap_or_default(),
@@ -1830,7 +1910,9 @@ fn collect_config_entities(
             Change::Upsert(touch) => {
                 output.upsert(&ScreenMoveRow::from_pair(*bot, touch.value), false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::ScreenMoveDelete(*bot)),
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::ScreenMoveDelete(*bot));
+            }
         }
     }
 
@@ -1840,6 +1922,7 @@ fn collect_config_entities(
 fn collect_active_run_state(
     base: &dyn ProjectionBase,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     scopes: &[RunScope],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
@@ -1850,10 +1933,17 @@ fn collect_active_run_state(
         .iter()
         .map(|(id, change)| (*id, change))
         .collect();
+    let terminal_runs: HashMap<Id, &Change<RunView>> = cold_delta
+        .terminal_runs
+        .changes
+        .iter()
+        .map(|(id, change)| (*id, change))
+        .collect();
     let is_active_run = |id: Id| -> bool {
         match runs.get(&id).copied() {
             Some(Change::Upsert(touch)) => touch.value.status.is_active(),
-            Some(Change::Delete { .. }) => false,
+            Some(Change::Delete { .. } | Change::Evict(_)) => false,
+            None if terminal_runs.contains_key(&id) => false,
             None => state
                 .runs
                 .get(&id)
@@ -1864,6 +1954,9 @@ fn collect_active_run_state(
     // 1. Active Runs (`active_runs`).
     let mut touched_runs = BTreeSet::<Id>::new();
     for (id, _) in &delta.runs.changes {
+        touched_runs.insert(*id);
+    }
+    for (id, _) in &cold_delta.terminal_runs.changes {
         touched_runs.insert(*id);
     }
     for (id, _) in &delta.run_observations.changes {
@@ -1910,6 +2003,7 @@ fn collect_active_run_state(
         let change = runs.get(&id).copied();
         let (run, active) = match change {
             Some(Change::Upsert(touch)) => (&touch.value, touch.value.status.is_active()),
+            Some(Change::Evict(touch)) => (&touch.value, false),
             Some(Change::Delete { .. }) => {
                 let Some(run) = state.runs.get(&id) else {
                     continue;
@@ -1918,6 +2012,11 @@ fn collect_active_run_state(
                     continue;
                 }
                 (run, false)
+            }
+            None if terminal_runs.contains_key(&id) => {
+                output.delete(ProjectionMutation::ActiveRunEntriesDelete { run_id: id });
+                output.delete(ProjectionMutation::ActiveRunDelete(id));
+                continue;
             }
             None => {
                 let Some(run) = state.runs.get(&id) else {
@@ -1956,7 +2055,7 @@ fn collect_active_run_state(
             .map(|(_, change)| change)
         {
             Some(Change::Upsert(touch)) => Some(touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => state.run_observation(&id).copied(),
         };
         dto.run_decision = match delta
@@ -1967,7 +2066,7 @@ fn collect_active_run_state(
             .map(|(_, change)| change)
         {
             Some(Change::Upsert(touch)) => Some(touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => state.run_decision_binding(id),
         };
         dto.observation_required = match delta
@@ -2170,7 +2269,7 @@ fn collect_active_run_state(
                     false,
                 )?;
             }
-            Change::Delete { .. } => {
+            Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::ActiveRunEntryDelete {
                     run_id: *run,
                     entry_kind: ActiveRunEntryRow::KIND_REPLY_SEQ,
@@ -2217,7 +2316,7 @@ fn collect_active_run_state(
                     false,
                 )?;
             }
-            Change::Delete { .. } => {
+            Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::ActiveRunEntryDelete {
                     run_id: *run,
                     entry_kind: ActiveRunEntryRow::KIND_RUN_DENIED_CALLS,
@@ -2286,7 +2385,7 @@ fn collect_active_run_vec<T: Clone>(
         let previous = base.get(run).map(Vec::as_slice).unwrap_or(&[]);
         let after = match change {
             Change::Upsert(touch) => touch.value.as_slice(),
-            Change::Delete { .. } => &[][..],
+            Change::Delete { .. } | Change::Evict(_) => &[][..],
         };
         for (position, value) in after.iter().enumerate() {
             let ordinal =
@@ -2341,7 +2440,7 @@ fn collect_active_run_answers<T: Clone + Serialize>(
                     false,
                 )?;
             }
-            Change::Delete { .. } => {
+            Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::ActiveRunEntryDelete {
                     run_id: key.0,
                     entry_kind: ActiveRunEntryRow::KIND_ANSWER,

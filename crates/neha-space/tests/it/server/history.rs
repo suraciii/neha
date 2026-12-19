@@ -17,15 +17,13 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
             .await
             .unwrap();
         if let Some(run) = replayed
-            .runs
-            .values()
+            .all_runs()
             .find(|run| run.chat == chat && run.subagent.is_some())
         {
             return run.id;
         }
         if let Some(child) = replayed
-            .runs
-            .values()
+            .all_runs()
             .filter(|run| {
                 run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
             })

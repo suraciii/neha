@@ -15,10 +15,10 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use thiserror::Error;
 
-use super::access::{EntityKey, EntityKind, Lookup, ReadEntity, ReadSet};
+use super::access::{EntityKey, EntityKind, Lookup, Questions, ReadEntity, ReadSet, Runs};
 use super::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta, Touch};
 use super::{
-    ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
+    ApprovalView, BotUsage, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
     PageSummaryView, PageView, QuestionView, RunScope, RunView, StandingWorkFireView, State,
     TaskView, ThreadView, VaultRequestView,
 };
@@ -663,9 +663,9 @@ impl EntityKind for Tasks {
 ///
 /// M1.2a populated `memories`, `vault_requests`, and `vault_uses`; M1.2b added
 /// `approvals`, `compactions`, and `standing_firings`; M1.2c added `messages`,
-/// `files`, and `group_threads`; M1.2d adds `pages`, `page_acls`, and
-/// `tasks`. The remaining fields are reserved for M1.2e (`terminal_runs`,
-/// `questions`, and the Run cascade ids).
+/// `files`, and `group_threads`; M1.2d added `pages`, `page_acls`, and `tasks`;
+/// M1.2e completes the cold state with `terminal_runs`, `questions`, and the
+/// cascade Run id sets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColdSnapshot {
     /// The projection cursor this snapshot was read at.
@@ -694,10 +694,13 @@ pub struct ColdSnapshot {
     pub page_acls: HashMap<Id, PageAcl>,
     /// Tasks loaded for this batch.
     pub tasks: BTreeMap<Id, TaskView>,
-    // Reserved for M1.2e.
+    /// Terminal Runs that left Hot state, by identifier.
     pub terminal_runs: HashMap<Id, RunView>,
+    /// Historical Questions that left Hot state, by identifier.
     pub questions: HashMap<Id, QuestionView>,
+    /// The Runs each cascade scope removes, as the projection names them.
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+    /// The still-active Runs of each cascade Bot scope's own Bot.
     pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
 
@@ -763,6 +766,10 @@ pub struct ColdDelta {
     pub page_acls: MapDelta<Id, PageAcl>,
     /// Final changes to Tasks.
     pub tasks: MapDelta<Id, TaskView>,
+    /// Final changes to terminal Runs.
+    pub terminal_runs: MapDelta<Id, RunView>,
+    /// Final changes to historical Questions.
+    pub questions: MapDelta<Id, QuestionView>,
 }
 
 impl ColdDelta {
@@ -782,6 +789,8 @@ impl ColdDelta {
             && self.pages.changes.is_empty()
             && self.page_acls.changes.is_empty()
             && self.tasks.changes.is_empty()
+            && self.terminal_runs.changes.is_empty()
+            && self.questions.changes.is_empty()
     }
 
     /// Applies this delta to a materialized cold snapshot.
@@ -794,6 +803,9 @@ impl ColdDelta {
                 Change::Delete { .. } => {
                     snapshot.memories.remove(id);
                 }
+                Change::Evict(_) => {
+                    snapshot.memories.remove(id);
+                }
             }
         }
         for (id, change) in &self.vault_requests.changes {
@@ -802,6 +814,9 @@ impl ColdDelta {
                     snapshot.vault_requests.insert(*id, touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    snapshot.vault_requests.remove(id);
+                }
+                Change::Evict(_) => {
                     snapshot.vault_requests.remove(id);
                 }
             }
@@ -821,6 +836,9 @@ impl ColdDelta {
                 Change::Delete { .. } => {
                     snapshot.approvals.remove(id);
                 }
+                Change::Evict(_) => {
+                    snapshot.approvals.remove(id);
+                }
             }
         }
         for (key, change) in &self.compactions.changes {
@@ -831,6 +849,9 @@ impl ColdDelta {
                 Change::Delete { .. } => {
                     snapshot.compactions.remove(key);
                 }
+                Change::Evict(_) => {
+                    snapshot.compactions.remove(key);
+                }
             }
         }
         for (id, change) in &self.standing_firings.changes {
@@ -839,6 +860,9 @@ impl ColdDelta {
                     snapshot.standing_firings.insert(*id, touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    snapshot.standing_firings.remove(id);
+                }
+                Change::Evict(_) => {
                     snapshot.standing_firings.remove(id);
                 }
             }
@@ -854,6 +878,9 @@ impl ColdDelta {
                 Change::Delete { .. } => {
                     snapshot.pages.remove(id);
                 }
+                Change::Evict(_) => {
+                    snapshot.pages.remove(id);
+                }
             }
         }
         for (id, change) in &self.page_acls.changes {
@@ -862,6 +889,9 @@ impl ColdDelta {
                     snapshot.page_acls.insert(*id, touch.value.clone());
                 }
                 Change::Delete { .. } => {
+                    snapshot.page_acls.remove(id);
+                }
+                Change::Evict(_) => {
                     snapshot.page_acls.remove(id);
                 }
             }
@@ -873,6 +903,29 @@ impl ColdDelta {
                 }
                 Change::Delete { .. } => {
                     snapshot.tasks.remove(id);
+                }
+                Change::Evict(_) => {
+                    snapshot.tasks.remove(id);
+                }
+            }
+        }
+        for (id, change) in &self.terminal_runs.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.terminal_runs.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } | Change::Evict(_) => {
+                    snapshot.terminal_runs.remove(id);
+                }
+            }
+        }
+        for (id, change) in &self.questions.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.questions.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } | Change::Evict(_) => {
+                    snapshot.questions.remove(id);
                 }
             }
         }
@@ -1068,6 +1121,62 @@ pub trait ColdAccess: Sized {
     /// Iterates the loaded Tasks and current in-batch writes in key order.
     fn tasks(&self) -> impl Iterator<Item = &TaskView>;
 
+    /// Reads one terminal Run after applying the batch read set.
+    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, Runs>;
+    /// Reads one terminal Run for an in-place update (`delivered`).
+    fn terminal_run_mut(&mut self, id: &Id) -> Lookup<&mut RunView, Runs>;
+    /// Inserts or replaces one terminal Run.
+    fn insert_terminal_run(&mut self, id: Id, value: RunView) -> Option<RunView>;
+    /// Removes one terminal Run.
+    fn remove_terminal_run(&mut self, id: &Id) -> Option<RunView>;
+    /// Removes terminal Runs a cascade no longer keeps.
+    fn retain_terminal_runs(&mut self, keep: impl FnMut(&Id, &RunView) -> bool);
+    /// Iterates the loaded terminal Runs and current in-batch writes.
+    fn terminal_runs(&self) -> impl Iterator<Item = &RunView>;
+    /// Returns a terminal Run without read-set gating.
+    fn terminal_run_value(&self, id: &Id) -> Option<&RunView>;
+
+    /// Reads one historical Question after applying the batch read set.
+    fn question(&self, id: &Id) -> Lookup<&QuestionView, Questions>;
+    /// Inserts or replaces one historical Question.
+    fn insert_question(&mut self, id: Id, value: QuestionView) -> Option<QuestionView>;
+    /// Removes one historical Question.
+    fn remove_question(&mut self, id: &Id) -> Option<QuestionView>;
+    /// Removes historical Questions a cascade no longer keeps.
+    fn retain_questions(&mut self, keep: impl FnMut(&Id, &QuestionView) -> bool);
+    /// Iterates the loaded historical Questions and current in-batch writes.
+    fn questions(&self) -> impl Iterator<Item = &QuestionView>;
+    /// Returns a historical Question without read-set gating.
+    fn question_value(&self, id: &Id) -> Option<&QuestionView>;
+
+    /// Records a terminal Run revived into Hot state for this event.
+    fn note_revived_run(&mut self, run: Id);
+    /// Takes the terminal Runs revived into Hot state for this event.
+    fn take_revived_runs(&mut self) -> Vec<Id>;
+
+    /// The Runs each cascade scope removes, when the batch loaded one.
+    ///
+    /// `None` means the caller reduced over a complete cold store and must scan
+    /// its terminal Runs through [`Self::terminal_runs`]. `Some` means the
+    /// projection named the exact Run IDs each scope removes.
+    fn cascaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// The still-active Runs of each preloaded Bot scope's own Bot.
+    fn cascaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        None
+    }
+
+    /// Returns whether a quiet check Run already owns one Standing Work occurrence.
+    fn quiet_check_seen(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.terminal_runs().any(|run| {
+            run.quiet
+                && run.standing_work == Some(work)
+                && run.standing_scheduled_at == Some(scheduled_at)
+        })
+    }
+
     /// Reads the Message at one Conversation cursor from the loaded snapshot.
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError>;
 }
@@ -1222,6 +1331,9 @@ struct ColdWrites {
     pages: HashMap<Id, Change<PageRecord>>,
     page_acls: HashMap<Id, Change<PageAcl>>,
     tasks: HashMap<Id, Change<TaskView>>,
+    terminal_runs: HashMap<Id, Change<RunView>>,
+    questions: HashMap<Id, Change<QuestionView>>,
+    revived: BTreeSet<Id>,
 }
 
 /// One batch's cold overlay over an immutable projection snapshot.
@@ -1309,7 +1421,7 @@ impl ColdStore {
     pub fn memory_value(&self, id: &Id) -> Option<&MemoryView> {
         match self.writes.memories.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.memories.get(id),
         }
     }
@@ -1320,7 +1432,7 @@ impl ColdStore {
     pub fn vault_request_value(&self, id: &Id) -> Option<&VaultRequestView> {
         match self.writes.vault_requests.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.vault_requests.get(id),
         }
     }
@@ -1331,7 +1443,7 @@ impl ColdStore {
     pub fn approval_value(&self, id: &Id) -> Option<&ApprovalView> {
         match self.writes.approvals.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.approvals.get(id),
         }
     }
@@ -1342,7 +1454,7 @@ impl ColdStore {
     pub fn compaction_value(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
         match self.writes.compactions.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.compactions.get(key),
         }
     }
@@ -1353,7 +1465,7 @@ impl ColdStore {
     pub fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>> {
         match self.writes.standing_firings.get(work) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.standing_firings.get(work),
         }
     }
@@ -1417,7 +1529,7 @@ impl ColdStore {
             Some(GroupDelta::Replace { threads, .. }) => threads.get(&thread),
             None => match self.writes.group_threads.changes.get(&(group, thread)) {
                 Some(Change::Upsert(touch)) => Some(&touch.value),
-                Some(Change::Delete { .. }) => None,
+                Some(Change::Delete { .. } | Change::Evict(_)) => None,
                 None => self
                     .base
                     .group_threads
@@ -1433,7 +1545,7 @@ impl ColdStore {
     pub fn page_value(&self, id: &Id) -> Option<&PageRecord> {
         match self.writes.pages.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.pages.get(id),
         }
     }
@@ -1444,7 +1556,7 @@ impl ColdStore {
     pub fn page_acl_value(&self, id: &Id) -> Option<&PageAcl> {
         match self.writes.page_acls.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.page_acls.get(id),
         }
     }
@@ -1455,9 +1567,59 @@ impl ColdStore {
     pub fn task_value(&self, id: &Id) -> Option<&TaskView> {
         match self.writes.tasks.get(id) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.tasks.get(id),
         }
+    }
+
+    /// Returns one terminal Run from the base snapshot or pending writes
+    /// without read-set gating.
+    #[must_use]
+    pub fn terminal_run_value(&self, id: &Id) -> Option<&RunView> {
+        match self.writes.terminal_runs.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.terminal_runs.get(id),
+        }
+    }
+
+    /// Iterates the loaded terminal Runs and current in-batch writes.
+    pub fn terminal_runs_iter(&self) -> impl Iterator<Item = &RunView> {
+        let writes = &self.writes.terminal_runs;
+        self.base
+            .terminal_runs
+            .iter()
+            .filter(move |(id, _)| !writes.contains_key(id))
+            .map(|(_, value)| value)
+            .chain(writes.values().filter_map(|change| match change {
+                Change::Upsert(touch) => Some(&touch.value),
+                Change::Delete { .. } | Change::Evict(_) => None,
+            }))
+    }
+
+    /// Returns one historical Question from the base snapshot or pending
+    /// writes without read-set gating.
+    #[must_use]
+    pub fn question_value(&self, id: &Id) -> Option<&QuestionView> {
+        match self.writes.questions.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.questions.get(id),
+        }
+    }
+
+    /// Iterates the loaded historical Questions and current in-batch writes.
+    pub fn questions_iter(&self) -> impl Iterator<Item = &QuestionView> {
+        let writes = &self.writes.questions;
+        self.base
+            .questions
+            .iter()
+            .filter(move |(id, _)| !writes.contains_key(id))
+            .map(|(_, value)| value)
+            .chain(writes.values().filter_map(|change| match change {
+                Change::Upsert(touch) => Some(&touch.value),
+                Change::Delete { .. } | Change::Evict(_) => None,
+            }))
     }
 
     /// Iterates the loaded Page records and current in-batch writes.
@@ -1469,7 +1631,7 @@ impl ColdStore {
             .filter(move |(id, _)| !writes.contains_key(*id))
             .chain(writes.iter().filter_map(|(id, change)| match change {
                 Change::Upsert(touch) => Some((id, &touch.value)),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1482,7 +1644,7 @@ impl ColdStore {
             .filter(move |(id, _)| !writes.contains_key(*id))
             .chain(writes.iter().filter_map(|(id, change)| match change {
                 Change::Upsert(touch) => Some((id, &touch.value)),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1502,7 +1664,7 @@ impl ColdStore {
                 .iter()
                 .filter_map(|(id, change)| match change {
                     Change::Upsert(touch) => Some((*id, &touch.value)),
-                    Change::Delete { .. } => None,
+                    Change::Delete { .. } | Change::Evict(_) => None,
                 }),
         );
         entries.sort_by_key(|(id, _)| *id);
@@ -1656,7 +1818,7 @@ impl ColdStore {
             .map(|(_, value)| value)
             .chain(writes.values().filter_map(|change| match change {
                 Change::Upsert(touch) => Some(&touch.value),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1670,7 +1832,7 @@ impl ColdStore {
             .map(|(_, value)| value)
             .chain(writes.values().filter_map(|change| match change {
                 Change::Upsert(touch) => Some(&touch.value),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1684,7 +1846,7 @@ impl ColdStore {
             .map(|(_, value)| value)
             .chain(writes.values().filter_map(|change| match change {
                 Change::Upsert(touch) => Some(&touch.value),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1699,7 +1861,7 @@ impl ColdStore {
             .filter(move |(key, _)| !writes.contains_key(*key))
             .chain(writes.iter().filter_map(|(key, change)| match change {
                 Change::Upsert(touch) => Some((key, &touch.value)),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1712,7 +1874,7 @@ impl ColdStore {
             .filter(move |(work, _)| !writes.contains_key(*work))
             .chain(writes.iter().filter_map(|(work, change)| match change {
                 Change::Upsert(touch) => Some((work, &touch.value)),
-                Change::Delete { .. } => None,
+                Change::Delete { .. } | Change::Evict(_) => None,
             }))
     }
 
@@ -1756,6 +1918,8 @@ impl ColdStore {
             pages: map_delta(&self.writes.pages),
             page_acls: map_delta(&self.writes.page_acls),
             tasks: map_delta(&self.writes.tasks),
+            terminal_runs: map_delta(&self.writes.terminal_runs),
+            questions: map_delta(&self.writes.questions),
             vault_uses: SetDelta {
                 changes: {
                     let mut changes: Vec<((Id, Id), bool, Seq)> = self
@@ -1858,6 +2022,8 @@ impl ColdStore {
             && self.writes.pages.is_empty()
             && self.writes.page_acls.is_empty()
             && self.writes.tasks.is_empty()
+            && self.writes.terminal_runs.is_empty()
+            && self.writes.questions.is_empty()
         {
             return;
         }
@@ -1875,6 +2041,8 @@ impl ColdStore {
             pages: map_delta(&writes.pages),
             page_acls: map_delta(&writes.page_acls),
             tasks: map_delta(&writes.tasks),
+            terminal_runs: map_delta(&writes.terminal_runs),
+            questions: map_delta(&writes.questions),
             vault_uses: SetDelta {
                 changes: writes
                     .vault_uses
@@ -1903,11 +2071,13 @@ fn map_delta<K: Ord + Copy, V: Clone>(changes: &HashMap<K, Change<V>>) -> MapDel
 
 impl ColdAccess for ColdStore {
     fn begin_event(&mut self, seq: Seq) {
+        self.writes.revived.clear();
         self.checkpoint = Some(Box::new(self.clone()));
         self.current_seq = seq;
     }
 
     fn commit_event(&mut self) {
+        self.writes.revived.clear();
         self.checkpoint = None;
     }
 
@@ -1921,7 +2091,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.memories.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<Memories>(id) {
@@ -1953,14 +2123,14 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
     fn insert_memory(&mut self, id: Id, value: MemoryView) -> Option<MemoryView> {
         let previous = match self.writes.memories.get(&id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.memories.get(&id).cloned(),
         };
         self.writes.memories.insert(
@@ -1976,7 +2146,7 @@ impl ColdAccess for ColdStore {
     fn remove_memory(&mut self, id: &Id) -> Option<MemoryView> {
         let previous = match self.writes.memories.get(id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.memories.get(id).cloned(),
         };
         if self.base.memories.contains_key(id) {
@@ -2011,7 +2181,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.vault_requests.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<VaultRequests>(id) {
@@ -2043,7 +2213,7 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -2054,7 +2224,7 @@ impl ColdAccess for ColdStore {
     ) -> Option<VaultRequestView> {
         let previous = match self.writes.vault_requests.get(&id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.vault_requests.get(&id).cloned(),
         };
         self.writes.vault_requests.insert(
@@ -2108,7 +2278,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.approvals.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<Approvals>(id) {
@@ -2140,7 +2310,7 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -2157,7 +2327,7 @@ impl ColdAccess for ColdStore {
     fn remove_approval(&mut self, id: &Id) -> Option<ApprovalView> {
         let previous = match self.writes.approvals.get(id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.approvals.get(id).cloned(),
         };
         if self.base.approvals.contains_key(id) {
@@ -2196,7 +2366,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.compactions.get(key) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<Compactions>(key) {
@@ -2215,7 +2385,7 @@ impl ColdAccess for ColdStore {
     ) -> Option<CompactionView> {
         let previous = match self.writes.compactions.get(&key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.compactions.get(&key).cloned(),
         };
         self.writes.compactions.insert(
@@ -2263,7 +2433,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.standing_firings.get(work) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<StandingFirings>(work) {
@@ -2298,7 +2468,7 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -2308,7 +2478,7 @@ impl ColdAccess for ColdStore {
     ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings> {
         if matches!(
             self.writes.standing_firings.get(work),
-            Some(Change::Delete { .. })
+            Some(Change::Delete { .. } | Change::Evict(_))
         ) {
             self.writes.standing_firings.insert(
                 *work,
@@ -2340,7 +2510,7 @@ impl ColdAccess for ColdStore {
         }
         match self.writes.standing_firings.get_mut(work) {
             Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -2414,7 +2584,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.group_threads.changes.get(&(group, thread)) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<GroupThreads>(&(group, thread)) {
@@ -2477,7 +2647,7 @@ impl ColdAccess for ColdStore {
         }
         match self.writes.group_threads.changes.get_mut(&(group, thread)) {
             Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
@@ -2570,7 +2740,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.pages.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         if !self.read_set.contains::<Pages>(id) {
@@ -2602,14 +2772,14 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
     fn insert_page(&mut self, id: Id, value: PageRecord) -> Option<PageRecord> {
         let previous = match self.writes.pages.get(&id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.pages.get(&id).cloned(),
         };
         self.writes.pages.insert(
@@ -2625,7 +2795,7 @@ impl ColdAccess for ColdStore {
     fn remove_page(&mut self, id: &Id) -> Option<PageRecord> {
         let previous = match self.writes.pages.get(id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.pages.get(id).cloned(),
         };
         if self.base.pages.contains_key(id) {
@@ -2642,7 +2812,10 @@ impl ColdAccess for ColdStore {
     }
 
     fn remove_page_known(&mut self, id: &Id) {
-        if matches!(self.writes.pages.get(id), Some(Change::Delete { .. })) {
+        if matches!(
+            self.writes.pages.get(id),
+            Some(Change::Delete { .. } | Change::Evict(_))
+        ) {
             return;
         }
         self.writes.pages.insert(
@@ -2672,7 +2845,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.page_acls.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         self.base
@@ -2684,7 +2857,7 @@ impl ColdAccess for ColdStore {
     fn insert_page_acl(&mut self, id: Id, value: PageAcl) -> Option<PageAcl> {
         let previous = match self.writes.page_acls.get(&id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.page_acls.get(&id).cloned(),
         };
         self.writes.page_acls.insert(
@@ -2700,7 +2873,7 @@ impl ColdAccess for ColdStore {
     fn remove_page_acl(&mut self, id: &Id) -> Option<PageAcl> {
         let previous = match self.writes.page_acls.get(id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.page_acls.get(id).cloned(),
         };
         if self.base.page_acls.contains_key(id) {
@@ -2724,7 +2897,7 @@ impl ColdAccess for ColdStore {
         if let Some(change) = self.writes.tasks.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
         self.base
@@ -2750,14 +2923,14 @@ impl ColdAccess for ColdStore {
                 touch.seq = self.current_seq;
                 Lookup::Loaded(&mut touch.value)
             }
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
         }
     }
 
     fn insert_task(&mut self, id: Id, value: TaskView) -> Option<TaskView> {
         let previous = match self.writes.tasks.get(&id) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
-            Some(Change::Delete { .. }) => None,
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
             None => self.base.tasks.get(&id).cloned(),
         };
         self.writes.tasks.insert(
@@ -2792,6 +2965,187 @@ impl ColdAccess for ColdStore {
 
     fn tasks(&self) -> impl Iterator<Item = &TaskView> {
         self.task_values().into_iter()
+    }
+
+    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, Runs> {
+        if let Some(change) = self.writes.terminal_runs.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Runs>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
+        self.base
+            .terminal_runs
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn terminal_run_mut(&mut self, id: &Id) -> Lookup<&mut RunView, Runs> {
+        if !self.writes.terminal_runs.contains_key(id) {
+            if !self.read_set.contains::<Runs>(id) {
+                return Lookup::NotLoaded(EntityKey { key: *id });
+            }
+            if let Some(value) = self.base.terminal_runs.get(id).cloned() {
+                self.writes.terminal_runs.insert(
+                    *id,
+                    Change::Upsert(Touch {
+                        value,
+                        seq: self.current_seq,
+                    }),
+                );
+            }
+        }
+        match self.writes.terminal_runs.get_mut(id) {
+            Some(Change::Upsert(touch)) => {
+                touch.seq = self.current_seq;
+                Lookup::Loaded(&mut touch.value)
+            }
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
+        }
+    }
+
+    fn insert_terminal_run(&mut self, id: Id, value: RunView) -> Option<RunView> {
+        let previous = match self.writes.terminal_runs.get(&id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.terminal_runs.get(&id).cloned(),
+        };
+        self.writes.terminal_runs.insert(
+            id,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn remove_terminal_run(&mut self, id: &Id) -> Option<RunView> {
+        let previous = match self.writes.terminal_runs.get(id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.terminal_runs.get(id).cloned(),
+        };
+        if self.base.terminal_runs.contains_key(id) {
+            self.writes.terminal_runs.insert(
+                *id,
+                Change::Delete {
+                    seq: self.current_seq,
+                },
+            );
+        } else {
+            self.writes.terminal_runs.remove(id);
+        }
+        previous
+    }
+
+    fn retain_terminal_runs(&mut self, mut keep: impl FnMut(&Id, &RunView) -> bool) {
+        let removed: Vec<Id> = self
+            .terminal_runs_iter()
+            .filter_map(|run| (!keep(&run.id, run)).then_some(run.id))
+            .collect();
+        for id in removed {
+            self.remove_terminal_run(&id);
+        }
+    }
+
+    fn terminal_runs(&self) -> impl Iterator<Item = &RunView> {
+        self.terminal_runs_iter()
+    }
+
+    fn terminal_run_value(&self, id: &Id) -> Option<&RunView> {
+        ColdStore::terminal_run_value(self, id)
+    }
+
+    fn question(&self, id: &Id) -> Lookup<&QuestionView, Questions> {
+        if let Some(change) = self.writes.questions.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Questions>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
+        self.base
+            .questions
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn insert_question(&mut self, id: Id, value: QuestionView) -> Option<QuestionView> {
+        let previous = match self.writes.questions.get(&id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.questions.get(&id).cloned(),
+        };
+        self.writes.questions.insert(
+            id,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn remove_question(&mut self, id: &Id) -> Option<QuestionView> {
+        let previous = match self.writes.questions.get(id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.questions.get(id).cloned(),
+        };
+        if self.base.questions.contains_key(id) {
+            self.writes.questions.insert(
+                *id,
+                Change::Delete {
+                    seq: self.current_seq,
+                },
+            );
+        } else {
+            self.writes.questions.remove(id);
+        }
+        previous
+    }
+
+    fn retain_questions(&mut self, mut keep: impl FnMut(&Id, &QuestionView) -> bool) {
+        let removed: Vec<Id> = self
+            .questions_iter()
+            .filter(|question| !keep(&question.question, question))
+            .map(|question| question.question)
+            .collect();
+        for id in removed {
+            self.remove_question(&id);
+        }
+    }
+
+    fn questions(&self) -> impl Iterator<Item = &QuestionView> {
+        self.questions_iter()
+    }
+
+    fn question_value(&self, id: &Id) -> Option<&QuestionView> {
+        ColdStore::question_value(self, id)
+    }
+
+    fn note_revived_run(&mut self, run: Id) {
+        self.writes.revived.insert(run);
+    }
+
+    fn take_revived_runs(&mut self) -> Vec<Id> {
+        std::mem::take(&mut self.writes.revived)
+            .into_iter()
+            .collect()
+    }
+
+    fn cascaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded.then_some(&self.base.run_ids)
+    }
+
+    fn cascaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
+        self.preloaded.then_some(&self.base.active_run_ids)
     }
 
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError> {
@@ -2903,9 +3257,163 @@ impl ReplayState {
         self.cold.snapshot()
     }
 
+    /// Returns a terminal Run from the cold snapshot.
+    #[must_use]
+    pub fn terminal_run(&self, run: Id) -> Option<&RunView> {
+        self.cold.terminal_run_value(&run)
+    }
+
+    /// Returns a Run from Hot state or the cold terminal snapshot.
+    #[must_use]
+    pub fn run_record(&self, run: Id) -> Option<&RunView> {
+        self.hot.runs.get(&run).or_else(|| self.terminal_run(run))
+    }
+
+    /// Iterates every Run the replay projection knows: active Runs in Hot
+    /// state and terminal Runs in the cold snapshot.
+    pub fn all_runs(&self) -> impl Iterator<Item = &RunView> {
+        self.hot.runs.values().chain(self.cold.terminal_runs_iter())
+    }
+
+    /// Returns a Question from Hot state or the cold historical snapshot.
+    #[must_use]
+    pub fn question(&self, question: Id) -> Option<&QuestionView> {
+        self.hot
+            .questions
+            .get(&question)
+            .or_else(|| self.cold.question_value(&question))
+    }
+
+    /// Returns the keyed usage ledger total of a Run, or the usage its terminal
+    /// view recorded before it left Hot state.
+    #[must_use]
+    pub fn run_usage(&self, run: Id) -> neha::usage::Usage {
+        if self.hot.runs.contains_key(&run) {
+            return self.hot.run_usage(run);
+        }
+        self.terminal_run(run)
+            .and_then(|view| view.usage)
+            .unwrap_or_default()
+    }
+
+    /// Aggregates every Bot's usage over Hot active Runs and cold terminal Runs.
+    #[must_use]
+    pub fn bot_usages(&self, now: Timestamp) -> HashMap<Id, BotUsage> {
+        const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+        let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
+        let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
+        let mut usages = self.hot.bot_usages(now);
+        for run in self.cold.terminal_runs_iter() {
+            if self.hot.runs.contains_key(&run.id) {
+                continue;
+            }
+            let Some(started) = run.started_at else {
+                continue;
+            };
+            let usage = usages.entry(run.bot).or_default();
+            usage.since = Some(usage.since.map_or(started, |since| since.min(started)));
+            let run_usage = run.usage.unwrap_or_default();
+            usage.total += run_usage;
+            let started = started.as_microseconds();
+            if started <= now.as_microseconds() && started >= thirty_days {
+                usage.last_30_days += run_usage;
+                if started >= seven_days {
+                    usage.last_7_days += run_usage;
+                }
+            }
+        }
+        usages
+    }
+
+    /// Aggregates one Bot's usage over Hot active Runs and cold terminal Runs.
+    #[must_use]
+    pub fn bot_usage(&self, bot: Id, now: Timestamp) -> BotUsage {
+        self.bot_usages(now).remove(&bot).unwrap_or_default()
+    }
+
+    /// Returns every finished Subagent Run of one Bot that no reply has read,
+    /// including the terminal Runs that left Hot state.
+    #[must_use]
+    pub fn unconsumed_subagent_runs(&self, bot: Id) -> Vec<RunView> {
+        let mut runs: Vec<RunView> = self
+            .hot
+            .runs
+            .values()
+            .chain(self.cold.terminal_runs_iter())
+            .filter(|run| {
+                run.bot == bot
+                    && run.subagent.is_some()
+                    && run.status.is_terminal()
+                    && run.status != super::RunStatus::Cancelled
+                    && !run.delivered
+            })
+            .cloned()
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    }
+
+    /// Returns the finished Subagent Runs this Run has not read yet, including
+    /// children whose terminal rows left Hot state.
+    #[must_use]
+    pub fn unconsumed_deliveries(&self, run: Id) -> Vec<RunView> {
+        let Some(view) = self.run_record(run) else {
+            return Vec::new();
+        };
+        if view.subagent.is_some() {
+            return Vec::new();
+        }
+        let thread = view.thread_id;
+        let mut deliveries: Vec<RunView> = self
+            .hot
+            .runs
+            .values()
+            .chain(self.cold.terminal_runs_iter())
+            .filter(|child| {
+                child.subagent.is_some()
+                    && child.bot == view.bot
+                    && child.chat == view.chat
+                    && child.acting == view.acting
+                    && child.thread_id == thread
+                    && child.status.is_terminal()
+                    && !child.delivered
+            })
+            .cloned()
+            .collect();
+        deliveries.sort_by_key(|child| child.seq);
+        deliveries
+    }
+
+    /// Returns whether a quiet check Run already owns one Standing Work
+    /// occurrence, including a terminal Run that left Hot state.
+    #[must_use]
+    pub fn standing_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.hot.standing_check_exists(work, scheduled_at)
+            || self.cold.quiet_check_seen(work, scheduled_at)
+    }
+
+    /// Releases replay-only state left by snapshots written before Run cleanup.
+    ///
+    /// A full replay already releases it as each Run finishes; this keeps an
+    /// old snapshot and tail replay agreeing with one.
+    pub fn prune_finished_replay_state(&mut self) {
+        self.hot.prune_finished_replay_state();
+        let finished: Vec<Id> = self
+            .cold
+            .terminal_runs_iter()
+            .filter(|run| run.status.is_terminal())
+            .map(|run| run.id)
+            .collect();
+        for run in finished {
+            super::StateAccess::release_finished_replay_state(&mut self.hot, run);
+        }
+    }
+
     /// Applies one event through the reducer to both halves.
     pub fn apply(&mut self, event: &neha::record::Event) -> Result<(), String> {
-        super::apply_event(&mut self.hot, &mut self.cold, event)?;
+        let mut overlay = super::OverlayState::new(&self.hot, ReadSet::all());
+        super::apply_event(&mut overlay, &mut self.cold, event)?;
+        overlay.into_delta().apply_to(&mut self.hot);
         self.cold.flush_writes();
         self.cold.set_watermark(event.seq);
         Ok(())
@@ -3295,12 +3803,46 @@ impl ReplayState {
     /// Returns the exact answer recorded for one Question call.
     #[cfg(any(test, feature = "test-support"))]
     pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
-        self.hot
-            .question_answer_with(run, step, call, |answer, chat| {
-                self.cold
-                    .message_value(answer, chat)
+        let question = self
+            .hot
+            .questions
+            .values()
+            .chain(self.cold.questions())
+            .find(|question| {
+                question.run == run && question.step == step && question.call == call
+            })?;
+        match &question.decision {
+            Some(neha::record::QuestionDecision::Answered { text, .. }) => Some(
+                question
+                    .answer
+                    .and_then(|answer| self.cold.message_value(answer, question.chat))
                     .map(|message| self.cold.model_text(message))
-            })
+                    .unwrap_or_else(|| text.clone()),
+            ),
+            Some(neha::record::QuestionDecision::Skipped) => Some("skipped".to_owned()),
+            None if question.expired => Some("expired".to_owned()),
+            None => None,
+        }
+    }
+
+    /// Returns every Question of one Conversation in record order, including
+    /// the historical Questions that left Hot state.
+    #[must_use]
+    pub fn questions_in(&self, conversation: Id) -> Vec<&QuestionView> {
+        let mut views: Vec<&QuestionView> = self
+            .hot
+            .questions
+            .values()
+            .filter(|question| question.chat == conversation)
+            .collect();
+        for question in self.cold.questions() {
+            if question.chat == conversation && !self.hot.questions.contains_key(&question.question)
+            {
+                views.push(question);
+            }
+        }
+        views.sort_by_key(|question| question.seq);
+        views
     }
 
     /// Returns recent firings, newest first.

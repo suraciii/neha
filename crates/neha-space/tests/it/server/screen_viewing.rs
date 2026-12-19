@@ -2141,7 +2141,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
         .await
         .unwrap();
     assert_eq!(
-        replayed.runs[&run].status,
+        replayed.run_record(run).unwrap().status,
         neha::record::RunStatus::Succeeded
     );
 
@@ -2323,7 +2323,7 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
         .await
         .unwrap();
     assert_eq!(
-        replayed.runs[&run].status,
+        replayed.run_record(run).unwrap().status,
         neha::record::RunStatus::Succeeded
     );
 

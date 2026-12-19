@@ -234,7 +234,7 @@ impl WakeupState {
                 }
             }
         } else {
-            for run in state.runs.values() {
+            for run in state.runs.values().chain(cold.terminal_runs()) {
                 if run.quiet
                     && let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at)
                 {
@@ -449,6 +449,7 @@ impl WakeupState {
             EventData::RunFinished(data) => {
                 if let Some(work_id) = state
                     .resident_run(&data.run)
+                    .or_else(|| cold.terminal_run_value(&data.run))
                     .and_then(|run| run.standing_work)
                 {
                     self.prune_occurrences(state, work_id);
@@ -654,9 +655,18 @@ impl WakeupState {
     /// `State::vault_requests`.
     #[must_use]
     pub fn has_unfinished_work(&self, state: &State) -> bool {
+        self.has_unfinished_work_with_cold(state, &crate::state::ColdStore::complete())
+    }
+
+    /// Reports whether `state` and its cold snapshot hold Run work an owner
+    /// must resume or settle right away, including terminal Runs that left
+    /// Hot state.
+    #[must_use]
+    pub fn has_unfinished_work_with_cold<C: ColdAccess>(&self, state: &State, cold: &C) -> bool {
         state
             .runs
             .values()
+            .chain(cold.terminal_runs())
             .any(|run| self.run_has_unfinished_work(run))
     }
 
@@ -665,7 +675,23 @@ impl WakeupState {
     /// `State::vault_requests`.
     #[must_use]
     pub fn has_passivation_blocking_runs(&self, state: &State, now: Timestamp) -> bool {
-        state.runs.values().any(|run| {
+        self.has_passivation_blocking_runs_with_cold(
+            state,
+            &crate::state::ColdStore::complete(),
+            now,
+        )
+    }
+
+    /// Reports whether `state` and its cold snapshot hold any Run that must
+    /// block Space passivation at `now`.
+    #[must_use]
+    pub fn has_passivation_blocking_runs_with_cold<C: ColdAccess>(
+        &self,
+        state: &State,
+        cold: &C,
+        now: Timestamp,
+    ) -> bool {
+        state.runs.values().chain(cold.terminal_runs()).any(|run| {
             self.run_has_unfinished_work(run)
                 || (run.status == RunStatus::Waiting && self.run_has_due_expiry(state, run, now))
         })
@@ -856,9 +882,17 @@ fn run_has_unfinished_work(state: &State, run: &crate::state::RunView) -> bool {
 /// [`WakeupState::next_wakeup_at`].
 #[must_use]
 pub fn has_unfinished_work(state: &State) -> bool {
+    has_unfinished_work_with_cold(state, &crate::state::ColdStore::complete())
+}
+
+/// Reports whether `state` and its cold snapshot hold Run work a new owner
+/// must resume right away, including terminal Runs that left Hot state.
+#[must_use]
+pub fn has_unfinished_work_with_cold<C: ColdAccess>(state: &State, cold: &C) -> bool {
     state
         .runs
         .values()
+        .chain(cold.terminal_runs())
         .any(|run| run_has_unfinished_work(state, run))
 }
 
@@ -883,7 +917,7 @@ pub fn has_passivation_blocking_runs_with_cold<C: ColdAccess>(
     cold: &C,
     now: Timestamp,
 ) -> bool {
-    state.runs.values().any(|run| {
+    state.runs.values().chain(cold.terminal_runs()).any(|run| {
         run_has_unfinished_work_with_cold(state, cold, run)
             || (run.status == crate::state::RunStatus::Waiting
                 && crate::state::waits::run_has_due_expiry_with_cold(state, cold, run, now))

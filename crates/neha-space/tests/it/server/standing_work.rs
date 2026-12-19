@@ -226,8 +226,7 @@ async fn answer_group_creation(fixture: &Fixture, socket: &mut Socket, group: Id
             let done = fixture
                 .full_state()
                 .await
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|view| view.status == RunStatus::Succeeded);
             if done {
                 return;
@@ -271,8 +270,7 @@ async fn create_work(fixture: &mut Fixture) -> (Id, Id, Value) {
     fixture
         .wait_for_full("the creation run", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -733,7 +731,7 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
                 .cold()
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.runs.values().any(|run| {
+                && state.all_runs().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
                 })
         })
@@ -783,12 +781,7 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
             Some(due)
         );
         assert!(state.standing_history(work, 20).is_empty());
-        assert!(
-            !state
-                .runs
-                .values()
-                .any(|run| run.standing_work == Some(work))
-        );
+        assert!(!state.all_runs().any(|run| run.standing_work == Some(work)));
     }
     command(
         &mut fixture.local.socket,
@@ -812,7 +805,7 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
                 .cold()
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.runs.values().any(|run| {
+                && state.all_runs().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
                 })
         })
@@ -859,8 +852,7 @@ async fn creating_an_automation_in_a_paused_space_tells_the_bot_it_is_paused() {
     fixture
         .wait_for_full("the creation run in a paused Space", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -903,7 +895,7 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
                 .is_some_and(|history| {
                     history.iter().any(|firing| {
                         matches!(firing.outcome, StandingOutcome::Started { .. })
-                            && state.runs.values().any(|run| {
+                            && state.all_runs().any(|run| {
                                 run.standing_work == Some(work)
                                     && run.status == RunStatus::Succeeded
                             })
@@ -919,8 +911,9 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
         let StandingOutcome::Started { run, check: None } = history[0].outcome else {
             panic!("the schedule started a normal run");
         };
-        assert_eq!(state.runs[&run].origin, RunOrigin::StandingWork);
-        assert!(!state.attended(&state.runs[&run]));
+        let run = state.run_record(run).unwrap();
+        assert_eq!(run.origin, RunOrigin::StandingWork);
+        assert!(!state.attended(run));
     }
     let messages = messages(&fixture).await;
     assert!(messages.iter().any(|message| {
@@ -1040,12 +1033,11 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     let check_ids: Vec<Id> = {
         let state = fixture.full_state().await;
         let mut ids: Vec<Id> = state
-            .runs
-            .values()
+            .all_runs()
             .filter(|run| run.quiet && run.standing_work == Some(work))
             .map(|run| run.id)
             .collect();
-        ids.sort_by_key(|run| state.runs[run].seq);
+        ids.sort_by_key(|run| state.run_record(*run).unwrap().seq);
         ids
     };
     assert_eq!(check_ids.len(), 2);
@@ -1068,7 +1060,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
                         .iter()
                         .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
                 })
-                && state.runs.values().any(|run| {
+                && state.all_runs().any(|run| {
                     run.standing_work == Some(work)
                         && !run.quiet
                         && run.status == RunStatus::Succeeded
@@ -1078,8 +1070,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     let normal_run = {
         let state = fixture.full_state().await;
         state
-            .runs
-            .values()
+            .all_runs()
             .find(|run| {
                 run.standing_work == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
             })
@@ -1158,7 +1149,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
                         .iter()
                         .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
                 })
-                && state.runs.values().any(|run| {
+                && state.all_runs().any(|run| {
                     run.standing_work == Some(work)
                         && !run.quiet
                         && run.status == RunStatus::Succeeded
@@ -1278,8 +1269,7 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
     fixture
         .wait_for_full("the interrupted check to converge", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
@@ -1464,10 +1454,12 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
     assert_eq!(internal_terminal, 1);
     assert_eq!(socket_terminal, 1);
     let denied = fixture.full_state().await;
-    assert_eq!(denied.runs[&run].status, RunStatus::Cancelled);
-    assert!(denied.runs[&run].actions.is_empty());
+    assert_eq!(denied.run_record(run).unwrap().status, RunStatus::Cancelled);
+    assert!(denied.run_record(run).unwrap().actions.is_empty());
     assert!(
-        denied.runs[&run]
+        denied
+            .run_record(run)
+            .unwrap()
             .error
             .as_deref()
             .is_some_and(|error| error.contains("denied the Watcher action")),
@@ -1537,9 +1529,7 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
         .wait_for_full(
             "the finished Action settles successfully and records its history after restart",
             |state| {
-                state
-                    .runs
-                    .get(&run)
+                state.run_record(run)
                     .is_some_and(|run| run.status == RunStatus::Succeeded)
                     && state.standing_history(work, 20).iter().any(|entry| {
                         entry.run_status == Some(RunStatus::Succeeded)
@@ -1626,15 +1616,14 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
             "the approved Action stops at the expired deadline",
             |state| {
                 state
-                    .runs
-                    .get(&run)
+                    .run_record(run)
                     .is_some_and(|run| run.status == RunStatus::Failed)
             },
         )
         .await;
     let (actions_empty, error) = {
         let state = fixture.full_state().await;
-        let run = state.runs.get(&run).unwrap();
+        let run = state.run_record(run).unwrap();
         (run.actions.is_empty(), run.error.clone().unwrap())
     };
     assert!(actions_empty);
@@ -1739,14 +1728,13 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the second check run", |state| {
-            state.runs.values().filter(|run| run.quiet).count() == 2
+            state.all_runs().filter(|run| run.quiet).count() == 2
         })
         .await;
     let second = fixture
         .full_state()
         .await
-        .runs
-        .values()
+        .all_runs()
         .filter(|run| run.quiet)
         .max_by_key(|run| run.seq)
         .unwrap()
@@ -1826,8 +1814,7 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
         !fixture
             .full_state()
             .await
-            .runs
-            .values()
+            .all_runs()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
     );
     let fixture = fixture.restart_after(Duration::ZERO).await;
@@ -1835,8 +1822,7 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     assert_eq!(replayed.standing_history(work, 20).len(), 2);
     assert!(
         !replayed
-            .runs
-            .values()
+            .all_runs()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
     );
     fixture.shutdown().await;
@@ -1934,14 +1920,13 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the second check", |state| {
-            state.runs.values().filter(|run| run.quiet).count() == 2
+            state.all_runs().filter(|run| run.quiet).count() == 2
         })
         .await;
     let second = fixture
         .full_state()
         .await
-        .runs
-        .values()
+        .all_runs()
         .filter(|run| run.quiet)
         .max_by_key(|run| run.seq)
         .unwrap()
@@ -1987,8 +1972,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     fixture
         .wait_for_full("the second check finishes", |state| {
             state
-                .runs
-                .get(&second)
+                .run_record(second)
                 .is_some_and(|run| run.status != RunStatus::Running)
         })
         .await;
@@ -2156,8 +2140,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     );
     assert!(
         !replayed
-            .runs
-            .values()
+            .all_runs()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
     );
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
@@ -2280,12 +2263,19 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
     fixture
         .wait_for_full("the expired check to converge", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
-    assert!(fixture.full_state().await.runs[&run].actions.is_empty());
+    assert!(
+        fixture
+            .full_state()
+            .await
+            .run_record(run)
+            .unwrap()
+            .actions
+            .is_empty()
+    );
     let started = fixture
         .running
         .test_fields()
@@ -2392,8 +2382,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
-                    .runs
-                    .values()
+                    .all_runs()
                     .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Failed)
         })
         .await;
@@ -2721,7 +2710,7 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
                 .cold()
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
-                && state.runs.values().any(|run| {
+                && state.all_runs().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
                 })
         })
@@ -2849,8 +2838,7 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
     fixture
         .wait_for_full("the hosted creation run", |state| {
             state
-                .runs
-                .get(&creation)
+                .run_record(creation)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3030,7 +3018,7 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
     wait_online_yield(&mut fixture.local.socket, fixture.local.computer).await;
     fixture
         .wait_for_full("the latest occurrence to run", |state| {
-            state.runs.values().any(|run| {
+            state.all_runs().any(|run| {
                 run.standing_work == Some(work)
                     && run.status == RunStatus::Succeeded
                     && run.standing_scheduled_at
@@ -3110,7 +3098,7 @@ async fn removing_queued_work_cancels_it_and_releases_its_slot() {
     )
     .await;
     let full = fixture.full_state().await;
-    assert_eq!(full.runs[&run].status, RunStatus::Cancelled);
+    assert_eq!(full.run_record(run).unwrap().status, RunStatus::Cancelled);
     assert!(!fixture.state().standing_work.contains_key(&work));
     assert_eq!(fixture.state().standing_active_count(), 0);
     assert!(full.cold_snapshot().messages.iter().any(|message| {
@@ -3186,8 +3174,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
-                    .runs
-                    .values()
+                    .all_runs()
                     .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
         })
         .await;
@@ -3204,8 +3191,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     fixture
         .wait_for_full("the stale cancellation", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
@@ -3323,8 +3309,7 @@ async fn an_unattended_management_write_asks() {
     fixture
         .wait_for_full("the denied prompt run to finish", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3346,7 +3331,7 @@ async fn an_unattended_management_write_asks() {
     // taint and a replay rebuilds it from the record.
     let replayed = fixture.full_state().await;
     assert_eq!(
-        replayed.runs[&run].tainted,
+        replayed.run_record(run).unwrap().tainted,
         Some(true),
         "a Watcher-triggered Run persists its taint"
     );
@@ -3366,8 +3351,7 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
                 .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
-                    .runs
-                    .get(&check)
+                    .run_record(check)
                     .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3483,8 +3467,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     fixture
         .wait_for_full("the first prompt run to finish", |state| {
             state
-                .runs
-                .get(&first)
+                .run_record(first)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3515,8 +3498,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     fixture
         .wait_for_full("the second prompt run to finish", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3640,16 +3622,14 @@ async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
     fixture
         .wait_for_full("the run", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
 
     let state = fixture.full_state().await;
     let actions: Vec<String> = state
-        .runs
-        .get(&run)
+        .run_record(run)
         .expect("the run")
         .actions
         .iter()
@@ -3750,8 +3730,7 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     fixture
         .wait_for_full("the tainted prompt run to finish", |state| {
             state
-                .runs
-                .get(&run)
+                .run_record(run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
@@ -3759,7 +3738,7 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     let fixture = fixture.restart_after(Duration::ZERO).await;
     let replayed = fixture.full_state().await;
     assert_eq!(
-        replayed.runs[&run].tainted,
+        replayed.run_record(run).unwrap().tainted,
         Some(true),
         "the Watcher trigger Run persists Some(true)"
     );
@@ -3810,9 +3789,7 @@ async fn a_schedule_trigger_run_stays_clean() {
                     history.iter().any(|firing| {
                         matches!(
                             firing.outcome,
-                            StandingOutcome::Started { run, .. } if state
-                                .runs
-                                .get(&run)
+                            StandingOutcome::Started { run, .. } if state.run_record(run)
                                 .is_some_and(|run| run.status == RunStatus::Succeeded)
                         )
                     })
@@ -3835,7 +3812,7 @@ async fn a_schedule_trigger_run_stays_clean() {
             .approvals()
             .filter(|approval| approval.run == run)
             .count();
-        (run, state.runs[&run].tainted, cards)
+        (run, state.run_record(run).unwrap().tainted, cards)
     };
     assert_eq!(tainted, Some(false), "a Schedule Run stays clean");
     assert_eq!(cards, 0, "a clean Automation write runs without a card");
@@ -3891,10 +3868,9 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     let card = wait_management_card(&fixture, |_| true).await;
     let run = card.run;
 
-    let mut replayed = fixture.full_state().await;
+    let replayed = fixture.full_state().await;
     let trigger = replayed
-        .runs
-        .get(&run)
+        .run_record(run)
         .expect("the waiting trigger Run is in the replay")
         .clone();
     assert_eq!(trigger.status, RunStatus::Waiting);
@@ -3910,8 +3886,7 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
         .standing_scheduled_at
         .expect("the trigger names its occurrence");
     let check = replayed
-        .runs
-        .values()
+        .all_runs()
         .find(|candidate| {
             candidate.quiet
                 && candidate.standing_work == Some(work)
@@ -3932,9 +3907,11 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
         "the check row exists before the projection gap"
     );
     delete_projected_run(&fixture, check).await;
-    // Only the evidence row leaves Hot; the scanned Run keeps its own row.
-    assert!(replayed.runs.remove(&check).is_some());
-    assert_eq!(replayed.runs[&run].tainted, None);
+    // The terminal check Run already left Hot; the scanned Run keeps its own
+    // row and stays waiting in Hot state.
+    assert!(!replayed.runs.contains_key(&check));
+    assert!(replayed.terminal_run(check).is_some());
+    assert_eq!(replayed.run_record(run).unwrap().tainted, None);
     assert!(
         neha_space::test_support::run_tainted(fixture.running.test_fields().store, &replayed, run,)
             .await,

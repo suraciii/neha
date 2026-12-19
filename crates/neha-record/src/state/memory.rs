@@ -176,16 +176,20 @@ where
 }
 
 /// Records the answer a Run's Memory call received.
-pub(super) fn apply_answered<S>(
+pub(super) fn apply_answered<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: MemoryAnswered,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "a memory answer must belong to an existing run",
     )?;
     let (bot, acting) = (run.bot, run.acting);

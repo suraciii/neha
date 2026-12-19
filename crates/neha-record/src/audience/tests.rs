@@ -435,7 +435,7 @@ fn fixture() -> Fixture {
 /// The SQL routing a catch-up read of this full State would return.
 fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
     let mut routing = Routing::default();
-    for (run, view) in &state.runs {
+    for (run, view) in state.runs.iter().chain(cold.terminal_runs.iter()) {
         routing.runs.insert(
             *run,
             RunRouting {
@@ -493,7 +493,7 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
 /// The routing a commit of this State's events would capture before eviction.
 fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
     let mut meta = CommitRoutingMeta::default();
-    for (run, view) in &state.runs {
+    for (run, view) in state.runs.iter().chain(cold.terminal_runs.iter()) {
         meta.runs.insert(
             *run,
             RunRoutingMeta {
@@ -519,7 +519,11 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
             },
         );
     }
-    for (question, view) in &state.questions {
+    for (question, view) in state.questions.iter().chain(
+        cold.questions
+            .iter()
+            .filter(|(id, _)| !state.questions.contains_key(id)),
+    ) {
         meta.questions.insert(
             *question,
             QuestionRoutingMeta {
@@ -843,8 +847,7 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
     let full = fixture.state.clone();
     let meta = commit_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
     let routing = catch_up_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
-    let mut hot = fixture.state.hot().clone();
-    hot.evict_cold_history();
+    let hot = fixture.state.hot().clone();
     let authority = RoutingAuthority {
         routing,
         hot: HotPresence::default(),
@@ -918,8 +921,19 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
 fn cold_eviction_reconstructs_run_and_approval_audiences() {
     let fixture = fixture();
     let mut full_hot = fixture.state.hot().clone();
-    full_hot.runs.get_mut(&fixture.group_run).unwrap().status = neha::record::RunStatus::Succeeded;
     let mut cold = fixture.state.cold_snapshot();
+    let mut finished_run = full_hot
+        .runs
+        .remove(&fixture.group_run)
+        .expect("the fixture group Run");
+    finished_run.status = neha::record::RunStatus::Succeeded;
+    cold.terminal_runs.insert(fixture.group_run, finished_run);
+    let mut closed_question = full_hot
+        .questions
+        .remove(&fixture.question)
+        .expect("the fixture Question");
+    closed_question.closed = true;
+    cold.questions.insert(fixture.question, closed_question);
     cold.approvals
         .get_mut(&fixture.approval)
         .expect("the fixture approval")
@@ -927,8 +941,7 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
     let full = ReplayState::from_snapshot(full_hot.clone(), cold.clone());
     let meta = commit_routing(&full_hot, &cold);
     let routing = catch_up_routing(&full_hot, &cold);
-    let mut hot = full_hot.clone();
-    hot.evict_cold_history();
+    let hot = full_hot.clone();
 
     // The control rows and every historical collection the cold path drops.
     assert!(!hot.runs.contains_key(&fixture.group_run));

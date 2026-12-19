@@ -412,8 +412,7 @@ impl ProjectedStore {
                     reason,
                     "the projection trust markers failed; rebuilding from seq0"
                 );
-                let (mut state, seq) = record.rebuild_projections().await?;
-                state.evict_cold_history();
+                let (state, seq) = record.rebuild_projections().await?;
                 let wakeup_request =
                     crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
@@ -1652,7 +1651,6 @@ impl ProjectedStoreInner {
             })?;
             plan.apply(cache.seq, &mut state, &mut cache.wakeup)
                 .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-            state.evict_cold_history();
             cache.seq = seq;
             Ok::<_, StoreError>(())
         })();

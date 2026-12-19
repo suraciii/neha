@@ -687,7 +687,7 @@ fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
             10,
         ))
         .unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Failed);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Failed);
     assert!(state.vault.is_empty(), "a decline saves no entry");
 }
 

@@ -634,7 +634,7 @@ fn a_plan_write_projects_and_reads_by_its_call() {
             .apply(&plan(2, "call-5", serde_json::json!([])))
             .is_ok()
     );
-    assert!(state.runs.get(&run).unwrap().plan.is_empty());
+    assert!(state.run_record(run).unwrap().plan.is_empty());
     assert_eq!(state.chats.get(&chat).unwrap().plan, None);
     assert_eq!(state.plan_write(run, 2, "call-5"), Some([].as_slice()));
 
@@ -694,7 +694,7 @@ fn a_plan_write_projects_and_reads_by_its_call() {
         "a finished run releases the per-call lists"
     );
     assert!(
-        state.runs.get(&run).unwrap().plan.is_empty(),
+        state.run_record(run).unwrap().plan.is_empty(),
         "the run keeps the plan `run_show` reads"
     );
     assert_eq!(state.chats.get(&chat).unwrap().plan, None);

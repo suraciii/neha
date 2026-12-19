@@ -254,7 +254,7 @@ where
     cold.remove_files_in_chats(&chats, event.seq);
     let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
     scope_chats.sort_unstable();
-    let preloaded_runs = match state.preloaded_run_ids() {
+    let preloaded_runs = match cold.cascaded_run_ids() {
         Some(preloaded) => Some(
             preloaded
                 .get(&RunScope::Chats(scope_chats))
@@ -284,6 +284,7 @@ where
         state.clear_discarded_run_state(&removed_runs);
         state.retain_runs(|id, _| !removed_runs.contains(id));
     }
+    cold.retain_terminal_runs(|_, run| !chats.contains(&run.chat));
     for chat in chats {
         state.remove_chat_runs(&chat);
     }

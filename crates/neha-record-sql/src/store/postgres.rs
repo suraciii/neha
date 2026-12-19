@@ -1106,7 +1106,6 @@ impl PostgresStore {
             marked_seq = cursor;
             plan.apply(applied_seq, &mut state, &mut wakeup)
                 .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-            state.evict_cold_history();
             applied_seq = next;
         }
         if cursor != last {

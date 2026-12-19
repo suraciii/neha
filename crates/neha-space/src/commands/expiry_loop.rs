@@ -636,7 +636,7 @@ mod tests {
             }
         })
         .await
-        .expect("fail_stale_runs moves the bound Board Task to failed and evicts hot state");
+        .expect("fail_stale_runs moves the bound Board Task to failed and removes the terminal Run from Hot state");
 
         let events = running
             .server

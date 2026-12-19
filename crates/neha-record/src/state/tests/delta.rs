@@ -2528,3 +2528,191 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     assert_eq!(scoped.remove_scopes(&HashSet::from([owner_chat])).len(), 2);
     assert!(scoped.get_keyed(&(file, owner_chat)).is_none());
 }
+
+#[test]
+fn evict_removes_hot_keys_and_carries_the_final_value_for_projection() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let run = Id::new();
+    let question = Id::new();
+    let card = Id::new();
+    let mut replay = ReplayState::default();
+    replay
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut replay, owner, bot, chat, computer);
+    let data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    replay
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    replay
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    replay
+        .apply(&acted_event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "message": card,
+                "chat": chat,
+                "text": "Continue?",
+                "run": run,
+                "card": {
+                    "kind": "question",
+                    "question": question,
+                    "input": {"text": "Continue?"},
+                },
+            }),
+            6,
+        ))
+        .unwrap();
+    replay
+        .apply(&acted_event(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "question": question,
+                "message": card,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "question-call",
+                "input": {"text": "Continue?"},
+                "expires_at": null,
+            }),
+            7,
+        ))
+        .unwrap();
+    let base = replay.hot().clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.run_mut(&run).loaded().unwrap().status = RunStatus::Succeeded;
+    overlay.question_mut(&question).loaded().unwrap().closed = true;
+    overlay.evict_run(&run);
+    overlay.evict_question(&question);
+    assert!(matches!(overlay.run(&run), Lookup::Absent));
+    assert!(matches!(overlay.question(&question), Lookup::Absent));
+
+    let delta = overlay.into_delta();
+    match delta
+        .runs
+        .changes
+        .iter()
+        .find_map(|(id, change)| (*id == run).then_some(change))
+    {
+        Some(Change::Evict(touch)) => {
+            assert_eq!(touch.value.status, RunStatus::Succeeded);
+            assert_eq!(touch.value.id, run);
+        }
+        other => panic!("expected an evicted Run after-image, got {other:?}"),
+    }
+    match delta
+        .questions
+        .changes
+        .iter()
+        .find_map(|(id, change)| (*id == question).then_some(change))
+    {
+        Some(Change::Evict(touch)) => {
+            assert!(touch.value.closed);
+            assert_eq!(touch.value.question, question);
+        }
+        other => panic!("expected an evicted Question after-image, got {other:?}"),
+    }
+    let mut applied = base;
+    delta.apply_to(&mut applied);
+    assert!(!applied.runs.contains_key(&run));
+    assert!(!applied.questions.contains_key(&question));
+}
+
+#[test]
+fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
+    let state_source = include_str!("../mod.rs");
+    let state_body = state_source
+        .split("pub struct State {")
+        .nth(1)
+        .expect("State struct")
+        .split("\n}\n\nimpl State")
+        .next()
+        .expect("State struct end");
+    let state_fields = state_body
+        .lines()
+        .filter(|line| line.starts_with("    ") && !line.starts_with("        "))
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.starts_with("//") || line.starts_with("#[") {
+                return None;
+            }
+            line.split_once(':')
+                .and_then(|(declaration, _)| declaration.split_whitespace().next_back())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    for cold in [
+        "messages",
+        "files",
+        "group_threads",
+        "pages",
+        "page_acls",
+        "tasks",
+        "approvals",
+        "memories",
+        "vault_requests",
+        "vault_uses",
+        "compactions",
+        "standing_firings",
+        "terminal_runs",
+    ] {
+        assert!(
+            !state_fields.contains(cold),
+            "Hot State must not hold the cold collection `{cold}`"
+        );
+    }
+    for source in [
+        include_str!("../mod.rs"),
+        include_str!("../runs.rs"),
+        include_str!("../questions.rs"),
+        include_str!("../cold.rs"),
+        include_str!("../overlay.rs"),
+        include_str!("../task_chain.rs"),
+        include_str!("../../store/projected.rs"),
+        include_str!("../../store/preload.rs"),
+        include_str!("../../commit/plan.rs"),
+        include_str!("../../projection/mutate.rs"),
+        include_str!("../../../../neha-record-sql/src/store/sqlite.rs"),
+        include_str!("../../../../neha-record-sql/src/store/postgres.rs"),
+        include_str!("../../../../neha-record-sql/src/store/reads.rs"),
+        include_str!("../../../../neha-record-sql/src/store/projection_metadata.rs"),
+    ] {
+        assert!(
+            !source.contains("evict_cold_history"),
+            "no post-commit cold-history eviction pass may remain"
+        );
+    }
+}
