@@ -820,7 +820,7 @@ fn hosted_computer_prompt(
         return None;
     }
     Some(
-        "\n\nHosted Worker: read-only root,no sudo/apt;python3(docx/pptx/openpyxl/pypdf/reportlab/matplotlib,Noto Sans CJK SC),uv,node/pnpm,pandoc,pdftotext/pdftoppm. soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf;rm -rf /tmp/lo-$$;pdftoppm -png -r 150 ./_preview/ read_file;rm -rf ./_preview/;send File/Page."
+        "\n\nHosted Worker: read-only root,no sudo/apt;python3(docx/pptx/openpyxl/pypdf/reportlab/matplotlib,WenQuanYi Zen Hei TTF),uv,node/pnpm,pandoc,pdftotext/pdftoppm. soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf out.docx && rm -rf /tmp/lo-$$ && mkdir -p ./_preview && pdftoppm -png -r 150 out.pdf ./_preview/page && ls ./_preview;read_file the PNG, then rm -rf ./_preview."
             .to_owned(),
     )
 }
@@ -4082,8 +4082,8 @@ mod tests {
         let text = super::hosted_computer_prompt(computer, Some(&worker_links(true)))
             .expect("a Worker-shaped Hosted Computer reads the toolchain guide");
         assert!(
-            text.len() <= 360,
-            "the guide stays within 360 bytes: {}",
+            text.len() <= 480,
+            "the guide stays within 480 bytes: {}",
             text.len()
         );
         assert_eq!(
@@ -4097,21 +4097,26 @@ mod tests {
             "no sudo/apt",
             "python3",
             "docx/pptx/openpyxl/pypdf/reportlab/matplotlib",
-            "Noto Sans CJK SC",
+            "WenQuanYi Zen Hei",
             "uv",
             "node/pnpm",
             "pandoc",
             "pdftotext/pdftoppm",
-            "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf",
+            "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf out.docx",
             "rm -rf /tmp/lo-$$",
+            "mkdir -p ./_preview",
+            "pdftoppm -png -r 150 out.pdf ./_preview/page",
             "pdftoppm -png -r 150",
-            "./_preview/",
+            "./_preview/page",
             "read_file",
-            "rm -rf ./_preview/",
-            "send File/Page",
+            "rm -rf ./_preview.",
         ] {
             assert!(text.contains(fact), "the guide states {fact:?}: {text}");
         }
+        assert!(
+            !text.contains("send File/Page") && !text.contains("Noto Sans CJK SC"),
+            "the guide carries neither the Subagent delivery contradiction nor an unusable font name: {text}"
+        );
         assert!(
             !text.contains("run natively"),
             "the guide names a Worker: {text}"
@@ -4208,6 +4213,14 @@ mod tests {
         assert!(
             subagent.find("Hosted Worker:").unwrap() < subagent.find(TOKEN_SECRET_PROMPT).unwrap(),
             "a Subagent on a Worker also reads the guide before the token rule: {subagent}"
+        );
+        assert!(
+            prompt.contains(FILE_SKILL_PROMPT) && !prompt.contains("send File/Page."),
+            "the main prompt leaves delivery to FILE_SKILL_PROMPT: {prompt}"
+        );
+        assert!(
+            subagent.contains(SUBAGENT_FILE_PROMPT) && !subagent.contains("send File/Page."),
+            "the Subagent prompt leaves delivery to SUBAGENT_FILE_PROMPT without contradiction: {subagent}"
         );
     }
 

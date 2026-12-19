@@ -82,7 +82,9 @@ const ZH_BUILTIN_ORDER = [
 
 function zhBuiltinRank(entry: IndexEntryView): number {
   const rank = ZH_BUILTIN_ORDER.indexOf(entry.name);
-  return rank === -1 ? Number.POSITIVE_INFINITY : rank;
+  // An unranked built-in shares the length rank so two of them tie on the
+  // input position instead of comparing `Infinity - Infinity`.
+  return rank === -1 ? ZH_BUILTIN_ORDER.length : rank;
 }
 
 // Puts official built-ins first in the Chinese priority order, then keeps every

@@ -123,6 +123,22 @@ describe("AddedView", () => {
     expect(view.container.querySelector('[data-group="direct"]')).toBeNull();
   });
 
+  it("searches an offline official package by its localized keywords", () => {
+    const installed = space.packages[0];
+    if (!installed) throw new Error("the fake Space has no installed package");
+    const official = {
+      ...installed,
+      plugin: "g-official",
+      name: "coding",
+      source: "builtin://official",
+      source_identity: "builtin://official",
+    };
+    flush(() => setLocale("zh-CN"));
+    const { view } = renderView({ packages: [official], browse: null });
+    textInput(view, "代码助手");
+    expect(element(view, '[data-package="g-official"]')).toBeTruthy();
+  });
+
   it("shows package state and Bot count and lets a Member open management", () => {
     const { view, onPackageOpen } = renderView();
     const row = element(view, '[data-package="g1"]');

@@ -22,7 +22,12 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
-import { addedMatches, browseEntryFor, matchesAdded } from "../model/addedFilter";
+import {
+  addedMatches,
+  browseEntryFor,
+  matchesAdded,
+  matchesAddedPackage,
+} from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import type { SkillDetailRead, SkillUpdateRead } from "../model/capabilities";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
@@ -254,12 +259,7 @@ export default function AddedView(props: AddedViewProps) {
 
   const searchFilter = (): BrowseFilter => ({ query: query(), source: "all", category: "all" });
   const matchesPackageSearch = (pkg: InstalledPackage) =>
-    matchesAdded(
-      browseEntryFor(pkg, props.browse),
-      [pkg.name, displayPackageName(pkg.name, pkg.source)],
-      props.browse,
-      searchFilter(),
-    );
+    matchesAddedPackage(pkg, props.browse, searchFilter());
   const matchesItemSearch = (fields: (string | null | undefined)[]) =>
     matchesAdded(null, fields, props.browse, searchFilter());
 

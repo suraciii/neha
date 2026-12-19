@@ -133,6 +133,48 @@ describe("added filter", () => {
     ).toEqual([coding]);
   });
 
+  it("matches an offline official package by its localized keywords", () => {
+    const coding = {
+      ...pkg("coding"),
+      source: "builtin://official",
+      source_identity: "builtin://official",
+    };
+    const filter: BrowseFilter = { ...browseFilterStart, query: "代码助手" };
+    flush(() => setLocale("zh-CN"));
+
+    // Offline: the page read no directory at all, so the package alone states its keywords.
+    const matched = addedMatches(
+      [coding],
+      [server("Search")],
+      [skill("Weekly notes", "Keeps notes for its own Bot.")],
+      null,
+      filter,
+    );
+    expect(matched.packages).toEqual([coding]);
+    expect(matched.servers).toEqual([]);
+    expect(matched.skills).toEqual([]);
+    expect(hasAddedResults([coding], [], [], null, filter)).toBe(true);
+
+    // The operator turned the built-in index off, so no entry names it either.
+    const withoutBuiltin: PackageBrowseView = { indexes: [], packages: [], truncated: false };
+    expect(addedMatches([coding], [], [], withoutBuiltin, filter).packages).toEqual([coding]);
+
+    // Another source keeps its own name and keywords; the official alias does not apply.
+    const external = { ...pkg("coding"), source_identity: "repository:https://example.com" };
+    expect(addedMatches([external], [], [], null, filter).packages).toEqual([]);
+
+    // A package whose directory entry resolves matches through the directory's own words.
+    const officialNotion = {
+      ...pkg("notion"),
+      source: "builtin://official",
+      source_identity: "builtin://official",
+    };
+    expect(
+      addedMatches([officialNotion], [], [], browse, { ...browseFilterStart, query: "笔记" })
+        .packages,
+    ).toEqual([officialNotion]);
+  });
+
   it("keeps a same-name package on its own source instead of the official entry", () => {
     const external = {
       ...pkg("notion"),

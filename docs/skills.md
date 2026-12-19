@@ -92,8 +92,11 @@ asks for no approval.
 Neha embeds one read-only guide, `neha:doc`, in every binary, with four
 references: `computers` for choosing and connecting a Hosted, Local, or SSH
 Computer, `collaboration` for working across Bots and the read-only `neha`
-commands in a Bot shell, and `primary-bot` for the Space management tools and
-their approval boundary. Run `neha guide` to list the guide and its references,
+commands in a Bot shell, `primary-bot` for the Space management tools and
+their approval boundary, and `computer-use` for operating a Local Computer's
+apps and windows with `app_windows`, `app_observe`, and `app_act` under its
+disruption levels and error recovery. Run `neha guide` to list the guide and
+its references,
 `neha guide neha:doc` to print the index with its full reference list, or
 `neha guide computers` (or another reference name) to print one reference. The
 command reads no credential and makes no request, so it also works in a Bot's
