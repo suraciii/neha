@@ -748,35 +748,26 @@ impl AttachmentFixture {
         pwsh: &std::path::Path,
         script: &std::path::Path,
         payloads: &[String],
-    ) -> Vec<(i64, String, Option<String>)> {
+    ) -> Vec<(i32, String, Option<String>)> {
         use std::process::Command;
 
         let cases_dir = self.temp.path().join("cases");
         fs::create_dir_all(&cases_dir).unwrap();
-        let mut case_paths = Vec::with_capacity(payloads.len());
         for (index, payload) in payloads.iter().enumerate() {
-            let path = cases_dir.join(format!("case-{index:02}.json"));
-            fs::write(&path, payload).unwrap();
-            case_paths.push(path.to_string_lossy().into_owned());
+            fs::write(cases_dir.join(format!("case-{index:02}.json")), payload).unwrap();
         }
-        let manifest_path = self.temp.path().join("cases.json");
-        let results_path = self.temp.path().join("results.json");
         let driver_path = self.temp.path().join("driver.ps1");
-        fs::write(&manifest_path, serde_json::to_string(&case_paths).unwrap()).unwrap();
         fs::write(
             &driver_path,
-            r#"param([string]$ScriptPath, [string]$ManifestPath, [string]$ResultsPath)
+            r#"param([string]$ScriptPath, [string]$CasesDir, [int]$Count)
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$cases = @(ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($ManifestPath, $utf8)))
-$results = New-Object System.Collections.Generic.List[object]
 $origOut = [Console]::Out
 $origErr = [Console]::Error
-foreach ($casePath in $cases) {
-    if (Test-Path -LiteralPath $env:STUB_DOWNLOAD_ARGS) {
-        Remove-Item -LiteralPath $env:STUB_DOWNLOAD_ARGS -Force
-    }
-    $env:STUB_LIST_FILE = $casePath
+for ($i = 0; $i -lt $Count; $i++) {
+    $prefix = [System.IO.Path]::Combine($CasesDir, ('case-{0:D2}' -f $i))
+    $env:STUB_LIST_FILE = "$prefix.json"
+    $env:STUB_DOWNLOAD_ARGS = "$prefix.args"
     $global:LASTEXITCODE = 0
     $outWriter = New-Object System.IO.StringWriter
     $errWriter = New-Object System.IO.StringWriter
@@ -793,18 +784,9 @@ foreach ($casePath in $cases) {
         [Console]::SetOut($origOut)
         [Console]::SetError($origErr)
     }
-    $recorded = $null
-    if (Test-Path -LiteralPath $env:STUB_DOWNLOAD_ARGS) {
-        $recorded = [System.IO.File]::ReadAllText($env:STUB_DOWNLOAD_ARGS, $utf8)
-    }
-    [void]$results.Add([pscustomobject]@{
-        exit_code = [int]$code
-        stderr    = $errWriter.ToString()
-        recorded  = $recorded
-    })
+    [System.IO.File]::WriteAllText("$prefix.code", [string]$code, $utf8)
+    [System.IO.File]::WriteAllText("$prefix.err", $errWriter.ToString(), $utf8)
 }
-$json = ConvertTo-Json -InputObject @($results) -Depth 4 -Compress
-[System.IO.File]::WriteAllText($ResultsPath, $json, $utf8)
 exit 0
 "#,
         )
@@ -814,8 +796,8 @@ exit 0
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
             .arg(&driver_path)
             .arg(script)
-            .arg(&manifest_path)
-            .arg(&results_path)
+            .arg(&cases_dir)
+            .arg(payloads.len().to_string())
             .current_dir(&self.work_dir)
             .env("PATH", &self.path_env)
             .env("TMPDIR", &self.tmp_dir)
@@ -825,7 +807,6 @@ exit 0
             .env("XDG_DATA_HOME", &self.home_dir)
             .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
             .env("POWERSHELL_UPDATECHECK", "Off")
-            .env("STUB_DOWNLOAD_ARGS", &self.download_args)
             .output()
             .expect("run the PowerShell attachment batch");
         assert!(
@@ -834,16 +815,18 @@ exit 0
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        let raw = fs::read_to_string(&results_path).expect("read PowerShell batch results");
-        let parsed: Vec<Value> = serde_json::from_str(&raw).expect("parse batch results JSON");
-        assert_eq!(parsed.len(), payloads.len());
-        parsed
-            .into_iter()
-            .map(|entry| {
-                let exit_code = entry["exit_code"].as_i64().expect("integer exit_code");
-                let stderr = entry["stderr"].as_str().unwrap_or_default().to_owned();
-                let recorded = entry["recorded"].as_str().map(ToOwned::to_owned);
-                (exit_code, stderr, recorded)
+        (0..payloads.len())
+            .map(|index| {
+                let code = fs::read_to_string(cases_dir.join(format!("case-{index:02}.code")))
+                    .expect("read PowerShell case exit code")
+                    .trim()
+                    .parse::<i32>()
+                    .expect("parse PowerShell case exit code");
+                let stderr = fs::read_to_string(cases_dir.join(format!("case-{index:02}.err")))
+                    .expect("read PowerShell case stderr");
+                let recorded =
+                    fs::read_to_string(cases_dir.join(format!("case-{index:02}.args"))).ok();
+                (code, stderr, recorded)
             })
             .collect()
     }
