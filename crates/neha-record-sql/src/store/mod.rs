@@ -24,12 +24,12 @@ pub mod auxiliary;
 pub mod background;
 pub mod billing;
 pub mod channel;
+pub mod cold_read;
 #[cfg(test)]
 mod contract;
 mod handle;
 #[cfg(feature = "postgres")]
 pub mod postgres;
-pub mod preload;
 #[cfg(test)]
 mod projected_tests;
 pub mod projection_metadata;

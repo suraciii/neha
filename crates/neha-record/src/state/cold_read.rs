@@ -1,9 +1,10 @@
-//! The historical state a commit batch reads before reducing its events.
+//! The cold read planner: the historical state a commit batch reads before
+//! reducing its events.
 //!
 //! A Space keeps Hot state to Class A entities, active Runs, and pending or
-//! active-Run Questions, so it preloads the cold collections one batch's reducer
+//! active-Run Questions, so it reads the cold collections one batch's reducer
 //! will point-read from the projection before the append transaction opens. The
-//! preload records the projection snapshot's cursor and manifest, so
+//! read records the projection snapshot's cursor and manifest, so
 //! [`crate::commit::CommitPlan`] can refuse a snapshot that is not the plan's
 //! expected sequence.
 //!
@@ -16,7 +17,7 @@
 //!
 //! A cascade that deletes a Bot or removes a User also deletes Runs. The
 //! reducer may not scan the resident Run history for them once that history is
-//! unloaded, so the preload names the Runs each cascade scope removes: the
+//! unloaded, so the cold read names the Runs each cascade scope removes: the
 //! projection is asked with the same predicate the projection and entity
 //! writers apply (#657), and the reducer deletes those typed ids instead of
 //! retaining the Run map.
@@ -28,7 +29,7 @@
 //! (when a completion may unlock dependents) the waiting Tasks of its Group.
 //!
 //! A batch that point-reads another historical collection needs that
-//! collection's own preload entries.
+//! collection's own cold read entries.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -44,34 +45,33 @@ use crate::state::{
     ColdSnapshot, FileLog, FileView, MessageLog, MessageView, QuestionView, ReadSet, RunView,
     State, StateAccess,
 };
+use crate::store_error::StoreError;
 
-use super::StoreError;
-
-/// The largest ID or scope set one preload statement binds.
+/// The largest ID or scope set one cold read statement binds.
 ///
 /// SQLite caps a statement at 999 variables; PostgreSQL has a larger but still
 /// finite cap. Chunking at the same size keeps both backends on the same rows.
-pub const PRELOAD_CHUNK: usize = 500;
+pub const COLD_READ_CHUNK: usize = 500;
 
 /// The largest exact `(chat, file)` pair set one point-read statement binds.
 ///
 /// A pair costs two binds; staying under 800 variables keeps SQLite's 999
 /// variable cap while PostgreSQL accepts the same statements.
-pub const PRELOAD_PAIR_CHUNK: usize = 400;
+pub const COLD_READ_PAIR_CHUNK: usize = 400;
 
-/// Why a projection snapshot could not serve a preload.
+/// Why a projection snapshot could not serve a cold read.
 #[derive(Debug, thiserror::Error)]
-pub enum PreloadError {
+pub enum ColdReadError {
     /// The projection could not be read.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// This reader has no projection rows to serve a preload.
+    /// This reader has no projection rows to serve a cold read.
     #[error("this record reader does not support preloads")]
     Unsupported,
     /// The projection marker does not certify the File-scope table.
     ///
     /// A version 2 manifest was written before `file_scopes` existed, so
-    /// its rows cannot be trusted for a preload. The Space must rebuild.
+    /// its rows cannot be trusted for a cold read. The Space must rebuild.
     #[error("the projection manifest does not certify File scopes; restart to rebuild projections")]
     Untrusted,
     /// The projection cursor is not recorded, so no snapshot can be validated.
@@ -82,7 +82,7 @@ pub enum PreloadError {
 /// The historical entities, cascade scopes, and watermark one commit batch
 /// needs from one projection snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreloadRequest {
+pub struct ColdReadRequest {
     /// The base State's last applied sequence.
     pub expected_seq: Seq,
     /// The File identifiers the batch's events name.
@@ -158,7 +158,7 @@ pub struct PreloadRequest {
     pub run_scopes: Vec<RunScope>,
 }
 
-impl Default for PreloadRequest {
+impl Default for ColdReadRequest {
     fn default() -> Self {
         Self {
             expected_seq: Seq::ZERO,
@@ -195,13 +195,13 @@ impl Default for PreloadRequest {
     }
 }
 
-impl PreloadRequest {
+impl ColdReadRequest {
     /// Returns whether this batch needs any SQL projection read before commit.
     ///
     /// Commits that only touch Hot control/active-run state (for example
     /// `ActionStarted`, `ActionFinished`, `RunStep`, or `BotUpdated`) skip the
     /// SQL round-trip completely and construct an empty batch at `expected_seq`.
-    pub fn needs_projection_read(&self) -> bool {
+    pub fn needs_cold_read(&self) -> bool {
         !self.file_ids.is_empty()
             || !self.file_scopes.is_empty()
             || !self.message_cursors.is_empty()
@@ -280,13 +280,11 @@ impl PreloadRequest {
         let mut batch_task_needs: HashMap<Id, Vec<Id>> = HashMap::new();
         let mut batch_approvals: HashSet<Id> = HashSet::new();
         let mut batch_memories: HashSet<Id> = HashSet::new();
-        let mut any_decoded = false;
 
         for draft in drafts {
             let Ok(data) = draft.kind.decode(&draft.data) else {
                 continue;
             };
-            any_decoded = true;
             match data {
                 EventData::FileAdded(added) => request.file(added.chat, added.file),
                 EventData::FileDeleted(deleted) => request.file(deleted.chat, deleted.file),
@@ -635,17 +633,6 @@ impl PreloadRequest {
                 _ => {}
             }
         }
-        if any_decoded {
-            // Active Runs, retained Questions, and resident Vault requests are
-            // already Hot in `base`; exposing their keys in `read_set` costs no
-            // SQL while letting Conversation status projections read siblings.
-            for run in base.runs.keys() {
-                request.read_set.insert_run(*run);
-            }
-            for question in base.questions.keys() {
-                request.read_set.insert_question(*question);
-            }
-        }
         request.file_scopes = file_scopes;
         request
     }
@@ -670,14 +657,12 @@ impl PreloadRequest {
     }
 
     fn run(&mut self, base: &State, batch_runs: &HashMap<Id, (Id, Id, Option<Id>)>, run: Id) {
-        self.read_set.insert_run(run);
         if !base.runs.contains_key(&run) && !batch_runs.contains_key(&run) {
             self.sql_runs.insert(run);
         }
     }
 
     fn question(&mut self, base: &State, batch_questions: &HashMap<Id, Id>, question: Id) {
-        self.read_set.insert_question(question);
         if !base.questions.contains_key(&question) && !batch_questions.contains_key(&question) {
             self.sql_questions.insert(question);
         }
@@ -773,17 +758,16 @@ fn take_chats(
     taken
 }
 
-/// The exact point reads one preload fetches, in deterministic bind order.
-pub fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
+/// The exact point reads one cold read fetches, in deterministic bind order.
+pub fn requested_pairs(request: &ColdReadRequest) -> Vec<(Id, Id)> {
     let mut pairs = request.read_set.files().collect::<Vec<_>>();
     pairs.sort_unstable();
     pairs
 }
 
-/// One projection snapshot's preloaded historical rows and the cursor they
-/// describe.
+/// One projection snapshot's cold historical rows and the cursor they describe.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreloadBatch {
+pub struct ColdReadBatch {
     /// The projection cursor the rows were read at.
     pub watermark: Seq,
     /// Whether the reader observed a different cursor than the request named.
@@ -794,7 +778,7 @@ pub struct PreloadBatch {
     pub read_set: ReadSet,
 }
 
-impl PreloadBatch {
+impl ColdReadBatch {
     /// Builds a zero-SQL batch with the batch's read set at one watermark.
     pub fn new(watermark: Seq, read_set: ReadSet) -> Self {
         Self {
@@ -806,7 +790,7 @@ impl PreloadBatch {
     }
 
     /// Builds a zero-SQL batch for a request that needs no projection reads.
-    pub fn empty_for_request(watermark: Seq, request: PreloadRequest) -> Self {
+    pub fn empty_for_request(watermark: Seq, request: ColdReadRequest) -> Self {
         let mut cold = ColdSnapshot::new(watermark);
         cold.messages = MessageLog::preloaded(
             std::iter::empty::<MessageView>(),
@@ -897,7 +881,7 @@ impl PreloadBatch {
     /// Assembles a batch from one projection snapshot's row set.
     pub fn from_projection(
         watermark: Seq,
-        request: PreloadRequest,
+        request: ColdReadRequest,
         run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
         active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     ) -> Self {
@@ -916,24 +900,24 @@ impl PreloadBatch {
     }
 }
 
-/// Validates the marker pair a preload read from one projection snapshot.
+/// Validates the marker pair a cold read took from one projection snapshot.
 ///
 /// The manifest must certify the File-scope table, otherwise the rows cannot be
 /// distinguished from a projection written before that table existed.
 pub fn projection_snapshot(
     cursor: Option<&str>,
     manifest: Option<&str>,
-) -> Result<Seq, PreloadError> {
+) -> Result<Seq, ColdReadError> {
     if !manifest_version_compatible(manifest) {
-        return Err(PreloadError::Untrusted);
+        return Err(ColdReadError::Untrusted);
     }
-    let cursor = cursor.ok_or(PreloadError::MissingCursor)?;
+    let cursor = cursor.ok_or(ColdReadError::MissingCursor)?;
     cursor
         .parse::<i64>()
         .ok()
         .and_then(Seq::from_i64)
         .ok_or_else(|| {
-            PreloadError::Store(StoreError::Corrupt(
+            ColdReadError::Store(StoreError::Corrupt(
                 "the projection cursor is not a cursor".to_owned(),
             ))
         })
@@ -1000,23 +984,23 @@ mod tests {
         }
     }
 
-    fn preload_request(
+    fn cold_read_request(
         expected: i64,
         ids: impl IntoIterator<Item = Id>,
         scopes: impl IntoIterator<Item = Id>,
         pairs: &[(Id, Id)],
-    ) -> PreloadRequest {
+    ) -> ColdReadRequest {
         let mut read_set = ReadSet::default();
         for (file, chat) in pairs {
             read_set.insert_file(*file, *chat);
         }
-        PreloadRequest {
+        ColdReadRequest {
             expected_seq: seq(expected),
             file_ids: ids.into_iter().collect(),
             file_scopes: scopes.into_iter().collect(),
             read_set,
             run_scopes: Vec::new(),
-            ..PreloadRequest::default()
+            ..ColdReadRequest::default()
         }
     }
 
@@ -1074,7 +1058,7 @@ mod tests {
             ),
         ];
 
-        let request = PreloadRequest::for_batch(&base, seq(9), &drafts);
+        let request = ColdReadRequest::for_batch(&base, seq(9), &drafts);
 
         assert_eq!(request.expected_seq, seq(9));
         assert_eq!(
@@ -1098,7 +1082,7 @@ mod tests {
             EventKind::BoardDeleted,
             json!({"board": board, "members": [Id::new()]}),
         );
-        let request = PreloadRequest::for_batch(&State::default(), seq(9), &[deletion]);
+        let request = ColdReadRequest::for_batch(&State::default(), seq(9), &[deletion]);
         assert_eq!(request.file_scopes, BTreeSet::from([board]));
         assert!(request.run_scopes.is_empty());
     }
@@ -1115,7 +1099,7 @@ mod tests {
             json!({"user": member, "owner": owner}),
         )];
 
-        let request = PreloadRequest::for_batch(&base, seq(9), &drafts);
+        let request = ColdReadRequest::for_batch(&base, seq(9), &drafts);
 
         assert_eq!(request.file_scopes, BTreeSet::from([chat]));
         assert!(request.file_ids.is_empty());
@@ -1125,7 +1109,7 @@ mod tests {
     fn for_batch_reports_an_undecodable_draft_as_no_files() {
         let base = State::default();
         let request =
-            PreloadRequest::for_batch(&base, Seq::ZERO, &[draft(EventKind::FileAdded, json!({}))]);
+            ColdReadRequest::for_batch(&base, Seq::ZERO, &[draft(EventKind::FileAdded, json!({}))]);
         assert!(request.file_ids.is_empty());
         assert!(request.file_scopes.is_empty());
         assert!(request.run_scopes.is_empty());
@@ -1159,7 +1143,7 @@ mod tests {
             ),
         ];
 
-        let request = PreloadRequest::for_batch(&base, seq(9), &drafts);
+        let request = ColdReadRequest::for_batch(&base, seq(9), &drafts);
 
         let mut member_chats = vec![member_chat, pending];
         member_chats.sort_unstable();
@@ -1181,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preload_batch_keys_run_ids_by_cascade_scope() {
+    fn a_cold_read_batch_keys_run_ids_by_cascade_scope() {
         let (bot, chat_a, chat_b) = (Id::new(), Id::new(), Id::new());
         let (first, second, third) = (Id::new(), Id::new(), Id::new());
         let bot_scope = RunScope::Bot {
@@ -1189,7 +1173,7 @@ mod tests {
             chats: vec![chat_a],
         };
         let chat_scope = RunScope::Chats(vec![chat_b]);
-        let batch = PreloadBatch::new(seq(4), ReadSet::default())
+        let batch = ColdReadBatch::new(seq(4), ReadSet::default())
             .with_run_ids([
                 (bot_scope.clone(), BTreeSet::from([first, second])),
                 (chat_scope.clone(), BTreeSet::from([third])),
@@ -1209,7 +1193,7 @@ mod tests {
             Some(&BTreeSet::from([first]))
         );
         assert!(!batch.cold.active_run_ids.contains_key(&chat_scope));
-        let stale = PreloadBatch::stale(seq(6), ReadSet::default());
+        let stale = ColdReadBatch::stale(seq(6), ReadSet::default());
         assert!(stale.cold.run_ids.is_empty());
         assert!(stale.cold.active_run_ids.is_empty());
     }
@@ -1222,7 +1206,7 @@ mod tests {
         read_set.insert_file(file, one);
         read_set.insert_file(file, two);
 
-        let batch = PreloadBatch::new(seq(4), read_set).with_cold(ColdSnapshot {
+        let batch = ColdReadBatch::new(seq(4), read_set).with_cold(ColdSnapshot {
             files: FileLog::from_complete([
                 file_view(one, file),
                 file_view(two, file),
@@ -1242,9 +1226,9 @@ mod tests {
     #[test]
     fn a_requested_scope_with_no_files_stays_absent() {
         let (chat, file) = (Id::new(), Id::new());
-        let batch = PreloadBatch::from_projection(
+        let batch = ColdReadBatch::from_projection(
             seq(3),
-            preload_request(3, [file], [chat], &[]),
+            cold_read_request(3, [file], [chat], &[]),
             BTreeMap::new(),
             BTreeMap::new(),
         );
@@ -1255,9 +1239,9 @@ mod tests {
     #[test]
     fn a_file_known_only_by_id_without_any_row_stays_absent() {
         let file = Id::new();
-        let batch = PreloadBatch::from_projection(
+        let batch = ColdReadBatch::from_projection(
             seq(3),
-            preload_request(3, [file], [], &[]),
+            cold_read_request(3, [file], [], &[]),
             BTreeMap::new(),
             BTreeMap::new(),
         );
@@ -1269,14 +1253,14 @@ mod tests {
     fn one_file_id_serves_both_conversations_that_hold_it() {
         let (chat_a, chat_b) = (Id::new(), Id::new());
         let file = Id::new();
-        let request = preload_request(
+        let request = cold_read_request(
             3,
             [file],
             [chat_a, chat_b],
             &[(file, chat_a), (file, chat_b)],
         );
         let batch =
-            PreloadBatch::from_projection(seq(3), request, BTreeMap::new(), BTreeMap::new())
+            ColdReadBatch::from_projection(seq(3), request, BTreeMap::new(), BTreeMap::new())
                 .with_cold(ColdSnapshot {
                     files: FileLog::from_complete([
                         file_view(chat_a, file),
@@ -1328,15 +1312,15 @@ mod tests {
         assert_eq!(projection_snapshot(Some("3"), Some("33")).unwrap(), seq(3));
         assert!(matches!(
             projection_snapshot(Some("3"), Some("2")).unwrap_err(),
-            PreloadError::Untrusted
+            ColdReadError::Untrusted
         ));
         assert!(matches!(
             projection_snapshot(Some("3"), None).unwrap_err(),
-            PreloadError::Untrusted
+            ColdReadError::Untrusted
         ));
         assert!(matches!(
             projection_snapshot(None, Some(HOT_STATE_MANIFEST_VERSION)).unwrap_err(),
-            PreloadError::MissingCursor
+            ColdReadError::MissingCursor
         ));
     }
 
@@ -1387,7 +1371,7 @@ mod tests {
             )
             .acting(owner),
         ];
-        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        let request = ColdReadRequest::for_batch(&state, seq(10), &drafts);
         assert!(
             request
                 .sql_vault_requests_by_call
@@ -1431,12 +1415,12 @@ mod tests {
                 }),
             ),
         ];
-        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        let request = ColdReadRequest::for_batch(&state, seq(10), &drafts);
         assert!(request.sql_pages_by_bot.contains(&bot));
         assert!(request.page_owner_scopes.contains(&user));
         assert!(request.sql_pages.contains(&page));
         assert!(request.read_set.contains::<crate::state::Pages>(&page));
-        assert!(request.needs_projection_read());
+        assert!(request.needs_cold_read());
     }
 
     #[test]
@@ -1483,7 +1467,7 @@ mod tests {
                 }),
             ),
         ];
-        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        let request = ColdReadRequest::for_batch(&state, seq(10), &drafts);
         for id in [created, need_a, need_b, updated, completed] {
             assert!(
                 request.sql_tasks.contains(&id),
@@ -1503,7 +1487,7 @@ mod tests {
 
     #[test]
     fn a_stale_snapshot_is_marked_and_carries_no_rows() {
-        let batch = PreloadBatch::stale(seq(6), ReadSet::default());
+        let batch = ColdReadBatch::stale(seq(6), ReadSet::default());
         assert!(batch.stale);
         assert_eq!(batch.watermark, seq(6));
         assert!(batch.cold.files.is_empty());

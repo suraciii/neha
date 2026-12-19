@@ -1644,7 +1644,7 @@ async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_prelo
         "evicted Page stays readable via SQL pages"
     );
 
-    // 2. Subsequent writes over evicted Hot state succeed via SQL PreloadBatch:
+    // 2. Subsequent writes over evicted Hot state succeed via SQL ColdReadBatch:
     //    reply to the evicted root message, update and delete the evicted Page,
     //    and start an active Run whose last_activity must survive cold reopen.
     let t2 = Timestamp::from_microseconds(2_000_000).unwrap();

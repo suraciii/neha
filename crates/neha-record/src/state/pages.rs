@@ -1403,9 +1403,10 @@ mod acl_tests {
         assert!(matches!(cold.page(&page), Lookup::NotLoaded(_)));
         let cold = ColdStore::from_snapshot(snapshot, ReadSet::default().with_page(page));
         assert!(matches!(cold.page(&page), Lookup::Loaded(_)));
-        // The overlay itself keeps no Page collection; its hot reads live on.
+        // The overlay itself keeps no Page collection; its hot reads live on
+        // without a batch read set.
         let hot = base.hot().clone();
-        let overlay = OverlayState::new(&hot, ReadSet::default());
-        assert!(matches!(overlay.run(&Id::new()), Lookup::NotLoaded(_)));
+        let overlay = OverlayState::new(&hot);
+        assert!(overlay.run(&Id::new()).is_none());
     }
 }

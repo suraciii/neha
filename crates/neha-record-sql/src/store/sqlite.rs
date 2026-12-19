@@ -29,9 +29,9 @@ use neha_record::store::PruneEventsReport;
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background::{self, BackgroundProcessRow};
+use super::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 #[cfg(any(test, feature = "test-support"))]
 use super::legacy_marker_fails_for_test;
-use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
 #[cfg(any(test, feature = "test-support"))]
 use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
@@ -205,11 +205,11 @@ impl ReadBackend for SqliteReader {
         Box::pin(read_projection(&self.pool, request))
     }
 
-    fn preload(
+    fn read_cold(
         &self,
-        request: PreloadRequest,
-    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
-        Box::pin(read_preload(&self.pool, request))
+        request: ColdReadRequest,
+    ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
+        Box::pin(read_cold(&self.pool, request))
     }
 }
 
@@ -243,11 +243,11 @@ impl ReadBackend for SqliteStore {
         Box::pin(read_projection(&self.reader, request))
     }
 
-    fn preload(
+    fn read_cold(
         &self,
-        request: PreloadRequest,
-    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
-        Box::pin(read_preload(&self.reader, request))
+        request: ColdReadRequest,
+    ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
+        Box::pin(read_cold(&self.reader, request))
     }
 }
 
@@ -3031,10 +3031,10 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+        let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
         let preload =
-            reads::read_preload_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
-        let plan = CommitPlan::build_replay_with_preload(
+            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
@@ -3147,10 +3147,10 @@ async fn catch_up_projections(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+        let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
         let preload =
-            reads::read_preload_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
-        let plan = CommitPlan::build_replay_with_preload(
+            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
@@ -3257,19 +3257,19 @@ async fn read_projection(
     Ok(response)
 }
 
-async fn read_preload(
+async fn read_cold(
     pool: &SqlitePool,
-    request: PreloadRequest,
-) -> Result<PreloadBatch, PreloadError> {
+    request: ColdReadRequest,
+) -> Result<ColdReadBatch, ColdReadError> {
     let mut transaction = pool
         .begin()
         .await
-        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
-    let batch = reads::read_preload(&mut DbExec::Sqlite(&mut transaction), request).await?;
+        .map_err(|error| ColdReadError::Store(StoreError::Database(error.to_string())))?;
+    let batch = reads::read_cold(&mut DbExec::Sqlite(&mut transaction), request).await?;
     transaction
         .commit()
         .await
-        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
+        .map_err(|error| ColdReadError::Store(StoreError::Database(error.to_string())))?;
     Ok(batch)
 }
 
@@ -3950,7 +3950,7 @@ mod search_tests {
 }
 
 #[cfg(test)]
-mod preload_tests {
+mod cold_read_tests {
     use neha::id::Id;
     use neha::seq::Seq;
     use serde_json::json;
@@ -3959,12 +3959,12 @@ mod preload_tests {
     use super::{ReadBackend, SqliteReader};
     use crate::projection::RunScope;
     use crate::schema;
-    use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
+    use crate::store::cold_read::{COLD_READ_CHUNK, ColdReadError, ColdReadRequest};
     use neha_record::state::ReadSet;
     use std::collections::BTreeSet;
 
     const _: () = assert!(
-        PRELOAD_CHUNK < 999,
+        COLD_READ_CHUNK < 999,
         "a chunk must fit SQLite's variable cap"
     );
 
@@ -4021,29 +4021,29 @@ mod preload_tests {
         ids: impl IntoIterator<Item = Id>,
         scopes: impl IntoIterator<Item = Id>,
         pairs: &[(Id, Id)],
-    ) -> PreloadRequest {
+    ) -> ColdReadRequest {
         let mut read_set = ReadSet::default();
         for (file, chat) in pairs {
             read_set.insert_file(*file, *chat);
         }
-        PreloadRequest {
+        ColdReadRequest {
             expected_seq: Seq::from_i64(expected).unwrap(),
             file_ids: ids.into_iter().collect(),
             file_scopes: scopes.into_iter().collect(),
             read_set,
             run_scopes: Vec::new(),
-            ..PreloadRequest::default()
+            ..ColdReadRequest::default()
         }
     }
 
-    fn run_request(expected: i64, scopes: Vec<RunScope>) -> PreloadRequest {
-        PreloadRequest {
+    fn run_request(expected: i64, scopes: Vec<RunScope>) -> ColdReadRequest {
+        ColdReadRequest {
             expected_seq: Seq::from_i64(expected).unwrap(),
             file_ids: BTreeSet::new(),
             file_scopes: BTreeSet::new(),
             read_set: ReadSet::default(),
             run_scopes: scopes,
-            ..PreloadRequest::default()
+            ..ColdReadRequest::default()
         }
     }
 
@@ -4078,7 +4078,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_names_the_runs_and_active_runs_each_cascade_scope_removes() {
+    async fn cold_read_names_the_runs_and_active_runs_each_cascade_scope_removes() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4101,7 +4101,7 @@ mod preload_tests {
             chats: vec![chat_a, chat_b],
         };
         let batch = reader
-            .preload(run_request(5, vec![scope.clone()]))
+            .read_cold(run_request(5, vec![scope.clone()]))
             .await
             .unwrap();
         assert_eq!(
@@ -4125,7 +4125,7 @@ mod preload_tests {
 
         let chat_scope = RunScope::Chats(vec![chat_a]);
         let batch = reader
-            .preload(run_request(5, vec![chat_scope.clone()]))
+            .read_cold(run_request(5, vec![chat_scope.clone()]))
             .await
             .unwrap();
         assert_eq!(
@@ -4140,7 +4140,7 @@ mod preload_tests {
             chats: Vec::new(),
         };
         let batch = reader
-            .preload(run_request(5, vec![empty_scope.clone()]))
+            .read_cold(run_request(5, vec![empty_scope.clone()]))
             .await
             .unwrap();
         assert_eq!(batch.cold.run_ids.get(&empty_scope), Some(&BTreeSet::new()));
@@ -4151,7 +4151,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_chunks_run_scopes_over_more_chats_than_one_statement() {
+    async fn cold_read_chunks_run_scopes_over_more_chats_than_one_statement() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4160,7 +4160,7 @@ mod preload_tests {
         )
         .await;
         let (bot, decoy_chat) = (Id::new(), Id::new());
-        let chats = (0..PRELOAD_CHUNK * 2 + 1)
+        let chats = (0..COLD_READ_CHUNK * 2 + 1)
             .map(|_| Id::new())
             .collect::<Vec<_>>();
         // The target Run sits in the last Chat chunk, so a reader that only
@@ -4174,7 +4174,7 @@ mod preload_tests {
         let reader = SqliteReader { pool: pool.clone() };
         let scope = RunScope::Chats(chats);
         let batch = reader
-            .preload(run_request(9, vec![scope.clone()]))
+            .read_cold(run_request(9, vec![scope.clone()]))
             .await
             .unwrap();
         assert_eq!(
@@ -4185,7 +4185,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_reads_ids_and_file_scopes_from_one_snapshot() {
+    async fn cold_read_reads_ids_and_file_scopes_from_one_snapshot() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4201,7 +4201,7 @@ mod preload_tests {
 
         let reader = SqliteReader { pool: pool.clone() };
         let batch = reader
-            .preload(request(
+            .read_cold(request(
                 5,
                 [by_id, shared, Id::new()],
                 [chat_a],
@@ -4230,7 +4230,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_reads_both_conversations_of_one_file_id() {
+    async fn cold_read_reads_both_conversations_of_one_file_id() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4245,7 +4245,7 @@ mod preload_tests {
 
         let reader = SqliteReader { pool: pool.clone() };
         let batch = reader
-            .preload(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
+            .read_cold(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
             .await
             .unwrap();
         assert_eq!(batch.cold.files.len(), 2);
@@ -4260,7 +4260,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_reports_a_missing_file_as_absent_not_unloaded() {
+    async fn cold_read_reports_a_missing_file_as_absent_not_unloaded() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4272,7 +4272,7 @@ mod preload_tests {
         let reader = SqliteReader { pool: pool.clone() };
 
         let batch = reader
-            .preload(request(5, [file], [chat], &[(file, chat)]))
+            .read_cold(request(5, [file], [chat], &[(file, chat)]))
             .await
             .unwrap();
         assert!(batch.cold.files.is_empty());
@@ -4280,7 +4280,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_reports_a_stale_projection_without_reading_files() {
+    async fn cold_read_reports_a_stale_projection_without_reading_files() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4292,7 +4292,7 @@ mod preload_tests {
 
         let reader = SqliteReader { pool: pool.clone() };
         let batch = reader
-            .preload(request(5, [Id::new()], [Id::new()], &[]))
+            .read_cold(request(5, [Id::new()], [Id::new()], &[]))
             .await
             .unwrap();
         assert_eq!(batch.watermark, Seq::from_i64(7).unwrap());
@@ -4300,7 +4300,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_fails_closed_without_a_projection_cursor() {
+    async fn cold_read_fails_closed_without_a_projection_cursor() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4310,30 +4310,30 @@ mod preload_tests {
         .await;
         let reader = SqliteReader { pool: pool.clone() };
         let error = reader
-            .preload(request(0, [Id::new()], [], &[]))
+            .read_cold(request(0, [Id::new()], [], &[]))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("projection cursor"), "{error}");
     }
 
     #[tokio::test]
-    async fn preload_refuses_a_manifest_that_predates_file_scopes() {
+    async fn cold_read_refuses_a_manifest_that_predates_file_scopes() {
         let pool = pool().await;
         insert_markers(&pool, Some("5"), Some("2")).await;
         insert_file(&pool, Id::new(), Id::new(), 1).await;
         let reader = SqliteReader { pool: pool.clone() };
         let error = reader
-            .preload(request(5, [Id::new()], [], &[]))
+            .read_cold(request(5, [Id::new()], [], &[]))
             .await
             .unwrap_err();
         assert!(
-            matches!(error, PreloadError::Untrusted),
+            matches!(error, ColdReadError::Untrusted),
             "expected an untrusted manifest, got {error}"
         );
     }
 
     #[tokio::test]
-    async fn preload_chunks_more_ids_than_one_statement() {
+    async fn cold_read_chunks_more_ids_than_one_statement() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4342,7 +4342,7 @@ mod preload_tests {
         )
         .await;
         let chat = Id::new();
-        let count = PRELOAD_CHUNK * 2 + 1;
+        let count = COLD_READ_CHUNK * 2 + 1;
         let mut ids = Vec::with_capacity(count);
         for index in 0..count {
             let id = Id::new();
@@ -4353,7 +4353,7 @@ mod preload_tests {
         let pairs = ids.iter().map(|id| (*id, chat)).collect::<Vec<_>>();
         let reader = SqliteReader { pool: pool.clone() };
         let batch = reader
-            .preload(request(9, [], [chat], &pairs))
+            .read_cold(request(9, [], [chat], &pairs))
             .await
             .unwrap();
         assert_eq!(batch.cold.files.len(), count);
@@ -4361,7 +4361,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_point_reads_only_the_requested_conversation() {
+    async fn cold_read_point_reads_only_the_requested_conversation() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4378,7 +4378,7 @@ mod preload_tests {
 
         let reader = SqliteReader { pool: pool.clone() };
         let batch = reader
-            .preload(request(5, [], [], &[(file, chat_a)]))
+            .read_cold(request(5, [], [], &[(file, chat_a)]))
             .await
             .unwrap();
         assert_eq!(batch.cold.files.len(), 1);

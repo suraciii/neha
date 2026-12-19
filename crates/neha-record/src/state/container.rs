@@ -105,7 +105,7 @@ impl HasGrants for BoardView {
 mod tests {
     use super::*;
     use crate::state::tests::{bot_chat, event};
-    use crate::state::{ChatStatus, OverlayState, ReadSet, State, StateAccess, apply_event};
+    use crate::state::{ChatStatus, OverlayState, State, StateAccess, apply_event};
     use neha::record::{Author, EventKind};
     use neha::time::Timestamp;
     use serde_json::json;
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn only_an_explicit_standalone_record_creates_a_container_in_an_overlay() {
         let state = State::default();
-        let mut overlay = OverlayState::new(&state, ReadSet::all());
+        let mut overlay = OverlayState::new(&state);
         let (owner, legacy, standalone) = (Id::new(), Id::new(), Id::new());
         let mut data = json!({
             "board": legacy, "owner": owner, "name": "Board", "claimants": [], "tags": [],

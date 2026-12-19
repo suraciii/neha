@@ -19,11 +19,11 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
+use crate::state::cold_read::ColdReadBatch;
 use crate::state::{
     Change, ColdDelta, ColdSnapshot, ColdStore, OverlayState, ReadSet, RunView, State, StateDelta,
     WakeupState, apply_event,
 };
-use crate::store::preload::PreloadBatch;
 
 /// Compact routing facts for a Run whose terminal state may leave Hot
 /// `State::runs` in the commit before live WebSocket fanout runs.
@@ -174,7 +174,7 @@ impl CommitPlan {
     }
 
     /// Validates a contiguous batch over a complete Hot State and an optional
-    /// cold snapshot instead of a projection preload batch.
+    /// cold snapshot instead of a cold read batch.
     pub fn build_with_snapshot(
         base: &State,
         expected_seq: Seq,
@@ -210,15 +210,15 @@ impl CommitPlan {
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
-    /// preloaded snapshot batch to satisfy historical point-reads without
-    /// retaining cold history in RAM across batches.
-    pub fn build_replay_with_preload(
+    /// cold read batch to satisfy historical point-reads without retaining
+    /// cold history in RAM across batches.
+    pub fn build_replay_with_cold_read(
         base: &State,
         expected_seq: Seq,
         events: Vec<Event>,
         wakeup: &WakeupState,
         now: Timestamp,
-        preload: Option<PreloadBatch>,
+        preload: Option<ColdReadBatch>,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, None)
     }
@@ -246,20 +246,20 @@ impl CommitPlan {
     }
 
     /// Validates a contiguous batch over a State that may not carry every
-    /// historical File, using the Files one projection snapshot preloaded.
+    /// historical File, using the cold rows one projection snapshot read.
     ///
     /// The snapshot's watermark must equal `expected_seq`. A mismatch is
-    /// [`CommitPlanError::StalePreload`] before the reducer reads or changes
-    /// anything, so the caller can preload again at the new cursor. `None`
+    /// [`CommitPlanError::StaleColdRead`] before the reducer reads or changes
+    /// anything, so the caller can read again at the new cursor. `None`
     /// keeps the production behavior: every historical key is readable because
     /// the complete State is resident.
-    pub fn build_with_preload(
+    pub fn build_with_cold_read(
         base: &State,
         expected_seq: Seq,
         events: Vec<Event>,
         wakeup: &WakeupState,
         now: Timestamp,
-        preload: Option<PreloadBatch>,
+        preload: Option<ColdReadBatch>,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -281,7 +281,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
         replay: bool,
-        preload: Option<PreloadBatch>,
+        preload: Option<ColdReadBatch>,
         snapshot: Option<ColdSnapshot>,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
@@ -319,21 +319,21 @@ impl CommitPlan {
             }
         }
 
-        let (read_set, preloaded) = match preload {
+        let preloaded = match preload {
             Some(batch) => {
                 // A stale snapshot is refused on every base. Comparing only the
                 // observed watermark would let a request built at seq 5 be
                 // accepted once the base reached 6: the snapshot has no rows
                 // for the record position the batch now reads.
                 if batch.stale || batch.watermark != expected_seq {
-                    return Err(CommitPlanError::StalePreload {
+                    return Err(CommitPlanError::StaleColdRead {
                         expected: expected_seq,
                         preloaded: batch.watermark,
                     });
                 }
-                (batch.read_set.clone(), Some(batch))
+                Some(batch)
             }
-            None => (ReadSet::all(), None),
+            None => None,
         };
         let cold_snapshot = match preloaded.as_ref() {
             Some(batch) => Some(batch.cold.clone()),
@@ -343,12 +343,12 @@ impl CommitPlan {
             && let Some(snapshot) = &cold_snapshot
             && snapshot.watermark != expected_seq
         {
-            return Err(CommitPlanError::StalePreload {
+            return Err(CommitPlanError::StaleColdRead {
                 expected: expected_seq,
                 preloaded: snapshot.watermark,
             });
         }
-        let mut overlay = OverlayState::new(base, read_set);
+        let mut overlay = OverlayState::new(base);
         let read_set = preloaded
             .as_ref()
             .map(|batch| batch.read_set.clone())
@@ -832,12 +832,12 @@ pub enum CommitPlanError {
         /// The State's current watermark.
         actual: Seq,
     },
-    /// The preloaded projection snapshot is not at the plan's base sequence.
+    /// The cold-read projection snapshot is not at the plan's base sequence.
     #[error("the preload is at sequence {preloaded}, but the plan expects {expected}")]
-    StalePreload {
+    StaleColdRead {
         /// The base sequence the plan validated.
         expected: Seq,
-        /// The cursor the preloaded projection snapshot carried.
+        /// The cursor the cold-read projection snapshot carried.
         preloaded: Seq,
     },
     /// The reducer rejected an event while validating the batch.
@@ -874,10 +874,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::projection::RunScope;
+    use crate::state::cold_read::ColdReadRequest;
     use crate::state::{
         Change, ChatStatus, ChatView, ColdSnapshot, FileLog, FileView, RunStatus, StateCollections,
     };
-    use crate::store::preload::PreloadRequest;
 
     fn event(kind: EventKind, author: Author, seq: i64, data: serde_json::Value) -> Event {
         Event {
@@ -1088,10 +1088,10 @@ mod tests {
         let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         // The reader observed cursor 6 while the request expected 5.
-        let batch = PreloadBatch::stale(at(6), ReadSet::default());
+        let batch = ColdReadBatch::stale(at(6), ReadSet::default());
         // The base has since reached the observed cursor. The snapshot still
         // describes a different record position and must stay refused.
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(6),
             vec![joined(user, 7)],
@@ -1102,7 +1102,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error,
-            CommitPlanError::StalePreload {
+            CommitPlanError::StaleColdRead {
                 expected: at(6),
                 preloaded: at(6),
             }
@@ -1337,7 +1337,7 @@ mod tests {
         items
     }
 
-    /// Builds one batch's preload from its cascade draft and the typed ids a
+    /// Builds one batch's cold read from its cascade draft and the typed ids a
     /// projection read would return for each scope.
     fn cascade_batch(
         base: &State,
@@ -1345,9 +1345,9 @@ mod tests {
         draft: &EventDraft,
         run_ids: &[(RunScope, BTreeSet<Id>)],
         active_run_ids: &[(RunScope, BTreeSet<Id>)],
-    ) -> PreloadBatch {
-        let request = PreloadRequest::for_batch(base, expected, std::slice::from_ref(draft));
-        PreloadBatch::new(expected, request.read_set)
+    ) -> ColdReadBatch {
+        let request = ColdReadRequest::for_batch(base, expected, std::slice::from_ref(draft));
+        ColdReadBatch::new(expected, request.read_set)
             .with_run_ids(run_ids.iter().cloned())
             .with_active_run_ids(active_run_ids.iter().cloned())
     }
@@ -1376,8 +1376,8 @@ mod tests {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
-        let batch = PreloadBatch::new(at(6), ReadSet::default());
-        let error = CommitPlan::build_with_preload(
+        let batch = ColdReadBatch::new(at(6), ReadSet::default());
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(5),
             vec![joined(user, 6)],
@@ -1388,7 +1388,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error,
-            CommitPlanError::StalePreload {
+            CommitPlanError::StaleColdRead {
                 expected: at(5),
                 preloaded: at(6),
             }
@@ -1435,12 +1435,12 @@ mod tests {
             Author::User(owner),
             reply.data.clone(),
         );
-        let request = PreloadRequest::for_batch(&base, at(3), &[draft]);
-        let batch = PreloadBatch::new(at(3), request.read_set).with_cold(ColdSnapshot {
+        let request = ColdReadRequest::for_batch(&base, at(3), &[draft]);
+        let batch = ColdReadBatch::new(at(3), request.read_set).with_cold(ColdSnapshot {
             messages: snapshot.messages.clone(),
             ..ColdSnapshot::new(at(3))
         });
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(3),
             vec![reply],
@@ -1481,13 +1481,13 @@ mod tests {
             Author::User(owner),
             carried.data.clone(),
         );
-        let request = PreloadRequest::for_batch(&base, at(4), &[draft]);
+        let request = ColdReadRequest::for_batch(&base, at(4), &[draft]);
         assert!(request.read_set.allows_file(file, chat));
 
         // The projection has no row for the requested File: the read is
         // allowed, so the point read reports it absent rather than unloaded.
-        let missing = PreloadBatch::new(at(4), request.read_set);
-        let error = CommitPlan::build_with_preload(
+        let missing = ColdReadBatch::new(at(4), request.read_set);
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(4),
             vec![carried.clone()],
@@ -1507,8 +1507,8 @@ mod tests {
 
         // Without the read-set entry the reducer reports the File as unloaded
         // instead of claiming it does not exist.
-        let unloaded = PreloadBatch::new(at(4), ReadSet::default());
-        let error = CommitPlan::build_with_preload(
+        let unloaded = ColdReadBatch::new(at(4), ReadSet::default());
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(4),
             vec![carried],
@@ -1554,12 +1554,12 @@ mod tests {
             Author::User(Id::new()),
             carried.data.clone(),
         );
-        let request = PreloadRequest::for_batch(&base, at(2), &[draft]);
-        let batch = PreloadBatch::new(at(2), request.read_set).with_cold(ColdSnapshot {
+        let request = ColdReadRequest::for_batch(&base, at(2), &[draft]);
+        let batch = ColdReadBatch::new(at(2), request.read_set).with_cold(ColdSnapshot {
             files: FileLog::from_complete([file_view(chat_a, file)]),
             ..ColdSnapshot::new(at(2))
         });
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &base,
             at(2),
             vec![carried],
@@ -1578,7 +1578,7 @@ mod tests {
         );
 
         // The same row satisfies the point read in its own Chat.
-        CommitPlan::build_with_preload(
+        CommitPlan::build_with_cold_read(
             &base,
             at(2),
             vec![message(Id::new(), chat_a, Some(file), None, 3)],
@@ -1626,7 +1626,7 @@ mod tests {
             Author::User(member),
             removed.data.clone(),
         );
-        let request = PreloadRequest::for_batch(&base, at(6), &[draft]);
+        let request = ColdReadRequest::for_batch(&base, at(6), &[draft]);
         assert!(request.file_scopes.contains(&chat));
         let scope = crate::projection::RunScope::Chats(vec![chat]);
         let run_ids = [(scope.clone(), std::collections::BTreeSet::new())];
@@ -1634,8 +1634,8 @@ mod tests {
         // Without the File rows the cascade removes no File row through the
         // File mutations.
         let empty =
-            PreloadBatch::new(at(6), request.read_set.clone()).with_run_ids(run_ids.clone());
-        let with_empty = CommitPlan::build_with_preload(
+            ColdReadBatch::new(at(6), request.read_set.clone()).with_run_ids(run_ids.clone());
+        let with_empty = CommitPlan::build_with_cold_read(
             &base,
             at(6),
             vec![removed.clone()],
@@ -1656,13 +1656,13 @@ mod tests {
         );
 
         // The preloaded File rows produce the per-File projection deletes.
-        let preloaded = PreloadBatch::new(at(6), request.read_set)
+        let preloaded = ColdReadBatch::new(at(6), request.read_set)
             .with_run_ids(run_ids)
             .with_cold(ColdSnapshot {
                 files: snapshot.files.clone(),
                 ..ColdSnapshot::new(at(6))
             });
-        let plan = CommitPlan::build_with_preload(
+        let plan = CommitPlan::build_with_cold_read(
             &base,
             at(6),
             vec![removed],
@@ -1756,7 +1756,7 @@ mod tests {
         // preload names the Run the deletion removes.
         let mut partial = base.clone();
         partial.runs.retain(|run, _| *run != removed_run);
-        let request = PreloadRequest::for_batch(&partial, expected, &[draft]);
+        let request = ColdReadRequest::for_batch(&partial, expected, &[draft]);
         assert_eq!(
             request.run_scopes,
             vec![RunScope::Bot {
@@ -1765,12 +1765,12 @@ mod tests {
             }]
         );
         let scope = request.run_scopes[0].clone();
-        let batch = PreloadBatch::new(expected, request.read_set)
+        let batch = ColdReadBatch::new(expected, request.read_set)
             .with_run_ids([(scope.clone(), BTreeSet::from([removed_run]))])
             .with_active_run_ids([(scope, BTreeSet::new())]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -1867,7 +1867,7 @@ mod tests {
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -1955,7 +1955,7 @@ mod tests {
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -2017,7 +2017,7 @@ mod tests {
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -2092,7 +2092,7 @@ mod tests {
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -2135,7 +2135,7 @@ mod tests {
         let draft = draft_of(&event);
         let batch = cascade_batch(&base, expected, &draft, &[], &[]);
         let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
-        let error = CommitPlan::build_with_preload(
+        let error = CommitPlan::build_with_cold_read(
             &base,
             expected,
             vec![event],
@@ -2222,12 +2222,12 @@ mod tests {
         partial
             .runs
             .retain(|run, _| *run != first_run && *run != second_run);
-        let request = PreloadRequest::for_batch(&partial, expected, &drafts);
+        let request = ColdReadRequest::for_batch(&partial, expected, &drafts);
         assert_eq!(
             request.run_scopes,
             vec![first_scope.clone(), second_scope.clone()]
         );
-        let batch = PreloadBatch::new(expected, request.read_set)
+        let batch = ColdReadBatch::new(expected, request.read_set)
             .with_run_ids([
                 (first_scope.clone(), BTreeSet::from([first_run])),
                 (second_scope.clone(), BTreeSet::from([second_run])),
@@ -2238,7 +2238,7 @@ mod tests {
             ]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             events,
@@ -2346,7 +2346,7 @@ mod tests {
 
         let mut partial = base.clone();
         partial.runs.remove(&run);
-        let request = PreloadRequest::for_batch(&partial, expected, &drafts);
+        let request = ColdReadRequest::for_batch(&partial, expected, &drafts);
         assert_eq!(
             request.run_scopes,
             vec![
@@ -2362,7 +2362,7 @@ mod tests {
         );
         let first_scope = request.run_scopes[0].clone();
         let second_scope = request.run_scopes[1].clone();
-        let batch = PreloadBatch::new(expected, request.read_set)
+        let batch = ColdReadBatch::new(expected, request.read_set)
             .with_run_ids([
                 (first_scope.clone(), BTreeSet::from([run])),
                 (second_scope.clone(), BTreeSet::from([run])),
@@ -2373,7 +2373,7 @@ mod tests {
             ]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             events,
@@ -2478,7 +2478,7 @@ mod tests {
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             vec![event],
@@ -2562,7 +2562,7 @@ mod tests {
 
         let mut partial = base.clone();
         partial.runs.clear();
-        let request = PreloadRequest::for_batch(&partial, expected, &drafts);
+        let request = ColdReadRequest::for_batch(&partial, expected, &drafts);
         assert_eq!(
             request.run_scopes,
             vec![
@@ -2575,7 +2575,7 @@ mod tests {
         );
         let chat_scope = request.run_scopes[0].clone();
         let bot_scope = request.run_scopes[1].clone();
-        let batch = PreloadBatch::new(expected, request.read_set)
+        let batch = ColdReadBatch::new(expected, request.read_set)
             .with_run_ids([
                 (chat_scope, BTreeSet::from([run])),
                 (bot_scope.clone(), BTreeSet::from([run])),
@@ -2584,7 +2584,7 @@ mod tests {
             .with_active_run_ids([(bot_scope, BTreeSet::from([run]))]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
-        let partial_plan = CommitPlan::build_with_preload(
+        let partial_plan = CommitPlan::build_with_cold_read(
             &partial,
             expected,
             events,

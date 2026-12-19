@@ -69,7 +69,7 @@ fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
     let (base, owner, _bot, _chat) = vault_state();
 
     let absent = Id::new();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     overlay.begin_event(seq(4));
     let mut created = base.users[&owner].clone();
     created.id = absent;
@@ -80,7 +80,7 @@ fn map_delta_coalesces_create_delete_and_delete_recreate_with_last_touch_seq() {
     assert!(delta.users.changes.is_empty());
     assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &base);
 
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     overlay.begin_event(seq(4));
     overlay.remove_user(&owner);
     overlay.commit_event();
@@ -109,7 +109,7 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
     base.user_order.push(user);
     base.handoff_runs.insert(user);
 
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     overlay.begin_event(seq(4));
     overlay.remove_handoff_run(&user);
     overlay.commit_event();
@@ -146,7 +146,7 @@ fn set_order_and_scalar_deltas_coalesce_and_keep_the_last_touch_seq() {
 
     let absent = Id::new();
     let empty = State::default();
-    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    let mut overlay = OverlayState::new(&empty);
     overlay.begin_event(seq(4));
     overlay.insert_handoff_run(absent);
     overlay.commit_event();
@@ -175,7 +175,7 @@ fn duplicate_order_appends_and_retains_match_direct_vec_semantics() {
     };
     let base = State::default();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     for event in [create(1), create(2)] {
         apply_both_ok(&mut direct, &mut overlay, &event);
     }
@@ -214,7 +214,7 @@ fn vec_recreate_moves_to_the_end_as_one_append_and_repeated_moves_coalesce() {
         mcp_added(first, "first-final", 6),
     ];
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     for event in &events {
         direct.apply(event).unwrap();
         apply_event::<OverlayState<'_>, crate::state::ColdStore>(
@@ -257,7 +257,7 @@ fn vec_removal_keeps_base_index_and_append_order() {
     base.apply(&mcp_added(last, "last", 3)).unwrap();
     let events = [mcp_removed(middle, 4), mcp_added(appended, "appended", 5)];
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     for event in &events {
         direct.apply(event).unwrap();
         apply_event::<OverlayState<'_>, crate::state::ColdStore>(
@@ -292,7 +292,7 @@ fn duplicate_ids_in_the_final_vec_delta_are_preserved_and_diagnosed() {
     let server = Id::new();
     let empty = State::default();
     let mut direct = empty.clone();
-    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    let mut overlay = OverlayState::new(&empty);
     for event in [
         mcp_added(server, "first", 4),
         mcp_added(server, "second", 5),
@@ -352,7 +352,7 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
         base.apply(&event).unwrap();
     }
     let by = base.mcps[0].by;
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
@@ -417,7 +417,7 @@ fn board_grants_and_archival_replay_identically_through_the_overlay() {
     a_user(&mut base, manager, 2);
     let bot = a_bot(&mut base, owner, 3);
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let user = json!({"kind": "user", "id": manager});
     let robot = json!({"kind": "bot", "id": bot});
     let everyone = json!({"kind": "everyone"});
@@ -606,7 +606,7 @@ fn board_deletion_checks_the_user_snapshot_and_removes_only_the_boards_history()
     assert!(!snapshot.messages.is_empty());
     let mut direct = ReplayState::from_snapshot(base.clone(), snapshot.clone());
     direct.apply(&deleted).unwrap();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
     apply_event(&mut overlay, &mut cold, &deleted).unwrap();
     assert_eq!(&overlay.materialize(), direct.hot());
@@ -649,7 +649,7 @@ fn replaying_an_unknown_board_deletion_still_detaches_stale_groups() {
     .unwrap();
     base.hot_mut().groups.get_mut(&group).unwrap().board_id = Some(board);
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -686,7 +686,7 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
@@ -736,7 +736,7 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
 
     let mut empty_hot = State::default();
     a_user(&mut empty_hot, owner, 0);
-    let mut overlay = OverlayState::new(&empty_hot, ReadSet::all());
+    let mut overlay = OverlayState::new(&empty_hot);
     let mut cold = ColdStore::complete();
     for event in [
         event(
@@ -976,7 +976,7 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         ..ColdSnapshot::default()
     };
 
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let mut cold = ColdStore::from_snapshot(base_cold.clone(), ReadSet::all());
     overlay.begin_event(seq(4));
     cold.begin_event(seq(4));
@@ -1179,7 +1179,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         .unwrap();
     let base = direct.clone();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     let mut next_seq = 17;
     let computer = base.bots[&bot].computer;
@@ -1596,7 +1596,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
 fn a_users_approval_mode_is_a_state_delta() {
     let (base, owner, _bot, _chat) = vault_state();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -1622,7 +1622,7 @@ fn a_provider_update_is_a_state_delta() {
     let (base, owner, _bot, _chat) = vault_state();
     let provider = Id::new();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -1717,7 +1717,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     direct.apply(&deleted).unwrap();
     assert!(direct.cold_snapshot().files.get(board, file).is_none());
 
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     apply_event(&mut overlay, &mut cold, &deleted).unwrap();
     let expected = overlay.materialize();
@@ -2019,7 +2019,7 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     let hot = replay.hot().clone();
 
     let added = Id::new();
-    let mut overlay = OverlayState::new(&hot, ReadSet::all());
+    let mut overlay = OverlayState::new(&hot);
     let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
     probes::reset();
     apply_event(
@@ -2267,7 +2267,7 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     .unwrap();
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
@@ -2375,7 +2375,7 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         9,
     );
     let mut direct_b = base.clone();
-    let mut overlay_b = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay_b = OverlayState::new(base.hot());
     let mut cold_b = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
     apply_both_cold_ok(&mut direct_b, &mut overlay_b, &mut cold_b, &delete_b);
     let direct_b_files = direct_b.cold_snapshot().files;
@@ -2400,7 +2400,7 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         9,
     );
     let mut direct_a = base.clone();
-    let mut overlay_a = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay_a = OverlayState::new(base.hot());
     let mut cold_a = ColdStore::from_snapshot(snapshot, ReadSet::all());
     apply_both_cold_ok(&mut direct_a, &mut overlay_a, &mut cold_a, &delete_a);
     let direct_a_files = direct_a.cold_snapshot().files;
@@ -2474,7 +2474,7 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     }
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
@@ -2613,13 +2613,13 @@ fn evict_removes_hot_keys_and_carries_the_final_value_for_projection() {
         ))
         .unwrap();
     let base = replay.hot().clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    overlay.run_mut(&run).loaded().unwrap().status = RunStatus::Succeeded;
-    overlay.question_mut(&question).loaded().unwrap().closed = true;
+    let mut overlay = OverlayState::new(&base);
+    overlay.run_mut(&run).unwrap().status = RunStatus::Succeeded;
+    overlay.question_mut(&question).unwrap().closed = true;
     overlay.evict_run(&run);
     overlay.evict_question(&question);
-    assert!(matches!(overlay.run(&run), Lookup::Absent));
-    assert!(matches!(overlay.question(&question), Lookup::Absent));
+    assert!(overlay.run(&run).is_none());
+    assert!(overlay.question(&question).is_none());
 
     let delta = overlay.into_delta();
     match delta
@@ -2702,7 +2702,7 @@ fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
         include_str!("../overlay.rs"),
         include_str!("../task_chain.rs"),
         include_str!("../../store/projected.rs"),
-        include_str!("../../store/preload.rs"),
+        include_str!("../cold_read.rs"),
         include_str!("../../commit/plan.rs"),
         include_str!("../../projection/mutate.rs"),
         include_str!("../../../../neha-record-sql/src/store/sqlite.rs"),
@@ -2713,6 +2713,39 @@ fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
         assert!(
             !source.contains("evict_cold_history"),
             "no post-commit cold-history eviction pass may remain"
+        );
+    }
+}
+
+#[test]
+fn hot_overlay_has_no_dead_code_allow_or_read_set_overlay_path() {
+    let overlay_source = include_str!("../overlay.rs");
+    assert!(
+        !overlay_source.contains("#![allow(dead_code)]"),
+        "the overlay must not hide dead code behind a file-level lint allow"
+    );
+    assert!(
+        !overlay_source.contains("ReadSet")
+            && !overlay_source.contains(concat!("use_", "preloaded")),
+        "the Hot overlay must read every resident collection without a batch read set"
+    );
+
+    let access_source = include_str!("../access.rs");
+    for retired in [
+        concat!("ReadEntity::", "Run"),
+        concat!("ReadEntity::", "Question"),
+    ] {
+        assert!(
+            !access_source.contains(retired),
+            "Hot Runs and Questions are no longer read-set keys"
+        );
+    }
+
+    let cold_read_source = include_str!("../cold_read.rs");
+    for injection in ["read_set.insert_run", "read_set.insert_question"] {
+        assert!(
+            !cold_read_source.contains(injection),
+            "the cold read planner must not populate a Hot read set"
         );
     }
 }

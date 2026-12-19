@@ -1416,10 +1416,13 @@ pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, 
             continue;
         }
         let next_applied = events.last().expect("nonempty event page").seq;
-        let preload_req =
-            neha_record::store::preload::PreloadRequest::for_events(&state, applied_seq, &events);
-        let preload = reads::read_preload_unchecked(exec, preload_req).await?;
-        let plan = CommitPlan::build_replay_with_preload(
+        let preload_req = neha_record::state::cold_read::ColdReadRequest::for_events(
+            &state,
+            applied_seq,
+            &events,
+        );
+        let preload = reads::read_cold_unchecked(exec, preload_req).await?;
+        let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,

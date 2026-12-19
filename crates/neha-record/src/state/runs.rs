@@ -331,7 +331,7 @@ where
     // the answer or failure the record already holds. A later end with a
     // different status is ignored; the same status is replayed idempotently
     // because old fixtures and recovery replays may write it again.
-    if let Some(run) = optional(state.run(&data.run))? {
+    if let Some(run) = state.run(&data.run) {
         if run.status.is_terminal() {
             let run = run.clone();
             retire_terminal_run(state, cold, data.run, run);
@@ -353,7 +353,9 @@ where
     super::vault::apply_finished(state, data.run)?;
     state.record_run_finished_usage(data.run, data.usage);
     let projected_usage = Some(state.run_usage(data.run));
-    let run = required(state.run_mut(&data.run), "a finished run must have started")?;
+    let Some(run) = state.run_mut(&data.run) else {
+        return Err("a finished run must have started".to_owned());
+    };
     waits::transition(run, WaitTransition::Finish(data.status))?;
     run.reply = data.reply;
     // The end persists the taint its recorder reached. A record written before
@@ -368,7 +370,8 @@ where
     // A finished run never resumes, so its live decision binding
     // and the screenshots it never finished are dead weight.
     state.remove_run_decision(&data.run);
-    let screenshot_actions = optional(state.run(&data.run))?
+    let screenshot_actions = state
+        .run(&data.run)
         .map(|run| {
             run.actions
                 .iter()
@@ -413,7 +416,9 @@ where
         state.evict_question(&question_id);
         cold.insert_question(question_id, question);
     }
-    let finished_run = required(state.run(&data.run), "a finished run must have started")?.clone();
+    let Some(finished_run) = state.run(&data.run).cloned() else {
+        return Err("a finished run must have started".to_owned());
+    };
     retire_terminal_run(state, cold, data.run, finished_run);
     Ok(())
 }

@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use crate::commit::CommitPlan;
 use crate::projection::{HydratedProjectionTrust, runtime_rebuild_refused};
 use crate::state::{
-    ApprovalView, ColdStore, FatalHandlers, RuleView, SharedState, State, WakeupState,
+    ApprovalView, ColdStore, FatalHandlers, RuleView, SharedState, State, WakeupState, cold_read,
 };
 
 use crate::config::WorkspaceArchivePolicy;
@@ -37,7 +37,7 @@ use super::{
     ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
     RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection, StoredMemberQuota,
     StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata, StoredSecret,
-    StoredVaultValue, UsageRecordRow, WakeupBaseProvider, WakeupContext, preload, read,
+    StoredVaultValue, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
 };
 
 /// The one seam a committed event crosses to reach live connections.
@@ -1535,7 +1535,7 @@ impl ProjectedStoreInner {
         for run in finished_runs {
             crate::commit::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
         }
-        let preload_request = {
+        let cold_read_request = {
             let state = self
                 .state
                 .read()
@@ -1548,23 +1548,22 @@ impl ProjectedStoreInner {
                     "the live projection is invalid".to_owned(),
                 ));
             }
-            crate::store::preload::PreloadRequest::for_batch(&state, cache.seq, &request.events)
+            crate::state::cold_read::ColdReadRequest::for_batch(&state, cache.seq, &request.events)
         };
-        let preload_batch = if preload_request.expected_seq > Seq::ZERO
-            && preload_request.needs_projection_read()
-        {
-            match self.record.reader().preload(preload_request).await {
-                Ok(batch) => Some(batch),
-                Err(crate::store::preload::PreloadError::Unsupported) => None,
-                Err(error) => return Err(StoreError::ProjectionRejected(error.to_string())),
-            }
-        } else {
-            let watermark = preload_request.expected_seq;
-            Some(crate::store::preload::PreloadBatch::empty_for_request(
-                watermark,
-                preload_request,
-            ))
-        };
+        let cold_read_batch =
+            if cold_read_request.expected_seq > Seq::ZERO && cold_read_request.needs_cold_read() {
+                match self.record.reader().read_cold(cold_read_request).await {
+                    Ok(batch) => Some(batch),
+                    Err(crate::state::cold_read::ColdReadError::Unsupported) => None,
+                    Err(error) => return Err(StoreError::ProjectionRejected(error.to_string())),
+                }
+            } else {
+                let watermark = cold_read_request.expected_seq;
+                Some(crate::state::cold_read::ColdReadBatch::empty_for_request(
+                    watermark,
+                    cold_read_request,
+                ))
+            };
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1597,13 +1596,13 @@ impl ProjectedStoreInner {
                         })?;
                         cache.wakeup_dirty = false;
                     }
-                    CommitPlan::build_with_preload(
+                    CommitPlan::build_with_cold_read(
                         &state,
                         expected_seq,
                         events.to_vec(),
                         &cache.wakeup,
                         now,
-                        preload_batch.clone(),
+                        cold_read_batch.clone(),
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
@@ -1718,11 +1717,11 @@ impl ReadBackend for ProjectedStore {
     ) -> BoxFuture<'_, Result<read::ReadResponse, StoreError>> {
         self.inner.record.projection_read(_request)
     }
-    fn preload(
+    fn read_cold(
         &self,
-        _request: preload::PreloadRequest,
-    ) -> BoxFuture<'_, Result<preload::PreloadBatch, preload::PreloadError>> {
-        self.inner.record.preload(_request)
+        _request: cold_read::ColdReadRequest,
+    ) -> BoxFuture<'_, Result<cold_read::ColdReadBatch, cold_read::ColdReadError>> {
+        self.inner.record.read_cold(_request)
     }
 }
 

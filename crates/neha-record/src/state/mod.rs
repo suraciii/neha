@@ -121,6 +121,7 @@ pub use board::forms_cycle;
 pub mod bots;
 pub mod chats;
 pub mod cold;
+pub mod cold_read;
 pub use chats::format_message_text;
 pub mod computers;
 pub mod container;
@@ -184,13 +185,12 @@ pub(super) fn run_at<'a, S: StateAccess, C: ColdAccess>(
     cold: &C,
     run: Id,
 ) -> Result<Option<RunAt<'a>>, String> {
-    match state.run(&run) {
-        Lookup::Loaded(view) => Ok(Some(RunAt::Hot(view))),
-        Lookup::Absent => match cold.terminal_run(&run) {
-            Lookup::Loaded(view) => Ok(Some(RunAt::Cold(Box::new(view.clone())))),
-            Lookup::Absent => Ok(None),
-            Lookup::NotLoaded(key) => Err(access::unloaded(key)),
-        },
+    if let Some(view) = state.run(&run) {
+        return Ok(Some(RunAt::Hot(view)));
+    }
+    match cold.terminal_run(&run) {
+        Lookup::Loaded(view) => Ok(Some(RunAt::Cold(Box::new(view.clone())))),
+        Lookup::Absent => Ok(None),
         Lookup::NotLoaded(key) => Err(access::unloaded(key)),
     }
 }
@@ -225,13 +225,12 @@ pub(super) fn required_question<S: StateAccess, C: ColdAccess>(
     question: Id,
     missing: &str,
 ) -> Result<QuestionView, String> {
-    match state.question(&question) {
+    if let Some(view) = state.question(&question) {
+        return Ok(view.clone());
+    }
+    match cold.question(&question) {
         Lookup::Loaded(view) => Ok(view.clone()),
-        Lookup::Absent => match cold.question(&question) {
-            Lookup::Loaded(view) => Ok(view.clone()),
-            Lookup::Absent => Err(missing.to_owned()),
-            Lookup::NotLoaded(key) => Err(access::unloaded(key)),
-        },
+        Lookup::Absent => Err(missing.to_owned()),
         Lookup::NotLoaded(key) => Err(access::unloaded(key)),
     }
 }
@@ -245,12 +244,7 @@ pub(super) fn run_mut_at<'a, S: StateAccess, C: ColdAccess>(
     run: Id,
     missing: &str,
 ) -> Result<&'a mut RunView, String> {
-    let absent = match state.run(&run) {
-        Lookup::Loaded(_) => false,
-        Lookup::Absent => true,
-        Lookup::NotLoaded(key) => return Err(access::unloaded(key)),
-    };
-    if absent {
+    if state.run(&run).is_none() {
         let revived = match cold.terminal_run(&run) {
             Lookup::Loaded(view) => Some(view.clone()),
             Lookup::Absent => None,
@@ -264,9 +258,8 @@ pub(super) fn run_mut_at<'a, S: StateAccess, C: ColdAccess>(
         state.insert_run(run, view);
     }
     match state.run_mut(&run) {
-        Lookup::Loaded(view) => Ok(view),
-        Lookup::Absent => Err(missing.to_owned()),
-        Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+        Some(view) => Ok(view),
+        None => Err(missing.to_owned()),
     }
 }
 
@@ -276,7 +269,6 @@ pub(super) fn settle_terminal_runs<S: StateAccess, C: ColdAccess>(state: &mut S,
     for run_id in cold.take_revived_runs() {
         let finished = state
             .run(&run_id)
-            .loaded()
             .filter(|run| run.status.is_terminal())
             .cloned();
         if let Some(run) = finished {
@@ -1987,7 +1979,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
         if let Some(run) = activity_run {
             if event.kind == EventKind::RunFinished {
                 state.remove_run_activity(&run);
-            } else if matches!(state.run(&run), access::Lookup::Loaded(_)) {
+            } else if state.run(&run).is_some() {
                 state.insert_run_activity(run, event.at);
             }
         }
@@ -2111,7 +2103,7 @@ mod cold_state_tests {
         )
         .unwrap();
         assert!(committed.muted(owner, scope));
-        let mut overlay = OverlayState::new(&committed, ReadSet::all());
+        let mut overlay = OverlayState::new(&committed);
         apply_event::<OverlayState<'_>, crate::state::ColdStore>(
             &mut overlay,
             &mut crate::state::ColdStore::complete(),
