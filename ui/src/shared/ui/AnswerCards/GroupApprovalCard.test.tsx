@@ -1,11 +1,23 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalAudienceView } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/approvals";
 import GroupApprovalCard from "./GroupApprovalCard";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+  flush(() => setLocale("en-US"));
+});
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
+}
 
 const review: ApprovalAudienceView = {
   approval: "a1",
@@ -22,6 +34,20 @@ const review: ApprovalAudienceView = {
   decided: null,
   expired: false,
   can_answer: true,
+};
+
+// A routine Group ask: a rule-asked shell command with a model-authored
+// intent in the scrubbed arguments, no caution, and no boundary reason.
+const routine: ApprovalAudienceView = {
+  ...review,
+  approval: "a2",
+  action: "act2",
+  arguments: { command: "rm -rf build/cache", summary: "清理旧构建缓存" },
+  summary: "shell: rm -rf build/cache",
+  reason: "rule",
+  review_reason: undefined,
+  cautions: [],
+  cwd: "projects/web",
 };
 
 describe("GroupApprovalCard", () => {
@@ -55,6 +81,104 @@ describe("GroupApprovalCard", () => {
 
     expect(section.getByText(/Auto review asks: the write follows/)).toBeTruthy();
     expect(section.container.textContent).not.toContain("\u0000");
+  });
+
+  it("shows the Bot note and folds a low-risk command until asked, remembering the choice", () => {
+    localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+    const section = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+
+    expect(element(section.container, ".approval__intent-label").textContent).toBe("Bot note");
+    expect(element(section.container, ".approval__intent-text").textContent).toBe("清理旧构建缓存");
+    expect(element(section.container, ".approval__cwd").textContent).toBe("Runs in projects/web");
+    const summary = () => element<HTMLPreElement>(section.container, ".approval__summary");
+    expect(summary().className).toContain("approval__summary--collapsed");
+    expect(summary().textContent).toBe("Shell command: rm -rf build/cache");
+    const toggle = () => element<HTMLButtonElement>(section.container, ".approval__toggle");
+    expect(toggle().textContent).toBe("Show command");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(toggle()));
+    expect(summary().className).not.toContain("approval__summary--collapsed");
+    expect(toggle().textContent).toBe("Show less");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("true");
+
+    // The browser preference opens the next low-risk Group card too.
+    section.unmount();
+    const next = render(() => (
+      <GroupApprovalCard
+        approval={{ ...routine, approval: "a3" }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+      />
+    ));
+    expect(element(next.container, ".approval__summary").className).not.toContain(
+      "approval__summary--collapsed",
+    );
+    expect(element(next.container, ".approval__toggle").textContent).toBe("Show less");
+  });
+
+  it("forces the real command open on high-risk Group cards despite the preference", () => {
+    localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "false");
+    const risky: ApprovalAudienceView[] = [
+      { ...routine, approval: "a-caution", cautions: ["not_undoable"] },
+      ...(
+        [
+          "cross_computer_pivot",
+          "ssh_action",
+          "first_use_local",
+          "first_app_control",
+          "space_management",
+        ] as const
+      ).map((reason) => ({ ...routine, approval: `a-${reason}`, reason })),
+      { ...routine, approval: "a-no-intent", arguments: { command: "rm -rf build/cache" } },
+      {
+        ...routine,
+        approval: "a-fallback",
+        arguments: { command: "rm -rf build/cache", summary: "git status" },
+      },
+      review,
+    ];
+    for (const approval of risky) {
+      const section = render(() => (
+        <GroupApprovalCard approval={approval} botName="Scout" waitingName="Ada" canAnswer />
+      ));
+      const pre = element(section.container, ".approval__summary");
+      expect(pre.className, approval.approval).not.toContain("approval__summary--collapsed");
+      expect(section.container.querySelector(".approval__toggle"), approval.approval).toBeNull();
+      section.unmount();
+    }
+  });
+
+  it("escapes control characters in the Bot note and localizes it in Chinese", async () => {
+    const escaped = render(() => (
+      <GroupApprovalCard
+        approval={{ ...routine, arguments: { summary: "检查\u202e部署\n配置" } }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+      />
+    ));
+    expect(element(escaped.container, ".approval__intent-text").textContent).toBe(
+      "检查\\u{202e}部署 配置",
+    );
+    expect(escaped.container.textContent).not.toContain("\u202e");
+    escaped.unmount();
+
+    flush(() => setLocale("zh-CN"));
+    const section = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    await waitFor(() =>
+      expect(element(section.container, ".approval__intent-label").textContent).toBe("Bot 说明"),
+    );
+    expect(element(section.container, ".approval__toggle").textContent).toBe("查看具体命令");
+    flush(() => fireEvent.click(element(section.container, ".approval__toggle")));
+    expect(element(section.container, ".approval__toggle").textContent).toBe("收起");
+    expect(section.container.textContent).not.toContain("计算机");
   });
 
   const draftReview: ApprovalAudienceView = {

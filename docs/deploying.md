@@ -252,3 +252,66 @@ The Model must belong to a Space Provider. A Personal Model is never this fallba
 | Sign-in reports too many attempts | The proxy does not set `X-Forwarded-For`, is not named in `NEHA_TRUSTED_PROXIES`, or forwards a chain instead of overwriting it with the client address. |
 | The WebSocket disconnects | The proxy does not pass the upgrade headers. |
 | The browser offers no install | The page is not HTTPS, or its origin does not match the public origin. |
+
+## Mainland China network and mirrors
+
+Direct connections from mainland China to public package registries and model hosts can time out. Neha does not detect the region or inject mirror variables. There is no `PackageMirror` option, and the Space does not choose a mirror from a locale, time zone, or region setting.
+
+An Operator may set public mirrors for a deployment's install and build commands. A Bot may retry a timed-out download with a public mirror after the User adds the skill recipe below. Neither path overrides a proxy or private source that the User set explicitly.
+
+The desktop and Android app update channels, and `agent-desktop`, keep using GitHub Releases. This guide does not change them. [Skills](skills.md) covers how a Bot loads a skill. The desktop managed office runtime has its own `NEHA_UV_MIRROR` setting; see [Managed office runtime](computer.md#managed-office-runtime).
+
+### Set mirrors for a deployment
+
+Set the variable for the tool that timed out. Set it only for the process or command that needs it, and keep any existing proxy or private registry setting.
+
+| Tool | Variable | Public mirror |
+| --- | --- | --- |
+| pip | `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| uv | `UV_DEFAULT_INDEX` | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| npm | `NPM_CONFIG_REGISTRY` | `https://registry.npmmirror.com` |
+| pnpm | `pnpm_config_registry` | `https://registry.npmmirror.com` |
+| Hugging Face | `HF_ENDPOINT` | `https://hf-mirror.com` |
+| Playwright | `PLAYWRIGHT_DOWNLOAD_HOST` | `https://npmmirror.com/mirrors/playwright` |
+
+For a host that installs or builds for mainland China, set only the variables that host needs in its shell or service environment:
+
+```bash
+export PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
+export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+export pnpm_config_registry=https://registry.npmmirror.com
+export HF_ENDPOINT=https://hf-mirror.com
+export PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
+```
+
+A Local Computer shell inherits the machine user's environment, including proxy settings. Neha strips its `NEHA_*` daemon variables and sets `NEHA_WORKSPACE`; [Computers](computer.md) covers that boundary. These public mirrors are third-party services, so verify a URL before you rely on it.
+
+### Skill recipe for a Bot
+
+Save the text below as `mainland-china-mirrors/SKILL.md` and add it to the Space with `neha skill add ./mainland-china-mirrors`, or to one Bot with `--bot`. [Skills](skills.md#add-a-skill) covers both paths. The recipe is a normal skill that an Admin or Bot owner adds; no binary or configuration change installs it.
+
+```markdown
+---
+name: mainland-china-mirrors
+description: Retry a timed-out pip, uv, npm, pnpm, Hugging Face, or Playwright download in mainland China through a public mirror without overriding a proxy or private source.
+---
+
+Use this skill only when a direct download or install for a tool below times out or fails with a network error.
+
+| Tool | Variable | Public mirror |
+| --- | --- | --- |
+| pip | `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| uv | `UV_DEFAULT_INDEX` | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| npm | `NPM_CONFIG_REGISTRY` | `https://registry.npmmirror.com` |
+| pnpm | `pnpm_config_registry` | `https://registry.npmmirror.com` |
+| Hugging Face | `HF_ENDPOINT` | `https://hf-mirror.com` |
+| Playwright | `PLAYWRIGHT_DOWNLOAD_HOST` | `https://npmmirror.com/mirrors/playwright` |
+
+1. Check the tool's environment and config for an explicit proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or a private index or registry. If the User set one, do not replace it; report the timeout and that source.
+2. Temporarily set the matching variable for the failed command only, then retry that command once.
+3. Do not edit shell profiles, tool configs, lockfiles, or project files, and do not keep the mirror set after the command.
+4. Use a mirror that the User names before this table. Use no mirror for a direct connection that succeeded, for general web requests, or for app updates.
+5. Do not disable TLS verification or use a URL outside this table and the User's choice.
+6. Report the final source used and whether the retry succeeded. If the retry fails, report both the direct and retry errors.
+```

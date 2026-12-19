@@ -1311,7 +1311,7 @@ describe("ChatView", () => {
     expect(fileRow.querySelector(".chat__bubble")).toBeNull();
   });
 
-  it("folds the next card's summary when the reader moves through the stack", () => {
+  it("resets a long summary's fold when the reader moves through the stack", () => {
     const long = "x".repeat(300);
     const screen = view({
       approvals: [
@@ -1320,18 +1320,22 @@ describe("ChatView", () => {
       ],
     });
 
-    // The first card starts folded; the reader opens it.
+    // Both cards are high risk (first use and no valid intent), so their long
+    // commands start open; the reader explicitly folds the first one.
     const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
-    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
-    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
     expect(summary().classList.contains("approval__summary--folded")).toBe(false);
+    expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
+    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
+    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
 
-    // The next card is a new card: its summary starts folded too.
+    // The next card is a new card: its long command starts open instead of
+    // inheriting the previous card's fold.
     const next = screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[1];
     if (!next) throw new Error("no Next approval control in the view");
     flush(() => fireEvent.click(next));
     expect(summary().textContent).toContain("Write file:");
-    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
+    expect(summary().classList.contains("approval__summary--folded")).toBe(false);
+    expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
   });
 
   it("keeps an answered approval at its place instead of the foot of the stream", () => {

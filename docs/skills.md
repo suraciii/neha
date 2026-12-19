@@ -16,6 +16,8 @@ description: Write the weekly status report from the docs the User names.
 
 A name is 1 to 64 lowercase letters, digits, or hyphens, and it does not begin or end with a hyphen. A description has 1 to 1024 characters. The body is at most 64 KiB.
 
+An example skill that retries timed-out package downloads through public mirrors is in [Mainland China network and mirrors](deploying.md#mainland-china-network-and-mirrors).
+
 ## Add a skill
 
 Put the skill in a directory. Scripts go in a `scripts/` folder next to `SKILL.md`:

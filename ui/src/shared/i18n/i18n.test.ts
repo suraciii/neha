@@ -116,16 +116,9 @@ describe("i18n", () => {
       "Spaces",
       "Bot",
       "Bots",
-      "Primary",
       "ClawBot",
       "Grok",
-      "Vault",
-      "Canvas",
-      "Workspace",
-      "Workspaces",
       "Operator",
-      "Subagent",
-      "Subagents",
       "Shell",
       "shell",
       "Stable",
@@ -325,7 +318,22 @@ describe("i18n", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("auth.fine")).not.toContain("HttpOnly");
     expect(t("boards.error.personalModel")).toContain("个人模型");
-    expect(t("boards.tab.canvas")).toBe("Canvas");
+    expect(t("boards.tab.canvas")).toBe("画布");
+  });
+
+  it("uses the product's Chinese terms and never says 计算机", () => {
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    for (const [key, value] of Object.entries(chinese)) {
+      expect(value, key).not.toContain("计算机");
+      expect(value, key).not.toMatch(/\b(?:Workspace|Canvas|Vault|Primary|Subagent|Computer)\b/);
+    }
+    expect(chinese["bot.computer.workspace"]).toBe("工作目录");
+    expect(chinese["canvas.title"]).toBe("画布");
+    expect(chinese["vault.title"]).toBe("凭证库");
+    expect(chinese["bot.primary.label"]).toBe("主 Bot");
+    expect(chinese["chat.subagent.label"]).toBe("子任务");
+    expect(chinese["bot.tabs"]).toBe("Bot 详情");
+    expect(chinese["workspace.failed.title"]).toBe("没读到 Space 的内容");
   });
 
   it("remembers the chosen locale", () => {

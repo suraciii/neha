@@ -225,8 +225,8 @@ describe("ChatHeader Subagent panel", () => {
     expect(one.container.querySelector(".chat__background-label")?.textContent).toBe("1 Subagent");
 
     flush(() => setLocale("zh-CN"));
-    expect(t("chat.background.count.other", { count: 2 })).toBe("2 个 Subagent");
-    expect(t("approval.subagent", { title: "Research" })).toBe("来自 Subagent Research");
+    expect(t("chat.background.count.other", { count: 2 })).toBe("2 个子任务");
+    expect(t("approval.subagent", { title: "Research" })).toBe("来自子任务 Research");
   });
 
   it("shows Stop immediately when the background projection grants it", async () => {

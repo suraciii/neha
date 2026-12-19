@@ -107,6 +107,27 @@ test("the Chinese native menus use the same Space term as the rest of the produc
   assert.equal(chinese.menuYourSpaces, "你的 Space");
 });
 
+test("the Chinese native messages use the product's Chinese terms and never say 计算机", () => {
+  const forbidden = /\b(?:Workspace|Canvas|Vault|Primary|Subagent|Computer)\b|计算机/;
+  const seen = [];
+  const walk = (value, path) => {
+    if (typeof value === "string") {
+      seen.push([path, value]);
+    } else if (typeof value === "function") {
+      // Native messages include formatting helpers; each one accepts plain
+      // placeholder arguments, so call it to inspect the words it produces.
+      const result = value(...Array.from({ length: value.length }, () => "X"));
+      walk(result, `${path}()`);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, inner] of Object.entries(value)) walk(inner, `${path}.${key}`);
+    }
+  };
+  walk(messages("zh-CN"), "zh-CN");
+  for (const [path, text] of seen) {
+    assert.equal(forbidden.test(text), false, `${path}: ${text}`);
+  }
+});
+
 test("native pairing dialogs use Add wording in both locales", () => {
   const english = messages("en-US");
   assert.equal(english.pairConnect, "Add this computer");

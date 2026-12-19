@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, ApprovalAudienceView, RecordEvent } from "@/shared/api";
 import {
+  APPROVAL_EXPAND_DETAILS_KEY,
   approvalAudience,
+  approvalIntent,
   approvalRequested,
   cautionsOf,
+  isHighRiskApproval,
   localScope,
   mergeGroupApprovals,
   parentOf,
+  readApprovalExpandDetails,
+  rememberApprovalExpandDetails,
 } from "@/shared/lib/approvals";
 import { escapeControls } from "@/shared/lib/format";
 
@@ -280,6 +285,176 @@ describe("approvals", () => {
     expect(
       approvalAudience({ ...event, data: { ...event.data, review_reason: undefined } }),
     ).not.toHaveProperty("review_reason");
+  });
+
+  it("passes a live audience projection's intent fields through to the Group card", () => {
+    const event = {
+      seq: "5",
+      kind: "neha.approval.requested",
+      version: 2,
+      at: "2026-01-01T00:00:05.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u2",
+      data: {
+        approval: "a5",
+        conversation: "g1",
+        bot: "b1",
+        computer: "c1",
+        action: "act5",
+        tool: "shell",
+        arguments: { command: "rm -rf build", summary: "清理旧构建产物" },
+        summary: "shell: rm -rf build",
+        reason: "rule",
+        review_reason: "the command follows external content",
+        cautions: ["not_undoable"],
+        lasting_scope: { shell: { prefix: "rm" } },
+        cwd: "/home/ada/project",
+        waiting_on: "u2",
+        decided: null,
+        expires_at: "2026-01-01T00:15:00.000Z",
+        expired: false,
+        can_answer: true,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalAudience(event)).toMatchObject({
+      approval: "a5",
+      conversation: "g1",
+      computer: "c1",
+      action: "act5",
+      tool: "shell",
+      arguments: { command: "rm -rf build", summary: "清理旧构建产物" },
+      summary: "shell: rm -rf build",
+      reason: "rule",
+      review_reason: "the command follows external content",
+      cautions: ["not_undoable"],
+      lasting_scope: { shell: { prefix: "rm" } },
+      cwd: "/home/ada/project",
+      expires_at: "2026-01-01T00:15:00.000Z",
+      can_answer: true,
+    });
+
+    // A malformed arguments value is ignored rather than rendered half-read;
+    // a reason this client does not know is dropped like an unknown caution.
+    const malformed = {
+      ...event,
+      data: {
+        ...(event.data as Record<string, unknown>),
+        arguments: ["not", "an", "object"],
+        reason: "future_reason",
+        expired: true,
+      },
+    } as unknown as RecordEvent;
+    const audience = approvalAudience(malformed);
+    expect(audience).not.toHaveProperty("arguments");
+    expect(audience).not.toHaveProperty("reason");
+    expect(audience).toMatchObject({ expired: true });
+  });
+
+  it("extracts only a trustworthy model intent phrase from approval arguments", () => {
+    expect(
+      approvalIntent({
+        tool: "shell",
+        arguments: { command: "rm -rf build", summary: "清理旧构建产物" },
+      }),
+    ).toBe("清理旧构建产物");
+    expect(approvalIntent({ tool: "shell", arguments: { summary: "正在检查测试" } })).toBe(
+      "检查测试",
+    );
+    expect(
+      approvalIntent({ tool: "shell", arguments: { summary: "Check deployment config" } }),
+    ).toBe("Check deployment config");
+    expect(
+      approvalIntent({
+        tool: "process_start",
+        arguments: { command: "npm run dev", label: "启动本地服务" },
+      }),
+    ).toBe("启动本地服务");
+    expect(approvalIntent({ tool: "run_skill_script", arguments: { summary: "汇总周报" } })).toBe(
+      "汇总周报",
+    );
+    expect(approvalIntent({ tool: "screen_act", arguments: { summary: "点击登录按钮" } })).toBe(
+      "点击登录按钮",
+    );
+
+    // The phrase is bounded, kept to one line, and control-escaped.
+    expect(approvalIntent({ tool: "shell", arguments: { summary: "检查\u202e部署\n配置" } })).toBe(
+      "检查\\u{202e}部署 配置",
+    );
+    expect(approvalIntent({ tool: "shell", arguments: { summary: "检".repeat(100) } })).toBe(
+      `${"检".repeat(79)}…`,
+    );
+
+    // Deterministic fallbacks, missing values, and external tools never
+    // become the Bot's words.
+    const noIntent: Parameters<typeof approvalIntent>[0][] = [
+      { tool: "shell", arguments: { command: "git status", summary: "git status" } },
+      { tool: "shell", arguments: { summary: "printf hi > a.txt" } },
+      { tool: "shell", arguments: { summary: "./deploy.sh" } },
+      { tool: "shell", arguments: { command: "ls" } },
+      { tool: "shell", arguments: { summary: "正在" } },
+      { tool: "run_skill_script", arguments: { summary: "weekly-report / collect.sh" } },
+      { tool: "screen_act", arguments: { summary: "click → type → key" } },
+      { tool: "process_start", arguments: { label: "process_start" } },
+      { tool: "write_file", arguments: { summary: "write file" } },
+      { tool: "shell", server: "s1", arguments: { summary: "检查配置" } },
+      { tool: "shell", arguments: null },
+      { tool: "shell", arguments: { summary: 42 } },
+    ];
+    for (const approval of noIntent) {
+      expect(approvalIntent(approval)).toBeNull();
+    }
+  });
+
+  it("marks cautions, boundary reasons, drafts, and missing intents as high risk", () => {
+    const lowRisk = {
+      tool: "shell",
+      arguments: { summary: "检查配置" },
+      reason: "rule" as const,
+      cautions: [] as Approval["cautions"],
+    };
+    expect(isHighRiskApproval(lowRisk)).toBe(false);
+    expect(isHighRiskApproval({ ...lowRisk, reason: "review" })).toBe(false);
+    for (const caution of ["not_undoable", "changes_security", "shares_data"] as const) {
+      expect(isHighRiskApproval({ ...lowRisk, cautions: [caution] }), caution).toBe(true);
+    }
+    for (const reason of [
+      "cross_computer_pivot",
+      "ssh_action",
+      "first_use_local",
+      "first_app_control",
+      "space_management",
+    ] as const) {
+      expect(isHighRiskApproval({ ...lowRisk, reason }), reason).toBe(true);
+    }
+    expect(
+      isHighRiskApproval({
+        ...lowRisk,
+        reason: "outgoing_draft" as Approval["reason"],
+      }),
+    ).toBe(true);
+    expect(isHighRiskApproval({ ...lowRisk, outgoing_draft: { source: "email" } })).toBe(true);
+    // No valid intent, even with no caution and an ordinary rule reason.
+    expect(isHighRiskApproval({ tool: "write_file", reason: "rule", cautions: [] })).toBe(true);
+    expect(
+      isHighRiskApproval({
+        tool: "shell",
+        arguments: { command: "pytest -q", summary: "pytest -q" },
+        reason: "rule",
+        cautions: [],
+      }),
+    ).toBe(true);
+  });
+
+  it("remembers the low-risk fold preference in browser storage", () => {
+    localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+    expect(readApprovalExpandDetails()).toBe(false);
+    rememberApprovalExpandDetails(true);
+    expect(localStorage.getItem("neha.approval.expandDetails")).toBe("true");
+    expect(readApprovalExpandDetails()).toBe(true);
+    rememberApprovalExpandDetails(false);
+    expect(localStorage.getItem("neha.approval.expandDetails")).toBe("false");
+    expect(readApprovalExpandDetails()).toBe(false);
+    localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
   });
 
   it("leaves decided and expired audience projections to their own subset", () => {
