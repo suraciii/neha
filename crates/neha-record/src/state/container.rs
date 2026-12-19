@@ -267,6 +267,7 @@ mod tests {
         });
         apply_event(
             &mut overlay,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::BoardCreated,
                 Author::User(owner),
@@ -279,6 +280,7 @@ mod tests {
         data["standalone"] = json!(true);
         apply_event(
             &mut overlay,
+            &mut crate::state::ColdStore::complete(),
             &event(EventKind::BoardCreated, Author::User(owner), data, 2),
         )
         .unwrap();

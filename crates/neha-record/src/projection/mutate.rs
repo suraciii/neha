@@ -16,9 +16,9 @@ use crate::entities::dto::{
 };
 use crate::entities::{AccessDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, BoardView, Change, ChatView, CompactionView, FileView, GroupChange,
-    GroupView, HistoryChange, MessageView, OrderDelta, PageVersionView, QuestionView, RunView,
-    State, StateCollections as _, StateDelta, TaskView, ThreadView, VecDelta,
+    ActionView, ApprovalView, BoardView, Change, ChatView, ColdDelta, CompactionView, FileView,
+    GroupChange, GroupView, HistoryChange, MessageView, OrderDelta, PageVersionView, QuestionView,
+    RunView, State, StateCollections as _, StateDelta, TaskView, ThreadView, VecDelta,
 };
 
 use super::*;
@@ -107,6 +107,7 @@ impl ProjectionPlanner {
     pub fn mutations(
         base: &dyn ProjectionBase,
         delta: &StateDelta,
+        cold_delta: &ColdDelta,
         events: &[neha::record::Event],
         scopes: &[RunScope],
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
@@ -186,9 +187,9 @@ impl ProjectionPlanner {
         collect_threads(base, delta, &mut output)?;
         collect_standing_firings(delta, &mut event_rows, &mut output)?;
         collect_group_bot_activity(base, delta, &event_rows, &mut output)?;
-        collect_memories(delta, &mut output)?;
-        collect_vault_requests(delta, &mut output)?;
-        collect_vault_uses(delta, &mut output)?;
+        collect_memories(cold_delta, &mut output)?;
+        collect_vault_requests(cold_delta, &mut output)?;
+        collect_vault_uses(cold_delta, &mut output)?;
         collect_core_entities(base, delta, &mut output)?;
         collect_config_entities(base, delta, &mut output)?;
         collect_active_run_state(base, delta, scopes, &mut output)?;
@@ -1216,7 +1217,7 @@ fn collect_group_bot_activity(
 }
 
 fn collect_memories(
-    delta: &StateDelta,
+    delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     for (id, change) in &delta.memories.changes {
@@ -1229,7 +1230,7 @@ fn collect_memories(
 }
 
 fn collect_vault_requests(
-    delta: &StateDelta,
+    delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     for (id, change) in &delta.vault_requests.changes {
@@ -1244,7 +1245,7 @@ fn collect_vault_requests(
 }
 
 fn collect_vault_uses(
-    delta: &StateDelta,
+    delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     for ((entry, computer), inserted, _) in &delta.vault_uses.changes {
@@ -2382,7 +2383,8 @@ mod tests {
             ((owner, unmuted_group), Change::Delete { seq: seq(3) }),
         ]);
 
-        let mutations = ProjectionPlanner::mutations(&base, &delta, &[], &[]).unwrap();
+        let mutations =
+            ProjectionPlanner::mutations(&base, &delta, &ColdDelta::default(), &[], &[]).unwrap();
 
         assert!(
             mutations.iter().all(|mutation| !matches!(

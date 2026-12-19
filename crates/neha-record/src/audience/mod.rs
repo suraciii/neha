@@ -38,7 +38,7 @@ use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
-use crate::state::{HasGrants, State};
+use crate::state::{HasGrants, ReplayState, State, VaultRequestView};
 use crate::store::{Routing, RoutingIds};
 
 /// Where Hot State no longer has the facts an event names.
@@ -67,7 +67,33 @@ pub enum AudienceContext<'a> {
     },
     /// A complete State: nothing was evicted, so State alone answers.
     #[cfg_attr(not(test), allow(dead_code))]
-    FullState(&'a State),
+    FullState(&'a dyn AudienceState),
+}
+
+/// The Hot and cold surfaces a complete-audience oracle can read.
+pub trait AudienceState {
+    /// Returns the Hot control state.
+    fn hot_state(&self) -> &State;
+    /// Returns a cold Vault request, when the oracle has one loaded.
+    fn cold_vault_request(&self, _request: Id) -> Option<&VaultRequestView> {
+        None
+    }
+}
+
+impl AudienceState for State {
+    fn hot_state(&self) -> &State {
+        self
+    }
+}
+
+impl AudienceState for ReplayState {
+    fn hot_state(&self) -> &State {
+        self.hot()
+    }
+
+    fn cold_vault_request(&self, request: Id) -> Option<&VaultRequestView> {
+        self.cold().vault_request_value(&request)
+    }
 }
 
 /// The Hot resources one page observed while reading its routing rows.
@@ -77,7 +103,6 @@ pub struct HotPresence {
     approvals: HashSet<Id>,
     tasks: HashSet<Id>,
     pages: HashSet<Id>,
-    vault_requests: HashSet<Id>,
 }
 
 impl HotPresence {
@@ -113,12 +138,6 @@ impl HotPresence {
                 .filter(|page| state.page_acls.contains_key(page))
                 .copied()
                 .collect(),
-            vault_requests: ids
-                .vault_requests
-                .iter()
-                .filter(|request| state.vault_requests.contains_key(request))
-                .copied()
-                .collect(),
         }
     }
 }
@@ -151,9 +170,6 @@ impl RoutingAuthority {
         self.routing
             .pages
             .retain(|page, _| !before.pages.contains(page) || self.hot.pages.contains(page));
-        self.routing.vault_requests.retain(|request, _| {
-            !before.vault_requests.contains(request) || self.hot.vault_requests.contains(request)
-        });
     }
 }
 
@@ -564,9 +580,8 @@ struct ApprovalPage {
 impl AudienceContext<'_> {
     fn state(&self) -> &State {
         match self {
-            Self::Live { state, .. } | Self::CatchUp { state, .. } | Self::FullState(state) => {
-                state
-            }
+            Self::Live { state, .. } | Self::CatchUp { state, .. } => state,
+            Self::FullState(state) => state.hot_state(),
         }
     }
 
@@ -692,13 +707,6 @@ impl AudienceContext<'_> {
     /// Resolves one Vault request's Conversation and acting User for the
     /// candidate audience.
     fn vault_request(&self, request: Id) -> Option<RequestFacts> {
-        let state = self.state();
-        if let Some(view) = state.vault_requests.get(&request) {
-            return Some(RequestFacts {
-                chat: view.chat,
-                acting: view.acting,
-            });
-        }
         match self {
             Self::Live { routing, .. } => routing.and_then(|meta| {
                 meta.vault_requests.get(&request).map(|route| RequestFacts {
@@ -709,7 +717,7 @@ impl AudienceContext<'_> {
             Self::CatchUp {
                 authority: Some(authority),
                 ..
-            } if !authority.hot.vault_requests.contains(&request) => authority
+            } => authority
                 .routing
                 .vault_requests
                 .get(&request)
@@ -717,7 +725,11 @@ impl AudienceContext<'_> {
                     chat: route.chat,
                     acting: route.acting,
                 }),
-            Self::CatchUp { .. } | Self::FullState(_) => None,
+            Self::CatchUp { .. } => None,
+            Self::FullState(state) => state.cold_vault_request(request).map(|view| RequestFacts {
+                chat: view.chat,
+                acting: view.acting,
+            }),
         }
     }
 

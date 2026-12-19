@@ -8,9 +8,9 @@
 //! Permission rules stay owned where they already live: Approvals use
 //! [`State::approval_refusal`] and [`State::approval_audience`], Questions use
 //! [`State::question_refusal`], credential requests use
-//! [`State::credential_refusal`] beside [`State::vault_requests_for`], and
-//! takeover requests use [`State::takeover_refusal`]. This module only joins
-//! those answers into one list.
+//! [`State::credential_refusal`] beside the request rows read from the
+//! projection, and takeover requests use [`State::takeover_refusal`]. This
+//! module only joins those answers into one list.
 //!
 //! The same projection also names the caller's recent unread Board Task
 //! outcomes and carries the Primary Bot digest card. Both read the caller's
@@ -913,13 +913,16 @@ pub(crate) async fn attention_summary(
 /// keep one deterministic order, so two clients and the CLI read the same list.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult {
+pub(crate) fn attention_list(
+    state: &crate::state::ReplayState,
+    account: Id,
+) -> AttentionListResult {
     let pending_requests: Vec<VaultRequestView> = state
         .vault_requests_for(account)
         .into_iter()
         .cloned()
         .collect();
-    attention_list_with(state, account, &state.approvals, &pending_requests)
+    attention_list_with(state.hot(), account, &state.approvals, &pending_requests)
 }
 
 /// Adds every answerable Approval in a Chat and in a readable Group.
@@ -1211,8 +1214,6 @@ mod tests {
     use neha::seq::Seq;
 
     use super::*;
-    use crate::state::State;
-    use crate::store::Projection as _;
 
     fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
         Event {
@@ -1254,7 +1255,7 @@ mod tests {
 
     /// One owner, their Bot and Chat, and a second User who reads none of it.
     struct Fixture {
-        state: State,
+        state: crate::state::ReplayState,
         owner: Id,
         other: Id,
         bot: Id,
@@ -1272,7 +1273,7 @@ mod tests {
             let bot = Id::new();
             let chat = Id::new();
             let run = Id::new();
-            let mut state = State::default();
+            let mut state = crate::state::ReplayState::default();
             let mut seq = 1;
             for (user, name) in [(owner, "Ada"), (other, "Grace")] {
                 state

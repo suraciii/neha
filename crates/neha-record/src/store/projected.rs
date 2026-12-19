@@ -22,7 +22,9 @@ use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
 use crate::projection::{HydratedProjectionTrust, runtime_rebuild_refused};
-use crate::state::{ApprovalView, FatalHandlers, RuleView, SharedState, State, WakeupState};
+use crate::state::{
+    ApprovalView, ColdStore, FatalHandlers, RuleView, SharedState, State, WakeupState,
+};
 
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
@@ -663,7 +665,8 @@ impl ProjectedStore {
         state: State,
         seq: Seq,
     ) -> Result<Arc<Self>, StoreError> {
-        let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+        let wakeup =
+            WakeupState::from_state(&state, &ColdStore::complete()).map_err(StoreError::Corrupt)?;
         Self::from_state_and_wakeup(record, state, seq, wakeup)
     }
 
@@ -1168,11 +1171,12 @@ impl ProjectedStore {
                 ));
             }
             if cache.wakeup_dirty {
-                cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                    StoreError::FatalProjection(format!(
-                        "the wakeup cache could not follow synthetic record events: {error}"
-                    ))
-                })?;
+                cache.wakeup =
+                    WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
+                        StoreError::FatalProjection(format!(
+                            "the wakeup cache could not follow synthetic record events: {error}"
+                        ))
+                    })?;
                 cache.wakeup_dirty = false;
             }
             let next = if drain {
@@ -1274,11 +1278,12 @@ impl ProjectedStore {
             ));
         }
         if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                StoreError::FatalProjection(format!(
-                    "the wakeup cache could not follow synthetic record events: {error}"
-                ))
-            })?;
+            cache.wakeup =
+                WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
+                    StoreError::FatalProjection(format!(
+                        "the wakeup cache could not follow synthetic record events: {error}"
+                    ))
+                })?;
             cache.wakeup_dirty = false;
         }
         Ok(cache.wakeup.next_standing_wake(&*state, now))
@@ -1302,11 +1307,12 @@ impl ProjectedStore {
             ));
         }
         if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                StoreError::FatalProjection(format!(
-                    "the wakeup cache could not follow synthetic record events: {error}"
-                ))
-            })?;
+            cache.wakeup =
+                WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
+                    StoreError::FatalProjection(format!(
+                        "the wakeup cache could not follow synthetic record events: {error}"
+                    ))
+                })?;
             cache.wakeup_dirty = false;
         }
         Ok(cache.wakeup.has_passivation_blocking_runs(&state, now))
@@ -1331,11 +1337,12 @@ impl ProjectedStore {
             ));
         }
         if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                StoreError::FatalProjection(format!(
-                    "the wakeup cache could not follow synthetic record events: {error}"
-                ))
-            })?;
+            cache.wakeup =
+                WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
+                    StoreError::FatalProjection(format!(
+                        "the wakeup cache could not follow synthetic record events: {error}"
+                    ))
+                })?;
             cache.wakeup_dirty = false;
         }
         Ok(cache.wakeup.denied_waiting_runs().clone())
@@ -1469,7 +1476,7 @@ impl ProjectedStoreInner {
             return None;
         }
         if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).ok()?;
+            cache.wakeup = WakeupState::from_state(&state, &ColdStore::complete()).ok()?;
             cache.wakeup_dirty = false;
         }
         Some(cache.wakeup.next_wakeup_at(&*state, now))
@@ -1584,7 +1591,7 @@ impl ProjectedStoreInner {
                         )));
                     }
                     if cache.wakeup_dirty {
-                        cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
+                        cache.wakeup = WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
                             StoreError::ProjectionRejected(format!(
                                 "the wakeup cache could not follow synthetic record events: {error}"
                             ))

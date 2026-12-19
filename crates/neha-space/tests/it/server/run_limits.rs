@@ -8,7 +8,6 @@ use neha::id::Id;
 use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::surface::CommandCall;
-use neha_space::Projection;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
@@ -1172,8 +1171,6 @@ async fn a_steer_is_read_before_the_run_stops_at_its_action_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_steer_that_races_a_wall_clock_deadline_is_not_read() {
-    use neha_space::Projection as _;
-
     let mut fixture = fixture(
         "[limits]\nrun_wall_clock = \"1m\"\nrun_max_actions = 10\n",
         vec![hold("the answer")],

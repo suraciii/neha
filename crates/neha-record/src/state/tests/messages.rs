@@ -91,6 +91,7 @@ fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     apply_event(
         &mut overlay,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::MessageAdded,
             Author::User(owner),
@@ -99,7 +100,12 @@ fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
         ),
     )
     .unwrap();
-    apply_event(&mut overlay, &compacted).unwrap();
+    apply_event(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &compacted,
+    )
+    .unwrap();
     assert_eq!(overlay.materialize(), state);
 
     let encoded = serde_json::to_vec(&base).unwrap();
@@ -156,6 +162,7 @@ fn a_repeated_group_reply_updates_its_thread_once_per_added_event() {
     for (at, text) in replies {
         apply_event(
             &mut overlay,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::MessageAdded,
                 Author::User(owner),
@@ -275,6 +282,7 @@ fn message_added_does_not_iterate_the_base_history() {
     probes::reset();
     apply_event(
         &mut overlay,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::MessageAdded,
             Author::User(owner),

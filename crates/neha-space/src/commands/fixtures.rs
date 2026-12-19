@@ -379,8 +379,12 @@ impl TestSpace {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<State>(&mut self.plane.state.write().unwrap(), &event)
-            .expect("the test Run is valid");
+        crate::state::apply_event::<State, crate::state::ColdStore>(
+            &mut self.plane.state.write().unwrap(),
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        )
+        .expect("the test Run is valid");
         run
     }
 

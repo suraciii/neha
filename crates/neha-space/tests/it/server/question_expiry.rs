@@ -10,7 +10,6 @@ use neha::seq::Seq;
 use neha::surface::{
     EXPIRY_CAPABILITY, GroupCreate, MessageSend, QUESTION_CAPABILITY, VAULT_CAPABILITY,
 };
-use neha_space::State;
 use neha_space::test_support::expiry::ManualClock;
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
@@ -712,7 +711,7 @@ async fn two_devices_answering_one_question_record_one_decision_and_replay() {
             .count(),
         1
     );
-    let mut replayed = State::default();
+    let mut replayed = neha_space::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1173,7 +1172,7 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
             .count(),
         1
     );
-    let mut replayed = State::default();
+    let mut replayed = neha_space::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1209,7 +1208,7 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         &fixture.recorded.lock().unwrap(),
         "expired"
     ));
-    let mut replayed = State::default();
+    let mut replayed = neha_space::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1302,7 +1301,7 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
             .count(),
         1
     );
-    let mut replayed = State::default();
+    let mut replayed = neha_space::state::ReplayState::default();
     restarted
         .test_fields()
         .store
@@ -1760,7 +1759,7 @@ async fn a_file_answer_uses_the_same_rendering_on_first_resume_and_replay() {
         &expected
     ));
     {
-        let mut replayed = State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         fixture
             .running
             .test_fields()
@@ -1829,7 +1828,6 @@ async fn an_expired_credential_saves_no_value_and_continues() {
             .expect("VaultRequest stays in SQL");
         assert!(stored.expired);
         let state = fixture.running.test_fields().state.read().unwrap();
-        assert!(state.vault_requests.is_empty());
         assert!(state.vault.is_empty(), "expiry never saves a Vault value");
     }
     let events = fixture

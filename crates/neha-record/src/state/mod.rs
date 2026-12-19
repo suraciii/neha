@@ -21,6 +21,7 @@ use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
+pub use cold::{ColdAccess, ColdDelta, ColdSnapshot, ColdStore, ReplayState};
 pub use container::{ContainerKind, HasGrants};
 use history::ClearAndShrink;
 pub use history::HistoryChange;
@@ -119,6 +120,7 @@ pub use approvals::{ApprovalRefusal, GroupApprovalFacts};
 pub use board::forms_cycle;
 pub mod bots;
 pub mod chats;
+pub mod cold;
 pub use chats::format_message_text;
 pub mod computers;
 pub mod container;
@@ -963,15 +965,9 @@ pub struct State {
     pub mcps: Vec<McpServerView>,
     /// The installed packages, in the order the record installed them.
     pub plugins: Vec<PluginView>,
-    /// The memory entries, by identifier; a removed entry is gone and a
-    /// replaced one keeps its record with `superseded = true`.
-    pub memories: HashMap<Id, MemoryView>,
     /// The Vault entries in the order the record saved them; a replaced or
     /// removed entry is gone.
     pub vault: Vec<VaultView>,
-    /// The credential requests, by identifier. A decided request stays so its
-    /// run's answer can refer to it; a removed entry's request keeps no entry.
-    pub vault_requests: HashMap<Id, VaultRequestView>,
     /// The (run, entry) pairs a one-off grant admitted while the run works.
     ///
     /// A persistent grant changes the entry's `bots` instead; this admits an
@@ -990,13 +986,6 @@ pub struct State {
     /// returns the answer instead of asking for the credential again.
     /// `RunFinished` drops the run's answers.
     pub vault_answers: HashMap<(Id, u32, String), String>,
-    /// The (entry, Computer) pairs a `neha.vault.used` event delivered.
-    ///
-    /// Not part of the wire model: a value a Computer already received can
-    /// appear in a later action's output after the entry becomes unreadable,
-    /// so the runtime withholds that output instead of scrubbing bytes it can
-    /// no longer name.
-    vault_uses: HashSet<(Id, Id)>,
     /// The latest `neha.vault.used` delivery of each entry, by entry.
     ///
     /// Derived from the record, so a replay rebuilds it; a removed entry drops
@@ -1129,6 +1118,25 @@ pub struct State {
 }
 
 impl State {
+    /// Applies one event to this Hot-only projection in a test.
+    ///
+    /// The complete replay oracle that also checks cold collections is
+    /// [`ReplayState`]. A test that tries to apply an event whose state lives
+    /// in the cold store is refused so it cannot silently pass with the cold
+    /// write dropped; migrate that test to [`ReplayState`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn apply(&mut self, event: &Event) -> Result<(), String> {
+        let mut cold = ColdStore::complete();
+        apply_event(self, &mut cold, event)?;
+        if !cold.into_delta().is_empty() {
+            return Err(
+                "this test applies an event with cold state; use ReplayState instead".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Checks parity on private Hot-state fields between an entities-hydrated
     /// `State` and a full event-replayed `State`.
     #[cfg(any(test, feature = "test-support"))]
@@ -1154,9 +1162,6 @@ impl State {
             .map(|(id, usage)| (*id, usage.clone()))
             .collect();
         check_eq!("run_usage", self.run_usage, active_run_usage);
-        if !self.vault_uses.is_empty() {
-            return Err("entities-hydrated Hot State must not retain vault_uses".to_owned());
-        }
         check_eq!(
             "vault_last_uses",
             self.vault_last_uses,
@@ -1534,10 +1539,6 @@ impl State {
         self.page_acls.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.tasks.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.approvals.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.memories.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.vault_requests
-            .clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.vault_uses.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.group_threads.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.compactions.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.standing_firings
@@ -1695,15 +1696,14 @@ pub fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> String {
     section
 }
 
-impl Projection for State {
-    fn apply(&mut self, event: &Event) -> Result<(), String> {
-        apply_event::<State>(self, event)
-    }
-}
-
 /// Applies one event through the sole reducer shared by full and overlay state.
-pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), String> {
+pub fn apply_event<S: StateAccess, C: ColdAccess>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+) -> Result<(), String> {
     state.begin_event(event.seq);
+    cold.begin_event(event.seq);
     let result = (|| {
         let activity_run = event
             .data
@@ -1716,7 +1716,7 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
             .map_err(|error| error.to_string())?;
         match data {
             EventData::UserJoined(data) => users::apply_joined(state, event, data)?,
-            EventData::UserRemoved(data) => users::apply_removed(state, event, data)?,
+            EventData::UserRemoved(data) => users::apply_removed(state, cold, event, data)?,
             EventData::UserUpdated(data) => users::apply_updated(state, event, data)?,
             EventData::InvitationChanged(_) => users::apply_invitation_changed()?,
             EventData::SpaceUpdated(data) => users::apply_space_updated(state, event, data)?,
@@ -1735,7 +1735,7 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
             EventData::BotUpdated(data) => bots::apply_updated(state, data)?,
             EventData::BotRenamed(data) => bots::apply_renamed(state, data)?,
             EventData::BotAccessChanged(data) => bots::apply_access_changed(state, event, data)?,
-            EventData::BotDeleted(data) => bots::apply_deleted(state, event, data)?,
+            EventData::BotDeleted(data) => bots::apply_deleted(state, cold, event, data)?,
             EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(state, data)?,
             EventData::ProviderRemoved(data) => providers::apply_removed(state, data)?,
             EventData::ComputerCreated(data) => computers::apply_created(state, data)?,
@@ -1780,7 +1780,7 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
             EventData::BoardCanvasSaved(data) => {
                 board::apply_board_canvas_saved(state, event, data)?
             }
-            EventData::BoardDeleted(data) => board::apply_board_deleted(state, event, data)?,
+            EventData::BoardDeleted(data) => board::apply_board_deleted(state, cold, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a notification mute is written by a User".to_owned());
@@ -1896,24 +1896,24 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
             EventData::PluginRemoved(data) => plugins::apply_removed(state, data)?,
             EventData::PluginEnabled(data) => plugins::apply_enabled(state, data)?,
             EventData::PluginDisabled(data) => plugins::apply_disabled(state, data)?,
-            EventData::MemoryAdded(data) => memory::apply_added(state, event, data)?,
-            EventData::MemoryRemoved(data) => memory::apply_removed(state, event, data)?,
+            EventData::MemoryAdded(data) => memory::apply_added(state, cold, event, data)?,
+            EventData::MemoryRemoved(data) => memory::apply_removed(state, cold, event, data)?,
             EventData::MemoryAnswered(data) => memory::apply_answered(state, event, data)?,
             EventData::ChatCompacted(data) => chats::apply_compacted(state, event, data)?,
             EventData::RunWaiting(data) => runs::apply_waiting(state, event, data)?,
             EventData::RunResumed(data) => runs::apply_resumed(state, event, data)?,
             EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
             EventData::RunPlanned(data) => runs::apply_planned(state, event, data)?,
-            EventData::VaultRequested(data) => vault::apply_requested(state, event, data)?,
-            EventData::VaultSaved(data) => vault::apply_saved(state, event, data)?,
-            EventData::VaultAnswered(data) => vault::apply_answered(state, event, data)?,
-            EventData::VaultDeclined(data) => vault::apply_declined(state, event, data)?,
-            EventData::CredentialExpired(data) => vault::apply_expired(state, event, data)?,
+            EventData::VaultRequested(data) => vault::apply_requested(state, cold, event, data)?,
+            EventData::VaultSaved(data) => vault::apply_saved(state, cold, event, data)?,
+            EventData::VaultAnswered(data) => vault::apply_answered(state, cold, event, data)?,
+            EventData::VaultDeclined(data) => vault::apply_declined(state, cold, event, data)?,
+            EventData::CredentialExpired(data) => vault::apply_expired(state, cold, event, data)?,
             EventData::VaultRemoved(data) => vault::apply_removed(state, event, data)?,
-            EventData::VaultUsed(data) => vault::apply_used(state, event, data)?,
+            EventData::VaultUsed(data) => vault::apply_used(state, cold, event, data)?,
             EventData::VaultUpdated(data) => vault::apply_updated(state, event, data)?,
             EventData::VaultRequestGranted(data) => {
-                vault::apply_request_granted(state, event, data)?
+                vault::apply_request_granted(state, cold, event, data)?
             }
             EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
             EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
@@ -1942,8 +1942,10 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
     })();
     if result.is_err() {
         state.rollback_event();
+        cold.rollback_event();
     } else {
         state.commit_event();
+        cold.commit_event();
     }
     result
 }
@@ -2025,18 +2027,43 @@ mod cold_state_tests {
         let unmuted = mute_event(owner, scope, false, 3);
 
         let mut base = State::default();
-        apply_event::<State>(&mut base, &joined).unwrap();
+        apply_event::<State, crate::state::ColdStore>(
+            &mut base,
+            &mut crate::state::ColdStore::complete(),
+            &joined,
+        )
+        .unwrap();
         let mut direct = base.clone();
-        apply_event::<State>(&mut direct, &muted).unwrap();
-        apply_event::<State>(&mut direct, &unmuted).unwrap();
+        apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &muted,
+        )
+        .unwrap();
+        apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &unmuted,
+        )
+        .unwrap();
         assert!(!direct.notification_mutes.contains_key(&(owner, scope)));
         assert!(!direct.muted(owner, scope));
 
         let mut committed = base.clone();
-        apply_event::<State>(&mut committed, &muted).unwrap();
+        apply_event::<State, crate::state::ColdStore>(
+            &mut committed,
+            &mut crate::state::ColdStore::complete(),
+            &muted,
+        )
+        .unwrap();
         assert!(committed.muted(owner, scope));
         let mut overlay = OverlayState::new(&committed, ReadSet::all());
-        apply_event::<OverlayState<'_>>(&mut overlay, &unmuted).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &unmuted,
+        )
+        .unwrap();
         let materialized = overlay.materialize();
         assert_eq!(materialized.notification_mutes, direct.notification_mutes);
         assert!(!materialized.muted(owner, scope));
@@ -2289,11 +2316,6 @@ mod cold_state_tests {
             state.page_acls.insert(Id::new(), page_acl());
             state.tasks.insert(Id::new(), task_view(index + 1));
             state.approvals.push(approval_view(index + 1));
-            state.memories.insert(Id::new(), memory_view(index + 1));
-            state
-                .vault_requests
-                .insert(Id::new(), vault_request_view(index + 1));
-            state.vault_uses.insert((Id::new(), Id::new()));
             state.group_threads.insert(
                 Id::new(),
                 HashMap::from([(Id::new(), thread_view(index + 1))]),
@@ -2306,14 +2328,11 @@ mod cold_state_tests {
         state
     }
 
-    fn capacities(state: &State) -> [usize; 9] {
+    fn capacities(state: &State) -> [usize; 6] {
         [
             state.pages.capacity(),
             state.page_acls.capacity(),
             state.approvals.capacity(),
-            state.memories.capacity(),
-            state.vault_requests.capacity(),
-            state.vault_uses.capacity(),
             state.group_threads.capacity(),
             state.compactions.capacity(),
             state.standing_firings.capacity(),
@@ -2327,9 +2346,6 @@ mod cold_state_tests {
         assert!(state.page_acls.is_empty(), "page_acls");
         assert!(state.tasks.is_empty(), "tasks");
         assert!(state.approvals.is_empty(), "approvals");
-        assert!(state.memories.is_empty(), "memories");
-        assert!(state.vault_requests.is_empty(), "vault_requests");
-        assert!(state.vault_uses.is_empty(), "vault_uses");
         assert!(state.group_threads.is_empty(), "group_threads");
         assert!(state.compactions.is_empty(), "compactions");
         assert!(state.standing_firings.is_empty(), "standing_firings");
@@ -2356,5 +2372,272 @@ mod cold_state_tests {
 
         assert_cold_collections_empty(&state);
         assert_eq!(capacities(&state), before);
+    }
+
+    #[test]
+    fn cold_store_from_snapshot_reports_unloaded_memories_and_vault_requests() {
+        let memory_id = Id::new();
+        let request_id = Id::new();
+        let run_id = Id::new();
+        let mut memory = memory_view(1);
+        memory.memory = memory_id;
+        let mut request = vault_request_view(1);
+        request.request = request_id;
+        let snapshot = ColdSnapshot {
+            memories: HashMap::from([(memory_id, memory)]),
+            vault_requests: HashMap::from([(request_id, request)]),
+            ..ColdSnapshot::default()
+        };
+        let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::default());
+        let mut state = State::default();
+
+        let removed = event(
+            EventKind::MemoryRemoved,
+            Author::User(Id::new()),
+            serde_json::json!({"memory": memory_id}),
+            2,
+        );
+        assert_eq!(
+            apply_event(&mut state, &mut cold, &removed),
+            Err(format!("reducer read set omitted Memories {memory_id:?}")),
+            "a reducer read outside its Memory read set must report NotLoaded"
+        );
+
+        let expired = event(
+            EventKind::CredentialExpired,
+            Author::Bot(Id::new()),
+            serde_json::json!({"request": request_id, "run": run_id}),
+            3,
+        );
+        assert_eq!(
+            apply_event(&mut state, &mut cold, &expired),
+            Err(format!(
+                "reducer read set omitted VaultRequests {request_id:?}"
+            )),
+            "a reducer read outside its VaultRequest read set must report NotLoaded"
+        );
+    }
+
+    #[test]
+    fn cold_store_reads_vault_request_writes_inside_one_batch() {
+        use super::tests::{acted_event, queue_run, vault_requested, vault_saved, vault_state};
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        let run = Id::new();
+        let request = Id::new();
+        let entry = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+
+        let requested = acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(request, run, chat, bot, owner, "site-api-key", None),
+            5,
+        );
+        apply_event(&mut state, &mut cold, &requested).unwrap();
+        assert!(
+            cold.vault_request_value(&request).is_some(),
+            "VaultRequested writes the request into the batch overlay"
+        );
+
+        let saved = acted_event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            owner,
+            vault_saved(
+                entry,
+                owner,
+                "site-api-key",
+                neha::vault::VaultBots::All,
+                Some(request),
+                None,
+            ),
+            6,
+        );
+        apply_event(&mut state, &mut cold, &saved).unwrap();
+        assert!(
+            cold.vault_request_value(&request)
+                .expect("the request written earlier in the batch")
+                .saved,
+            "VaultSaved reads the request written earlier in the same batch"
+        );
+
+        let answered = acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "Saved the Vault entry.",
+            }),
+            7,
+        );
+        apply_event(&mut state, &mut cold, &answered).unwrap();
+        assert!(
+            cold.vault_request_value(&request)
+                .expect("the request written earlier in the batch")
+                .answered,
+            "VaultAnswered reads and updates the request earlier in the same batch"
+        );
+    }
+
+    #[test]
+    fn cold_store_transaction_rolls_back_and_memory_and_vault_use_writes_are_visible() {
+        use crate::state::ColdAccess as _;
+
+        let memory_id = Id::new();
+        let mut memory = memory_view(1);
+        memory.memory = memory_id;
+        let entry = Id::new();
+        let computer = Id::new();
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+
+        cold.begin_event(Seq::from_i64(2).unwrap());
+        cold.insert_memory(memory_id, memory.clone());
+        cold.insert_vault_use(entry, computer);
+        assert!(matches!(
+            cold.memory(&memory_id),
+            Lookup::Loaded(view) if view == &memory
+        ));
+        assert!(cold.vault_use_seen(entry, computer));
+        cold.rollback_event();
+        assert!(cold.memory_value(&memory_id).is_none());
+        assert!(!cold.vault_use_seen(entry, computer));
+
+        cold.begin_event(Seq::from_i64(3).unwrap());
+        cold.insert_memory(memory_id, memory.clone());
+        cold.insert_vault_use(entry, computer);
+        cold.commit_event();
+        assert_eq!(cold.memory_value(&memory_id), Some(&memory));
+        assert!(cold.vault_use_seen(entry, computer));
+        let delta = cold.clone().into_delta();
+        assert!(matches!(
+            delta.memories.changes.as_slice(),
+            [(id, Change::Upsert(touch))]
+                if *id == memory_id && touch.value == memory && touch.seq == Seq::from_i64(3).unwrap()
+        ));
+        assert_eq!(
+            delta.vault_uses.changes,
+            vec![((entry, computer), true, Seq::from_i64(3).unwrap())]
+        );
+
+        let mut removed = ColdStore::from_snapshot(
+            ColdSnapshot {
+                memories: HashMap::from([(memory_id, memory.clone())]),
+                ..ColdSnapshot::default()
+            },
+            ReadSet::all(),
+        );
+        removed.begin_event(Seq::from_i64(4).unwrap());
+        assert_eq!(removed.remove_memory(&memory_id), Some(memory));
+        assert!(matches!(removed.memory(&memory_id), Lookup::Absent));
+        removed.commit_event();
+        assert!(matches!(
+            removed.into_delta().memories.changes.as_slice(),
+            [(id, Change::Delete { seq })] if *id == memory_id && *seq == Seq::from_i64(4).unwrap()
+        ));
+    }
+
+    #[test]
+    fn cold_delta_projects_memory_vault_request_and_vault_use_mutations() {
+        use crate::projection::{ProjectionMutation, ProjectionPlanner};
+
+        let memory_upsert = Id::new();
+        let memory_delete = Id::new();
+        let request_upsert = Id::new();
+        let request_delete = Id::new();
+        let entry = Id::new();
+        let computer = Id::new();
+        let removed_entry = Id::new();
+        let mut memory = memory_view(1);
+        memory.memory = memory_upsert;
+        let mut request = vault_request_view(2);
+        request.request = request_upsert;
+
+        let mut cold_delta = ColdDelta::default();
+        cold_delta.memories.changes.extend([
+            (
+                memory_upsert,
+                Change::Upsert(Touch {
+                    value: memory,
+                    seq: Seq::from_i64(4).unwrap(),
+                }),
+            ),
+            (
+                memory_delete,
+                Change::Delete {
+                    seq: Seq::from_i64(5).unwrap(),
+                },
+            ),
+        ]);
+        cold_delta.vault_requests.changes.extend([
+            (
+                request_upsert,
+                Change::Upsert(Touch {
+                    value: request,
+                    seq: Seq::from_i64(6).unwrap(),
+                }),
+            ),
+            (
+                request_delete,
+                Change::Delete {
+                    seq: Seq::from_i64(7).unwrap(),
+                },
+            ),
+        ]);
+        cold_delta.vault_uses.changes.extend([
+            ((entry, computer), true, Seq::from_i64(8).unwrap()),
+            ((removed_entry, computer), false, Seq::from_i64(9).unwrap()),
+        ]);
+
+        let mutations = ProjectionPlanner::mutations(
+            &State::default(),
+            &StateDelta::default(),
+            &cold_delta,
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            mutations.len(),
+            5,
+            "unexpected cold mutations: {mutations:?}"
+        );
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::MemoryUpsert(row)
+                if row.memory_id == memory_upsert.to_string()
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::MemoryDelete(id) if *id == memory_delete
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::VaultRequestUpsert(row)
+                if row.request_id == request_upsert.to_string()
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::VaultRequestDelete(id) if *id == request_delete
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::VaultUseUpsert(row)
+                if row.entry_id == entry.to_string()
+                    && row.computer_id == computer.to_string()
+        )));
+        assert!(
+            !mutations.iter().any(|mutation| matches!(
+                mutation,
+                ProjectionMutation::VaultUseUpsert(row)
+                    if row.entry_id == removed_entry.to_string()
+            )),
+            "an unset vault-use delta does not produce an upsert"
+        );
     }
 }

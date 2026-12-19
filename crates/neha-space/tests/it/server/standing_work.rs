@@ -149,8 +149,8 @@ impl Fixture {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 
-    async fn full_state(&self) -> neha_space::State {
-        let mut state = neha_space::State::default();
+    async fn full_state(&self) -> neha_space::state::ReplayState {
+        let mut state = neha_space::state::ReplayState::default();
         self.running
             .test_fields()
             .store
@@ -160,7 +160,11 @@ impl Fixture {
         state
     }
 
-    async fn wait_for_full(&self, what: &str, mut ready: impl FnMut(&neha_space::State) -> bool) {
+    async fn wait_for_full(
+        &self,
+        what: &str,
+        mut ready: impl FnMut(&neha_space::state::ReplayState) -> bool,
+    ) {
         tokio::time::timeout(Duration::from_secs(60), async {
             while !ready(&self.full_state().await) {
                 tokio::time::sleep(Duration::from_millis(5)).await;

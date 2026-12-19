@@ -597,14 +597,10 @@ async fn context_is_redacted_bounded_and_carries_the_callers_own_view() {
     {
         let mut state = space.plane.state.write().unwrap();
         seed_secrets(&mut state, owner.id, private);
-        // Production evicts Tasks and Memories from Hot state after commit;
-        // the command must still read both from the Store.
+        // Production evicts Tasks from Hot state after commit; the command
+        // must still read both Tasks and Memories from the Store.
         state.evict_cold_history();
         assert!(state.tasks.is_empty(), "Tasks are evicted from Hot state");
-        assert!(
-            state.memories.is_empty(),
-            "Memories are evicted from Hot state"
-        );
     }
 
     let result = result_of(&space, &owner, command(bot, "zh")).await;

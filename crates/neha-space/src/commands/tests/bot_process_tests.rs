@@ -479,7 +479,7 @@ mod standing_work {
             .await
             .unwrap();
         neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
-        let mut replayed = State::default();
+        let mut replayed = crate::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let replayed = replayed.standing_work.get(&work.work).unwrap();
         assert!(replayed.done);
@@ -1587,7 +1587,12 @@ mod standing_work {
                 command: None,
                 data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed"}),
             };
-            neha_record::store::Projection::apply(&mut *state.write().unwrap(), &event).unwrap();
+            neha_record::state::apply_event(
+                &mut *state.write().unwrap(),
+                &mut neha_record::state::ColdStore::complete(),
+                &event,
+            )
+            .unwrap();
         }
         ops.maybe_auto_pause(work.work).await.unwrap();
         assert!(ops.view(work.work).unwrap().paused);
@@ -1643,7 +1648,12 @@ mod standing_work {
                 command: None,
                 data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed again"}),
             };
-            neha_record::store::Projection::apply(&mut *state.write().unwrap(), &event).unwrap();
+            neha_record::state::apply_event(
+                &mut *state.write().unwrap(),
+                &mut neha_record::state::ColdStore::complete(),
+                &event,
+            )
+            .unwrap();
         }
         ops.maybe_auto_pause(work.work).await.unwrap();
         assert_eq!(state.read().unwrap().messages.len(), 2);

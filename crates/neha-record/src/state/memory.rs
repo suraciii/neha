@@ -8,12 +8,19 @@
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{Author, Event, MemoryAdded, MemoryAnswered, MemoryRemoved};
 
+use super::cold::ColdAccess;
 use super::*;
 
 /// Adds a Memory entry and supersedes the entries it replaces.
-pub(super) fn apply_added<S>(state: &mut S, event: &Event, data: MemoryAdded) -> Result<(), String>
+pub(super) fn apply_added<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: MemoryAdded,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let owner = state
         .bot(&data.bot)
@@ -67,14 +74,14 @@ where
             }
         }
     }
-    if present(state.memory(&data.memory))? {
+    if present(cold.memory(&data.memory))? {
         return Err("a memory entry is recorded once".to_owned());
     }
     // The write replaces only entries the acting User may remove, so a rule
     // cannot be replaced by someone it does not bind.
     for replaced in &data.replaces {
         let target = required(
-            state.memory(replaced),
+            cold.memory(replaced),
             "a replaced entry must belong to the Bot's memory",
         )?;
         if target.bot != data.bot {
@@ -88,12 +95,12 @@ where
         }
     }
     for replaced in &data.replaces {
-        if let Lookup::Loaded(entry) = state.memory_mut(replaced) {
+        if let Lookup::Loaded(entry) = cold.memory_mut(replaced) {
             entry.superseded = true;
             entry.superseded_by = Some(data.memory);
         }
     }
-    state.insert_memory(
+    cold.insert_memory(
         data.memory,
         MemoryView {
             memory: data.memory,
@@ -117,16 +124,18 @@ where
 }
 
 /// Removes a Memory entry under the Bot or User's authority.
-pub(super) fn apply_removed<S>(
+pub(super) fn apply_removed<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: MemoryRemoved,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let entry = required(
-        state.memory(&data.memory),
+        cold.memory(&data.memory),
         "a removed memory entry must exist",
     )?;
     if entry.superseded {
@@ -162,7 +171,7 @@ where
             }
         }
     }
-    state.remove_memory(&data.memory);
+    cold.remove_memory(&data.memory);
     Ok(())
 }
 
@@ -221,47 +230,8 @@ impl State {
         StateAccess::may_remove_memory(self, entry, acting)
     }
 
-    /// Returns every memory entry of one Bot, a replaced entry included.
-    #[must_use]
-    pub fn memories_of(&self, bot: Id) -> Vec<&MemoryView> {
-        let mut entries: Vec<&MemoryView> = self
-            .memories
-            .values()
-            .filter(|entry| entry.bot == bot && !self.memory_orphaned(entry))
-            .collect();
-        entries.sort_by_key(|entry| (entry.seq, entry.memory));
-        entries
-    }
-
-    /// Returns the memory entries of one Bot that still apply.
-    #[must_use]
-    pub fn active_memories_of(&self, bot: Id) -> Vec<&MemoryView> {
-        let mut entries: Vec<&MemoryView> = self
-            .memories
-            .values()
-            .filter(|entry| entry.bot == bot && !entry.superseded && !self.memory_orphaned(entry))
-            .collect();
-        entries.sort_by_key(|entry| (entry.seq, entry.memory));
-        entries
-    }
-
-    /// Returns the bytes of one kind one Bot's memory holds in one scope.
-    ///
-    /// Each `(Bot, scope, scope_id)` has its own budget, because a request
-    /// injects at most one scope's entries.
-    #[must_use]
-    pub fn memory_used_in(
-        &self,
-        bot: Id,
-        scope: MemoryScope,
-        scope_id: Option<Id>,
-        kind: MemoryKind,
-    ) -> usize {
-        self.memory_used_in_entries(self.memories.values(), bot, scope, scope_id, kind)
-    }
-
     /// Returns the bytes of one kind one Bot's memory holds in one scope,
-    /// computed over SQL-fetched memory rows instead of resident `State::memories`.
+    /// computed over SQL-fetched memory rows or a cold snapshot.
     #[must_use]
     pub fn memory_used_in_entries<'a>(
         &self,

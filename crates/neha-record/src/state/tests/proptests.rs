@@ -11,7 +11,6 @@ use serde_json::json;
 use crate::audience::{Audience, AudienceContext, candidate_accounts};
 use crate::commit::CommitPlan;
 use crate::state::{ChatStatus, OverlayState, ReadSet, State, WakeupState, apply_event};
-use crate::store::Projection as _;
 
 use super::{acted_event, chat_projection, event, message_added};
 
@@ -82,10 +81,10 @@ proptest! {
         let push_apply = |ev: Event, state: &mut State, history: &mut Vec<Event>| {
             // Check OverlayState + CommitPlan parity at every single step.
             let before = state.clone();
-            let wakeup = WakeupState::from_state(&before).unwrap();
+            let wakeup = WakeupState::from_state(&before, &crate::state::ColdStore::complete()).unwrap();
             let mut overlay = OverlayState::new(&before, ReadSet::all());
-            let direct_res = apply_event::<State>(state, &ev);
-            let overlay_res = apply_event::<OverlayState<'_>>(&mut overlay, &ev);
+            let direct_res = apply_event::<State, crate::state::ColdStore>(state, &mut crate::state::ColdStore::complete(), &ev);
+            let overlay_res = apply_event::<OverlayState<'_>, crate::state::ColdStore>(&mut overlay, &mut crate::state::ColdStore::complete(), &ev);
             assert_eq!(direct_res, overlay_res);
             assert!(direct_res.is_ok(), "valid op failed: {direct_res:?}");
             assert_eq!(&overlay.materialize(), state);
@@ -99,7 +98,7 @@ proptest! {
                 plan.apply(base_seq, &mut planned, &mut planned_wakeup)
                     .expect("CommitPlan apply must succeed");
                 assert_eq!(&planned, state);
-                assert_eq!(planned_wakeup, WakeupState::from_state(state).unwrap());
+                assert_eq!(planned_wakeup, WakeupState::from_state(state, &crate::state::ColdStore::complete()).unwrap());
             }
             history.push(ev);
         };

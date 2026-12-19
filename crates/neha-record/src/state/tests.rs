@@ -9,11 +9,10 @@ use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind};
 
 use super::{
-    AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, FULL_ACCESS_CONSENT_VERSION, Lookup,
-    MaterializeStateDelta, OverlayState, PlanProgress, ReadSet, RunStatus, State,
-    TAKEOVER_DECLINED_NOTE, apply_event,
+    AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, ColdSnapshot, ColdStore,
+    FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
+    ReadSet, ReplayState, RunStatus, State, TAKEOVER_DECLINED_NOTE, apply_event,
 };
-use crate::store::Projection as _;
 
 /// Returns a State comparison view with the runtime-ephemeral fields removed.
 /// StateDelta intentionally does not carry these fields; reducers must leave
@@ -87,7 +86,7 @@ pub(super) fn event(kind: EventKind, author: Author, data: serde_json::Value, se
     }
 }
 
-fn acted_event(
+pub(super) fn acted_event(
     kind: EventKind,
     author: Author,
     acting: Id,
@@ -227,8 +226,25 @@ fn chat_projection(state: &State, chat: Id) -> (ChatStatus, Option<Id>) {
 }
 
 /// Applies a run event one Bot records.
+pub(super) trait ApplyEventTest {
+    fn apply_event_test(&mut self, event: &Event) -> Result<(), String>;
+}
+
+impl ApplyEventTest for State {
+    fn apply_event_test(&mut self, event: &Event) -> Result<(), String> {
+        self.apply(event)
+    }
+}
+
+impl ApplyEventTest for ReplayState {
+    fn apply_event_test(&mut self, event: &Event) -> Result<(), String> {
+        self.apply(event)
+    }
+}
+
+/// Applies a run event one Bot records.
 fn apply_run(
-    state: &mut State,
+    state: &mut impl ApplyEventTest,
     kind: EventKind,
     bot: Id,
     acting: Id,
@@ -236,7 +252,7 @@ fn apply_run(
     seq: i64,
 ) {
     state
-        .apply(&acted_event(kind, Author::Bot(bot), acting, data, seq))
+        .apply_event_test(&acted_event(kind, Author::Bot(bot), acting, data, seq))
         .unwrap();
 }
 
@@ -254,7 +270,7 @@ fn apply_decision(state: &mut State, owner: Id, data: serde_json::Value, seq: i6
 }
 
 /// The data a run names itself with when it is queued or started.
-fn run_data(chat: Id, bot: Id, run: Id) -> serde_json::Value {
+pub(super) fn run_data(chat: Id, bot: Id, run: Id) -> serde_json::Value {
     serde_json::json!({
         "run": run,
         "chat": chat,
@@ -859,7 +875,7 @@ fn a_replayed_provider_update_keeps_its_name_and_enabled_state() {
 ///
 /// The owner is a joined User as well, so an event that names the owner of
 /// a Vault entry can project.
-fn vault_state() -> (State, Id, Id, Id) {
+pub(super) fn vault_state() -> (State, Id, Id, Id) {
     let (mut state, owner, bot, chat) = bot_state(1);
     state
         .apply(&event(
@@ -874,7 +890,7 @@ fn vault_state() -> (State, Id, Id, Id) {
 }
 
 /// Queues one run of a known Bot and Chat.
-fn queue_run(state: &mut State, owner: Id, bot: Id, chat: Id, run: Id, seq: i64) {
+pub(super) fn queue_run(state: &mut State, owner: Id, bot: Id, chat: Id, run: Id, seq: i64) {
     state
         .apply(&acted_event(
             EventKind::RunQueued,
@@ -1024,7 +1040,7 @@ fn a_question_answer_message_must_belong_to_the_acting_user() {
 
 /// One credential request as the record keeps it.
 #[allow(clippy::too_many_arguments)]
-fn vault_requested(
+pub(super) fn vault_requested(
     request: Id,
     run: Id,
     chat: Id,
@@ -1051,7 +1067,7 @@ fn vault_requested(
 }
 
 /// One saved entry as the record keeps it.
-fn vault_saved(
+pub(super) fn vault_saved(
     entry: Id,
     owner: Id,
     name: &str,
@@ -2501,7 +2517,7 @@ fn a_user_prefers_steer_until_their_own_event_says_queue() {
 fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
     use neha::record::TaskState;
 
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     let computer_id = Id::new();
     let bot = Id::new();

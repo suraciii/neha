@@ -3,9 +3,20 @@
 use super::*;
 use neha::memory::MemoryScope;
 
+/// A ReplayState over the Hot fixture, with a complete cold projection.
+fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
+    let (state, owner, bot, chat) = bot_state(seq);
+    (
+        ReplayState::from_snapshot(state, ColdSnapshot::default()),
+        owner,
+        bot,
+        chat,
+    )
+}
+
 #[test]
 fn a_memory_entry_projects_and_a_write_supersedes_what_it_replaces() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let rule = Id::new();
     let note = Id::new();
     // The owner's words gave a rule; the Bot wrote a note acting for the
@@ -76,7 +87,7 @@ fn a_memory_entry_projects_and_a_write_supersedes_what_it_replaces() {
 
 #[test]
 fn a_memory_entry_removal_leaves_no_entry_behind() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let memory = Id::new();
     state
         .apply(&acted_event(
@@ -109,13 +120,13 @@ fn a_memory_entry_removal_leaves_no_entry_behind() {
         ))
         .unwrap();
 
-    assert!(state.memories.is_empty());
+    assert!(state.cold().memories_iter().next().is_none());
     assert!(state.active_memories_of(bot).is_empty());
 }
 
 #[test]
 fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let alice = Id::new();
     let bob = Id::new();
     // The Bot is shared, so another User may hold a Chat with it.
@@ -199,8 +210,8 @@ fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
         .unwrap();
     assert!(
         state
-            .memories
-            .values()
+            .cold()
+            .memories_iter()
             .any(|entry| entry.memory == rule && entry.superseded),
         "the owner's write replaced the rule"
     );
@@ -208,7 +219,7 @@ fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
 
 #[test]
 fn a_memory_answer_projects_and_reads_by_its_call() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let run = Id::new();
     state
         .apply(&acted_event(
@@ -289,7 +300,7 @@ fn a_memory_answer_projects_and_reads_by_its_call() {
 
 #[test]
 fn a_memory_entry_scope_follows_the_conversation() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     // The Bot is shared, so another User's Chat may exist.
     state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
     // The owner writes owner entries; another User's entry lives in that
@@ -424,7 +435,7 @@ fn a_memory_entry_scope_follows_the_conversation() {
 
 #[test]
 fn a_bot_removes_its_notes_but_never_a_rule() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let rule = Id::new();
     let note = Id::new();
     state
@@ -490,12 +501,17 @@ fn a_bot_removes_its_notes_but_never_a_rule() {
             7,
         ))
         .unwrap();
-    assert!(state.memories.values().all(|entry| entry.memory != note));
+    assert!(
+        state
+            .cold()
+            .memories_iter()
+            .all(|entry| entry.memory != note)
+    );
 }
 
 #[test]
 fn a_memory_removal_belongs_to_a_user_who_may_clear_it() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let memory = Id::new();
     state
         .apply(&acted_event(
@@ -540,12 +556,12 @@ fn a_memory_removal_belongs_to_a_user_who_may_clear_it() {
             6,
         ))
         .unwrap();
-    assert!(state.memories.is_empty());
+    assert!(state.cold().memories_iter().next().is_none());
 }
 
 #[test]
 fn a_replaced_memory_entry_cannot_be_removed() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let first = Id::new();
     let second = Id::new();
     state
@@ -630,7 +646,7 @@ fn a_group(state: &mut State, owner: Id, seq: i64) -> Id {
 
 #[test]
 fn a_group_memory_entry_names_an_existing_group() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let missing = Id::new();
     assert!(
@@ -683,7 +699,7 @@ fn a_group_memory_entry_names_an_existing_group() {
 
 #[test]
 fn deleting_a_group_hides_its_memory_and_keeps_its_removal_replayable() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let group = a_group(&mut state, owner, 5);
     let memory = Id::new();
@@ -738,12 +754,17 @@ fn deleting_a_group_hides_its_memory_and_keeps_its_removal_replayable() {
             8,
         ))
         .unwrap();
-    assert!(state.memories.values().all(|entry| entry.memory != memory));
+    assert!(
+        state
+            .cold()
+            .memories_iter()
+            .all(|entry| entry.memory != memory)
+    );
 }
 
 #[test]
 fn an_orphaned_entry_still_replays_a_replacement() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let group = a_group(&mut state, owner, 5);
     let orphan = Id::new();
@@ -812,7 +833,7 @@ fn an_orphaned_entry_still_replays_a_replacement() {
 
 #[test]
 fn removing_a_user_hides_their_private_memory_and_keeps_group_memory() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     a_space_owner(&mut state, owner, 4);
     let member = Id::new();
     a_user(&mut state, member, 5);
@@ -888,8 +909,8 @@ fn removing_a_user_hides_their_private_memory_and_keeps_group_memory() {
     );
     assert!(
         state
-            .memories
-            .values()
+            .cold()
+            .memories_iter()
             .any(|entry| entry.memory == group_note),
         "the Group keeps the note the Bot wrote for them"
     );

@@ -19,8 +19,6 @@ pub(super) use serde_json::{Value, json};
 pub(super) use std::collections::HashMap;
 pub(super) use std::sync::Mutex;
 
-use crate::store::Projection as _;
-
 pub(super) fn event(
     kind: EventKind,
     author: Author,

@@ -2872,7 +2872,8 @@ mod tests {
                 6,
             ),
         ] {
-            crate::state::apply_event(&mut state, &event).unwrap();
+            crate::state::apply_event(&mut state, &mut crate::state::ColdStore::complete(), &event)
+                .unwrap();
         }
         (state, run)
     }

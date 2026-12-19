@@ -730,7 +730,6 @@ mod tests {
 
     #[test]
     fn evicted_group_run_finished_routes_via_commit_routing_meta_without_leaking_to_outsider() {
-        use crate::store::Projection as _;
         use serde_json::json;
 
         let owner = Id::new();

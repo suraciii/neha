@@ -4310,8 +4310,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     assert!(hydrated.approvals.is_empty());
     assert!(hydrated.tasks.is_empty());
     assert!(hydrated.page_acls.is_empty());
-    assert!(hydrated.memories.is_empty());
-    assert!(hydrated.vault_requests.is_empty());
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(hydrated.run_app_contexts.contains_key(&active_run));
     assert!(
@@ -4383,7 +4381,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         !after.questions.contains_key(&decided_question),
         "decided question must be evicted once its run finishes"
     );
-    assert!(after.vault_requests.is_empty());
     assert!(
         record
             .reader()
@@ -4428,7 +4425,6 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(hydrated.approvals.is_empty());
     assert!(hydrated.questions.contains_key(&decided_question));
-    assert!(hydrated.vault_requests.is_empty());
     assert!(
         record
             .reader()
@@ -5068,7 +5064,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     let hydrated =
         neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
             .unwrap();
-    let mut replayed = neha_record::state::State::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
 
     let revived = &hydrated.runs[&run];
@@ -5437,7 +5433,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         rebuild_err.to_string().contains("floor_seq=2"),
         "rebuild_projections must refuse when floor_seq > 0: {rebuild_err}"
     );
-    let mut replay_state = neha_record::state::State::default();
+    let mut replay_state = neha_record::state::ReplayState::default();
     let replay_err = record.replay(&mut replay_state).await.unwrap_err();
     assert!(
         replay_err.to_string().contains("floor_seq=2"),
@@ -7683,9 +7679,6 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
         assert!(hot.tasks.is_empty());
         assert!(hot.approvals.is_empty());
         assert!(hot.page_acls.is_empty());
-        assert!(hot.memories.is_empty());
-        assert!(hot.vault_requests.is_empty());
-        assert!(hot.vault_uses_on(computer).is_empty());
         assert!(
             hot.vault_run_grants.contains(&(grant_run, granted_entry)),
             "active Run one-off Vault grant must hydrate into Hot State"
@@ -7877,14 +7870,16 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
         ))
         .await
         .unwrap();
+    // Hot State structurally carries no Vault requests after commit; the
+    // SQL row is authoritative.
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .vault_request(req1)
+            .await
             .unwrap()
-            .vault_requests
-            .is_empty(),
-        "req1 must be evicted from Hot State after commit"
+            .is_some(),
+        "req1 must be readable from SQL vault_requests"
     );
 
     // Batch 2: decline req1 so the Run returns to Running; post-commit eviction
@@ -7908,14 +7903,16 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
         ))
         .await
         .unwrap();
+    // Hot State structurally carries no Vault requests after commit; the
+    // declined request remains authoritative in SQL.
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .vault_request(req1)
+            .await
             .unwrap()
-            .vault_requests
-            .is_empty(),
-        "req1 must stay evicted from Hot State after VaultDeclined commit"
+            .is_some_and(|view| view.declined),
+        "req1 must stay declined in SQL after VaultDeclined commit"
     );
 
     // Batch 3: request sibling req2 (call "c2") AND answer earlier-batch req1 (call "c1")

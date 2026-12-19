@@ -1212,7 +1212,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .expect("quiet check2 reaches computer");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let mut replayed = neha_space::State::default();
+            let mut replayed = neha_space::state::ReplayState::default();
             running
                 .test_fields()
                 .store
@@ -1231,7 +1231,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     })
     .await
     .expect("changed firing recorded");
-    let mut replayed = neha_space::State::default();
+    let mut replayed = neha_space::state::ReplayState::default();
     running
         .test_fields()
         .store

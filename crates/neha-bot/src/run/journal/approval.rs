@@ -1015,11 +1015,7 @@ fn plan_approval_bound_with_taint(
                         && ((request.saved && request.request == entry.entry)
                             || request.granted_entry == Some(entry.entry))
                 }),
-                None => state.vault_requests.values().any(|request| {
-                    request.run == log.run
-                        && ((request.saved && request.request == entry.entry)
-                            || request.granted_entry == Some(entry.entry))
-                }),
+                None => false,
             };
         if !authorized_in_run {
             forced_secret_fill = true;

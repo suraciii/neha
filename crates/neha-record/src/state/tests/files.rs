@@ -329,12 +329,22 @@ fn duplicate_file_added_is_last_wins_and_projects_once() {
     );
 
     let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_event(&mut overlay, &first).unwrap();
-    apply_event(&mut overlay, &duplicate).unwrap();
+    apply_event(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &first,
+    )
+    .unwrap();
+    apply_event(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &duplicate,
+    )
+    .unwrap();
     assert_eq!(overlay.materialize().files, direct.files);
     assert_eq!(overlay.clone().into_delta().files.changes.len(), 1);
 
-    let wakeup = WakeupState::from_state(&base).unwrap();
+    let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
     let plan = CommitPlan::build(
         &base,
         Seq::from_i64(3).unwrap(),
@@ -453,11 +463,22 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     assert!(!direct.model_text(&message_b).contains("A-secret.csv"));
 
     let mut overlay = OverlayState::new(&planning_base, ReadSet::all());
-    apply_event(&mut overlay, &first).unwrap();
-    apply_event(&mut overlay, &duplicate).unwrap();
+    apply_event(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &first,
+    )
+    .unwrap();
+    apply_event(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &duplicate,
+    )
+    .unwrap();
     assert_eq!(overlay.materialize().files, direct.files);
 
-    let wakeup = WakeupState::from_state(&planning_base).unwrap();
+    let wakeup =
+        WakeupState::from_state(&planning_base, &crate::state::ColdStore::complete()).unwrap();
     let plan = CommitPlan::build(
         &planning_base,
         Seq::from_i64(6).unwrap(),

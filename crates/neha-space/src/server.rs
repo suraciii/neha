@@ -2054,8 +2054,9 @@ pub mod test_support {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<crate::state::State>(
+        crate::state::apply_event::<crate::state::State, crate::state::ColdStore>(
             &mut server.state.write().expect("state lock"),
+            &mut crate::state::ColdStore::complete(),
             &event,
         )
         .expect("the test Run is valid");
@@ -2190,8 +2191,9 @@ pub mod test_support {
                 command: Some(neha::id::Id::new()),
                 data: serde_json::json!({"run": run, "status": "cancelled"}),
             };
-            crate::state::apply_event::<crate::state::State>(
+            crate::state::apply_event::<crate::state::State, crate::state::ColdStore>(
                 &mut self.server.state.write().expect("state lock"),
+                &mut crate::state::ColdStore::complete(),
                 &event,
             )
             .expect("the test Run is active");

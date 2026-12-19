@@ -29,9 +29,9 @@ use neha_record::entities::ApprovalCardDto;
 use neha_record::state::waits::ExpirableWait;
 use neha_record::state::wakeup::PendingWaitExpiry;
 use neha_record::state::{
-    ApprovalView, BotUsage, CompactionView, FileView, HistoryCollection, LastMessagePreview,
-    MemoryView, MessageView, PageAcl, PageRecord, QuestionView, RunView, StandingWorkFireView,
-    TaskView, ThreadView, VaultRequestView,
+    ApprovalView, BotUsage, ColdSnapshot, CompactionView, FileView, HistoryCollection,
+    LastMessagePreview, MemoryView, MessageView, PageAcl, PageRecord, QuestionView, RunView,
+    StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::preload::{
@@ -2512,6 +2512,12 @@ async fn read_preload_rows(
         }
     }
 
+    let cold = ColdSnapshot {
+        watermark,
+        memories,
+        vault_requests,
+        ..ColdSnapshot::default()
+    };
     Ok(PreloadBatch::from_projection(
         watermark,
         request,
@@ -2524,8 +2530,7 @@ async fn read_preload_rows(
     .with_page_acls(page_acls)
     .with_tasks(tasks)
     .with_approvals(approvals)
-    .with_memories(memories)
-    .with_vault_requests(vault_requests)
+    .with_cold(cold)
     .with_runs(runs)
     .with_questions(questions)
     .with_standing_firings(standing_firings)

@@ -2331,11 +2331,11 @@ fn card_facts_from_state(state: &State, card: &PendingCard) -> CardFacts {
             approval: state.approval(*approval).cloned(),
             vault_request: None,
         },
-        PendingCard::Credential { request, .. } => CardFacts {
-            approval: None,
-            vault_request: state.vault_requests.get(request).cloned(),
-        },
-        PendingCard::Question { .. } | PendingCard::Takeover { .. } => CardFacts::default(),
+        // Hot State keeps no Vault requests; channel delivery loads the SQL
+        // row through `load_card_facts`.
+        PendingCard::Credential { .. }
+        | PendingCard::Question { .. }
+        | PendingCard::Takeover { .. } => CardFacts::default(),
     }
 }
 

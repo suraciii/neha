@@ -895,7 +895,34 @@ pub(crate) fn prepare_resume_for_test(
         .map_err(|_| neha_bot::error::BotError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
-    plan_resume(&state, run, input, pictures)
+    let replay = neha_record::state::ReplayState::from_snapshot(
+        (*state).clone(),
+        neha_record::state::ColdSnapshot::default(),
+    );
+    plan_resume(&replay, run, input, pictures)
+}
+
+/// Rebuilds the Messages and the [`Resume`] one waiting run continues from,
+/// with a complete replay oracle for cold Vault request rows.
+#[cfg(test)]
+pub(crate) fn prepare_resume_replay_for_test(
+    state: &neha_record::state::ReplayState,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<neha_bot::run::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    neha_bot::error::BotError,
+> {
+    let snapshot =
+        HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state.hot());
+    let input = recovery_input_from_snapshot(snapshot, state.hot(), run, mcp, &HashMap::new());
+    plan_resume(state, run, input, pictures)
 }
 
 #[cfg(test)]

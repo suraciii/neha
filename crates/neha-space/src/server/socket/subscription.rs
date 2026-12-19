@@ -1791,9 +1791,7 @@ mod tests {
 
     /// The routing a commit of this State's events would capture before eviction.
     fn commit_routing(state: &State) -> CommitRoutingMeta {
-        use crate::commit::{
-            ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
-        };
+        use crate::commit::{ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta};
 
         let mut meta = CommitRoutingMeta::default();
         for (run, view) in &state.runs {
@@ -1822,15 +1820,6 @@ mod tests {
             meta.questions.insert(
                 *question,
                 QuestionRoutingMeta {
-                    chat: view.chat,
-                    acting: view.acting,
-                },
-            );
-        }
-        for (request, view) in &state.vault_requests {
-            meta.vault_requests.insert(
-                *request,
-                VaultRequestRoutingMeta {
                     chat: view.chat,
                     acting: view.acting,
                 },
@@ -2795,7 +2784,6 @@ mod tests {
     #[tokio::test]
     async fn recovery_rechecks_session_before_any_snapshot() {
         use crate::store::AppendRequest;
-        use crate::store::Projection as _;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -2842,7 +2830,7 @@ mod tests {
         let capabilities = HashSet::new();
         let allows = || {
             let state = running.server.state.read().unwrap();
-            Visibility::for_events(&AudienceContext::FullState(&state), account.id, &[])
+            Visibility::for_events(&AudienceContext::FullState(&*state), account.id, &[])
         };
         let context = CatchUp {
             reader: &reader,
@@ -3028,7 +3016,7 @@ mod tests {
         use tokio_tungstenite::tungstenite::Message;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-        use crate::store::{AppendRequest, Projection as _};
+        use crate::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();

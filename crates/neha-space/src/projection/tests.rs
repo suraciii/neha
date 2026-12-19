@@ -16,8 +16,8 @@ use tempfile::tempdir;
 use crate::home::Home;
 use crate::search::fold_search_text;
 use crate::state::{
-    ApprovalView, Change, ChatStatus, ChatView, CompactionView, MessageView, PageRecord, PageView,
-    State, StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
+    ApprovalView, Change, ChatStatus, ChatView, ColdDelta, CompactionView, MessageView, PageRecord,
+    PageView, State, StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
 };
 use crate::store::read::{
     BotReplyQuery, FromDbRow, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS,
@@ -2989,8 +2989,14 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations =
-        ProjectionPlanner::mutations(&counted, &StateDelta::default(), &[], &[]).unwrap();
+    let mutations = ProjectionPlanner::mutations(
+        &counted,
+        &StateDelta::default(),
+        &ColdDelta::default(),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert!(mutations.is_empty());
     assert_eq!(
         counted.reads.get(),
@@ -3116,7 +3122,9 @@ fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events, &scopes).unwrap();
+    let mutations =
+        ProjectionPlanner::mutations(&counted, &delta, &ColdDelta::default(), &events, &scopes)
+            .unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
@@ -3167,7 +3175,9 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations = ProjectionPlanner::mutations(&counted, &delta, &events, &scopes).unwrap();
+    let mutations =
+        ProjectionPlanner::mutations(&counted, &delta, &ColdDelta::default(), &events, &scopes)
+            .unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
@@ -3228,7 +3238,8 @@ fn approval_cards_have_no_vec_ordinal_after_delete_and_append_replacement() {
         },
         replaces_base: Some(1),
     }];
-    let mutations = ProjectionPlanner::mutations(&base, &delta, &[], &[]).unwrap();
+    let mutations =
+        ProjectionPlanner::mutations(&base, &delta, &ColdDelta::default(), &[], &[]).unwrap();
     let mut cards = BTreeMap::new();
     for mutation in mutations {
         if let ProjectionMutation::ApprovalUpsert(row) = mutation {

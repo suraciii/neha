@@ -14,9 +14,9 @@ use crate::commit::{
     VaultRequestRoutingMeta,
 };
 use crate::state::{
-    ApprovalView, BoardView, BotView, ChatView, CompactionView, FileView, GroupView, MessageView,
-    PageAcl, PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView,
-    UserView, VaultRequestView,
+    ApprovalView, BoardView, BotView, ChatView, ColdSnapshot, CompactionView, FileView, GroupView,
+    MessageView, PageAcl, PageRecord, QuestionView, ReplayState, RunView, StandingWorkFireView,
+    State, TaskView, ThreadView, UserView, VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -44,6 +44,7 @@ fn empty_view() -> Visibility {
 
 struct Fixture {
     state: State,
+    cold: ColdSnapshot,
     owner: Id,
     admin: Id,
     member: Id,
@@ -362,7 +363,8 @@ fn fixture() -> Fixture {
             run_error: None,
         }],
     );
-    state.vault_requests.insert(
+    let mut cold = ColdSnapshot::default();
+    cold.vault_requests.insert(
         vault_request,
         VaultRequestView {
             request: vault_request,
@@ -394,6 +396,7 @@ fn fixture() -> Fixture {
     );
     Fixture {
         state,
+        cold,
         owner,
         admin,
         member,
@@ -416,7 +419,7 @@ fn fixture() -> Fixture {
 }
 
 /// The SQL routing a catch-up read of this full State would return.
-fn catch_up_routing(state: &State) -> Routing {
+fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
     let mut routing = Routing::default();
     for (run, view) in &state.runs {
         routing.runs.insert(
@@ -456,7 +459,7 @@ fn catch_up_routing(state: &State) -> Routing {
             },
         );
     }
-    for (request, view) in &state.vault_requests {
+    for (request, view) in &cold.vault_requests {
         routing.vault_requests.insert(
             *request,
             crate::store::VaultRequestRouting {
@@ -470,7 +473,7 @@ fn catch_up_routing(state: &State) -> Routing {
 }
 
 /// The routing a commit of this State's events would capture before eviction.
-fn commit_routing(state: &State) -> CommitRoutingMeta {
+fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
     let mut meta = CommitRoutingMeta::default();
     for (run, view) in &state.runs {
         meta.runs.insert(
@@ -503,7 +506,7 @@ fn commit_routing(state: &State) -> CommitRoutingMeta {
             },
         );
     }
-    for (request, view) in &state.vault_requests {
+    for (request, view) in &cold.vault_requests {
         meta.vault_requests.insert(
             *request,
             VaultRequestRoutingMeta {
@@ -815,10 +818,10 @@ fn data_without_chat(kind: EventKind) -> bool {
 #[test]
 fn live_catch_up_and_full_state_agree_for_every_kind() {
     let fixture = fixture();
-    let full = fixture.state.clone();
-    let meta = commit_routing(&full);
-    let routing = catch_up_routing(&full);
-    let mut hot = full.clone();
+    let full = ReplayState::from_snapshot(fixture.state.clone(), fixture.cold.clone());
+    let meta = commit_routing(&fixture.state, &fixture.cold);
+    let routing = catch_up_routing(&fixture.state, &fixture.cold);
+    let mut hot = fixture.state.clone();
     hot.evict_cold_history();
     assert!(hot.messages.is_empty(), "history is evicted for the test");
     assert!(hot.pages.is_empty(), "page content is evicted for the test");
@@ -894,12 +897,13 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
 #[test]
 fn cold_eviction_reconstructs_run_and_approval_audiences() {
     let fixture = fixture();
-    let mut full = fixture.state.clone();
-    full.runs.get_mut(&fixture.group_run).unwrap().status = neha::record::RunStatus::Succeeded;
-    full.approvals[0].decided = Some(true);
-    let meta = commit_routing(&full);
-    let routing = catch_up_routing(&full);
-    let mut hot = full.clone();
+    let mut full_hot = fixture.state.clone();
+    full_hot.runs.get_mut(&fixture.group_run).unwrap().status = neha::record::RunStatus::Succeeded;
+    full_hot.approvals[0].decided = Some(true);
+    let full = ReplayState::from_snapshot(full_hot.clone(), fixture.cold.clone());
+    let meta = commit_routing(&full_hot, &fixture.cold);
+    let routing = catch_up_routing(&full_hot, &fixture.cold);
+    let mut hot = full_hot.clone();
     hot.evict_cold_history();
 
     // The control rows and every historical collection the cold path drops.
@@ -910,8 +914,6 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
     assert!(hot.pages.is_empty());
     assert!(hot.page_acls.is_empty());
     assert!(hot.tasks.is_empty());
-    assert!(hot.memories.is_empty());
-    assert!(hot.vault_requests.is_empty());
     assert!(hot.group_threads.is_empty());
     assert!(hot.compactions.is_empty());
     assert!(hot.standing_firings.is_empty());
@@ -3555,8 +3557,8 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
     // Record the Run routing while each Run still names its Local Home
     // Computer, then let the Runs leave Hot State and the Bot move to a
     // Hosted Computer.
-    let routing = catch_up_routing(&fixture.state);
-    let meta = commit_routing(&fixture.state);
+    let routing = catch_up_routing(&fixture.state, &fixture.cold);
+    let meta = commit_routing(&fixture.state, &fixture.cold);
     fixture
         .state
         .bots

@@ -1760,8 +1760,12 @@ mod tests {
                 command: None,
                 data,
             };
-            apply_event::<State>(&mut self.state.write().unwrap(), &event)
-                .expect("the fixture event is valid");
+            apply_event::<State, neha_record::state::ColdStore>(
+                &mut self.state.write().unwrap(),
+                &mut neha_record::state::ColdStore::complete(),
+                &event,
+            )
+            .expect("the fixture event is valid");
         }
 
         /// Records one owner's Vault entry with the exact sealed plaintext given.

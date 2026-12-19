@@ -19,7 +19,7 @@ use neha::time::Timestamp;
 
 use crate::state::schedule as standing;
 use crate::state::waits::{ActiveWait, ExpirableWait, WaitSlots};
-use crate::state::{RunStatus, StandingWorkView, State, StateCollections};
+use crate::state::{ColdAccess, RunStatus, StandingWorkView, State, StateCollections};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
@@ -158,8 +158,8 @@ struct OrphanQuiet {
 
 impl WakeupState {
     /// Builds the cache from a fully replayed projection.
-    pub fn from_state(state: &State) -> Result<Self, String> {
-        Self::from_state_with_hydration(state, None)
+    pub fn from_state<C: ColdAccess>(state: &State, cold: &C) -> Result<Self, String> {
+        Self::from_state_with_hydration(state, cold, None)
     }
 
     /// Builds the cache from an entities-hydrated Hot [`State`] and the bounded
@@ -168,11 +168,16 @@ impl WakeupState {
         state: &State,
         hydration: &WakeupHydration,
     ) -> Result<Self, String> {
-        Self::from_state_with_hydration(state, Some(hydration))
+        Self::from_state_with_hydration(
+            state,
+            &crate::state::ColdStore::complete(),
+            Some(hydration),
+        )
     }
 
-    fn from_state_with_hydration(
+    fn from_state_with_hydration<C: ColdAccess>(
         state: &State,
+        cold: &C,
         hydration: Option<&WakeupHydration>,
     ) -> Result<Self, String> {
         let mut wakeup = Self::default();
@@ -284,7 +289,7 @@ impl WakeupState {
                     );
                 }
             }
-            for request in state.vault_requests.values() {
+            for request in cold.vault_requests() {
                 if request.pending()
                     && let Some(expires_at) = request.expires_at
                 {
@@ -360,10 +365,11 @@ impl WakeupState {
     /// error can leave earlier changes in place. `CommitPlan::build` calls it
     /// only on a cloned cache, so rejection leaves the caller's cache
     /// unchanged. Direct callers must likewise clone or discard on error.
-    pub fn apply_event<S: StateCollections>(
+    pub fn apply_event<S: StateCollections, C: ColdAccess>(
         &mut self,
         event: &Event,
         state: &S,
+        cold: &C,
     ) -> Result<(), String> {
         if !Self::affects_event(event.kind) {
             return Ok(());
@@ -524,13 +530,8 @@ impl WakeupState {
                     .remove(&ExpirableWait::Credential(data.request));
             }
             EventData::VaultAnswered(data) => {
-                if let Some(request) = state
-                    .vault_requests()
-                    .find(|request| {
-                        request.run == data.run
-                            && request.step == data.step
-                            && request.call == data.call
-                    })
+                if let Some(request) = cold
+                    .vault_request_by_call(data.run, data.step, &data.call)
                     .map(|request| request.request)
                 {
                     self.pending_expiries
@@ -871,11 +872,40 @@ pub fn has_unfinished_work(state: &State) -> bool {
 /// 3. `Succeeded` or `Failed` as an undelivered Subagent.
 #[must_use]
 pub fn has_passivation_blocking_runs(state: &State, now: Timestamp) -> bool {
+    has_passivation_blocking_runs_with_cold(state, &crate::state::ColdStore::complete(), now)
+}
+
+/// Reports whether `state` and its cold snapshot hold any Run that must block
+/// Space passivation at `now`.
+#[must_use]
+pub fn has_passivation_blocking_runs_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    now: Timestamp,
+) -> bool {
     state.runs.values().any(|run| {
-        run_has_unfinished_work(state, run)
+        run_has_unfinished_work_with_cold(state, cold, run)
             || (run.status == crate::state::RunStatus::Waiting
-                && crate::state::waits::run_has_due_expiry(state, run, now))
+                && crate::state::waits::run_has_due_expiry_with_cold(state, cold, run, now))
     })
+}
+
+fn run_has_unfinished_work_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &crate::state::RunView,
+) -> bool {
+    match run.status {
+        crate::state::RunStatus::Queued | crate::state::RunStatus::Running => true,
+        crate::state::RunStatus::Waiting => {
+            crate::state::waits::startup_screen_resume(run).is_some()
+                || crate::state::waits::classify_resume_with_cold(state, cold, run).is_some()
+        }
+        crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed => {
+            run.subagent.is_some() && !run.delivered
+        }
+        crate::state::RunStatus::Cancelled => false,
+    }
 }
 
 /// Returns the anchor instant for occurrence reachability checks.
@@ -959,10 +989,12 @@ mod tests {
 
     use neha::record::{Author, Event, EventKind, StandingOutcome, StandingSkipReason};
 
-    use super::{Id, Timestamp, WakeupState, has_passivation_blocking_runs, has_unfinished_work};
+    use super::{
+        Id, Timestamp, WakeupState, has_passivation_blocking_runs,
+        has_passivation_blocking_runs_with_cold, has_unfinished_work,
+    };
     use crate::state::tests::{a_user, bot_chat, event};
     use crate::state::{RunStatus, State};
-    use crate::store::Projection as _;
 
     fn at(text: &str) -> Timestamp {
         text.parse().expect("a test instant")
@@ -1044,7 +1076,8 @@ mod tests {
             4,
         );
         state.apply(&added).unwrap();
-        let mut wakeup = WakeupState::from_state(&state).unwrap();
+        let mut wakeup =
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
 
         // 2026-02-13 08:00 in Asia/Shanghai: the next workday local 07:30 is
         // the adjusted Saturday 2026-02-14.
@@ -1060,7 +1093,9 @@ mod tests {
         // unhandled occurrence jumps over the whole break to Tuesday 02-24.
         let fired = throttled_firing(work, owner, bot, first, 5);
         state.apply(&fired).unwrap();
-        wakeup.apply_event(&fired, &state).unwrap();
+        wakeup
+            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .unwrap();
         let after_holiday = at("2026-02-23T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
@@ -1079,7 +1114,9 @@ mod tests {
         // unhandled occurrence and both projections agree.
         let fired = throttled_firing(work, owner, bot, after_holiday, 6);
         state.apply(&fired).unwrap();
-        wakeup.apply_event(&fired, &state).unwrap();
+        wakeup
+            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .unwrap();
         let next_day = at("2026-02-24T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
@@ -1104,7 +1141,8 @@ mod tests {
             4,
         );
         state.apply(&added).unwrap();
-        let mut wakeup = WakeupState::from_state(&state).unwrap();
+        let mut wakeup =
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
 
         // 2026-10-01..07 are holidays; Thursday 2026-10-08 is the next workday.
         let thursday = at("2026-10-07T23:30:00Z");
@@ -1115,7 +1153,9 @@ mod tests {
         );
         let fired = throttled_firing(work, owner, bot, thursday, 5);
         state.apply(&fired).unwrap();
-        wakeup.apply_event(&fired, &state).unwrap();
+        wakeup
+            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .unwrap();
         let friday = at("2026-10-08T23:30:00Z");
         assert_eq!(wakeup.next_wakeup_at(&state, thursday), Some(friday));
         assert_eq!(
@@ -1127,7 +1167,9 @@ mod tests {
         // 2026-10-12 after the ordinary Sunday.
         let fired = throttled_firing(work, owner, bot, friday, 6);
         state.apply(&fired).unwrap();
-        wakeup.apply_event(&fired, &state).unwrap();
+        wakeup
+            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .unwrap();
         let saturday = at("2026-10-09T23:30:00Z");
         assert_eq!(wakeup.next_wakeup_at(&state, friday), Some(saturday));
         assert_eq!(
@@ -1136,7 +1178,9 @@ mod tests {
         );
         let fired = throttled_firing(work, owner, bot, saturday, 7);
         state.apply(&fired).unwrap();
-        wakeup.apply_event(&fired, &state).unwrap();
+        wakeup
+            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .unwrap();
         let monday = at("2026-10-11T23:30:00Z");
         assert_eq!(wakeup.next_wakeup_at(&state, saturday), Some(monday));
         assert_eq!(
@@ -1188,10 +1232,12 @@ mod tests {
         });
 
         let node_a = with_workday_overrides(overrides, || {
-            WakeupState::from_state(&state).expect("the override node replays")
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete())
+                .expect("the override node replays")
         });
         let node_b = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state).expect("the node without the override replays")
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete())
+                .expect("the node without the override replays")
         });
         assert_eq!(
             node_a, node_b,
@@ -1236,16 +1282,18 @@ mod tests {
         // the override node but a Saturday fallback on this node.
         let fired = throttled_firing(work, owner, bot, at("2028-01-07T23:30:00Z"), 5);
         let mut wakeup = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state).unwrap()
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap()
         });
         state.apply(&fired).unwrap();
         with_workday_overrides(CalendarOverrides::default(), || {
-            wakeup.apply_event(&fired, &state).unwrap();
+            wakeup
+                .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+                .unwrap();
         });
         assert_eq!(wakeup.occurrence_count(work), 1);
         assert!(wakeup.occurrences[&work].contains(at("2028-01-07T23:30:00Z")));
         let rebuilt = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state).unwrap()
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap()
         });
         assert_eq!(wakeup, rebuilt);
     }
@@ -1441,7 +1489,8 @@ mod tests {
             handoff: false,
             seq: neha::seq::Seq::ZERO,
         });
-        let denied_wakeup = WakeupState::from_state(&denied_state).unwrap();
+        let denied_wakeup =
+            WakeupState::from_state(&denied_state, &crate::state::ColdStore::complete()).unwrap();
         assert!(has_unfinished_work(&denied_state));
         assert!(denied_wakeup.has_unfinished_work(&denied_state));
         assert_eq!(
@@ -1583,13 +1632,14 @@ mod tests {
             );
 
             // Credential (VaultRequest)
-            let mut v_state = State::default();
+            let mut v_state = crate::state::ReplayState::default();
             let v_run = Id::new();
             let v_id = Id::new();
             let mut v_view = run_view(v_run, RunStatus::Waiting, None, false);
             v_view.vault_request = Some(v_id);
             v_state.runs.insert(v_run, v_view);
-            v_state.vault_requests.insert(
+            use crate::state::ColdAccess as _;
+            v_state.cold_mut().insert_vault_request(
                 v_id,
                 crate::state::VaultRequestView {
                     request: v_id,
@@ -1620,7 +1670,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                has_passivation_blocking_runs(&v_state, now),
+                has_passivation_blocking_runs_with_cold(&v_state, v_state.cold(), now),
                 expected_block,
                 "vault_request expires_at={expires_at:?}"
             );

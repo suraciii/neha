@@ -1,6 +1,5 @@
 use super::super::*;
 use super::test_support::*;
-use crate::store::Projection as _;
 
 #[tokio::test]
 async fn a_bot_page_save_writes_versions_and_one_card() {

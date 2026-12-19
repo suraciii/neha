@@ -382,7 +382,6 @@ mod tests {
 
     use super::*;
     use neha_record::state::State;
-    use neha_record::store::Projection as _;
 
     /// A State holding one Group whose owner may post and whose Bot may read.
     fn canvas_state(canvas: Option<&str>) -> (State, HistoryScope) {
