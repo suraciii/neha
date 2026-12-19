@@ -1150,6 +1150,7 @@ copy_dto!(StandingWorkDto, StandingWorkView {
     last_failed_run: Option<Id> = "Default::default",
     fingerprint: Option<String> = "Default::default",
     can_manage: Option<bool> = "Default::default",
+    workday_calendar_known: Option<bool> = "Default::default",
 });
 
 /// The stable database name of an entity kind.

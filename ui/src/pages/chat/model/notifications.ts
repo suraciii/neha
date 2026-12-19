@@ -70,9 +70,12 @@ export function createNotificationMutes(deps: {
     setBusyScopes((current) => (current[key] === value ? current : { ...current, [key]: value }));
   }
 
-  function writeDisplay(scope: NotificationScope, value: boolean): void {
-    const key = notificationScopeKey(scope);
+  function writeDisplayKey(key: string, value: boolean): void {
     setMutes((current) => (current[key] === value ? current : { ...current, [key]: value }));
+  }
+
+  function writeDisplay(scope: NotificationScope, value: boolean): void {
+    writeDisplayKey(notificationScopeKey(scope), value);
   }
 
   function apply(data: unknown): void {
@@ -89,18 +92,30 @@ export function createNotificationMutes(deps: {
 
   // A list answer describes the record when the command ran. Merge it only
   // into scopes that have not changed since the request left, so a live event
-  // or a local write always remains the newest word.
+  // or a local write always remains the newest word. The record keeps no
+  // unmuted tombstones, so a scope the list omits was unmuted: clear a stale
+  // local mute that missed the event while disconnected.
   function mergeList(list: NotificationList, sent: Map<string, number>): void {
     if (typeof list !== "object" || list === null || !Array.isArray(list.mutes)) return;
+    const listed = new Set<string>();
     for (const item of list.mutes) {
       if (typeof item !== "object" || item === null || typeof item.muted !== "boolean") continue;
       const scope = readScope(item.scope);
       if (scope === null) continue;
       const key = notificationScopeKey(scope);
+      listed.add(key);
       if (pending.has(key) || (versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
       versions.set(key, (versions.get(key) ?? 0) + 1);
       confirmed.set(key, item.muted);
       writeDisplay(scope, item.muted);
+    }
+    for (const key of new Set([...Object.keys(mutes()), ...confirmed.keys()])) {
+      if (listed.has(key) || pending.has(key)) continue;
+      if ((versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
+      if (mutes()[key] !== true && confirmed.get(key) !== true) continue;
+      versions.set(key, (versions.get(key) ?? 0) + 1);
+      confirmed.set(key, false);
+      writeDisplayKey(key, false);
     }
   }
 

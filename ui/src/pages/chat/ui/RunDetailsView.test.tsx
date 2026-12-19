@@ -16,7 +16,7 @@ import type {
   Usage,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import RunDetailsView from "./RunDetailsView";
 
 function text(value?: string, inlined = true): TraceText {

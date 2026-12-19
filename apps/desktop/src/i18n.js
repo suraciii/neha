@@ -16,6 +16,7 @@ const MAX_TIME_ZONE_LENGTH = 64;
 const MODERN_IANA_ALIASES = ["UTC", "Asia/Kolkata", "Europe/Kyiv", "America/Ciudad_Juarez"];
 
 /** The canonical spelling of each supported IANA name, lowercased, or null. */
+/** @type {Map<string, string> | null} */
 let canonicalTimeZoneMap = null;
 
 function getCanonicalTimeZoneMap() {
@@ -206,10 +207,10 @@ const MESSAGES = Object.freeze({
   "en-US": Object.freeze({
     openNeha: "Open Neha",
     quitNeha: "Quit Neha",
-    trayTooltip: (status) => `Neha — Local Computer: ${status}`,
-    localComputerStatus: (status) => `Local Computer: ${status}`,
+    trayTooltip: (/** @type {string} */ status) => `Neha — Local Computer: ${status}`,
+    localComputerStatus: (/** @type {string} */ status) => `Local Computer: ${status}`,
     remoteAccessOff: "Remote Access: Off",
-    remoteAccessOn: (port) => `Remote Access: On (127.0.0.1:${port})`,
+    remoteAccessOn: (/** @type {number} */ port) => `Remote Access: On (127.0.0.1:${port})`,
     remoteAccessOnRelay: "Remote Access: On (relay)",
     remoteAccessSettings: "Remote Access Settings…",
     connectPhone: "Connect Phone…",
@@ -225,12 +226,12 @@ const MESSAGES = Object.freeze({
     menuSpaces: "Spaces",
     menuSpacesEllipsis: "Spaces…",
     menuYourSpaces: "Your Spaces",
-    menuBackTo: (label) => `Back to ${label}`,
+    menuBackTo: (/** @type {string} */ label) => `Back to ${label}`,
     menuThisComputer: "This computer",
     menuAddSpace: "Add a Space…",
     menuLocalComputer: "Local Computer",
     menuOpenInBrowser: "Open Local Space in Browser",
-    menuAllSpacesStatus: (status) => `All Spaces: ${status}`,
+    menuAllSpacesStatus: (/** @type {string} */ status) => `All Spaces: ${status}`,
     menuRemoteAccess: "Remote Access",
     menuWindow: "Window",
     driverLabels: Object.freeze({
@@ -241,13 +242,14 @@ const MESSAGES = Object.freeze({
     retryDriver: "Retry driver installation",
     updateCheck: "Check for Updates…",
     updateChecking: "Checking for Updates…",
-    updateDownloading: (version, progress) => `Downloading v${version} (${progress}%)…`,
-    updateDownloadEllipsis: (version) => `Download Update to v${version}…`,
-    updateRestartEllipsis: (version) => `Restart to Update to v${version}…`,
+    updateDownloading: (/** @type {string} */ version, /** @type {number} */ progress) =>
+      `Downloading v${version} (${progress}%)…`,
+    updateDownloadEllipsis: (/** @type {string} */ version) => `Download Update to v${version}…`,
+    updateRestartEllipsis: (/** @type {string} */ version) => `Restart to Update to v${version}…`,
     updateInstalling: "Installing Update…",
     updateAvailable: "Update Available",
-    updateDownload: (version) => `Download Update to v${version}`,
-    updateRestart: (version) => `Restart to Update to v${version}`,
+    updateDownload: (/** @type {string} */ version) => `Download Update to v${version}`,
+    updateRestart: (/** @type {string} */ version) => `Restart to Update to v${version}`,
     updateReleaseNotes: "Release Notes",
     updateNotNow: "Not now",
     // Native dialogs the shell shows itself: archiving old data, updates, quit,
@@ -266,7 +268,7 @@ const MESSAGES = Object.freeze({
     updateUpToDate: "Neha is up to date.",
     updateViewReleases: "View Releases",
     updateUnsupportedDetail: "Official Neha releases are available on GitHub.",
-    updateUnsupportedMessage: (reason, fallback) => {
+    updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
       if (reason === "development") {
         return "This is a development build. Automatic updates are unavailable.";
       }
@@ -276,11 +278,11 @@ const MESSAGES = Object.freeze({
       }
       return fallback ?? "";
     },
-    updateBetaAvailable: (version) => `Neha v${version} is available (Beta).`,
+    updateBetaAvailable: (/** @type {string} */ version) => `Neha v${version} is available (Beta).`,
     updateBetaDetail:
       "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
     updateDownloadNow: "Download Update",
-    updateRestartConfirm: (version) => `Restart Neha to install v${version}?`,
+    updateRestartConfirm: (/** @type {string} */ version) => `Restart Neha to install v${version}?`,
     updateRestartAction: "Restart to Update",
     updateStopDetail: "The Local Space and Local Computer will stop temporarily.",
     updateStopDetailRemote:
@@ -291,9 +293,9 @@ const MESSAGES = Object.freeze({
     keepRunningNoticeTitle: "Neha is still running",
     keepRunningNoticeBody:
       "Neha keeps this computer online in the background. Quit from the menu bar or tray to take it offline.",
-    portInUseWarning: (port) =>
+    portInUseWarning: (/** @type {number} */ port) =>
       `Port ${port} is already in use. Choose another port or stop the program using it, then try again.`,
-    portConflictMessage: (port) =>
+    portConflictMessage: (/** @type {number} */ port) =>
       `Port ${port} is already in use. Remote Access needs this port.`,
     portConflictDetail:
       "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
@@ -301,7 +303,7 @@ const MESSAGES = Object.freeze({
     portConflictDismiss: "Not now",
     pairConnect: "Add this computer",
     pairMessage: "Add this computer to this Space?",
-    pairDetail: (origin, workspace) =>
+    pairDetail: (/** @type {string} */ origin, /** @type {string} */ workspace) =>
       [
         `Space: ${origin}`,
         `Workspace: ${workspace}`,
@@ -315,27 +317,27 @@ const MESSAGES = Object.freeze({
     openInBrowserNotRunning: "The Local Space is not running on this computer.",
     openInBrowserFailed: "The Local Space could not open in the browser.",
     browserOpenFailed: "The browser could not be opened.",
-    logsLabel: (file) => `Logs: ${file}`,
+    logsLabel: (/** @type {string} */ file) => `Logs: ${file}`,
     loadFailedTitle: "This page could not open",
     loadFailedMessage:
       "Neha could not load this page. Check that the Space is running or reachable, then try again.",
     windowRootTitle: "Console — Neha",
     linkConfirmTitle: "Open invitation in Neha",
     linkConfirmMessage: "Open this invitation in Neha?",
-    linkConfirmDetail: (origin) =>
+    linkConfirmDetail: (/** @type {string} */ origin) =>
       `From ${origin}. The desktop app will use the account signed in there.`,
     linkFailedTitle: "Invitation could not open",
     linkFailedMessage: "This invitation could not open",
-    linkFailedDetail: (origin) =>
+    linkFailedDetail: (/** @type {string} */ origin) =>
       `The link from ${origin} may have expired. Return to the invitation page and try again.`,
   }),
   "zh-CN": Object.freeze({
     openNeha: "打开 Neha",
     quitNeha: "退出 Neha",
-    trayTooltip: (status) => `Neha — 本地电脑：${status}`,
-    localComputerStatus: (status) => `本地电脑：${status}`,
+    trayTooltip: (/** @type {string} */ status) => `Neha — 本地电脑：${status}`,
+    localComputerStatus: (/** @type {string} */ status) => `本地电脑：${status}`,
     remoteAccessOff: "远程访问：未开启",
-    remoteAccessOn: (port) => `远程访问：已开启 (127.0.0.1:${port})`,
+    remoteAccessOn: (/** @type {number} */ port) => `远程访问：已开启 (127.0.0.1:${port})`,
     remoteAccessOnRelay: "远程访问：已开启（中继）",
     remoteAccessSettings: "远程访问设置…",
     connectPhone: "连接手机…",
@@ -351,12 +353,12 @@ const MESSAGES = Object.freeze({
     menuSpaces: "Space",
     menuSpacesEllipsis: "切换 Space…",
     menuYourSpaces: "你的 Space",
-    menuBackTo: (label) => `返回 ${label}`,
+    menuBackTo: (/** @type {string} */ label) => `返回 ${label}`,
     menuThisComputer: "这台电脑",
     menuAddSpace: "添加 Space…",
     menuLocalComputer: "本地电脑",
     menuOpenInBrowser: "在浏览器中打开",
-    menuAllSpacesStatus: (status) => `全部 Space：${status}`,
+    menuAllSpacesStatus: (/** @type {string} */ status) => `全部 Space：${status}`,
     menuRemoteAccess: "远程访问",
     menuWindow: "窗口",
     driverLabels: Object.freeze({
@@ -367,13 +369,14 @@ const MESSAGES = Object.freeze({
     retryDriver: "重试安装驱动",
     updateCheck: "检查更新…",
     updateChecking: "正在检查更新…",
-    updateDownloading: (version, progress) => `正在下载 v${version}（${progress}%）…`,
-    updateDownloadEllipsis: (version) => `下载更新 v${version}…`,
-    updateRestartEllipsis: (version) => `重启并更新到 v${version}…`,
+    updateDownloading: (/** @type {string} */ version, /** @type {number} */ progress) =>
+      `正在下载 v${version}（${progress}%）…`,
+    updateDownloadEllipsis: (/** @type {string} */ version) => `下载更新 v${version}…`,
+    updateRestartEllipsis: (/** @type {string} */ version) => `重启并更新到 v${version}…`,
     updateInstalling: "正在安装更新…",
     updateAvailable: "有可用更新",
-    updateDownload: (version) => `下载更新 v${version}`,
-    updateRestart: (version) => `重启并更新到 v${version}`,
+    updateDownload: (/** @type {string} */ version) => `下载更新 v${version}`,
+    updateRestart: (/** @type {string} */ version) => `重启并更新到 v${version}`,
     updateReleaseNotes: "更新日志",
     updateNotNow: "暂不更新",
     cancel: "取消",
@@ -389,36 +392,34 @@ const MESSAGES = Object.freeze({
     updateUpToDate: "Neha 已是最新版本。",
     updateViewReleases: "查看发布页",
     updateUnsupportedDetail: "Neha 的正式版本发布在 GitHub 上。",
-    updateUnsupportedMessage: (reason, fallback) => {
+    updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
       if (reason === "development") return "这是开发版，无法使用自动更新。";
       if (reason === "unsupported") return "此版本不支持自动更新。";
       if (reason === "nightly") return "这是测试版，无法使用自动更新。";
       return fallback ?? "";
     },
-    updateBetaAvailable: (version) => `Neha v${version} 已可用（Beta）。`,
-    updateBetaDetail:
-      "Beta 版本只会在你选择后下载。请先备份数据：neha deployment backup。",
+    updateBetaAvailable: (/** @type {string} */ version) => `Neha v${version} 已可用（Beta）。`,
+    updateBetaDetail: "Beta 版本只会在你选择后下载。请先备份数据：neha deployment backup。",
     updateDownloadNow: "下载更新",
-    updateRestartConfirm: (version) => `重启 Neha 以安装 v${version}？`,
+    updateRestartConfirm: (/** @type {string} */ version) => `重启 Neha 以安装 v${version}？`,
     updateRestartAction: "重启并更新",
     updateStopDetail: "本地 Space 和本地电脑将临时停止。",
-    updateStopDetailRemote:
-      "本地 Space 和本地电脑将临时停止。当前的远程查看或控制会话将断开。",
+    updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程查看或控制会话将断开。",
     quitFailedTitle: "Neha 没有退出",
-    quitFailedMessage:
-      "Neha 无法停止本地 Space 或本地电脑。请再次退出以重试。",
+    quitFailedMessage: "Neha 无法停止本地 Space 或本地电脑。请再次退出以重试。",
     keepRunningNoticeTitle: "Neha 仍在运行",
     keepRunningNoticeBody: "Neha 仍在后台保持这台电脑在线；彻底离线请从菜单栏或托盘退出。",
-    portInUseWarning: (port) =>
+    portInUseWarning: (/** @type {number} */ port) =>
       `端口 ${port} 已被占用。请选择其他端口或停止占用该端口的程序，然后重试。`,
-    portConflictMessage: (port) => `端口 ${port} 已被占用。远程访问需要这个端口。`,
+    portConflictMessage: (/** @type {number} */ port) =>
+      `端口 ${port} 已被占用。远程访问需要这个端口。`,
     portConflictDetail:
       "另一个程序正在监听这个端口。请停止该程序、在远程访问设置中选择其他端口，或关闭远程访问。Neha 不会自行切换端口。",
     portConflictOpenSettings: "打开远程访问设置",
     portConflictDismiss: "暂不",
     pairConnect: "添加这台电脑",
     pairMessage: "将这台电脑添加到这个 Space？",
-    pairDetail: (origin, workspace) =>
+    pairDetail: (/** @type {string} */ origin, /** @type {string} */ workspace) =>
       [
         `Space: ${origin}`,
         `工作目录：${workspace}`,
@@ -432,17 +433,17 @@ const MESSAGES = Object.freeze({
     openInBrowserNotRunning: "本地 Space 未在这台电脑上运行。",
     openInBrowserFailed: "无法在浏览器中打开本地 Space。",
     browserOpenFailed: "无法打开浏览器。",
-    logsLabel: (file) => `日志：${file}`,
+    logsLabel: (/** @type {string} */ file) => `日志：${file}`,
     loadFailedTitle: "无法打开此页面",
     loadFailedMessage: "Neha 无法加载此页面。请确认 Space 正在运行或可以连接，然后重试。",
     windowRootTitle: "控制台 — Neha",
     linkConfirmTitle: "在 Neha 中打开邀请",
     linkConfirmMessage: "在 Neha 中打开这个邀请？",
-    linkConfirmDetail: (origin) =>
+    linkConfirmDetail: (/** @type {string} */ origin) =>
       `来自 ${origin}。桌面端会使用该部署中已登录的账号。`,
     linkFailedTitle: "无法打开邀请",
     linkFailedMessage: "无法打开这个邀请",
-    linkFailedDetail: (origin) =>
+    linkFailedDetail: (/** @type {string} */ origin) =>
       `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`,
   }),
 });

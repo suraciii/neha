@@ -11,8 +11,8 @@ import type {
   ProviderTestResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelEnabled, modelLabel } from "@/shared/lib/modelPresentation";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
+import { modelEnabled, modelLabel } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";

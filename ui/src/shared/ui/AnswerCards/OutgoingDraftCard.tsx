@@ -10,9 +10,9 @@ import {
   outgoingDraftSourceLabel,
   safeReplyLink,
   validateOutgoingDraft,
-} from "@/shared/lib/approvals";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+} from "@/shared/lib/chat";
 import { escapeControls } from "@/shared/lib/format";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Textarea } from "@/shared/ui/Field";

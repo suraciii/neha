@@ -16,9 +16,8 @@ import type {
   VaultUpdate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { createNarrowViewport, openShortcutLayer } from "@/shared/lib/interaction";
 import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
-import { createNarrowViewport } from "@/shared/lib/viewport";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";

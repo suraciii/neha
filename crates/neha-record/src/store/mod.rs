@@ -1736,19 +1736,14 @@ impl StoreReader {
     }
 
     /// Reads every Thread of a Group, most recently active first.
+    ///
+    /// The SQL read pages through every Thread in bounded keyset batches and
+    /// never truncates the result.
     pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::Threads { group })
             .await?
             .threads()
-    }
-
-    /// Reads a Conversation's Files after a cursor, oldest first.
-    pub async fn files_after(&self, chat: Id, after: Seq) -> Result<Vec<FileView>, StoreError> {
-        self.backend
-            .projection_read(read::ReadRequest::Files { chat, after })
-            .await?
-            .files()
     }
 
     /// Reads up to `limit` newest Files in a Conversation (strictly before `before` when set),
@@ -2069,6 +2064,27 @@ impl StoreReader {
         until: Option<neha::time::Timestamp>,
         limit: usize,
     ) -> Result<Vec<PageView>, StoreError> {
+        self.search_pages_after(needle_folded, chat, bot, since, until, None, limit)
+            .await
+    }
+
+    /// Reads up to `limit` Pages after `after` in the Page search order
+    /// (`updated DESC, page_id ASC`).
+    ///
+    /// `after` is the `(updated, page_id)` of the previous page's last row, so
+    /// a caller can walk every matching row without gaps or duplicates. The
+    /// cursor comparison matches the read's ordering in both store backends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_pages_after(
+        &self,
+        needle_folded: &str,
+        chat: Option<Id>,
+        bot: Option<Id>,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        after: Option<(neha::time::Timestamp, Id)>,
+        limit: usize,
+    ) -> Result<Vec<PageView>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -2079,6 +2095,7 @@ impl StoreReader {
                 bot,
                 since,
                 until,
+                after,
                 limit,
             })
             .await?

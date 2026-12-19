@@ -1,7 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import { hostedWorkerStateLabel } from "@/shared/lib/computers";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

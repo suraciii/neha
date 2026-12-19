@@ -29,7 +29,7 @@ async function walk(root, prefix = "") {
     const full = path.join(root, name);
     const stat = await fs.lstat(full);
     const relative = prefix ? `${prefix}/${name}` : name;
-    if (stat.isDirectory()) files.push(...await walk(full, relative));
+    if (stat.isDirectory()) files.push(...(await walk(full, relative)));
     else files.push(relative);
   }
   return files.sort(comparePaths);
@@ -55,10 +55,13 @@ async function serve(t, body) {
     res.end(typeof body === "function" ? body() : body);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => {
-    server.close(resolve);
-    server.closeAllConnections?.();
-  }));
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+      }),
+  );
   return {
     urls,
     url: (name) => `http://127.0.0.1:${server.address().port}/${name}`,
@@ -132,12 +135,17 @@ function macTree({ bundle = MAC_BUNDLE, omit = [] } = {}) {
   for (const name of omit) delete archiveFiles[name];
   const installed = {};
   for (const [name, data] of Object.entries(archiveFiles)) {
-    if (name.startsWith(`${root}/`)) installed[`DSH Computer Use.app/${name.slice(root.length + 1)}`] = data;
+    if (name.startsWith(`${root}/`))
+      installed[`DSH Computer Use.app/${name.slice(root.length + 1)}`] = data;
   }
   if (archiveFiles["package/cua-helper.json"] !== undefined) {
     installed["cua-helper.json"] = archiveFiles["package/cua-helper.json"];
   }
-  for (const license of ["LICENSE.cua-driver", "LICENSE.computer-use-icon", "LICENSE.frame-forwarding"]) {
+  for (const license of [
+    "LICENSE.cua-driver",
+    "LICENSE.computer-use-icon",
+    "LICENSE.frame-forwarding",
+  ]) {
     if (archiveFiles[`${root}/Contents/Resources/${license}`] !== undefined) {
       installed[license] = archiveFiles[`${root}/Contents/Resources/${license}`];
     }
@@ -162,8 +170,14 @@ function macArtifact(bytes, { bundle = MAC_BUNDLE } = {}) {
     files: [
       { source: "package/cua-helper.json", target: "cua-helper.json" },
       { source: `${root}/Contents/Resources/LICENSE.cua-driver`, target: "LICENSE.cua-driver" },
-      { source: `${root}/Contents/Resources/LICENSE.computer-use-icon`, target: "LICENSE.computer-use-icon" },
-      { source: `${root}/Contents/Resources/LICENSE.frame-forwarding`, target: "LICENSE.frame-forwarding" },
+      {
+        source: `${root}/Contents/Resources/LICENSE.computer-use-icon`,
+        target: "LICENSE.computer-use-icon",
+      },
+      {
+        source: `${root}/Contents/Resources/LICENSE.frame-forwarding`,
+        target: "LICENSE.frame-forwarding",
+      },
     ],
   };
 }
@@ -184,7 +198,8 @@ function windowsTree({ omit = [] } = {}) {
   for (const [name, data] of Object.entries(archiveFiles)) {
     if (name.startsWith(`${root}/`)) installed[name.slice(root.length + 1)] = data;
   }
-  if (archiveFiles["package/LICENSE"] !== undefined) installed.LICENSE = archiveFiles["package/LICENSE"];
+  if (archiveFiles["package/LICENSE"] !== undefined)
+    installed.LICENSE = archiveFiles["package/LICENSE"];
   return { root, archiveFiles, installed };
 }
 
@@ -206,11 +221,14 @@ function windowsArtifact(bytes) {
 async function manifestFile(base, artifact) {
   const key = artifact.kind === "macos-app" ? "darwin-arm64" : "win32-x64";
   const file = path.join(base, "manifest.json");
-  await fs.writeFile(file, JSON.stringify({
-    schemaVersion: 1,
-    version: VERSION,
-    artifacts: { [key]: artifact },
-  }));
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      schemaVersion: 1,
+      version: VERSION,
+      artifacts: { [key]: artifact },
+    }),
+  );
   return file;
 }
 
@@ -223,7 +241,13 @@ async function macFixture(t, tree = macTree()) {
   const server = await serve(t, bytes);
   const home = path.join(base, "Computer Home");
   return {
-    base, bytes, artifact, manifest, server, home, installed: tree.installed,
+    base,
+    bytes,
+    artifact,
+    manifest,
+    server,
+    home,
+    installed: tree.installed,
     target: path.join(home, "dsh-cua", VERSION),
     install: (options = {}) => {
       const defaults = { platform: "darwin", arch: "arm64", tar: tarPath() };
@@ -244,7 +268,13 @@ async function windowsFixture(t, tree = windowsTree()) {
   const server = await serve(t, bytes);
   const home = path.join(base, "Computer Home");
   return {
-    base, bytes, artifact, manifest, server, home, installed: tree.installed,
+    base,
+    bytes,
+    artifact,
+    manifest,
+    server,
+    home,
+    installed: tree.installed,
     target: path.join(home, "dsh-cua", VERSION),
     install: (options = {}) => {
       const defaults = { platform: "win32", arch: "x64", tar: tarPath() };
@@ -272,7 +302,11 @@ test("supports only macOS arm64/x64 and Windows x64; other hosts skip without re
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "neha-cua-skip-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const missing = path.join(home, "missing-manifest.json");
-  for (const [platform, arch] of [["linux", "x64"], ["linux", "arm64"], ["win32", "arm64"]]) {
+  for (const [platform, arch] of [
+    ["linux", "x64"],
+    ["linux", "arm64"],
+    ["win32", "arm64"],
+  ]) {
     assert.equal(await ensureDshCua(home, missing, { platform, arch }), false);
   }
   assert.equal(fsSync.existsSync(path.join(home, "dsh-cua")), false);
@@ -296,14 +330,21 @@ test("installs the macOS bundle and licenses, writes a sorted receipt, and skips
   assert.equal(receipt.includes("\r"), false);
   assert.equal(receipt.includes("SHA256SUMS"), false);
   const lines = receipt.trimEnd().split("\n");
-  assert.deepEqual(lines.map((line) => line.slice(66)), [...lines.map((line) => line.slice(66))].sort(comparePaths));
+  assert.deepEqual(
+    lines.map((line) => line.slice(66)),
+    [...lines.map((line) => line.slice(66))].sort(comparePaths),
+  );
   if (process.platform !== "win32") {
     for (const relative of [...Object.keys(f.installed), ""]) {
       const full = relative ? path.join(f.target, ...relative.split("/")) : f.target;
       const stat = await fs.lstat(full);
       const executable =
         relative.endsWith("dsh-cua-native") || relative.endsWith("dsh-app-cast-helper");
-      assert.equal(stat.mode & 0o777, executable || relative === "" ? 0o700 : 0o600, relative || "target");
+      assert.equal(
+        stat.mode & 0o777,
+        executable || relative === "" ? 0o700 : 0o600,
+        relative || "target",
+      );
     }
     assert.equal((await fs.lstat(path.join(f.target, "SHA256SUMS"))).mode & 0o777, 0o600);
   }
@@ -317,7 +358,10 @@ test("installs the macOS bundle and licenses, writes a sorted receipt, and skips
   assert.equal(await f.install(), true);
   assert.equal(f.server.urls.length, 2);
   assert.equal(await fs.readFile(binary, "utf8"), "native-binary");
-  assert.equal(await fs.readFile(path.join(f.target, "SHA256SUMS"), "utf8"), expectedReceipt(f.installed));
+  assert.equal(
+    await fs.readFile(path.join(f.target, "SHA256SUMS"), "utf8"),
+    expectedReceipt(f.installed),
+  );
 
   // A receipt that is not in canonical sorted order must not be trusted.
   const receiptFile = path.join(f.target, "SHA256SUMS");
@@ -333,7 +377,10 @@ test("installs the macOS bundle and licenses, writes a sorted receipt, and skips
 test("installs the Windows helper flattened and tolerates its runtime log on verification", async (t) => {
   const f = await windowsFixture(t);
   assert.equal(await f.install(), true);
-  assert.deepEqual(await walk(f.target), [...Object.keys(f.installed), "SHA256SUMS"].sort(comparePaths));
+  assert.deepEqual(
+    await walk(f.target),
+    [...Object.keys(f.installed), "SHA256SUMS"].sort(comparePaths),
+  );
   for (const [name, data] of Object.entries(f.installed)) {
     assert.equal(await fs.readFile(path.join(f.target, ...name.split("/")), "utf8"), data, name);
   }
@@ -404,7 +451,10 @@ test("rejects missing archive members and unsafe archive paths before publishing
     const server = await serve(t, bytes);
     await assert.rejects(
       ensureDshCua(home, manifest, {
-        platform: "darwin", arch: "arm64", tar: tarPath(), url: server.url(artifact.archive),
+        platform: "darwin",
+        arch: "arm64",
+        tar: tarPath(),
+        url: server.url(artifact.archive),
       }),
       /Unsafe DSH CUA archive member/i,
       member,
@@ -421,7 +471,10 @@ test("rejects missing archive members and unsafe archive paths before publishing
     const bundle = MAC_BUNDLE;
     const root = `package/native/bin/darwin-arm64/${bundle}/DSH Computer Use.app`;
     const bytes = tarGz([
-      { name: "package/cua-helper.json", data: JSON.stringify({ schemaVersion: 2, version: VERSION }) },
+      {
+        name: "package/cua-helper.json",
+        data: JSON.stringify({ schemaVersion: 2, version: VERSION }),
+      },
       { name: `${root}/Contents/MacOS/dsh-cua-native`, data: "native" },
       { name: `${root}/Contents/Resources/LICENSE.cua-driver`, data: "MIT" },
       { name: `${root}/Contents/Resources/LICENSE.computer-use-icon`, data: "ISC" },
@@ -433,7 +486,10 @@ test("rejects missing archive members and unsafe archive paths before publishing
     const server = await serve(t, bytes);
     await assert.rejects(
       ensureDshCua(home, manifest, {
-        platform: "darwin", arch: "arm64", tar: tarPath(), url: server.url(artifact.archive),
+        platform: "darwin",
+        arch: "arm64",
+        tar: tarPath(),
+        url: server.url(artifact.archive),
       }),
       /Unsupported DSH CUA archive member/i,
     );
@@ -449,16 +505,18 @@ test("rejects malformed manifests and non-https mirror overrides", async (t) => 
   );
   await assert.rejects(
     ensureDshCua(f.home, f.manifest, {
-      platform: "darwin", arch: "arm64", tar: tarPath(),
+      platform: "darwin",
+      arch: "arm64",
+      tar: tarPath(),
       env: { NEHA_DSH_CUA_MIRROR: "http://mirror.example.test/dsh-cua-macos-0.3.0-rc.3.tgz" },
     }),
     /https:\/\//i,
   );
-  await assert.rejects(
-    f.install({ url: "ftp://mirror.example.test/archive.tgz" }),
-    /https:\/\//i,
+  await assert.rejects(f.install({ url: "ftp://mirror.example.test/archive.tgz" }), /https:\/\//i);
+  await fs.writeFile(
+    f.manifest,
+    JSON.stringify({ schemaVersion: 1, version: "0.0.0", artifacts: {} }),
   );
-  await fs.writeFile(f.manifest, JSON.stringify({ schemaVersion: 1, version: "0.0.0", artifacts: {} }));
   await assert.rejects(f.install(), /Invalid DSH CUA manifest/);
   assert.equal(fsSync.existsSync(f.target), false);
   assert.deepEqual(f.server.urls, []);
@@ -483,19 +541,25 @@ test("publishes atomically, retries transient Windows locks, and restores the pr
   assert.equal(await fs.readFile(path.join(f.target, "previous"), "utf8"), "keep me");
 
   let locked = true;
-  assert.equal(await f.install({
-    rename: (from, to) => {
-      if (to === f.target && path.basename(from) === "stage" && locked) {
-        locked = false;
-        throw Object.assign(new Error("busy"), { code: "EPERM" });
-      }
-      return fs.rename(from, to);
-    },
-  }), true);
+  assert.equal(
+    await f.install({
+      rename: (from, to) => {
+        if (to === f.target && path.basename(from) === "stage" && locked) {
+          locked = false;
+          throw Object.assign(new Error("busy"), { code: "EPERM" });
+        }
+        return fs.rename(from, to);
+      },
+    }),
+    true,
+  );
   assert.equal(locked, false);
   assert.deepEqual(await fs.readdir(path.dirname(f.target)), [VERSION]);
   assert.equal(fsSync.existsSync(path.join(f.target, "previous")), false);
-  assert.equal(await fs.readFile(path.join(f.target, "dsh-cua-windows.exe"), "utf8"), "windows-exe");
+  assert.equal(
+    await fs.readFile(path.join(f.target, "dsh-cua-windows.exe"), "utf8"),
+    "windows-exe",
+  );
   assert.equal(
     await fs.readFile(path.join(f.target, "SHA256SUMS"), "utf8"),
     expectedReceipt(f.installed),
@@ -514,18 +578,23 @@ test("the pinned distribution manifest and checksum list agree with the upstream
   const macos = {
     url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.3.0-rc.3.tgz",
     archive: "dsh-cua-macos-0.3.0-rc.3.tgz",
-    integrity: "sha512-SXHHv1TjwFhl13TV022fWmPkWN76pS9be90JFc4w1beVFBlQyAJ0pTw1c4Iaqymf20jBEvJ5Dk7tXyewVoEGWw==",
+    integrity:
+      "sha512-SXHHv1TjwFhl13TV022fWmPkWN76pS9be90JFc4w1beVFBlQyAJ0pTw1c4Iaqymf20jBEvJ5Dk7tXyewVoEGWw==",
     sha256: "8ce7a9e4476bc4d370b65b12b00bf86c6c3f26ba62729c434bfd777fc2d556e5",
     size: 2730318,
   };
   const windows = {
     url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.3.0-rc.3.tgz",
     archive: "dsh-cua-windows-0.3.0-rc.3.tgz",
-    integrity: "sha512-JRYxnULXCkZqEmMhOouPVHrlzq2iC+OPotMccOW4f6HNoyx6CE7KxbUtfeMNSwhzhC9ub3zUVkDqlYfLRcPK/Q==",
+    integrity:
+      "sha512-JRYxnULXCkZqEmMhOouPVHrlzq2iC+OPotMccOW4f6HNoyx6CE7KxbUtfeMNSwhzhC9ub3zUVkDqlYfLRcPK/Q==",
     sha256: "25773ed02f35e38a8023b0f59cbbc9d09e9ccddc622c796c5c39a9e427d46586",
     size: 2152131,
   };
-  for (const [key, arch] of [["darwin-arm64", "arm64"], ["darwin-x64", "x64"]]) {
+  for (const [key, arch] of [
+    ["darwin-arm64", "arm64"],
+    ["darwin-x64", "x64"],
+  ]) {
     const artifact = manifest.artifacts[key];
     assert.equal(artifact.kind, "macos-app");
     assert.equal(artifact.package, "@deepseek-ai/dsh-cua-macos");
@@ -535,15 +604,29 @@ test("the pinned distribution manifest and checksum list agree with the upstream
     assert.match(artifact.bundle, /^[a-f0-9]{64}$/);
     assert.equal(artifact.target, "DSH Computer Use.app");
     assert.equal(artifact.entry, "DSH Computer Use.app/Contents/MacOS/dsh-cua-native");
-    assert.equal(artifact.source, `package/native/bin/darwin-${arch}/${artifact.bundle}/DSH Computer Use.app`);
-    assert.deepEqual(
-      artifact.files.map((file) => file.target).sort(),
-      ["LICENSE.computer-use-icon", "LICENSE.cua-driver", "LICENSE.frame-forwarding", "cua-helper.json"],
+    assert.equal(
+      artifact.source,
+      `package/native/bin/darwin-${arch}/${artifact.bundle}/DSH Computer Use.app`,
     );
+    assert.deepEqual(artifact.files.map((file) => file.target).sort(), [
+      "LICENSE.computer-use-icon",
+      "LICENSE.cua-driver",
+      "LICENSE.frame-forwarding",
+      "cua-helper.json",
+    ]);
   }
-  assert.notEqual(manifest.artifacts["darwin-arm64"].bundle, manifest.artifacts["darwin-x64"].bundle);
-  assert.equal(manifest.artifacts["darwin-arm64"].bundle, "6fffcde2fce1d9d39b1e81564a053c34c3065540f7ad8e95829cbd8a70d59172");
-  assert.equal(manifest.artifacts["darwin-x64"].bundle, "f5816e5d13c241cd871c8d3aea8f1a5cbfad8e6e781ee8ceb02014a3a961c4e1");
+  assert.notEqual(
+    manifest.artifacts["darwin-arm64"].bundle,
+    manifest.artifacts["darwin-x64"].bundle,
+  );
+  assert.equal(
+    manifest.artifacts["darwin-arm64"].bundle,
+    "6fffcde2fce1d9d39b1e81564a053c34c3065540f7ad8e95829cbd8a70d59172",
+  );
+  assert.equal(
+    manifest.artifacts["darwin-x64"].bundle,
+    "f5816e5d13c241cd871c8d3aea8f1a5cbfad8e6e781ee8ceb02014a3a961c4e1",
+  );
 
   const win = manifest.artifacts["win32-x64"];
   assert.equal(win.kind, "windows-directory");
@@ -569,7 +652,9 @@ test("the pinned distribution manifest and checksum list agree with the upstream
   }
 });
 
-test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors", { skip: process.platform === "win32" }, async (t) => {
+test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors", {
+  skip: process.platform === "win32",
+}, async (t) => {
   const script = path.join(DIST, "install.sh");
   execFileSync("sh", ["-n", script]);
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "neha-cua-sh-"));
@@ -580,8 +665,14 @@ test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors",
     const file = path.join(fakeBin, name);
     await fs.writeFile(file, source, { mode: 0o755 });
   };
-  await writeTool("uname", '#!/bin/sh\ncase "$1" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n');
-  await writeTool("curl", '#!/bin/sh\nout=\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    --output) out=$2; shift 2 ;;\n    *) shift ;;\nesac\ndone\ncp "$FAKE_ARCHIVE" "$out"\n');
+  await writeTool(
+    "uname",
+    '#!/bin/sh\ncase "$1" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n',
+  );
+  await writeTool(
+    "curl",
+    '#!/bin/sh\nout=\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    --output) out=$2; shift 2 ;;\n    *) shift ;;\nesac\ndone\ncp "$FAKE_ARCHIVE" "$out"\n',
+  );
 
   const env = {
     ...process.env,
@@ -599,7 +690,11 @@ test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors",
 
   const linuxBin = path.join(base, "linux-bin");
   await fs.mkdir(linuxBin);
-  await fs.writeFile(path.join(linuxBin, "uname"), '#!/bin/sh\ncase "$1" in\n  -s) echo Linux ;;\n  *) echo x86_64 ;;\nesac\n', { mode: 0o755 });
+  await fs.writeFile(
+    path.join(linuxBin, "uname"),
+    '#!/bin/sh\ncase "$1" in\n  -s) echo Linux ;;\n  *) echo x86_64 ;;\nesac\n',
+    { mode: 0o755 },
+  );
   const unsupported = spawnSync("sh", [script], {
     encoding: "utf8",
     env: { ...env, PATH: `${linuxBin}:${env.PATH}` },
@@ -608,7 +703,9 @@ test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors",
   assert.match(unsupported.stderr, /unsupported operating system/i);
 });
 
-test("install.sh installs a pinned macOS archive with a verified receipt", { skip: process.platform === "win32" }, async (t) => {
+test("install.sh installs a pinned macOS archive with a verified receipt", {
+  skip: process.platform === "win32",
+}, async (t) => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "neha-cua-sh-install-"));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const bundle = "b".repeat(64);
@@ -639,8 +736,16 @@ test("install.sh installs a pinned macOS archive with a verified receipt", { ski
 
   const fakeBin = path.join(base, "bin");
   await fs.mkdir(fakeBin);
-  await fs.writeFile(path.join(fakeBin, "uname"), '#!/bin/sh\ncase "$1" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n', { mode: 0o755 });
-  await fs.writeFile(path.join(fakeBin, "curl"), '#!/bin/sh\nout=\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    --output) out=$2; shift 2 ;;\n    *) shift ;;\nesac\ndone\ncp "$FAKE_ARCHIVE" "$out"\n', { mode: 0o755 });
+  await fs.writeFile(
+    path.join(fakeBin, "uname"),
+    '#!/bin/sh\ncase "$1" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  await fs.writeFile(
+    path.join(fakeBin, "curl"),
+    '#!/bin/sh\nout=\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    --output) out=$2; shift 2 ;;\n    *) shift ;;\nesac\ndone\ncp "$FAKE_ARCHIVE" "$out"\n',
+    { mode: 0o755 },
+  );
 
   const env = {
     ...process.env,
@@ -660,17 +765,37 @@ test("install.sh installs a pinned macOS archive with a verified receipt", { ski
   const target = path.join(home, "dsh-cua", VERSION);
   const installed = {};
   for (const [name, data] of Object.entries(archiveFiles)) {
-    if (name.startsWith(`${root}/`)) installed[`DSH Computer Use.app/${name.slice(root.length + 1)}`] = data;
+    if (name.startsWith(`${root}/`))
+      installed[`DSH Computer Use.app/${name.slice(root.length + 1)}`] = data;
   }
   installed["cua-helper.json"] = archiveFiles["package/cua-helper.json"];
   installed["LICENSE.cua-driver"] = archiveFiles[`${root}/Contents/Resources/LICENSE.cua-driver`];
-  installed["LICENSE.computer-use-icon"] = archiveFiles[`${root}/Contents/Resources/LICENSE.computer-use-icon`];
-  installed["LICENSE.frame-forwarding"] = archiveFiles[`${root}/Contents/Resources/LICENSE.frame-forwarding`];
-  assert.deepEqual(await walk(target), [...Object.keys(installed), "SHA256SUMS"].sort(comparePaths));
-  assert.equal(await fs.readFile(path.join(target, "SHA256SUMS"), "utf8"), expectedReceipt(installed));
+  installed["LICENSE.computer-use-icon"] =
+    archiveFiles[`${root}/Contents/Resources/LICENSE.computer-use-icon`];
+  installed["LICENSE.frame-forwarding"] =
+    archiveFiles[`${root}/Contents/Resources/LICENSE.frame-forwarding`];
+  assert.deepEqual(
+    await walk(target),
+    [...Object.keys(installed), "SHA256SUMS"].sort(comparePaths),
+  );
+  assert.equal(
+    await fs.readFile(path.join(target, "SHA256SUMS"), "utf8"),
+    expectedReceipt(installed),
+  );
   if (process.platform !== "win32") {
-    assert.equal((await fs.lstat(path.join(target, "DSH Computer Use.app", "Contents", "MacOS", "dsh-cua-native"))).mode & 0o777, 0o700);
-    assert.equal((await fs.lstat(path.join(target, "DSH Computer Use.app", "Contents", "Info.plist"))).mode & 0o777, 0o600);
+    assert.equal(
+      (
+        await fs.lstat(
+          path.join(target, "DSH Computer Use.app", "Contents", "MacOS", "dsh-cua-native"),
+        )
+      ).mode & 0o777,
+      0o700,
+    );
+    assert.equal(
+      (await fs.lstat(path.join(target, "DSH Computer Use.app", "Contents", "Info.plist"))).mode &
+        0o777,
+      0o600,
+    );
     assert.equal((await fs.lstat(path.join(target, "LICENSE.cua-driver"))).mode & 0o777, 0o600);
     assert.equal((await fs.lstat(path.join(target, "SHA256SUMS"))).mode & 0o777, 0o600);
     assert.equal((await fs.lstat(target)).mode & 0o777, 0o700);
@@ -684,7 +809,10 @@ test("install.sh installs a pinned macOS archive with a verified receipt", { ski
     env,
   });
   assert.equal(explicitRun.status, 0, explicitRun.stderr);
-  assert.equal(await fs.readFile(path.join(explicit, "SHA256SUMS"), "utf8"), expectedReceipt(installed));
+  assert.equal(
+    await fs.readFile(path.join(explicit, "SHA256SUMS"), "utf8"),
+    expectedReceipt(installed),
+  );
 
   // A bad checksum keeps the previous target and cleans staging.
   await fs.writeFile(path.join(target, "marker"), "keep me");

@@ -9,8 +9,8 @@ import { createEffect, createSignal, createTrackedEffect, Show } from "solid-js"
 import { spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
+import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
-import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";

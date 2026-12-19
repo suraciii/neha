@@ -20,6 +20,7 @@ export {
   canReadBoard,
 } from "./boards";
 export { compareBotIds, orderBots } from "./botOrder";
+export { vendorDisplayName } from "./cnProviders";
 export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export { type InvitationKind, type InvitationLink, readInvitationLink } from "./invitationLink";
@@ -33,6 +34,7 @@ export {
   modelFieldSource,
   sourceOf,
 } from "./modelMetadata";
+export { isSoloOwnerBoard, isSoloOwnerContainer, isSoloOwnerGroup } from "./soloContainer";
 export {
   assignableBots,
   BOARD_TASK_LANES,

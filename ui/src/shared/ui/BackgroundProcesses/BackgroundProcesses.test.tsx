@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { createProcessList, type ProcessListFilter } from "@/shared/lib/processes";
+import { createProcessList, type ProcessListFilter } from "@/shared/lib/computers";
 import {
   BackgroundProcessesPill,
   BackgroundProcessPill,

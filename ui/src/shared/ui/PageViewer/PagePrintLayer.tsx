@@ -13,8 +13,8 @@
 
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { type PrintDocument, pagePrintUrl } from "@/shared/lib/pageExport";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
+import { type PrintDocument, pagePrintUrl } from "@/shared/lib/navigation";
 import IconButton from "@/shared/ui/IconButton";
 
 // How long the print document may take to load before the viewer says
@@ -91,7 +91,8 @@ export default function PagePrintLayer(props: PagePrintLayerProps) {
     const removeLayer = openShortcutLayer({ id: "page-print", close: () => props.onClose() });
     const dismiss = () => props.onClose();
     const onMessage = (event: MessageEvent) => {
-      if (frame === undefined || event.source !== frame.contentWindow) return;
+      const proxy = frame?.contentWindow;
+      if (!proxy || event.source !== proxy || event.origin !== "null") return;
       const data: unknown = event.data;
       if (data === null || typeof data !== "object") return;
       const type = (data as { type?: unknown }).type;

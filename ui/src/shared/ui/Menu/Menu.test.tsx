@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 
 afterEach(() => {

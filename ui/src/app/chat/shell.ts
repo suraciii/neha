@@ -15,6 +15,9 @@ export interface ChatShellDeps {
   // own the surface until a Conversation opens.
   hasDefaultModel: Accessor<boolean>;
   view: Accessor<ShellView>;
+  // The shell's own viewer for a Page whose Chat, Group, and Board are gone.
+  // It is a detail over the main area even from the roster's home surface.
+  strayPage: Accessor<string | null>;
 }
 
 export interface ChatShell {
@@ -31,6 +34,7 @@ export function createChatShell({
   workspace,
   hasDefaultModel,
   view,
+  strayPage,
 }: ChatShellDeps): ChatShell {
   // A Space with a Chat keeps it even when its last Provider goes: the Chat is
   // where the refusal that follows is shown, not a first-run setup. A Group is
@@ -56,7 +60,7 @@ export function createChatShell({
   // screen it was opened from. The panel is the surface while the view is the
   // Bot's, its own read or not: a phone shows it alone, loading state included.
   const showManage = () => view() === "bots";
-  const showDetail = () => showChat() || !chatView();
+  const showDetail = () => showChat() || !chatView() || strayPage() !== null;
   // The setup view fills the main area too, so the roster is the one hidden.
   const showSetup = () => needsSetup() && chatView();
   // The conversation and its wide Computer panel belong to the Chat surface.

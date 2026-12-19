@@ -12,8 +12,8 @@ import type {
   QuestionDecision,
   QuestionView,
 } from "@/shared/api";
-import { normalizeOutgoingDraftValues } from "@/shared/lib/approvals";
-import { isOlderSeq } from "@/shared/lib/seq";
+import { normalizeOutgoingDraftValues } from "@/shared/lib/chat";
+import { isOlderSeq } from "@/shared/lib/primitives";
 import { applyQuestionEvent, mergeQuestions, type QuestionEvent } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";

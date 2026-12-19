@@ -11,6 +11,12 @@ const INSTALL_WATCHDOG_MS = 15_000;
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
 const UPDATE_FILE = "desktop-update.json";
 
+/** @typedef {number[]} VersionParts */
+/** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
+/** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
+/** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, promise: Promise<any> }} InstallTask */
+/** @typedef {{ fs?: any, path?: any, electron?: any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
+
 const STATUS = Object.freeze({
   IDLE: "idle",
   CHECKING: "checking",
@@ -23,6 +29,10 @@ const STATUS = Object.freeze({
   ERROR: "error",
 });
 
+/**
+ * @param {unknown} value
+ * @returns {VersionParts | null}
+ */
 function parseVersion(value) {
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.exec(
     String(value ?? ""),
@@ -33,18 +43,29 @@ function parseVersion(value) {
   return parts.every(Number.isSafeInteger) ? parts : null;
 }
 
-/** The canonical text of a parsed version, with a leading `v` dropped. */
+/** The canonical text of a parsed version, with a leading `v` dropped.
+ * @param {VersionParts} parts
+ * @returns {string}
+ */
 function formatVersion(parts) {
   const base = parts.slice(0, 3).join(".");
   return parts.length === 4 ? `${base}-beta.${parts[3]}` : base;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function isPrereleaseVersion(value) {
   const parsed = parseVersion(value);
   return parsed !== null && parsed.length === 4;
 }
 
-/** A strict SemVer comparison: -1, 0, 1, or null for an invalid version. */
+/** A strict SemVer comparison: -1, 0, 1, or null for an invalid version.
+ * @param {unknown} left
+ * @param {unknown} right
+ * @returns {-1 | 0 | 1 | null}
+ */
 function compareVersions(left, right) {
   const a = parseVersion(left);
   const b = parseVersion(right);
@@ -62,27 +83,44 @@ function compareVersions(left, right) {
   return 0;
 }
 
+/**
+ * @param {unknown} remoteVersion
+ * @param {unknown} currentVersion
+ * @returns {boolean}
+ */
 function isNewerVersion(remoteVersion, currentVersion) {
   return compareVersions(remoteVersion, currentVersion) === 1;
 }
 
+/**
+ * @param {unknown} version
+ * @returns {string}
+ */
 function releaseUrlFor(version) {
   const normalized = String(version ?? "").replace(/^v/, "");
   return normalized ? `${RELEASES_URL}/tag/v${normalized}` : RELEASES_URL;
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
 function errorMessage(error) {
-  return error?.message ? String(error.message) : String(error);
+  const failure = /** @type {{ message?: unknown }} */ (error);
+  return failure?.message ? String(failure.message) : String(error);
 }
 
 /**
  * A Stable app before its first Stable release, or any app before its first
  * release, sees a missing latest feed. That is "no update", not a failure.
+ * @param {unknown} error
+ * @returns {boolean}
  */
 function isNoPublishedRelease(error) {
   if (error === null || typeof error !== "object") return false;
-  if (error.statusCode === 404) return true;
-  const code = String(error.code ?? "");
+  const failure = /** @type {{ statusCode?: unknown, code?: unknown }} */ (error);
+  if (failure.statusCode === 404) return true;
+  const code = String(failure.code ?? "");
   if (
     code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND" ||
     code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
@@ -95,6 +133,10 @@ function isNoPublishedRelease(error) {
   );
 }
 
+/**
+ * @param {{ isPackaged?: boolean, getVersion?: () => string }} app
+ * @param {NodeJS.ProcessEnv} env
+ */
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
@@ -108,16 +150,16 @@ function buildSupport(app, env) {
   // workspace CalVer version (Stable or Beta). The 0.0.0 placeholder and any
   // version the parser does not know are test builds.
   const parsed = parseVersion(version);
-  if (
-    channel === "nightly" ||
-    version === "0.0.0" ||
-    parsed === null
-  ) {
+  if (channel === "nightly" || version === "0.0.0" || parsed === null) {
     return { supported: false, reason: "nightly" };
   }
   return { supported: true, reason: null };
 }
 
+/**
+ * @param {unknown} reason
+ * @returns {string}
+ */
 function unsupportedMessage(reason) {
   if (reason === "development") {
     return "This is a development build. Automatic updates are unavailable.";
@@ -128,6 +170,9 @@ function unsupportedMessage(reason) {
   return "This is a test build. Automatic updates are unavailable.";
 }
 
+/**
+ * @param {UpdaterOptions} options
+ */
 function createUpdater(options) {
   const fs = options.fs;
   const path = options.path;
@@ -135,24 +180,27 @@ function createUpdater(options) {
   const electronAutoUpdater = options.electronAutoUpdater ?? null;
   const app = options.app;
   const env = options.env ?? {};
-  const userDataDir = options.userDataDir;
-  const spaceHome = options.spaceHome;
+  const userDataDir = /** @type {() => string} */ (options.userDataDir);
+  const spaceHome = /** @type {() => string} */ (options.spaceHome);
   const quiesce = options.quiesce ?? options.cleanup;
-  const getQuitState = options.getQuitState;
-  const setQuitState = options.setQuitState;
+  const getQuitState = /** @type {() => any} */ (options.getQuitState);
+  const setQuitState = /** @type {(next: any) => void} */ (options.setQuitState);
   const onInstallAborted = options.onInstallAborted ?? (() => {});
   const waitForInstallExit = options.waitForInstallExit ?? (() => new Promise(() => {}));
   const localState = options.localState ?? (() => ({}));
   const log = options.log ?? (() => {});
-  const openExternal = options.openExternal;
+  const openExternal = /** @type {(url: string) => Promise<any>} */ (options.openExternal);
   const timers = options.timers;
   // Windows scanners can lock a freshly written directory for a moment. Retry
   // a directory rename a few times before failing the backup.
-  const renameAttempts = Number.isSafeInteger(options.backupRenameAttempts)
-    ? options.backupRenameAttempts
-    : 5;
-  const sleep = options.sleep ?? ((milliseconds) =>
-    new Promise((resolve) => setTimeout(resolve, milliseconds)));
+  const configuredAttempts = options.backupRenameAttempts;
+  const renameAttempts =
+    typeof configuredAttempts === "number" && Number.isSafeInteger(configuredAttempts)
+      ? configuredAttempts
+      : 5;
+  const sleep =
+    options.sleep ??
+    ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const support = options.support ?? buildSupport(app, env);
   if (support.reason === "unsupported") {
     log("the desktop update channel is not supported:", support.channel);
@@ -160,13 +208,20 @@ function createUpdater(options) {
   const currentVersion = String(options.currentVersion ?? app.getVersion?.() ?? "0.0.0");
   const updateFile = path.join(userDataDir(), UPDATE_FILE);
 
+  /** @type {Set<(state: UpdaterState) => void>} */
   const listeners = new Set();
+  /** @type {Array<[string, (...args: any[]) => void]>} */
   const updaterListeners = [];
+  /** @type {Array<[string, (...args: any[]) => void]>} */
   const electronUpdaterListeners = [];
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let firstTimer = null;
+  /** @type {ReturnType<typeof setInterval> | null} */
   let intervalTimer = null;
   let scheduled = false;
+  /** @type {CheckTask | null} */
   let activeTask = null;
+  /** @type {InstallTask | null} */
   let activeInstall = null;
   // electron-updater emits "error" before the operation's promise rejects.
   // Attribute a deferred error to a check when that check claims it first;
@@ -206,6 +261,9 @@ function createUpdater(options) {
     }
   }
 
+  /**
+   * @param {Record<string, any>} patch
+   */
   function update(patch) {
     Object.assign(state, patch);
     emit();
@@ -253,7 +311,9 @@ function createUpdater(options) {
         ),
         { mode: 0o600 },
       );
-      try { fs.chmodSync(updateFile, 0o600); } catch {}
+      try {
+        fs.chmodSync(updateFile, 0o600);
+      } catch {}
     } catch (error) {
       // The choice still works for this session when the small state file
       // cannot be written. The update itself remains usable.
@@ -261,17 +321,28 @@ function createUpdater(options) {
     }
   }
 
+  /**
+   * @param {(state: UpdaterState) => void} callback
+   */
   function subscribe(callback) {
     listeners.add(callback);
     return () => listeners.delete(callback);
   }
 
+  /**
+   * @param {string} event
+   * @param {(...args: any[]) => void} callback
+   */
   function onUpdater(event, callback) {
     if (!autoUpdater?.on) return;
     autoUpdater.on(event, callback);
     updaterListeners.push([event, callback]);
   }
 
+  /**
+   * @param {string} event
+   * @param {(...args: any[]) => void} callback
+   */
   function onElectronUpdater(event, callback) {
     if (!electronAutoUpdater?.on) return;
     electronAutoUpdater.on(event, callback);
@@ -314,7 +385,9 @@ function createUpdater(options) {
     if (activeTask !== null) activeTask.superseded = true;
   }
 
-  /** Marks the error a check's rejected promise carries as belonging to it. */
+  /** Marks the error a check's rejected promise carries as belonging to it.
+   * @param {unknown} error
+   */
   function claimCheckError(error) {
     if (error !== null && typeof error === "object") claimedCheckErrors.add(error);
     for (const entry of pendingUpdaterErrors) {
@@ -329,6 +402,8 @@ function createUpdater(options) {
    * The error event comes before the promise rejects, so two microtask hops
    * put the decision after that continuation. The decision still runs before
    * the library's setImmediate quit, which must see the failed-install latch.
+   *
+   * @param {unknown} error
    */
   function attributeUpdaterError(error) {
     const entry = {
@@ -341,8 +416,9 @@ function createUpdater(options) {
       queueMicrotask(() => {
         pendingUpdaterErrors.delete(entry);
         if (entry.checkOwned) return;
-        if (entry.install?.installStarted && activeInstall === entry.install) {
-          entry.install.fail(entry.error);
+        const install = entry.install;
+        if (install?.installStarted && activeInstall === install) {
+          install.fail(entry.error);
           return;
         }
         log("the desktop updater reported an error:", errorMessage(entry.error));
@@ -350,6 +426,9 @@ function createUpdater(options) {
     });
   }
 
+  /**
+   * @param {CheckTask} task
+   */
   function finishWithoutUpdate(task) {
     if (task.previousStatus === STATUS.READY) {
       update({
@@ -372,6 +451,9 @@ function createUpdater(options) {
     });
   }
 
+  /**
+   * @param {string} version
+   */
   function markReady(version) {
     if (state.dismissedVersion !== version) {
       state.dismissedVersion = null;
@@ -387,6 +469,9 @@ function createUpdater(options) {
     });
   }
 
+  /**
+   * @param {CheckTask} task
+   */
   async function runCheck(task) {
     if (!task.keepReady) {
       update({
@@ -431,9 +516,7 @@ function createUpdater(options) {
       // A staged update is newer than the installed app. A remote version at
       // or below it changes nothing: replacing it would re-download the same
       // build or downgrade the ready offer.
-      const staged = task.previousStatus === STATUS.READY
-        ? task.previousAvailableVersion
-        : null;
+      const staged = task.previousStatus === STATUS.READY ? task.previousAvailableVersion : null;
       const stagedVersion = parseVersion(staged) === null ? null : staged;
       if (
         parseVersion(version) === null ||
@@ -488,9 +571,8 @@ function createUpdater(options) {
         return { ok: true, status: state.status };
       }
       const visible = task.manual;
-      const failureReason = state.status === STATUS.DOWNLOADING
-        ? "download-failed"
-        : "check-failed";
+      const failureReason =
+        state.status === STATUS.DOWNLOADING ? "download-failed" : "check-failed";
       if (task.previousStatus === STATUS.READY && failureReason === "check-failed") {
         update({
           status: STATUS.READY,
@@ -517,6 +599,10 @@ function createUpdater(options) {
     }
   }
 
+  /**
+   * @param {{ manual?: boolean }} [options]
+   * @returns {Promise<Record<string, any>>}
+   */
   function check({ manual = false } = {}) {
     if (!state.supported) {
       const message = unsupportedMessage(state.reason);
@@ -566,8 +652,11 @@ function createUpdater(options) {
       return Promise.resolve({ ok: false, message: "An update is already being installed." });
     }
 
+    /** @type {((value: any) => void) | undefined} */
     let resolveTask;
+    /** @type {((reason?: any) => void) | undefined} */
     let rejectTask;
+    /** @type {CheckTask} */
     const task = {
       manual,
       // An install can start while a check is in flight. From then on the check
@@ -587,7 +676,10 @@ function createUpdater(options) {
       }),
     };
     activeTask = task;
-    void runCheck(task).then(resolveTask, rejectTask);
+    void runCheck(task).then(
+      /** @type {(value: any) => void} */ (resolveTask),
+      /** @type {(reason?: any) => void} */ (rejectTask),
+    );
     return task.promise;
   }
 
@@ -599,6 +691,13 @@ function createUpdater(options) {
     };
   }
 
+  /**
+   * @template T
+   * @param {Promise<T> | T} promise
+   * @param {string} message
+   * @param {string} code
+   * @returns {Promise<T>}
+   */
   function withTimeout(promise, message, code) {
     return new Promise((resolve, reject) => {
       const timer = timers.setTimeout(() => {
@@ -619,20 +718,29 @@ function createUpdater(options) {
     });
   }
 
+  /**
+   * @param {string} from
+   * @param {string} to
+   */
   async function renameSoon(from, to) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         fs.renameSync(from, to);
         return;
       } catch (error) {
-        const retryable = error?.code === "EPERM" || error?.code === "EBUSY";
+        const failure = /** @type {{ code?: string }} */ (error);
+        const retryable = failure?.code === "EPERM" || failure?.code === "EBUSY";
         if (!retryable || attempt >= renameAttempts - 1) throw error;
         await sleep(40 * 2 ** attempt);
       }
     }
   }
 
+  /**
+   * @param {string} root
+   */
   function databaseSources(root) {
+    /** @type {Array<{ source: string, relative: string }>} */
     const sources = [];
     const legacy = path.join(root, "db", "neha.sqlite3");
     if (fs.existsSync(legacy)) sources.push({ source: legacy, relative: "neha.sqlite3" });
@@ -689,21 +797,22 @@ function createUpdater(options) {
       }
       await renameSoon(temporary, backup);
       if (fs.existsSync(previous)) {
-        try { fs.rmSync(previous, { recursive: true, force: true }); } catch (error) {
+        try {
+          fs.rmSync(previous, { recursive: true, force: true });
+        } catch (error) {
           log("could not remove the previous Space database backup:", errorMessage(error));
         }
       }
     } catch (error) {
-      try { fs.rmSync(temporary, { recursive: true, force: true }); } catch {}
+      try {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      } catch {}
       if (fs.existsSync(previous) && !fs.existsSync(backup)) {
         try {
           await renameSoon(previous, backup);
         } catch (restoreError) {
           // Keep the last recoverable copy in place for the next attempt.
-          log(
-            "could not restore the previous Space database backup:",
-            errorMessage(restoreError),
-          );
+          log("could not restore the previous Space database backup:", errorMessage(restoreError));
         }
       }
       throw error;
@@ -726,6 +835,9 @@ function createUpdater(options) {
     }
   }
 
+  /**
+   * @param {InstallTask} task
+   */
   async function runInstall(task) {
     supersedeActiveCheck();
     const quitState = getQuitState();
@@ -763,18 +875,21 @@ function createUpdater(options) {
       try {
         await backupDatabase();
       } catch (error) {
-        error.code = "BACKUP_FAILED";
+        /** @type {Error & { code?: string }} */ (error).code = "BACKUP_FAILED";
         throw error;
       }
       setQuitState({ quitting: true, cleanupDone: true });
       task.installStarted = true;
-      task.exitController = new AbortController();
-      const watchdogError = /** @type {Error & { code: string }} */ (new Error("The update installer did not start or exit. Neha is still running; try again."));
+      const exitController = new AbortController();
+      task.exitController = exitController;
+      const watchdogError = /** @type {Error & { code: string }} */ (
+        new Error("The update installer did not start or exit. Neha is still running; try again.")
+      );
       watchdogError.code = "INSTALL_WATCHDOG";
       const watchdog = new Promise((resolve) => {
         task.watchdogTimer = timers.setTimeout(() => resolve(watchdogError), INSTALL_WATCHDOG_MS);
       });
-      const exited = Promise.resolve().then(() => waitForInstallExit(task.exitController.signal));
+      const exited = Promise.resolve().then(() => waitForInstallExit(exitController.signal));
       try {
         autoUpdater.quitAndInstall(true, true);
       } catch (error) {
@@ -782,11 +897,13 @@ function createUpdater(options) {
         // returns false. A synchronous throw is still a supported failure path.
         task.fail(error);
       }
-      const outcome = await Promise.race([
-        task.failure.then((error) => ({ error })),
-        exited.then(() => ({ ok: true })),
-        watchdog.then((error) => ({ error })),
-      ]);
+      const outcome = /** @type {{ error?: unknown, ok?: boolean }} */ (
+        await Promise.race([
+          task.failure.then((error) => ({ error })),
+          exited.then(() => ({ ok: true })),
+          watchdog.then((error) => ({ error })),
+        ])
+      );
       if (outcome.error) throw outcome.error;
       return { ok: true };
     } catch (error) {
@@ -801,19 +918,26 @@ function createUpdater(options) {
         // An aborted install restores the pre-transaction flags and asks the
         // main process to make stopped local services startable again.
         setQuitState(quitState);
-        try { onInstallAborted(error); } catch (recoveryError) {
-          log("could not recover local services after the update abort:", errorMessage(recoveryError));
+        try {
+          onInstallAborted(error);
+        } catch (recoveryError) {
+          log(
+            "could not recover local services after the update abort:",
+            errorMessage(recoveryError),
+          );
         }
         if (resumeChecks === "first") start();
         else if (resumeChecks === "interval") scheduleInterval();
       }
-      const reason = error?.code === "CLEANUP_TIMEOUT"
-        ? "cleanup-timeout"
-        : error?.code === "BACKUP_FAILED"
-          ? "backup-failed"
-          : error?.code === "INSTALL_WATCHDOG"
-            ? "install-timeout"
-            : "install-failed";
+      const failure = /** @type {{ code?: string }} */ (error);
+      const reason =
+        failure?.code === "CLEANUP_TIMEOUT"
+          ? "cleanup-timeout"
+          : failure?.code === "BACKUP_FAILED"
+            ? "backup-failed"
+            : failure?.code === "INSTALL_WATCHDOG"
+              ? "install-timeout"
+              : "install-failed";
       update({ status: STATUS.READY, error: errorMessage(error), reason });
       log("the desktop update was not installed:", errorMessage(error));
       return { ok: false, error: errorMessage(error), reason };
@@ -840,12 +964,18 @@ function createUpdater(options) {
       }
     }
 
+    /** @type {((value: any) => void) | undefined} */
     let resolveInstall;
+    /** @type {((reason?: any) => void) | undefined} */
     let rejectInstall;
+    /** @type {((error: unknown) => void) | undefined} */
     let failInstall;
+    /** @type {InstallTask} */
     const task = {
-      failure: new Promise((resolve) => { failInstall = resolve; }),
-      fail: (error) => failInstall(error),
+      failure: new Promise((resolve) => {
+        failInstall = resolve;
+      }),
+      fail: (error) => /** @type {(error: unknown) => void} */ (failInstall)(error),
       installStarted: false,
       watchdogTimer: null,
       exitController: null,
@@ -855,7 +985,10 @@ function createUpdater(options) {
       }),
     };
     activeInstall = task;
-    void runInstall(task).then(resolveInstall, rejectInstall);
+    void runInstall(task).then(
+      /** @type {(value: any) => void} */ (resolveInstall),
+      /** @type {(reason?: any) => void} */ (rejectInstall),
+    );
     return task.promise;
   }
 
@@ -876,7 +1009,9 @@ function createUpdater(options) {
       return Promise.resolve({ ok: false, message: "No update is waiting to download." });
     }
     const version = state.availableVersion;
+    /** @type {((value: any) => void) | undefined} */
     let resolveTask;
+    /** @type {CheckTask} */
     const task = {
       // The same slot a check uses, so a check or a second download cannot
       // run beside this download and overwrite its state.
@@ -918,7 +1053,7 @@ function createUpdater(options) {
       } finally {
         if (activeTask === task) activeTask = null;
       }
-    })().then(resolveTask);
+    })().then(/** @type {(value: any) => void} */ (resolveTask));
     return task.promise;
   }
 
@@ -926,6 +1061,8 @@ function createUpdater(options) {
    * Persists the Beta choice. Turning it off never downgrades and never
    * touches `channel`, so electron-updater keeps `allowDowngrade` false; the
    * next Stable release is how a Beta install returns to the Stable track.
+   *
+   * @param {unknown} enabled
    */
   function setReceiveBeta(enabled) {
     const next = enabled === true;
@@ -1041,7 +1178,8 @@ function createUpdater(options) {
     dispose() {
       stop();
       listeners.clear();
-      for (const [event, callback] of updaterListeners) autoUpdater?.removeListener?.(event, callback);
+      for (const [event, callback] of updaterListeners)
+        autoUpdater?.removeListener?.(event, callback);
       for (const [event, callback] of electronUpdaterListeners) {
         electronAutoUpdater?.removeListener?.(event, callback);
       }
@@ -1049,7 +1187,9 @@ function createUpdater(options) {
   };
 }
 
-/** Production wiring. Unsupported builds never load electron-updater. */
+/** Production wiring. Unsupported builds never load electron-updater.
+ * @param {UpdaterOptions} [options]
+ */
 function createDesktopUpdater(options = {}) {
   const fs = options.fs ?? require("node:fs");
   const path = options.path ?? require("node:path");
@@ -1061,16 +1201,18 @@ function createDesktopUpdater(options = {}) {
   const app = options.app ?? electronApi().app;
   const env = options.env ?? process.env;
   const support = options.support ?? buildSupport(app, env);
-  const autoUpdater = options.autoUpdater !== undefined
-    ? options.autoUpdater
-    : support.supported
-      ? require("electron-updater").autoUpdater
-      : null;
-  const electronAutoUpdater = options.electronAutoUpdater !== undefined
-    ? options.electronAutoUpdater
-    : support.supported
-      ? electronApi().autoUpdater ?? null
-      : null;
+  const autoUpdater =
+    options.autoUpdater !== undefined
+      ? options.autoUpdater
+      : support.supported
+        ? require("electron-updater").autoUpdater
+        : null;
+  const electronAutoUpdater =
+    options.electronAutoUpdater !== undefined
+      ? options.electronAutoUpdater
+      : support.supported
+        ? (electronApi().autoUpdater ?? null)
+        : null;
   // electron-updater logs through this object. It is optional so the state
   // machine keeps running with fakes and in tests.
   if (autoUpdater && options.logger) autoUpdater.logger = options.logger;
@@ -1091,21 +1233,28 @@ function createDesktopUpdater(options = {}) {
     electronAutoUpdater,
     timers,
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
-    spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
+    spaceHome:
+      options.spaceHome ??
+      (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
     openExternal: options.openExternal ?? ((url) => electronApi().shell.openExternal(url)),
-    waitForInstallExit: options.waitForInstallExit ?? ((signal) => /** @type {Promise<void>} */ (new Promise((resolve) => {
-      if (signal.aborted || typeof app.once !== "function") {
-        resolve();
-        return;
-      }
-      const done = () => {
-        signal.removeEventListener("abort", done);
-        app.removeListener("will-quit", done);
-        resolve();
-      };
-      app.once("will-quit", done);
-      signal.addEventListener("abort", done, { once: true });
-    }))),
+    waitForInstallExit:
+      options.waitForInstallExit ??
+      ((signal) =>
+        /** @type {Promise<void>} */ (
+          new Promise((resolve) => {
+            if (signal.aborted || typeof app.once !== "function") {
+              resolve();
+              return;
+            }
+            const done = () => {
+              signal.removeEventListener("abort", done);
+              app.removeListener("will-quit", done);
+              resolve();
+            };
+            app.once("will-quit", done);
+            signal.addEventListener("abort", done, { once: true });
+          })
+        )),
   });
 }
 

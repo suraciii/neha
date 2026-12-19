@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Model, Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelUsable } from "@/shared/lib/modelPresentation";
+import { modelUsable } from "@/shared/lib/models";
 import { Select } from "@/shared/ui/Field";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";

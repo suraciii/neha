@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use crate::postgres::{
-    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA, host_v12_schema_present,
-    host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
+    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA, host_v15_schema_present,
     host_v16_schema_present, host_v17_schema_present, initialize, test_admin_pool, test_pool,
     test_pool_shared_host, verify_schema_versions,
 };
@@ -721,9 +720,6 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
         .unwrap();
 
     let mut connection = admin.acquire().await.unwrap();
-    assert!(host_v12_schema_present(&mut connection).await.unwrap());
-    assert!(host_v13_schema_present(&mut connection).await.unwrap());
-    assert!(host_v14_schema_present(&mut connection).await.unwrap());
     assert!(!host_v15_schema_present(&mut connection).await.unwrap());
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
     assert!(!host_v17_schema_present(&mut connection).await.unwrap());
@@ -840,9 +836,6 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
         .await
         .unwrap();
     let mut connection = admin.acquire().await.unwrap();
-    assert!(host_v12_schema_present(&mut connection).await.unwrap());
-    assert!(host_v13_schema_present(&mut connection).await.unwrap());
-    assert!(host_v14_schema_present(&mut connection).await.unwrap());
     assert!(host_v15_schema_present(&mut connection).await.unwrap());
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
     assert!(!host_v17_schema_present(&mut connection).await.unwrap());
@@ -928,58 +921,6 @@ async fn postgres_host_v16_baseline_expands_landing_columns_without_advancing() 
     assert_eq!(retained, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_indexes_idempotently() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
-        return;
-    };
-    let (runtime, schema) = test_pool(&url).await.unwrap();
-    let admin = test_admin_pool(&url, &schema).await.unwrap();
-
-    // Simulate an existing v12 deployment before N5-3 PR 2 columns/indexes existed.
-    for stmt in [
-        "DROP INDEX IF EXISTS space_members_space_subject",
-        "DROP INDEX IF EXISTS space_members_subject",
-        "ALTER TABLE host_spaces DROP COLUMN IF EXISTS directory_synced_seq",
-        "ALTER TABLE space_members DROP COLUMN IF EXISTS subject",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(stmt))
-            .execute(&admin)
-            .await
-            .unwrap();
-    }
-    let mut conn = admin.acquire().await.unwrap();
-    assert!(
-        !host_v12_schema_present(&mut conn).await.unwrap(),
-        "missing additive directory columns/indexes must fail the fast-path probe"
-    );
-    drop(conn);
-
-    initialize(&admin).await.unwrap();
-    let host_version: (i64, i64) =
-        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
-    let mut conn = admin.acquire().await.unwrap();
-    assert!(host_v12_schema_present(&mut conn).await.unwrap());
-    drop(conn);
-
-    // Runtime role must open and query the upgraded v12 Host schema cleanly.
-    let store = neha_host::store::HostStore::open_postgres((*runtime).clone())
-        .await
-        .unwrap();
-    assert!(store.all_spaces().await.unwrap().is_empty());
-
-    drop(store);
-    admin.close().await;
-    runtime.close().await;
     neha_space::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();

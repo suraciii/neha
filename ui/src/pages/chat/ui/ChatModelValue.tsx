@@ -12,7 +12,7 @@ import {
 } from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelSourceLabel } from "@/shared/lib/modelPresentation";
+import { modelSourceLabel } from "@/shared/lib/models";
 import Icon from "@/shared/ui/Icon";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";

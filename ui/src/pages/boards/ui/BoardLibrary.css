@@ -206,6 +206,9 @@
   }
 
   .board-library__file-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
     flex: none;
     max-width: 100%;
     min-width: 0;

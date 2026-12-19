@@ -1,4 +1,4 @@
-import { rollD20 } from "@/shared/lib/d20";
+import { rollD20 } from "@/shared/lib/bots";
 import type { AvatarEngine } from "../../engine";
 import {
   botColour,

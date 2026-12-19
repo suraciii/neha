@@ -8,7 +8,8 @@ import type {
   ProviderProtocol,
   ProviderTestResult,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
+import { vendorDisplayName } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import {
   modelEnabled,
@@ -16,9 +17,9 @@ import {
   providerEnabled,
   providerHost,
   providerSourceName,
+  providerTestMessage,
   safeProviderName,
-} from "@/shared/lib/modelPresentation";
-import { providerTestMessage } from "@/shared/lib/providerTest";
+} from "@/shared/lib/models";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -611,7 +612,7 @@ export default function ProviderCard(props: {
                     value={editMetadataVendor()}
                     options={props.vendors.map((vendor) => ({
                       value: vendor.id,
-                      label: vendor.name,
+                      label: vendorDisplayName(vendor, locale()),
                     }))}
                     onChange={setEditMetadataVendor}
                   />

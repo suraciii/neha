@@ -346,24 +346,22 @@ impl Rollout {
 
     async fn v54_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v54_schema_present(&mut conn).await?
-            && neha_space::postgres::v54_clean_indexes_valid(&mut conn).await?)
+        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
+            && neha_space::postgres::clean_space_indexes_valid(&mut conn).await?)
     }
 
     async fn v56_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v54_schema_present(&mut conn).await?
-            && neha_space::postgres::v55_schema_present(&mut conn).await?
+        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
             && neha_space::postgres::v56_schema_present(&mut conn).await?)
     }
 
     async fn v57_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v54_schema_present(&mut conn).await?
-            && neha_space::postgres::v55_schema_present(&mut conn).await?
+        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
             && neha_space::postgres::v56_schema_present(&mut conn).await?
             && neha_space::postgres::v57_schema_present(&mut conn).await?
-            && neha_space::postgres::v54_clean_indexes_valid(&mut conn).await?)
+            && neha_space::postgres::clean_space_indexes_valid(&mut conn).await?)
     }
 
     async fn v58_objects_present(&self) -> Result<bool> {

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import PdfPreview from "./PdfPreview";
 
 function element<T extends Element>(container: ParentNode, selector: string): T {

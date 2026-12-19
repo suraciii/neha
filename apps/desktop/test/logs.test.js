@@ -14,7 +14,10 @@ test("the log lives in the platform logs directory", () => {
 test("an invitation secret is never logged", () => {
   const invite = "http://127.0.0.1:7337/invite#s3cret-value";
   assert.equal(logs.redactUrl(invite), "http://127.0.0.1:7337");
-  assert.equal(logs.redactText(`loading ${invite}`), "loading http://127.0.0.1:7337/invite#<redacted>");
+  assert.equal(
+    logs.redactText(`loading ${invite}`),
+    "loading http://127.0.0.1:7337/invite#<redacted>",
+  );
   assert.equal(logs.redactText("no invitation here"), "no invitation here");
 });
 

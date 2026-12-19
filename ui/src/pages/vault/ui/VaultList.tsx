@@ -6,7 +6,7 @@ import { createEffect, For, Show } from "solid-js";
 import type { Bot, VaultEntry, VaultTemplate } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";

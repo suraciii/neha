@@ -15,7 +15,6 @@ import {
 } from "solid-js";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import {
   type CodingAgentMeta,
   createProcessList,
@@ -27,7 +26,8 @@ import {
   processDetail,
   processTitle,
   shortSession,
-} from "@/shared/lib/processes";
+} from "@/shared/lib/computers";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";

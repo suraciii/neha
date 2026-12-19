@@ -1,7 +1,7 @@
 import { createMemo } from "solid-js";
 import type { GroupApproval } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isWaitingApproval } from "@/shared/lib/approvals";
+import { isWaitingApproval } from "@/shared/lib/chat";
 import { isRequestAnswered } from "../../model/credentials";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";

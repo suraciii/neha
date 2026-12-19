@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use crate::plugins::{AssetMediaType, PackageTransport, digest, neha_version, safe_icon, validate};
 use neha::builtin_plugins::{OFFICIAL, entries, files, find};
 
+#[cfg(unix)]
+use std::fs;
+
 #[test]
 fn every_official_package_is_valid_embeddable_package_data() {
     let mut names = BTreeSet::new();
@@ -522,76 +525,17 @@ fn assert_no_credential(value: &Value, package: &str, path: &str) {
 #[cfg(unix)]
 #[test]
 fn email_mail_read_sh_parses_attachment_json_safely_without_globbing() {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::process::Command;
-
     let package = find("email").expect("email built-in package");
     let package_files = files(package);
-    let script_bytes = &package_files["skills/email/scripts/mail-read.sh"];
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let bin_dir = temp.path().join("bin");
-    let work_dir = temp.path().join("work");
-    let tmp_dir = temp.path().join("tmp");
-    fs::create_dir_all(&bin_dir).unwrap();
-    fs::create_dir_all(&work_dir).unwrap();
-    fs::create_dir_all(&tmp_dir).unwrap();
-
-    let script_path = temp.path().join("mail-read.sh");
-    fs::write(&script_path, script_bytes).unwrap();
-    fs::write(work_dir.join("himalaya.toml"), "# stub config\n").unwrap();
-    // Decoy files in cwd catch accidental pathname expansion if `set -f` regresses.
-    fs::write(work_dir.join("decoy-a.txt"), "a").unwrap();
-    fs::write(work_dir.join("decoy-b.txt"), "b").unwrap();
-
-    let stub_himalaya = bin_dir.join("himalaya");
+    let fixture = attachment_fixture();
+    let script_path = fixture.temp.path().join("mail-read.sh");
     fs::write(
-        &stub_himalaya,
-        r#"#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = "list" ]; then
-    cat "$STUB_LIST_FILE"
-    exit 0
-  fi
-  if [ "$arg" = "download" ]; then
-    : > "$STUB_DOWNLOAD_ARGS"
-    for a in "$@"; do
-      printf '%s\n' "$a" >> "$STUB_DOWNLOAD_ARGS"
-    done
-    printf '{"downloaded":true}\n'
-    exit 0
-  fi
-done
-exit 99
-"#,
+        &script_path,
+        &package_files["skills/email/scripts/mail-read.sh"],
     )
     .unwrap();
-    let mut perms = fs::metadata(&stub_himalaya).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&stub_himalaya, perms).unwrap();
-
-    let list_file = temp.path().join("list.json");
-    let download_args = temp.path().join("download.args");
-    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned());
-    let path_env = format!("{}:{base_path}", bin_dir.display());
-
-    let run_attachments = |payload: &str| {
-        let _ = fs::remove_file(&download_args);
-        fs::write(&list_file, payload).unwrap();
-        let output = Command::new("/bin/sh")
-            .arg(&script_path)
-            .args(["attachments", "msg-42"])
-            .current_dir(&work_dir)
-            .env("PATH", &path_env)
-            .env("TMPDIR", &tmp_dir)
-            .env("STUB_LIST_FILE", &list_file)
-            .env("STUB_DOWNLOAD_ARGS", &download_args)
-            .output()
-            .expect("run /bin/sh mail-read.sh");
-        let recorded = fs::read_to_string(&download_args).ok();
-        (output, recorded)
-    };
+    let run_attachments =
+        |payload: &str| fixture.run("/bin/sh".as_ref(), &[], &script_path, payload);
 
     // 1. Malicious filenames with fake "id" pairs, nested objects with "id",
     //    escaped quotes/backslashes, UTF-8 text, and a literal "*" ID.
@@ -682,6 +626,231 @@ exit 99
         assert!(
             !out.status.success(),
             "malformed/unsafe payload must fail closed: {bad}"
+        );
+        assert!(
+            recorded.is_none(),
+            "download must not run on bad payload: {bad}"
+        );
+    }
+}
+
+/// A work directory whose `himalaya` on `PATH` is a stub: `attachment list`
+/// prints `$STUB_LIST_FILE` and `attachment download` records its argv in
+/// `$STUB_DOWNLOAD_ARGS`, so a test sees exactly which ids a script passed on.
+#[cfg(unix)]
+struct AttachmentFixture {
+    temp: tempfile::TempDir,
+    work_dir: std::path::PathBuf,
+    tmp_dir: std::path::PathBuf,
+    home_dir: std::path::PathBuf,
+    list_file: std::path::PathBuf,
+    download_args: std::path::PathBuf,
+    path_env: String,
+}
+
+#[cfg(unix)]
+fn attachment_fixture() -> AttachmentFixture {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bin_dir = temp.path().join("bin");
+    let work_dir = temp.path().join("work");
+    let tmp_dir = temp.path().join("tmp");
+    // PowerShell writes a module cache and a telemetry id under the home and
+    // XDG directories at start-up; a private home keeps the run hermetic.
+    let home_dir = temp.path().join("home");
+    for directory in [&bin_dir, &work_dir, &tmp_dir, &home_dir] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::write(work_dir.join("himalaya.toml"), "# stub config\n").unwrap();
+    // Decoy files in cwd catch accidental pathname expansion if `set -f` regresses.
+    fs::write(work_dir.join("decoy-a.txt"), "a").unwrap();
+    fs::write(work_dir.join("decoy-b.txt"), "b").unwrap();
+    let stub_himalaya = bin_dir.join("himalaya");
+    fs::write(
+        &stub_himalaya,
+        r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "list" ]; then
+    cat "$STUB_LIST_FILE"
+    exit 0
+  fi
+  if [ "$arg" = "download" ]; then
+    : > "$STUB_DOWNLOAD_ARGS"
+    for a in "$@"; do
+      printf '%s\n' "$a" >> "$STUB_DOWNLOAD_ARGS"
+    done
+    printf '{"downloaded":true}\n'
+    exit 0
+  fi
+done
+exit 99
+"#,
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&stub_himalaya).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&stub_himalaya, perms).unwrap();
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned());
+    let path_env = format!("{}:{base_path}", bin_dir.display());
+    AttachmentFixture {
+        work_dir,
+        tmp_dir,
+        home_dir,
+        list_file: temp.path().join("list.json"),
+        download_args: temp.path().join("download.args"),
+        path_env,
+        temp,
+    }
+}
+
+#[cfg(unix)]
+impl AttachmentFixture {
+    /// Writes one listing, runs `<program> <prefix> <script> attachments msg-42`
+    /// in the work directory, and returns its output next to the argv the stub
+    /// recorded (`None` when no download ran).
+    fn run(
+        &self,
+        program: &std::ffi::OsStr,
+        prefix: &[&std::ffi::OsStr],
+        script: &std::path::Path,
+        payload: &str,
+    ) -> (std::process::Output, Option<String>) {
+        use std::process::Command;
+
+        let _ = fs::remove_file(&self.download_args);
+        fs::write(&self.list_file, payload).unwrap();
+        let output = Command::new(program)
+            .args(prefix)
+            .arg(script)
+            .args(["attachments", "msg-42"])
+            .current_dir(&self.work_dir)
+            .env("PATH", &self.path_env)
+            .env("TMPDIR", &self.tmp_dir)
+            .env("HOME", &self.home_dir)
+            .env("XDG_CACHE_HOME", &self.home_dir)
+            .env("XDG_CONFIG_HOME", &self.home_dir)
+            .env("XDG_DATA_HOME", &self.home_dir)
+            .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+            .env("STUB_LIST_FILE", &self.list_file)
+            .env("STUB_DOWNLOAD_ARGS", &self.download_args)
+            .output()
+            .expect("run the mail-read script");
+        let recorded = fs::read_to_string(&self.download_args).ok();
+        (output, recorded)
+    }
+}
+
+/// The first PowerShell on `PATH`, when the runner has one.
+#[cfg(unix)]
+fn pwsh_on_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|directory| directory.join("pwsh"))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// The argv a stub `himalaya` recorded after its `--` separator.
+#[cfg(unix)]
+fn ids_after_separator(recorded: &str) -> Vec<&str> {
+    let args: Vec<&str> = recorded.lines().collect();
+    let separator = args
+        .iter()
+        .position(|arg| *arg == "--")
+        .expect("download passes --");
+    args[separator + 1..].to_vec()
+}
+
+/// The Windows script keeps the same boundary as `mail-read.sh`: only a
+/// well-formed listing names what to download, and a download without ids
+/// would otherwise fetch every attachment. A runner without `pwsh` cannot
+/// exercise it and skips.
+#[cfg(unix)]
+#[test]
+fn email_mail_read_ps1_refuses_malformed_attachment_json_without_downloading() {
+    let Some(pwsh) = pwsh_on_path() else {
+        eprintln!("pwsh is not on PATH; the PowerShell script is not exercised");
+        return;
+    };
+    let package = find("email").expect("email built-in package");
+    let package_files = files(package);
+    let fixture = attachment_fixture();
+    let script_path = fixture.temp.path().join("mail-read.ps1");
+    fs::write(
+        &script_path,
+        &package_files["skills/email/scripts/mail-read.ps1"],
+    )
+    .unwrap();
+    let run_attachments = |payload: &str| {
+        fixture.run(
+            pwsh.as_os_str(),
+            [
+                "-NoProfile".as_ref(),
+                "-NonInteractive".as_ref(),
+                "-File".as_ref(),
+            ]
+            .as_slice(),
+            &script_path,
+            payload,
+        )
+    };
+
+    // Only top-level ids pass through, and an empty list downloads nothing.
+    let (out, recorded) = run_attachments(
+        r#"{"meta":{"id":"outer-spoof"},"attachments":[
+            {"filename":"evil \"id\":\"spoof\"","nested":{"id":"nested-spoof"},"id":"part-1.2"},
+            {"id":"*","filename":"literal-star.txt"}]}"#,
+    );
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        ids_after_separator(recorded.as_deref().expect("download ran")),
+        ["msg-42", "part-1.2", "*"]
+    );
+    let (out, recorded) = run_attachments(r#"{"attachments":[]}"#);
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        ids_after_separator(recorded.as_deref().expect("download ran")),
+        ["msg-42"]
+    );
+
+    // More than 32 attachments are refused before any download.
+    let many_items: Vec<Value> = (1..=33)
+        .map(|i| json!({"id": format!("att-{i}"), "filename": format!("f{i}.txt")}))
+        .collect();
+    let (out, recorded) = run_attachments(&json!({"attachments": many_items}).to_string());
+    assert!(!out.status.success(), "33 attachments must be refused");
+    assert!(
+        recorded.is_none(),
+        "download must not run when attachment cap is exceeded"
+    );
+
+    // A listing that is not JSON, lacks the array, or carries an unusable id
+    // fails closed; nothing is ever downloaded without ids.
+    for bad in [
+        "",
+        "not json at all",
+        r#"{"other":[]}"#,
+        r#"{"attachments":{}}"#,
+        r#"[{"id":"top-level-array"}]"#,
+        r#"{"attachments":[{"filename":"missing-id.txt"}]}"#,
+        r#"{"attachments":[{"id":""}]}"#,
+        r#"{"attachments":[{"id":"line1\nline2"}]}"#,
+        r#"{"attachments":[{"id":123}]}"#,
+    ] {
+        let (out, recorded) = run_attachments(bad);
+        assert!(
+            !out.status.success(),
+            "malformed/unsafe payload must fail closed: {bad}; stderr={}",
+            String::from_utf8_lossy(&out.stderr)
         );
         assert!(
             recorded.is_none(),

@@ -228,7 +228,10 @@ test("Windows keeps the status item, its Remote Access submenu, a click that sho
   tray.update({ remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true } });
   const remoteOff = native.menu.find((item) => item.label === "Remote Access: Off");
   assert.ok(remoteOff);
-  assert.deepEqual(remoteOff.submenu.map((item) => item.label), ["Remote Access Settings…"]);
+  assert.deepEqual(
+    remoteOff.submenu.map((item) => item.label),
+    ["Remote Access Settings…"],
+  );
 
   tray.destroy();
   tray.destroy();
@@ -308,9 +311,9 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
     ],
   );
   assert.deepEqual(
-    native.menu.find((item) => item.label?.startsWith("远程访问：")).submenu.map(
-      (item) => item.label,
-    ),
+    native.menu
+      .find((item) => item.label?.startsWith("远程访问："))
+      .submenu.map((item) => item.label),
     ["远程访问设置…"],
   );
   for (const label of labels(native.menu)) {
@@ -335,9 +338,9 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
     ],
   );
   assert.deepEqual(
-    native.menu.find((item) => item.label?.startsWith("远程访问：")).submenu.map(
-      (item) => item.label ?? item.type,
-    ),
+    native.menu
+      .find((item) => item.label?.startsWith("远程访问："))
+      .submenu.map((item) => item.label ?? item.type),
     ["连接手机…", "远程访问设置…", "separator", "关闭远程访问"],
   );
 
@@ -374,7 +377,11 @@ test("Connect Phone is disabled while the relay cannot serve a QR", () => {
     const remote = instances[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
     const phone = remote.submenu.find((item) => item.label === "Connect Phone…");
     assert.ok(phone);
-    assert.equal(phone.enabled, false, `${remoteAccess.relayStatus}/${remoteAccess.relayProbeStatus}`);
+    assert.equal(
+      phone.enabled,
+      false,
+      `${remoteAccess.relayStatus}/${remoteAccess.relayProbeStatus}`,
+    );
   }
 
   // A connected relay keeps the action, and a proxy's status is never gated
@@ -391,12 +398,10 @@ test("Connect Phone is disabled while the relay cannot serve a QR", () => {
     connectPhone: () => phones++,
   });
   createTray(connected.options);
-  const connectedRemote = connected.instances[0].menu.find(
-    (item) => item.label?.startsWith("Remote Access:"),
+  const connectedRemote = connected.instances[0].menu.find((item) =>
+    item.label?.startsWith("Remote Access:"),
   );
-  const connectedPhone = connectedRemote.submenu.find(
-    (item) => item.label === "Connect Phone…",
-  );
+  const connectedPhone = connectedRemote.submenu.find((item) => item.label === "Connect Phone…");
   assert.equal(connectedPhone.enabled, undefined);
   connectedPhone.click();
   assert.equal(phones, 1);
@@ -411,8 +416,8 @@ test("Connect Phone is disabled while the relay cannot serve a QR", () => {
     },
   });
   createTray(proxy.options);
-  const proxyRemote = proxy.instances[0].menu.find(
-    (item) => item.label?.startsWith("Remote Access:"),
+  const proxyRemote = proxy.instances[0].menu.find((item) =>
+    item.label?.startsWith("Remote Access:"),
   );
   assert.equal(
     proxyRemote.submenu.find((item) => item.label === "Connect Phone…").enabled,

@@ -61,6 +61,23 @@ enum SpaceInvitationRef {
     Id(Id),
 }
 
+/// The result of accepting one Space invitation in a single transaction.
+#[derive(Clone, Debug)]
+pub(crate) struct AcceptedSpaceInvitation {
+    /// The invitation after this acceptance consumed it, when it did.
+    pub(crate) invitation: HostSpaceInvitation,
+    /// Whether this acceptance inserted a new Membership.
+    pub(crate) inserted: bool,
+    /// Whether the caller must apply the invitation's landing target now.
+    ///
+    /// True when the invitation names a landing target and this acceptance
+    /// admits a new Member, lets an existing Member redeem a live use, or
+    /// lets the Account that already consumed an exhausted link retry it. A
+    /// plain Space invitation accepted by an existing Member applies no
+    /// landing.
+    pub(crate) apply_landing: bool,
+}
+
 /// Appends `WHERE` and the predicate that names one invitation in `q`.
 fn push_space_invitation_where<'a>(q: &mut Sql<'a>, invitation: &'a SpaceInvitationRef) {
     q.push(" WHERE ");
@@ -72,6 +89,53 @@ fn push_space_invitation_where<'a>(q: &mut Sql<'a>, invitation: &'a SpaceInvitat
             q.push("id = ").bind(*invitation_id);
         }
     }
+}
+
+/// Consumes one live invitation use inside the caller's transaction.
+///
+/// Both a joining Member and an existing Member redeeming a landing
+/// invitation take the same conditional increment, so a finite invitation
+/// records `used_at` and `used_by` exactly once and concurrent accepts cannot
+/// overrun `max_uses`.
+async fn consume_space_invitation_in(
+    exec: &mut DbExec<'_>,
+    key: &SpaceInvitationRef,
+    account_id: Id,
+    now: i64,
+    invitation: &mut HostSpaceInvitation,
+) -> Result<(), HostError> {
+    let mut consume = exec.sql();
+    consume
+        .push(
+            "UPDATE space_invitations \
+             SET use_count = use_count + 1, \
+                 used_at = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ",
+        )
+        .bind(now)
+        .push(
+            " ELSE used_at END, \
+                 used_by = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ",
+        )
+        .bind(account_id)
+        .push(" ELSE used_by END");
+    push_space_invitation_where(&mut consume, key);
+    consume
+        .push(
+            " AND used_at IS NULL AND revoked_at IS NULL \
+              AND (max_uses = 0 OR use_count < max_uses) AND expires_at > ",
+        )
+        .bind(now);
+    if exec.execute(consume).await? == 0 {
+        return Err(HostError::Invitation(
+            "the invitation is not valid or has expired",
+        ));
+    }
+    invitation.use_count = invitation.use_count.saturating_add(1);
+    if invitation.max_uses > 0 && invitation.use_count >= invitation.max_uses {
+        invitation.used_at = Some(now);
+        invitation.used_by = Some(account_id);
+    }
+    Ok(())
 }
 
 /// Appends the predicates every received-inbox read shares: the invitation is
@@ -2803,14 +2867,30 @@ impl HostStore {
     }
 
     /// Admits an existing Account to a Space and consumes the invitation in
-    /// one transaction. An existing member leaves a live invitation pending;
-    /// the Account that already consumed it may retry after a later handoff
-    /// failure.
+    /// one transaction.
+    ///
+    /// Returns the invitation after this acceptance and whether it inserted a
+    /// new Membership. A plain invitation leaves a live invitation pending
+    /// for an existing Member; a landing invitation consumes one use so a
+    /// finite link cannot grant unlimited landing authority.
     pub async fn accept_space_invitation(
         &self,
         token: &str,
         account_id: Id,
     ) -> Result<(HostSpaceInvitation, bool), HostError> {
+        let accepted = self
+            .accept_space_invitation_outcome(token, account_id)
+            .await?;
+        Ok((accepted.invitation, accepted.inserted))
+    }
+
+    /// Accepts one invitation link and reports whether its landing target
+    /// must be applied now.
+    pub(crate) async fn accept_space_invitation_outcome(
+        &self,
+        token: &str,
+        account_id: Id,
+    ) -> Result<AcceptedSpaceInvitation, HostError> {
         self.accept_space_invitation_ref(
             SpaceInvitationRef::TokenHash(hash_token(token)),
             account_id,
@@ -2826,6 +2906,19 @@ impl HostStore {
         invitation_id: Id,
         account_id: Id,
     ) -> Result<(HostSpaceInvitation, bool), HostError> {
+        let accepted = self
+            .accept_space_invitation_by_id_outcome(invitation_id, account_id)
+            .await?;
+        Ok((accepted.invitation, accepted.inserted))
+    }
+
+    /// Accepts one invitation by identifier and reports whether its landing
+    /// target must be applied now.
+    pub(crate) async fn accept_space_invitation_by_id_outcome(
+        &self,
+        invitation_id: Id,
+        account_id: Id,
+    ) -> Result<AcceptedSpaceInvitation, HostError> {
         self.accept_space_invitation_ref(SpaceInvitationRef::Id(invitation_id), account_id)
             .await
     }
@@ -2834,7 +2927,7 @@ impl HostStore {
         &self,
         key: SpaceInvitationRef,
         account_id: Id,
-    ) -> Result<(HostSpaceInvitation, bool), HostError> {
+    ) -> Result<AcceptedSpaceInvitation, HostError> {
         let mut tx = self.begin_write().await?;
         let now = Timestamp::now().as_microseconds();
         let result = async {
@@ -2875,21 +2968,42 @@ impl HostStore {
                 return Err(HostError::Invitation("the Account is no longer available"));
             }
             let member = space_membership_in(&mut exec, invitation.space_id, account_id).await?;
-            if invitation.is_exhausted() {
-                if invitation.used_by == Some(account_id) && member.is_some() {
-                    return Ok((invitation, false));
-                }
-                return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
-                ));
-            }
             if invitation.expires_at <= now {
                 return Err(HostError::Invitation(
                     "the invitation is not valid or has expired",
                 ));
             }
+            let has_landing = invitation.landing_kind.is_some();
+            if invitation.is_exhausted() {
+                if invitation.used_by == Some(account_id) && member.is_some() {
+                    return Ok(AcceptedSpaceInvitation {
+                        invitation,
+                        inserted: false,
+                        apply_landing: has_landing,
+                    });
+                }
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
             if member.is_some() {
-                return Ok((invitation, false));
+                if !has_landing {
+                    return Ok(AcceptedSpaceInvitation {
+                        invitation,
+                        inserted: false,
+                        apply_landing: false,
+                    });
+                }
+                // An existing Member redeeming a live landing invitation
+                // consumes one use exactly like a joining Member, so a
+                // finite link cannot grant unlimited landing authority.
+                consume_space_invitation_in(&mut exec, &key, account_id, now, &mut invitation)
+                    .await?;
+                return Ok(AcceptedSpaceInvitation {
+                    invitation,
+                    inserted: false,
+                    apply_landing: true,
+                });
             }
             let mut prev_q = exec.sql();
             prev_q
@@ -2929,38 +3043,12 @@ impl HostStore {
                       subject = COALESCE(excluded.subject, space_members.subject)",
                 );
             exec.execute(upsert).await?;
-            let mut consume = exec.sql();
-            consume
-                .push(
-                    "UPDATE space_invitations \
-                     SET use_count = use_count + 1, \
-                         used_at = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ",
-                )
-                .bind(now)
-                .push(
-                    " ELSE used_at END, \
-                         used_by = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ",
-                )
-                .bind(account_id)
-                .push(" ELSE used_by END");
-            push_space_invitation_where(&mut consume, &key);
-            consume
-                .push(
-                    " AND used_at IS NULL AND revoked_at IS NULL \
-                      AND (max_uses = 0 OR use_count < max_uses) AND expires_at > ",
-                )
-                .bind(now);
-            if exec.execute(consume).await? == 0 {
-                return Err(HostError::Invitation(
-                    "the invitation is not valid or has expired",
-                ));
-            }
-            invitation.use_count = invitation.use_count.saturating_add(1);
-            if invitation.max_uses > 0 && invitation.use_count >= invitation.max_uses {
-                invitation.used_at = Some(now);
-                invitation.used_by = Some(account_id);
-            }
-            Ok((invitation, true))
+            consume_space_invitation_in(&mut exec, &key, account_id, now, &mut invitation).await?;
+            Ok(AcceptedSpaceInvitation {
+                invitation,
+                inserted: true,
+                apply_landing: has_landing,
+            })
         }
         .await;
         match result {
@@ -3784,6 +3872,25 @@ impl HostStore {
         let mut q = exec.sql();
         q.push("UPDATE space_invitations SET recipient_identifier = ")
             .bind(recipient)
+            .push(" WHERE id = ")
+            .bind(invitation_id);
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Sets a link invitation's expiry so tests can expire a consumed link
+    /// without waiting for real time.
+    pub async fn set_space_invitation_expiry_for_test(
+        &self,
+        invitation_id: Id,
+        expires_at: i64,
+    ) -> Result<(), HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("UPDATE space_invitations SET expires_at = ")
+            .bind(expires_at)
             .push(" WHERE id = ")
             .bind(invitation_id);
         exec.execute(q).await?;

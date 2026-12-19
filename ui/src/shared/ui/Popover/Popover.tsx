@@ -1,9 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
-
-import { dataAttrs } from "@/shared/lib/dataAttrs";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { dataAttrs, openShortcutLayer } from "@/shared/lib/interaction";
 import "./Popover.css";
 
 export interface PopoverProps {

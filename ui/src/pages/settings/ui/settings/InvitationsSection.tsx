@@ -8,7 +8,7 @@ import type {
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";

@@ -4,8 +4,7 @@
 // across every device, and the Library only asks for it to change.
 
 import type { FileSummary, LibraryPinKey, PageSummary } from "@/shared/api";
-import { zonedDayNumber } from "@/shared/lib/format";
-import { effectiveTimeZone } from "@/shared/lib/timeZone";
+import { effectiveTimeZone, zonedDayNumber } from "@/shared/lib/format";
 
 // The four narrowings the Library offers. Shared names the Pages the caller
 // reads as someone other than their owner; it never names a File.

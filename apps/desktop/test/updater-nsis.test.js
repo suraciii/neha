@@ -71,7 +71,9 @@ test("real NsisUpdater late quit is blocked after EPERM and retry reaches launch
 
   const flags = { quitting: false, cleanupDone: false };
   let resolveExit;
-  const exited = new Promise((resolve) => { resolveExit = resolve; });
+  const exited = new Promise((resolve) => {
+    resolveExit = resolve;
+  });
   updater = createUpdater({
     app,
     env: {},

@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import ChatModelValue from "./ChatModelValue";
 
 const vendors: CatalogVendor[] = [];

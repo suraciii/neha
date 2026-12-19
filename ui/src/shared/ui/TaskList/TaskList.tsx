@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import {
   TASK_STATES,
   taskFilterAssignees,

@@ -5,15 +5,34 @@ import type {
   CommandResultMap,
   EventKind,
   Group,
+  GroupApproval,
   GroupPrincipal,
   GroupRole,
   Message,
   ThreadSummary,
 } from "@/shared/api";
+import type { FakeContext } from "./context";
 
 export interface GroupState {
   groups: Group[];
   groupMessages: Message[];
+  groupApprovals: GroupApproval[];
+  groupCreates: {
+    name: string;
+    description?: string;
+    users?: string[];
+    bots?: string[];
+    public?: boolean;
+  }[];
+  // The Group updates the Space was asked for, in order.
+  groupUpdates: {
+    group: string;
+    name?: string | null;
+    description?: string | null;
+    clear_description?: boolean;
+  }[];
+  groupMemberAdds: { group: string; member: Group["members"][number]["member"] }[];
+  groupMemberRemoves: { group: string; member: Group["members"][number]["member"] }[];
   groupGrants: { group: string; principal: GroupPrincipal; role: GroupRole }[];
   groupSubscriptions: {
     group: string;
@@ -22,14 +41,48 @@ export interface GroupState {
   }[];
   groupGrantRevokes: { group: string; principal: GroupPrincipal }[];
   groupThreads: ThreadSummary[];
+  threadReadDelay: null | (() => Promise<void>);
+  groupLeaves: string[];
+  groupDeletes: string[];
+}
+
+export function groupState(): GroupState {
+  return {
+    groups: [] as Group[],
+    groupMessages: [] as Message[],
+    groupApprovals: [] as GroupApproval[],
+    groupCreates: [] as {
+      name: string;
+      description?: string;
+      users?: string[];
+      bots?: string[];
+      public?: boolean;
+    }[],
+    // The Group updates the Space was asked for, in order.
+    groupUpdates: [] as {
+      group: string;
+      name?: string | null;
+      description?: string | null;
+      clear_description?: boolean;
+    }[],
+    groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
+    groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
+    groupGrants: [] as { group: string; principal: GroupPrincipal; role: GroupRole }[],
+    groupSubscriptions: [] as {
+      group: string;
+      bot: string;
+      subscription: "mentions" | "new_threads";
+    }[],
+    groupGrantRevokes: [] as { group: string; principal: GroupPrincipal }[],
+    groupThreads: [] as ThreadSummary[],
+    threadReadDelay: null as null | (() => Promise<void>),
+    groupLeaves: [] as string[],
+    groupDeletes: [] as string[],
+  };
 }
 
 export function resetGroups(state: GroupState): void {
-  state.groups = [];
-  state.groupGrants = [];
-  state.groupSubscriptions = [];
-  state.groupGrantRevokes = [];
-  state.groupThreads = [];
+  Object.assign(state, groupState());
 }
 
 type GroupCommandName =
@@ -169,4 +222,172 @@ export function groupCommand(
       ) satisfies CommandResultMap["group_threads_list"];
     }
   }
+}
+
+// Group creation, updates, membership, leave, and deletion.
+export function groupAdminCommand(ctx: FakeContext, name: string, args: unknown): unknown {
+  const { space, account, emit, refuseCommand, groupRole } = ctx;
+  switch (name) {
+    case "group_create": {
+      const asked = args as {
+        name: string;
+        description?: string;
+        users?: string[];
+        bots?: string[];
+        public?: boolean;
+      };
+      space.groupCreates.push(asked);
+      const id = `g${space.groups.length + 1}`;
+      const group: Group = {
+        id,
+        owner: account.id,
+        name: asked.name,
+        description: asked.description ?? null,
+        created: "2026-01-01T00:00:00.000Z",
+        members: [
+          { member: { kind: "user", id: account.id }, role: "manage" },
+          ...(asked.users ?? []).map((user) => ({
+            member: { kind: "user" as const, id: user },
+            role: "post" as const,
+          })),
+          ...(asked.bots ?? []).map((bot) => ({
+            member: { kind: "bot" as const, id: bot },
+            added_by: account.id,
+            role: "post" as const,
+            subscription: "mentions" as const,
+          })),
+        ],
+        ...(asked.public ? { everyone: "read" as const } : {}),
+        status: "idle",
+        active_runs: [],
+      };
+      space.groups = [...space.groups, group];
+      emit("neha.group.created", {
+        group: id,
+        owner: account.id,
+        name: asked.name,
+        ...(asked.description === undefined ? {} : { description: asked.description }),
+      });
+      for (const member of group.members.slice(1)) {
+        emit("neha.group.member_added", {
+          group: id,
+          member: member.member,
+          added_by: account.id,
+        });
+      }
+      return {
+        group: id,
+        created: true,
+        user: account.id,
+        public: false,
+      } satisfies CommandResultMap["group_create"];
+    }
+    case "group_update": {
+      // Only a Group manager changes it, exactly as the Space decides.
+      const asked = args as {
+        group: string;
+        name?: string | null;
+        description?: string | null;
+        clear_description?: boolean;
+      };
+      const known = space.groups.find((group) => group.id === asked.group);
+      if (!known) throw refuseCommand("not_found", "no such Group");
+      if (groupRole(known) !== "manage") {
+        throw refuseCommand("forbidden", "only a Group manager changes it");
+      }
+      space.groupUpdates.push(asked);
+      const changed: Record<string, unknown> = {};
+      if (typeof asked.name === "string") {
+        known.name = asked.name.trim();
+        changed.name = known.name;
+      }
+      if (asked.clear_description === true) {
+        known.description = null;
+        changed.clear_description = true;
+      } else if (typeof asked.description === "string") {
+        known.description = asked.description.trim();
+        changed.description = known.description;
+      }
+      emit("neha.group.updated", { group: known.id, ...changed });
+      return { group: known.id, user: account.id } satisfies CommandResultMap["group_update"];
+    }
+    case "group_member_add":
+    case "group_member_remove": {
+      const asked = args as { group: string; member: Group["members"][number]["member"] };
+      const known = space.groups.find((group) => group.id === asked.group);
+      if (!known) throw refuseCommand("not_found", "no such Group");
+      const add = name === "group_member_add";
+      if (add) {
+        space.groupMemberAdds.push(asked);
+        known.members = [
+          ...known.members,
+          {
+            member: asked.member,
+            ...(asked.member.kind === "bot" ? { added_by: account.id } : {}),
+            role: "post" as const,
+            ...(asked.member.kind === "bot" ? { subscription: "mentions" as const } : {}),
+          },
+        ];
+        emit("neha.group.member_added", {
+          group: known.id,
+          member: asked.member,
+          added_by: account.id,
+        });
+      } else {
+        space.groupMemberRemoves.push(asked);
+        known.members = known.members.filter(
+          (member) =>
+            member.member.kind !== asked.member.kind || member.member.id !== asked.member.id,
+        );
+        emit("neha.group.member_removed", {
+          group: known.id,
+          member: asked.member,
+          removed_by: account.id,
+        });
+      }
+      return {
+        group: known.id,
+        user: account.id,
+      } satisfies CommandResultMap["group_member_remove"];
+    }
+    case "group_leave": {
+      const asked = args as { group: string };
+      const known = space.groups.find((group) => group.id === asked.group);
+      if (!known) throw refuseCommand("not_found", "no such Group");
+      space.groupLeaves.push(known.id);
+      known.members = known.members.filter(
+        (member) => member.member.kind !== "user" || member.member.id !== account.id,
+      );
+      emit("neha.group.member_removed", {
+        group: known.id,
+        member: { kind: "user", id: account.id },
+        removed_by: account.id,
+      });
+      return { group: known.id, user: account.id } satisfies CommandResultMap["group_leave"];
+    }
+    case "group_delete": {
+      const asked = args as { group: string };
+      const known = space.groups.find((group) => group.id === asked.group);
+      if (!known) throw refuseCommand("not_found", "no such Group");
+      space.groupDeletes.push(known.id);
+      space.groups = space.groups.filter((group) => group.id !== known.id);
+      space.groupMessages = space.groupMessages.filter((message) => message.chat !== known.id);
+      space.groupApprovals = space.groupApprovals.filter((card) =>
+        "conversation" in card ? card.conversation !== known.id : card.chat !== known.id,
+      );
+      emit("neha.group.deleted", {
+        group: known.id,
+        deleted_by: account.id,
+        members: known.members.flatMap((member) =>
+          member.member.kind === "user" ? [member.member.id] : [],
+        ),
+      });
+      return {
+        group: known.id,
+        deleted: true,
+        user: account.id,
+      } satisfies CommandResultMap["group_delete"];
+    }
+  }
+  throw new Error(`the fake Space cannot answer ${name}`);
 }

@@ -4,7 +4,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { SpaceInvitation } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { space } from "@/test/fakeSpace";
 import {
   button,

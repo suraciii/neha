@@ -222,19 +222,22 @@ impl CommandPlane {
     /// Counts what leaving disposes, without naming any private resource.
     #[doc(hidden)]
     pub async fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
-        let pages = self
-            .store
-            .reader()
-            .pages_by_owner(account)
+        let mut tally = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            crate::space_backend::DeparturePageTally::new(&state, account)
+        };
+        let reader = self.store.reader();
+        crate::space_backend::tally_owned_departure_pages(&reader, account, &mut tally)
             .await
             .map_err(crate::commands::store_error)?;
         let state = self
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        Ok(crate::space_backend::departure_impact_for_state_and_pages(
-            &state, &pages, account,
-        ))
+        Ok(tally.finish(&state))
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.

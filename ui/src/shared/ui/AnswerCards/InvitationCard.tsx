@@ -2,8 +2,8 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import type { Card, SpaceInvitation } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";

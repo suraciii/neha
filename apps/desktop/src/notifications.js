@@ -10,29 +10,43 @@ const MAX_BODY = 240;
 const MAX_ID = 80;
 
 /** One bounded line of payload text; a page cannot size or shape the shell. */
+/**
+ * @param {unknown} value
+ * @param {number} maximum
+ */
 function payloadText(value, maximum) {
   if (typeof value !== "string") return "";
-  return value
-    // Control and bidi characters would let the page shape the eye's reading
-    // of the title or body, so the shell keeps them out.
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, " ")
-    .trim()
-    .slice(0, maximum);
+  return (
+    value
+      // Control and bidi characters would let the page shape the eye's reading
+      // of the title or body, so the shell keeps them out.
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control and bidi characters are the boundary this notice text rejects.
+      .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, " ")
+      .trim()
+      .slice(0, maximum)
+  );
 }
 
 /** The notification a payload names, or null when it names no Space Chat. */
+/** @param {unknown} payload */
 function notificationFrom(payload) {
   if (payload === null || typeof payload !== "object") return null;
-  const title = payloadText(payload.title, MAX_TITLE);
-  const body = payloadText(payload.body, MAX_BODY);
-  const chat = payloadText(payload.chat, MAX_ID);
+  const record = /** @type {Record<string, unknown>} */ (payload);
+  const title = payloadText(record.title, MAX_TITLE);
+  const body = payloadText(record.body, MAX_BODY);
+  const chat = payloadText(record.chat, MAX_ID);
   if (title === "" || chat === "") return null;
   const message =
-    typeof payload.message === "string" ? payloadText(payload.message, MAX_ID) || null : null;
+    typeof record.message === "string" ? payloadText(record.message, MAX_ID) || null : null;
   return { title, body, chat, message };
 }
 
 /** Whether one Space may show a notification now, and records the time. */
+/**
+ * @param {Map<string, number>} times
+ * @param {string} key
+ * @param {number} now
+ */
 function allowNotification(times, key, now) {
   const last = times.get(key) ?? 0;
   if (last + NOTIFY_INTERVAL_MS > now) return false;

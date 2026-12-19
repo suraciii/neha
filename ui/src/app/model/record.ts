@@ -17,7 +17,7 @@ import type {
   RecordEvent,
   User,
 } from "@/shared/api";
-import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
+import { clearCursor, readCursor, saveCursor } from "@/shared/lib/browser";
 import type { Screen as ChatRouteScreen } from "./route";
 
 /** The app-facing surface: the subscription, calibration sequencing, and the

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalAudienceView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/approvals";
+import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import GroupApprovalCard from "./GroupApprovalCard";
 
 afterEach(() => {
@@ -125,6 +125,9 @@ describe("GroupApprovalCard", () => {
     localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "false");
     const risky: ApprovalAudienceView[] = [
       { ...routine, approval: "a-caution", cautions: ["not_undoable"] },
+      // The Space's flag alone forces the command open: a rule-reasoned card
+      // whose form defeated the rules is not a routine ask.
+      { ...routine, approval: "a-ambiguous", ambiguous: true },
       ...(
         [
           "cross_computer_pivot",

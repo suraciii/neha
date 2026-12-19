@@ -25,15 +25,19 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
-import { isAudienceApproval } from "@/shared/lib/approvals";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
-import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { markdownToClipboard } from "@/shared/lib/markdownCopy";
-import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
-import { compareSeq } from "@/shared/lib/seq";
-import { isSoloOwnerGroup } from "@/shared/lib/soloContainer";
-import { createMediaQuery, NARROW_QUERY } from "@/shared/lib/viewport";
+import { isAudienceApproval } from "@/shared/lib/chat";
+import { isSoloOwnerGroup } from "@/shared/lib/domain";
+import {
+  dayLabel,
+  isToday,
+  markdownToClipboard,
+  plainPreview,
+  timeOfDay,
+} from "@/shared/lib/format";
+import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
+import type { BotModelReadiness } from "@/shared/lib/models";
+import type { ActionTarget } from "@/shared/lib/navigation";
+import { compareSeq } from "@/shared/lib/primitives";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
   ACTION_CARD_KIND,

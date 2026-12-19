@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, BoardView, Bot, Commands, Group } from "@/shared/api";
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import SearchPage from "./SearchPage";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };

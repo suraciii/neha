@@ -259,4 +259,24 @@ describe("SidebarSchedule", () => {
     expect(paused.container.textContent).toContain("All Automations are paused.");
     expect(paused.container.textContent).not.toContain("An admin has paused all Automations");
   });
+
+  it("uses the Space's workday calendar knowledge for a schedule hint", () => {
+    const hint = (workday_calendar_known?: boolean) =>
+      view({
+        standing: standing({
+          rows: [
+            work({
+              trigger: { kind: "schedule", workdays: { calendar: "CN", time: "07:30" } },
+              time_zone: "Asia/Shanghai",
+              next_due: "2028-01-03T07:30:00.000Z",
+              ...(workday_calendar_known === undefined ? {} : { workday_calendar_known }),
+            }),
+          ],
+        }),
+      }).container.querySelector(".computer__schedule-hint")?.textContent ?? null;
+
+    expect(hint(true)).toBeNull();
+    expect(hint(undefined)).toContain("public-holiday table");
+    expect(hint(false)).toContain("public-holiday table");
+  });
 });

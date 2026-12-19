@@ -8,8 +8,8 @@ import type {
   SendOutcome,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import type { ResolvedTheme } from "@/shared/lib/theme";
+import type { ResolvedTheme } from "@/shared/lib/interaction";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";

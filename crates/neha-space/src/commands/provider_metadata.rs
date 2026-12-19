@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::model::catalog::{Catalog, CatalogProvider};
+use crate::model::catalog::{
+    Catalog, CatalogProvider, DefaultModelCandidate, compare_default_models,
+};
 use crate::model::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
     is_likely_chat_model, is_unsupported_listing, suggested_v1_base,
@@ -644,6 +646,7 @@ fn resolve_default_model(
     models: &[ResolvedModel],
     requested: Option<String>,
     legacy_compat: bool,
+    vendor: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
     match requested {
         Some(name) => {
@@ -663,14 +666,14 @@ fn resolve_default_model(
                 // An older client always sent a name, often a stale one. Keep
                 // it usable by choosing the same way a fresh connection does;
                 // a current client's missing name is a mistake worth naming.
-                Ok(Some(choose_default(models)?))
+                Ok(Some(choose_default(models, vendor)?))
             } else {
                 Err(ApiError::invalid_argument(
                     "the default Model is not declared",
                 ))
             }
         }
-        None => Ok(Some(choose_default(models)?)),
+        None => Ok(Some(choose_default(models, vendor)?)),
     }
 }
 
@@ -799,7 +802,7 @@ async fn vendor_plan(
         }
         chosen
     } else {
-        resolve_default_model(&models, input.default_model, false)?
+        resolve_default_model(&models, input.default_model, false, Some(vendor))?
     };
 
     Ok(ProviderPlan {
@@ -948,7 +951,12 @@ async fn custom_plan(
         .collect::<Result<Vec<_>, ApiError>>()?;
 
     apply_enabled_models(&mut models, &input.enabled_models)?;
-    let default_model = resolve_default_model(&models, input.default_model, legacy_compat)?;
+    let default_model = resolve_default_model(
+        &models,
+        input.default_model,
+        legacy_compat,
+        input.metadata_vendor.as_deref(),
+    )?;
 
     Ok(ProviderPlan {
         protocol: input.protocol,
@@ -988,7 +996,14 @@ fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverr
     }
 }
 
-fn choose_default(models: &[ResolvedModel]) -> Result<String, ApiError> {
+/// Chooses the default Model from a Provider's usable Models.
+///
+/// The shared catalog policy ranks a general Model before a vertical or
+/// specialized one, a known vendor's mainline family before the partner
+/// families it hosts, and a mainline variant before fast or experimental
+/// variants, so a quick connect or CLI command does not land on a vertical
+/// or co-branded Model.
+fn choose_default(models: &[ResolvedModel], vendor: Option<&str>) -> Result<String, ApiError> {
     let usable: Vec<&ResolvedModel> = models
         .iter()
         .filter(|model| model.tools && model.overrides.enabled != Some(false))
@@ -1003,23 +1018,29 @@ fn choose_default(models: &[ResolvedModel]) -> Result<String, ApiError> {
         .copied()
         .filter(|model| model.status.as_deref() != Some("deprecated"))
         .collect();
-    if active.is_empty() {
-        return Ok(usable[0].name.clone());
-    }
-    let mut newest: Option<&ResolvedModel> = None;
-    for model in &active {
-        if let Some(date) = &model.release_date
-            && newest.is_none_or(|current| {
-                date > current
-                    .release_date
-                    .as_ref()
-                    .expect("only dated Models become newest")
-            })
-        {
-            newest = Some(model);
-        }
-    }
-    Ok(newest.unwrap_or(active[0]).name.clone())
+    let pool = if active.is_empty() { &usable } else { &active };
+    let chosen = pool
+        .iter()
+        .copied()
+        .max_by(|left, right| {
+            compare_default_models(
+                vendor,
+                &DefaultModelCandidate {
+                    id: &left.name,
+                    display_name: left.display_name.as_deref(),
+                    release_date: left.release_date.as_deref(),
+                    reads_images: left.reads_images,
+                },
+                &DefaultModelCandidate {
+                    id: &right.name,
+                    display_name: right.display_name.as_deref(),
+                    release_date: right.release_date.as_deref(),
+                    reads_images: right.reads_images,
+                },
+            )
+        })
+        .expect("the usable Model list is not empty");
+    Ok(chosen.name.clone())
 }
 
 fn discovery_error(error: DiscoveryError) -> ApiError {
@@ -1411,7 +1432,13 @@ pub(super) async fn provider_refresh(
                         .iter()
                         .any(|model| &model.name == name && model.overrides.enabled != Some(false))
                 })
-                .or_else(|| choose_default(&models).ok())
+                .or_else(|| {
+                    choose_default(
+                        &models,
+                        view.metadata_vendor.as_deref().or(view.vendor.as_deref()),
+                    )
+                    .ok()
+                })
                 .ok_or_else(|| {
                     ApiError::invalid_argument("the Provider names no Model that can call tools")
                 })?,
@@ -3112,4 +3139,77 @@ pub(super) fn ensure_event_fits(data: &Value) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FALLBACK_CONTEXT_LIMIT, FALLBACK_MAX_OUTPUT, ResolvedModel, choose_default};
+    use neha::surface::{ModelFieldSources, ModelOverrides, ModelSource};
+
+    fn model(name: &str, release_date: Option<&str>) -> ResolvedModel {
+        ResolvedModel {
+            name: name.to_owned(),
+            context_limit: FALLBACK_CONTEXT_LIMIT,
+            max_output: FALLBACK_MAX_OUTPUT,
+            reads_images: false,
+            tools: true,
+            thinking: None,
+            display_name: None,
+            status: None,
+            release_date: release_date.map(str::to_owned),
+            metadata_unavailable: false,
+            field_sources: ModelFieldSources::default(),
+            pricing: None,
+            source: ModelSource::Discovered,
+            overrides: ModelOverrides::default(),
+        }
+    }
+
+    #[test]
+    fn choose_default_avoids_vertical_and_cobranded_models() {
+        let volcengine = vec![
+            model("kimi-k3-1-pro-261024", Some("2026-10-23")),
+            model("deepseek-v4-1-flash-261017", Some("2026-10-17")),
+            model("deepseek-v4-pro-ga-260813", Some("2026-08-13")),
+            model("doubao-seed-2-1-lite-260915", Some("2026-09-15")),
+            model("doubao-seed-2-1-pro-260915", Some("2026-06-23")),
+        ];
+        assert_eq!(
+            choose_default(&volcengine, Some("volcengine")).unwrap(),
+            "doubao-seed-2-1-pro-260915",
+            "Volcengine quick connect keeps Seed ahead of the hosted Kimi co-brand"
+        );
+
+        let zhipuai = vec![
+            model("glm-5.3-flashx-legal", Some("2026-11-02")),
+            model("glm-5.3-flashx", Some("2026-09-18")),
+            model("glm-5.3", Some("2026-08-14")),
+        ];
+        assert_eq!(
+            choose_default(&zhipuai, Some("zhipuai")).unwrap(),
+            "glm-5.3",
+            "Zhipu AI quick connect keeps the GLM main line, not the legal variant"
+        );
+
+        let openai = vec![
+            model("gpt-6.2-sol-healthcare", Some("2026-11-24")),
+            model("gpt-6.2-sol", Some("2026-11-17")),
+        ];
+        assert_eq!(
+            choose_default(&openai, Some("openai")).unwrap(),
+            "gpt-6.2-sol",
+            "OpenAI quick connect keeps the general model, not healthcare"
+        );
+
+        let unknown = vec![
+            model("acme-flash", Some("2026-11-01")),
+            model("acme-legal", Some("2026-10-15")),
+            model("acme-pro", Some("2026-10-01")),
+        ];
+        assert_eq!(
+            choose_default(&unknown, None).unwrap(),
+            "acme-pro",
+            "an unknown endpoint still prefers its main line and avoids vertical models"
+        );
+    }
 }

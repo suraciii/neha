@@ -25,9 +25,8 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
-import { byApproval, isAudienceApproval } from "@/shared/lib/approvals";
-import { sameJson } from "@/shared/lib/same-json";
-import { compareSeq } from "@/shared/lib/seq";
+import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
+import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";

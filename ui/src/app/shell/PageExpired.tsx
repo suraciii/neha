@@ -4,7 +4,7 @@
 import { createSignal, Show } from "solid-js";
 import BootMark from "@/app/shell/BootMark";
 import { t } from "@/shared/i18n";
-import { reloadToCurrentShell } from "@/shared/lib/pwa";
+import { reloadToCurrentShell } from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 
 export default function PageExpired() {

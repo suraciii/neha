@@ -200,8 +200,7 @@ function windowFactory(behavior = {}, session = null) {
         session?.partitions?.find((entry) => entry.name === "neha-page-preview") ??
         session?.partitions?.[0];
       contents.proxyAppliedAtLoad = partition?.proxyApplied === true;
-      const handler =
-        session?.partitions?.[0]?.protocol?.handlers?.get(PREVIEW_SCHEME) ?? null;
+      const handler = session?.partitions?.[0]?.protocol?.handlers?.get(PREVIEW_SCHEME) ?? null;
       if (handler && url.startsWith(`${PREVIEW_SCHEME}://`)) {
         contents.documentPromise = Promise.resolve(handler({ url }));
       }
@@ -371,9 +370,7 @@ test("a pending Page renders in a locked-down hidden window and uploads its PNG"
     { cancel: true },
     { cancel: true },
   ]);
-  assert.deepEqual(session.partitions[0].proxies, [
-    { proxyRules: "socks5://127.0.0.1:9" },
-  ]);
+  assert.deepEqual(session.partitions[0].proxies, [{ proxyRules: "socks5://127.0.0.1:9" }]);
   assert.equal(
     window.webContents.proxyAppliedAtLoad,
     true,
@@ -402,13 +399,16 @@ test("a pending Page renders in a locked-down hidden window and uploads its PNG"
   assert.equal(window.webContents.muted, true, "the hidden renderer is muted");
 
   // External URI schemes and nested navigations are always refused.
-  const navEvent = { prevented: 0, preventDefault() { this.prevented += 1; } };
+  const navEvent = {
+    prevented: 0,
+    preventDefault() {
+      this.prevented += 1;
+    },
+  };
   window.webContents.emit("will-navigate", navEvent);
   window.webContents.emit("will-redirect", navEvent);
   assert.equal(navEvent.prevented, 2);
-  assert.deepEqual(window.webContents.captures, [
-    { x: 0, y: 0, width: 1080, height: 1350 },
-  ]);
+  assert.deepEqual(window.webContents.captures, [{ x: 0, y: 0, width: 1080, height: 1350 }]);
   assert.equal(window.destroyed, 1);
 
   const requests = session.calls.map((call) => `${call.options.method ?? "GET"} ${call.url}`);
@@ -447,10 +447,7 @@ test("a 1.8 MiB Page renders over the in-memory protocol instead of a data URL",
   assert.equal(windows.length, 1);
   const url = windows[0].webContents.urls[0];
   assert.ok(url.startsWith("neha-preview://page/"));
-  assert.ok(
-    url.length < 1000,
-    "the Page URL stays short regardless of the HTML size",
-  );
+  assert.ok(url.length < 1000, "the Page URL stays short regardless of the HTML size");
   const documentResponse = await windows[0].webContents.documentPromise;
   assert.equal(documentResponse.status, 200);
   assert.equal((await documentResponse.text()).length, large.length);

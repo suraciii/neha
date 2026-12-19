@@ -1354,23 +1354,31 @@ pub(crate) async fn bot_delete_inner(
         });
         (member_groups, affected)
     };
-    let bot_pages = context
-        .store
-        .reader()
-        .pages_by_bot(bot)
-        .await
-        .map_err(store_error)?;
     // Pages owned by the deleting User are removed by the BotDeleted cascade;
     // the others get a read-only PageArchived and keep their public link.
-    let deleted_bot_pages: Vec<Id> = bot_pages
-        .iter()
-        .filter(|page| page.owner == account.id && !page.read_only)
-        .map(|page| page.id)
-        .collect();
-    let archived_pages = bot_pages
-        .into_iter()
-        .filter_map(|page| (page.owner != account.id).then_some(page.id))
-        .collect::<Vec<_>>();
+    let reader = context.store.reader();
+    let mut deleted_bot_pages = Vec::new();
+    let mut archived_pages = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader
+            .pages_by_bot_page(bot, after, neha_record::store::read::READ_BATCH_ROWS)
+            .await
+            .map_err(store_error)?;
+        for page in window.pages {
+            if page.owner == account.id {
+                if !page.read_only {
+                    deleted_bot_pages.push(page.id);
+                }
+            } else {
+                archived_pages.push(page.id);
+            }
+        }
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
     let bound_tasks: Vec<(Id, Id, Id, Id)> = context
         .store
         .reader()

@@ -10,9 +10,8 @@ import {
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
 import { TerminalApprovalPage } from "@/shared/terminal";
 import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
@@ -916,7 +915,13 @@ export default function ConsoleApp() {
   function logout() {
     void withBusy(async () => {
       invalidateConfigRefresh();
-      await call("POST", "/api/host/logout", {});
+      try {
+        await call("POST", "/api/host/logout", {});
+      } catch (reason) {
+        // The Session already ended: clear this client's Account view as a
+        // successful sign-out would instead of leaving an error it cannot fix.
+        if (!(reason instanceof HostError) || reason.status !== 401) throw reason;
+      }
       beginConfigSession(null);
       clearConfigAccount();
       clearConsoleData();

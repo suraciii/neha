@@ -1334,6 +1334,7 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
             "arguments": {"command": "printf private"},
             "summary": "shell: printf private",
             "reason": "rule",
+            "ambiguous": true,
             "review_reason": "the rule asked",
             "cwd": "/private",
             "cautions": [],
@@ -1354,6 +1355,7 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
     assert_eq!(member.data["subagent_title"], json!("Research"));
     assert_eq!(member.data["thread"], json!(fixture.thread));
     assert_eq!(member.data["arguments"]["command"], "printf private");
+    assert_eq!(member.data["ambiguous"], json!(true));
     assert_eq!(member.data["review_reason"], json!("the rule asked"));
     assert!(member.data.get("chat").is_none());
 
@@ -1625,6 +1627,166 @@ fn a_workdays_schedule_reaches_only_a_client_that_declared_its_capability() {
     old.kind
         .check_version(old.version, &old.data)
         .expect("the downgraded update stays valid");
+}
+
+#[test]
+fn a_client_without_outgoing_drafts_reads_pre_outgoing_package_skill_and_mcp_shapes() {
+    let fixture = fixture();
+    let author = Author::User(fixture.owner);
+    let baseline = HashSet::new();
+    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
+    let sha = "a".repeat(64);
+
+    let plugin = json!({
+        "plugin": Id::new(),
+        "name": "fastmail",
+        "version": "1.0.1",
+        "digest": "b".repeat(64),
+        "source": "builtin://official",
+        "servers": [],
+        "skills": [],
+        "mcp_outgoing_drafts": {
+            "send_email": {
+                "source": "fastmail",
+                "kind": "email",
+                "keys": {"to": "to", "subject": "subject", "body": "body"}
+            }
+        },
+        "mcp_outgoing_drafts_forced": true
+    });
+    for kind in [EventKind::PluginInstalled, EventKind::PluginUpdated] {
+        let mut recorded = event(kind, author, plugin.clone());
+        recorded.version = 2;
+        let old = project_event(recorded.clone(), &baseline);
+        assert_eq!(old.version, 1, "{kind:?}");
+        assert!(old.data.get("mcp_outgoing_drafts").is_none(), "{kind:?}");
+        assert!(
+            old.data.get("mcp_outgoing_drafts_forced").is_none(),
+            "{kind:?}"
+        );
+        old.kind
+            .check_version(old.version, &old.data)
+            .expect("the downgraded package event keeps a valid version");
+        old.kind
+            .decode(&old.data)
+            .expect("an older package reader decodes the downgraded event");
+        let current = project_event(recorded, &capable);
+        assert_eq!(current.version, 2, "{kind:?}");
+        assert!(current.data.get("mcp_outgoing_drafts").is_some());
+        assert_eq!(current.data["mcp_outgoing_drafts_forced"], json!(true));
+    }
+
+    let mut added = event(
+        EventKind::McpServerAdded,
+        author,
+        json!({
+            "server": Id::new(),
+            "name": "fastmail",
+            "url": "https://mcp.example.com/fastmail",
+            "scope": "space",
+            "by": fixture.owner,
+        }),
+    );
+    added.version = 2;
+    let old = project_event(added.clone(), &baseline);
+    assert_eq!(old.version, 1);
+    assert_eq!(old.data, added.data);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded MCP addition keeps a valid version");
+    old.kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded MCP addition");
+    assert_eq!(project_event(added, &capable).version, 2);
+
+    let server = Id::new();
+    let mut updated = event(
+        EventKind::McpServerUpdated,
+        author,
+        json!({
+            "server": server,
+            "url": "https://mcp.example.com/fastmail",
+            "credential": false,
+            "by": fixture.owner,
+        }),
+    );
+    updated.version = 2;
+    let old = project_event(updated.clone(), &baseline);
+    assert_eq!(old.version, 1);
+    assert_eq!(old.data, updated.data);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded MCP update keeps a valid version");
+    old.kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded MCP update");
+    assert_eq!(project_event(updated, &capable).version, 2);
+
+    let skill = json!({
+        "skill": Id::new(),
+        "library": "space",
+        "name": "weekly-report",
+        "description": "Write the weekly report.",
+        "body": "Collect and summarize.",
+        "scripts": [{
+            "name": "mail-send.sh",
+            "sha256": sha,
+            "external_read": true,
+            "always_ask": true,
+            "outgoing_draft": {
+                "source": "email",
+                "kind": "email",
+                "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
+            }
+        }],
+        "references": [{"name": "guide.md", "sha256": sha}],
+        "assets": [{"name": "logo.png", "sha256": sha}]
+    });
+    let script_only = json!({"name": "mail-send.sh", "sha256": sha});
+    let mut added = event(EventKind::SkillAdded, author, skill.clone());
+    added.version = 3;
+    let old = project_event(added.clone(), &baseline);
+    assert_eq!(old.version, 1);
+    assert_eq!(old.data["scripts"], json!([script_only]));
+    assert!(
+        old.data.get("references").is_none(),
+        "SkillAdded v1 predates references"
+    );
+    assert!(
+        old.data.get("assets").is_none(),
+        "SkillAdded v1 predates assets"
+    );
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded skill addition keeps a valid version");
+    old.kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded skill addition");
+    let current = project_event(added, &capable);
+    assert_eq!(current.version, 3);
+    assert_eq!(current.data["scripts"], skill["scripts"]);
+    assert_eq!(current.data["references"], skill["references"]);
+    assert_eq!(current.data["assets"], skill["assets"]);
+
+    let mut updated = event(EventKind::SkillUpdated, author, skill.clone());
+    updated.version = 3;
+    let old = project_event(updated.clone(), &baseline);
+    assert_eq!(old.version, 1);
+    assert_eq!(old.data["scripts"], json!([script_only]));
+    assert_eq!(
+        old.data["references"], skill["references"],
+        "SkillUpdated v1 already carried references"
+    );
+    assert_eq!(old.data["assets"], skill["assets"]);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded skill update keeps a valid version");
+    old.kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded skill update");
+    let current = project_event(updated, &capable);
+    assert_eq!(current.version, 3);
+    assert_eq!(current.data["scripts"], skill["scripts"]);
 }
 
 #[test]

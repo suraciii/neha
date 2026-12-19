@@ -21,7 +21,9 @@ async function scenario(spawnFails) {
     );
     assert.equal(vm.runInContext('computerController("local").daemon', main.context), child);
     let ticks = 0;
-    main.context.__tick = () => { ticks += 1; };
+    main.context.__tick = () => {
+      ticks += 1;
+    };
     vm.runInContext("setTimeout(__tick, 0)", main.context);
 
     if (spawnFails) {
@@ -56,11 +58,17 @@ async function beforeQuit() {
       main.context,
     );
     let ticks = 0;
-    main.context.__tick = () => { ticks += 1; };
+    main.context.__tick = () => {
+      ticks += 1;
+    };
     vm.runInContext("setTimeout(__tick, 0)", main.context);
 
     let prevented = false;
-    main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+    main.handlers.get("before-quit")({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
     assert.equal(prevented, true);
     assert.equal(main.quitCalls(), 0);
 

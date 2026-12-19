@@ -352,18 +352,6 @@ impl SqliteStore {
             .map_err(StoreError::from)
     }
 
-    pub async fn read_projection_metadata_for_schema(
-        connection: &mut SqliteConnection,
-        schema_version: i64,
-    ) -> Result<ProjectionMetadata, StoreError> {
-        projection_metadata::read_projection_metadata_for_schema(
-            &mut DbExec::Sqlite(connection),
-            schema_version,
-        )
-        .await
-        .map_err(StoreError::from)
-    }
-
     fn marker_enforced(&self) -> bool {
         #[cfg(not(any(test, feature = "test-support")))]
         {

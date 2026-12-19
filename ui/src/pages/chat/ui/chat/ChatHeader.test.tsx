@@ -13,7 +13,7 @@ import type {
   Group,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
 import { preloadScreenPanel } from "../preloadScreenPanel";
 import ChatHeader from "./ChatHeader";
 import { createChatIdentity } from "./identity";

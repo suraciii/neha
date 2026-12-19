@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
 import DialogShell from "./DialogShell";
 
 afterEach(() => {

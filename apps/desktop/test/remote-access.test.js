@@ -136,8 +136,7 @@ test("a declared oversized healthy body is cancelled before it is read", async (
     },
   });
   const result = await probeRemoteAccess("https://my-pc.tailnet.ts.net", {
-    fetch: async () =>
-      new Response(body, { status: 200, headers: { "content-length": "100" } }),
+    fetch: async () => new Response(body, { status: 200, headers: { "content-length": "100" } }),
   });
   assert.deepEqual(result, { ok: false, reason: "unreachable" });
   assert.equal(cancelled, true, "the stream is cancelled instead of drained");
@@ -196,9 +195,11 @@ test("the failure classifier names every code class without a request", () => {
   assert.equal(probeFailureReason({ name: "TimeoutError" }), "timeout");
   assert.equal(probeFailureReason({ name: "AbortError" }), "timeout");
   assert.equal(
-    probeFailureReason(Object.assign(new Error("self-signed certificate in chain"), {
-      code: "SELF_SIGNED_CERT_IN_CHAIN",
-    })),
+    probeFailureReason(
+      Object.assign(new Error("self-signed certificate in chain"), {
+        code: "SELF_SIGNED_CERT_IN_CHAIN",
+      }),
+    ),
     "tls",
   );
   assert.equal(probeFailureReason(coded("ERR_TLS_CERT_ALTNAME_INVALID")), "tls");

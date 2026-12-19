@@ -95,6 +95,59 @@ export function resetBoardTask(state: BoardTaskState): void {
   state.taskReopens = [];
 }
 
+export function boardState() {
+  return {
+    boards: [] as BoardView[],
+    tasks: [] as TaskView[],
+    boardCreates: [] as {
+      name: string;
+      users: string[];
+      bots: string[];
+      claimants: string[];
+      tags: string[];
+      public: boolean;
+    }[],
+    boardUpdates: [] as {
+      board: string;
+      name?: string | null;
+      claimants?: string[] | null;
+      tags?: string[] | null;
+    }[],
+    boardDeletes: [] as string[],
+    boardGrants: [] as {
+      board: string;
+      principal: GroupPrincipal;
+      role: GroupRole;
+    }[],
+    boardGrantRevokes: [] as { board: string; principal: GroupPrincipal }[],
+    boardArchives: [] as { board: string; archived: boolean }[],
+    boardCanvases: {} as Record<string, CanvasView>,
+    boardLibraries: {} as Record<string, BoardLibraryResult>,
+    boardFileDeletes: [] as { board: string; file: string }[],
+    taskCreates: [] as {
+      group: string;
+      text: string;
+      assignee?: string | null;
+      tags: string[];
+      needs: string[];
+    }[],
+    taskPromotes: [] as {
+      message: string;
+      assignee?: string | null;
+      tags: string[];
+      needs: string[];
+    }[],
+    taskUpdates: [] as {
+      task: string;
+      assignee?: string | null;
+      tags?: string[] | null;
+      needs?: string[] | null;
+    }[],
+    taskCancels: [] as string[],
+    taskReopens: [] as string[],
+  };
+}
+
 interface Helpers {
   readsGroup: (group: Group) => boolean;
   requireGroupPost: (group: Group) => void;

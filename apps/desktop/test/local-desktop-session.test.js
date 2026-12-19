@@ -233,10 +233,7 @@ test("only the Local Space child receives the desktop auth flag", (t) => {
   vm.runInContext('process.env.NEHA_DESKTOP_LOCAL_AUTH = "stale";', main.context);
   assert.equal(vm.runInContext("spaceEnv().NEHA_DESKTOP_LOCAL_AUTH", main.context), "1");
   assert.equal(
-    Object.prototype.hasOwnProperty.call(
-      vm.runInContext("computerEnv()", main.context),
-      "NEHA_DESKTOP_LOCAL_AUTH",
-    ),
+    Object.hasOwn(vm.runInContext("computerEnv()", main.context), "NEHA_DESKTOP_LOCAL_AUTH"),
     false,
     "the Computer daemon never inherits the desktop auth flag",
   );
@@ -276,7 +273,9 @@ test("desktopOwnerIdentity cleans the OS username and derives a display name", (
 
 test("parseSessionCookie reads the host cookie name, value, and attributes", () => {
   assert.deepEqual(
-    parseSessionCookie("neha_host=session-abc==; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"),
+    parseSessionCookie(
+      "neha_host=session-abc==; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000",
+    ),
     {
       name: "neha_host",
       value: "session-abc==",
@@ -364,10 +363,7 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
 
   assert.equal(spawns[0].options.env.NEHA_DESKTOP_LOCAL_AUTH, "1");
   assert.equal(
-    Object.prototype.hasOwnProperty.call(
-      vm.runInContext("computerEnv()", main.context),
-      "NEHA_DESKTOP_LOCAL_AUTH",
-    ),
+    Object.hasOwn(vm.runInContext("computerEnv()", main.context), "NEHA_DESKTOP_LOCAL_AUTH"),
     false,
   );
 
@@ -621,9 +617,7 @@ test("opening the Local Space in the browser hands a one-use code in the fragmen
   assert.equal(requests[0].init.headers.cookie, "neha_host=session-cookie");
   assert.equal(requests[0].url.includes("session-cookie"), false);
   assert.equal(JSON.stringify(requests[0].init.headers).includes(code), false);
-  assert.deepEqual(main.openedExternal, [
-    `${ORIGIN}/#browser-handoff=${encodeURIComponent(code)}`,
-  ]);
+  assert.deepEqual(main.openedExternal, [`${ORIGIN}/#browser-handoff=${encodeURIComponent(code)}`]);
   const logs = main.logLines.join("\n");
   assert.equal(logs.includes("session-cookie"), false);
   assert.equal(logs.includes(code), false);
@@ -711,7 +705,12 @@ test("a refused Local Space response restores the session once and reloads", asy
   const callbacks = [];
   // A refusal from another origin is never a Local Space session recovery.
   handler(
-    { method: "GET", statusCode: 401, url: "https://other.example.com/api/me", responseHeaders: {} },
+    {
+      method: "GET",
+      statusCode: 401,
+      url: "https://other.example.com/api/me",
+      responseHeaders: {},
+    },
     (value) => callbacks.push(value),
   );
   handler(
@@ -996,7 +995,8 @@ test("concurrent session ensures consume the one-use ticket only once", async (t
     },
   });
   ticketFile(main, "one-use-ticket");
-  const ensure = () => vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
+  const ensure = () =>
+    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
   const first = ensure();
   const second = ensure();
   const third = ensure();
@@ -1100,9 +1100,7 @@ test("a stale cookie is renewed once when the browser handoff is refused", async
   );
   assert.equal(requests[0].init.headers.cookie, "neha_host=stale-cookie");
   assert.equal(requests[2].init.headers.cookie, "neha_host=fresh-cookie");
-  assert.deepEqual(main.openedExternal, [
-    `${ORIGIN}/#browser-handoff=${encodeURIComponent(code)}`,
-  ]);
+  assert.deepEqual(main.openedExternal, [`${ORIGIN}/#browser-handoff=${encodeURIComponent(code)}`]);
   const logs = main.logLines.join("\n");
   for (const secret of ["stale-cookie", "fresh-cookie", "renew-ticket", code]) {
     assert.equal(logs.includes(secret), false, `the log never carries ${secret}`);
@@ -1219,6 +1217,7 @@ test("the tray Open Local Space in Browser action reports a localized dialog too
   const main = loadMain(t, {
     modules: {
       "./tray": {
+        ...require("../src/tray"),
         createTray: (options) => {
           trayOptions = options;
           return { update() {}, destroy() {} };

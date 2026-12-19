@@ -693,6 +693,37 @@ function Cmd-Read {
     Write-Err $r.Err
 }
 
+# Reads himalaya's JSON attachment list strictly and returns the top-level
+# attachment ids, mirroring mail-read.sh. Fails closed on invalid JSON, a
+# document without an `attachments` array, an entry that is not an object or
+# lacks a string `id`, and an id that is empty or carries a control character:
+# a download without ids would fetch every attachment, so nothing less than a
+# well-formed list may name what to download.
+function Get-AttachmentIds {
+    param([string]$Json)
+    $refused = 'cannot read the attachment list; refusing to download'
+    if ([string]::IsNullOrEmpty($Json)) { Fail $refused }
+    $listing = $null
+    try {
+        $listing = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+    } catch {
+        Fail $refused
+    }
+    if ($null -eq $listing -or -not ($listing -is [System.Management.Automation.PSCustomObject])) { Fail $refused }
+    $attachments = $listing.PSObject.Properties['attachments']
+    if ($null -eq $attachments -or $null -eq $attachments.Value -or -not ($attachments.Value -is [System.Array])) { Fail $refused }
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($attachment in $attachments.Value) {
+        if ($null -eq $attachment -or -not ($attachment -is [System.Management.Automation.PSCustomObject])) { Fail $refused }
+        $idProperty = $attachment.PSObject.Properties['id']
+        if ($null -eq $idProperty) { Fail $refused }
+        $id = $idProperty.Value
+        if ($null -eq $id -or -not ($id -is [string]) -or $id.Length -eq 0 -or -not (Test-SingleLine $id)) { Fail $refused }
+        [void]$ids.Add($id)
+    }
+    return $ids.ToArray()
+}
+
 function Cmd-Attachments {
     param([string[]]$Argv)
     if ($null -eq $Argv -or $Argv.Length -lt 1) { Fail 'attachments needs a message id' }
@@ -737,19 +768,10 @@ function Cmd-Attachments {
         Write-Err $listResult.Err
         exit $listResult.Code
     }
-    $attachmentIds = @()
-    try {
-        $listing = $listResult.Out | ConvertFrom-Json
-    } catch {
-        Fail 'cannot read the attachment list; refusing to download'
-    }
-    if ($null -ne $listing.attachments) {
-        foreach ($attachment in $listing.attachments) {
-            if ($null -ne $attachment -and -not [string]::IsNullOrEmpty([string]$attachment.id)) {
-                $attachmentIds += [string]$attachment.id
-            }
-        }
-    }
+    # List the parts first so one message cannot download an unbounded set of
+    # files. A download without ids would fetch every attachment, so a listing
+    # that cannot be read strictly is refused instead of skipped.
+    $attachmentIds = @(Get-AttachmentIds -Json $listResult.Out)
     if ($attachmentIds.Count -gt 32) {
         Fail "message has $($attachmentIds.Count) attachments; download is capped at 32"
     }

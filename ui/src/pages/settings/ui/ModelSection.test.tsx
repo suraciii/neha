@@ -9,7 +9,7 @@ import type {
   SpaceCreditSummary,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import type { SettingsSectionHead } from "./SettingsDialog";
 import { createModelSectionState } from "./settings/sectionState";
@@ -640,6 +640,86 @@ describe("connected Providers", () => {
     flush(() => fireEvent.input(input, { target: { value: "" } }));
     flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { name: "" }));
+  });
+
+  it("shows catalog vendor names in the reader's language in the edit form picker", async () => {
+    const zhVendors: CatalogVendor[] = [
+      {
+        id: "alibaba-cn",
+        name: "Alibaba (China)",
+        npm: "@alibaba-cn/ai",
+        protocol: "chat_completions",
+        selectable: true,
+        api: null,
+        env: [],
+        doc: null,
+        model_count: 1,
+      },
+      {
+        id: "volcengine",
+        name: "Volcengine Ark",
+        npm: "@volcengine/ai",
+        protocol: "chat_completions",
+        selectable: true,
+        api: null,
+        env: [],
+        doc: null,
+        model_count: 1,
+      },
+      {
+        id: "zhipuai",
+        name: "Zhipu AI",
+        npm: "@zhipuai/ai",
+        protocol: "chat_completions",
+        selectable: true,
+        api: null,
+        env: [],
+        doc: null,
+        model_count: 1,
+      },
+      {
+        id: "acme",
+        name: "Acme",
+        npm: "@acme/ai",
+        protocol: "chat_completions",
+        selectable: true,
+        api: null,
+        env: [],
+        doc: null,
+        model_count: 1,
+      },
+    ];
+    const custom: Provider = {
+      id: "p3",
+      protocol: "chat_completions",
+      base_url: "https://gateway.example/v1",
+      vendor: null,
+    };
+    const view = renderSection({ providers: [custom], vendors: zhVendors });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no custom Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Edit provider" }));
+    flush();
+    flush(() => setLocale("zh-CN"));
+    flush(() =>
+      fireEvent.click(within(card).getByRole("button", { name: "模型信息提供方（可选）" })),
+    );
+    const labels = await waitFor(() => {
+      const options = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+      ).map((option) => option.querySelector(".combobox__option-label")?.textContent?.trim() ?? "");
+      if (!options.includes("阿里云百炼")) throw new Error("missing Chinese vendor option");
+      return options;
+    });
+    expect(labels).toEqual(expect.arrayContaining(["阿里云百炼", "火山方舟", "智谱", "Acme"]));
+    expect(labels).not.toContain("Alibaba (China)");
+    expect(labels).not.toContain("Volcengine Ark");
+    expect(labels).not.toContain("Zhipu AI");
+    fireEvent.keyDown(document, { key: "Escape" });
+    flush();
+    flush(() => setLocale("en-US"));
   });
 
   it("distinguishes a catalog gateway before testing or replacing its key", () => {

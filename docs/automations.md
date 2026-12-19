@@ -13,6 +13,8 @@ A Schedule can run once, daily, weekly, monthly, or at a custom interval. It kee
 
 A Schedule can also repeat at a local time on a workday calendar. Ask for a Chinese workday, for example "每个工作日早上 7:30 提醒我备课", and the Bot uses the `CN` calendar: 2025–2027 include the State Council's public holidays and adjusted weekend workdays, and later years follow Monday to Friday until a newer table is added. A Space Operator may add future years with a JSON file named by `NEHA_WORKDAY_CALENDARS`; built-in years cannot be overridden. The row shows the next run and, when its year has no table yet, says that weekdays run Monday to Friday for now.
 
+Each Space node reads `NEHA_WORKDAY_CALENDARS` from its own environment when it computes the next run, so a Cluster must name the same file on every node. A node with a different file or none at all schedules a different time for the same Automation. A file that is malformed or cannot be read is reported in the log when the node starts and is not used.
+
 A Watcher runs one command on the Bot's Computer. Its first check saves a baseline. Later checks compare standard output and the exit code with that baseline.
 
 An unchanged Watcher check starts no Bot work, writes no Message, changes no Working or unread state, sends no Notification, uses no Model, and counts as no failure. When the output or exit code changes, the Bot starts one normal Run and receives the values from before and after the change.

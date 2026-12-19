@@ -703,12 +703,7 @@ async fn verify_target_versions(
     let (space_version, space_minimum, space_supported) =
         verify_target_space_version(connection, archive_policy).await?;
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
-    let host_previous_ready = host_version == HOST_SCHEMA_VERSION
-        || crate::postgres::host_v12_schema_present(connection).await?;
-    let host_schema_ready = host_previous_ready
-        && crate::postgres::host_v13_schema_present(connection).await?
-        && crate::postgres::host_v14_schema_present(connection).await?
-        && crate::postgres::host_v15_schema_present(connection).await?
+    let host_schema_ready = crate::postgres::host_v15_schema_present(connection).await?
         && crate::postgres::host_v16_schema_present(connection).await?
         && crate::postgres::host_v17_schema_present(connection).await?;
     let host_supported = host_schema_ready
@@ -719,7 +714,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, 15, 16, and 17 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 56/57/58 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1554,43 +1549,6 @@ mod tests {
                 .join(neha_space::SPACE_DATABASE_FILE),
         )
         .await;
-        if version < neha_space::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION {
-            for (legacy, clean) in neha_space::schema::V54_TABLE_RENAMES {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
-                )
-                .bind(clean)
-                .fetch_one(&mut source)
-                .await
-                .unwrap();
-                if exists {
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "ALTER TABLE {clean} RENAME TO {legacy}"
-                    )))
-                    .execute(&mut source)
-                    .await
-                    .unwrap();
-                }
-            }
-            sqlx::query("DROP TABLE IF EXISTS messages_fts")
-                .execute(&mut source)
-                .await
-                .unwrap();
-            let has_actions: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proj_runs') WHERE name = 'actions_json')",
-            )
-            .fetch_one(&mut source)
-            .await
-            .unwrap();
-            if !has_actions {
-                sqlx::query(
-                    "ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'",
-                )
-                .execute(&mut source)
-                .await
-                .unwrap();
-            }
-        }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {version}"
         )))
@@ -1883,17 +1841,12 @@ mod tests {
             "missing-v40",
             "missing-v44",
             "missing-v45",
-            "missing-v46",
-            "missing-v48",
-            "missing-v49",
             "missing-v50",
             "missing-v51",
             "missing-v52",
-            "missing-v55",
             "missing-v56",
             "missing-v57",
             "missing-v58",
-            "missing-v14",
             "missing-v15",
             "missing-v16",
             "missing-v17",
@@ -1947,17 +1900,6 @@ mod tests {
                         .unwrap();
                     }
                 }
-                "missing-v55" => {
-                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-                        .bind(SCHEMA_VERSION - 1)
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE messages DROP COLUMN files_json")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
                 "missing-v56" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -1987,65 +1929,6 @@ mod tests {
                         .await
                         .unwrap();
                     sqlx::query("DROP TABLE IF EXISTS library_pins CASCADE")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
-                "missing-v46" => {
-                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-                        .bind(SCHEMA_VERSION - 1)
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("DROP INDEX cluster_nodes_compute_pool")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
-                "missing-v48" => {
-                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-                        .bind(SCHEMA_VERSION - 1)
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("DROP INDEX IF EXISTS commands_created_at")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
-                "missing-v49" => {
-                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-                        .bind(SCHEMA_VERSION - 1)
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("DROP INDEX IF EXISTS standing_firings_admitted")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE run_actions DROP COLUMN screenshot_generation")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE messages DROP COLUMN bot_id")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
-                "missing-v14" => {
-                    sqlx::query("DROP INDEX space_invitations_recipient")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE space_invitations DROP COLUMN declined_at")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();

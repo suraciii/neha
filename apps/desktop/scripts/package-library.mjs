@@ -2,8 +2,7 @@ import fs from "node:fs";
 
 // Release versions are CalVer YYYY.M.N or YYYY.M.N-beta.K with no leading zero
 // in any component.
-const calver =
-  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?$/;
+const calver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?$/;
 const nightlyRun = /^[1-9][0-9]*$/;
 const commitSha = /^[0-9A-Fa-f]{7,40}$/;
 const MAX_NIGHTLY_RUN = 65535;

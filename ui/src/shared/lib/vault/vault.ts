@@ -1,0 +1,555 @@
+// The Vault's small UI rules: what a schema prefills, what a filled form still
+// owes, which saved entries a request may reuse, the fields a built-in template
+// declares, and what a template or a saved value reads as in the reader's
+// language. The Space owns validation; these only decide what the form and the
+// listing show before a write.
+
+import type {
+  Bot,
+  Commands,
+  Computer,
+  VaultBots,
+  VaultEntry,
+  VaultFieldSpec,
+  VaultRequest,
+  VaultSchema,
+  VaultSubmission,
+  VaultTemplate,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computers";
+
+// Identical names can refer to different Bots. The saved grant is always
+// addressed by ID; a Bot absent from this roster isn't necessarily deleted.
+export function vaultBotNames(
+  bots: readonly Pick<Bot, "id" | "name" | "computer">[],
+  computers: readonly Computer[] = [],
+): ReadonlyMap<string, string> {
+  return new Map(bots.map((bot) => [bot.id, botDisplayName(bot, bots, computers)]));
+}
+
+export function vaultBotsLabel(
+  bots: VaultBots,
+  names: ReadonlyMap<string, string>,
+  format: "row" | "detail" = "row",
+): string {
+  if (bots === "all") return format === "row" ? t("vault.row.bots.all") : t("vault.field.bots.all");
+  const ids = bots.chosen ?? [];
+  if (!ids.length) return t("vault.row.bots.none");
+  const shown = ids.flatMap((id) => names.get(id) ?? []);
+  const missing = ids.length - shown.length;
+  if (missing) shown.push(t("vault.row.bots.unavailable", { count: missing }));
+  const list = shown.join(", ");
+  return format === "row" ? t("vault.row.bots.chosen", { names: list }) : list;
+}
+
+// Whether two Bots choices allow the same Bots. The Space keeps a chosen list
+// in the order it was given, so the two are compared as sets.
+export function sameVaultBots(left: VaultBots, right: VaultBots): boolean {
+  if (left === "all" || right === "all") return left === right;
+  if (left.chosen.length !== right.chosen.length) return false;
+  const known = new Set(right.chosen);
+  return left.chosen.every((id) => known.has(id));
+}
+
+/** What the card sends when the User fills or grants an entry. */
+export interface CredentialSubmission {
+  // The legacy single value; present only when the request names no schema.
+  value?: string;
+  // The write-only fields, by schema key.
+  secrets?: Record<string, string>;
+  // The readable fields, by schema key.
+  values?: Record<string, unknown>;
+  // Whether the entry belongs to this Run alone rather than the Vault.
+  ephemeral: boolean;
+}
+
+// Sends one credential answer through the authoritative command: a legacy
+// single value keeps `vault_submit`, and every other answer uses the scoped
+// submission. The sheet and a Board Task Thread share this one write path.
+export async function submitCredentialAnswer(
+  commands: Commands,
+  request: VaultRequest,
+  submission: CredentialSubmission,
+): Promise<void> {
+  const legacy =
+    submission.value !== undefined &&
+    submission.secrets === undefined &&
+    submission.values === undefined &&
+    !submission.ephemeral;
+  if (legacy) {
+    await commands.command("vault_submit", {
+      request: request.request,
+      value: submission.value ?? "",
+    });
+    return;
+  }
+  const input: VaultSubmission = {
+    request: request.request,
+    ephemeral: submission.ephemeral,
+  };
+  if (submission.value !== undefined) input.value = submission.value;
+  if (submission.secrets !== undefined) input.secrets = submission.secrets;
+  if (submission.values !== undefined) input.values = submission.values;
+  await commands.command("vault_submit_scoped", input);
+}
+
+/** Whether a field's value is write-only. */
+export function isSecretField(spec: VaultFieldSpec): boolean {
+  return spec["x-secret"] === true;
+}
+
+/** Whether a field takes several lines, which the form opens in a textarea. */
+export function isMultilineField(spec: VaultFieldSpec): boolean {
+  return spec.type === "string" && spec.format === "multiline";
+}
+
+/** Whether a field collects a one-time code: sealed to the Bot and Record, but
+ * visible while the User types so they can verify digits and use OS OTP autofill. */
+export function isOneTimeCodeField(spec: VaultFieldSpec): boolean {
+  return spec.type === "string" && spec.format === "one_time_code";
+}
+
+// The readable values one schema-shaped write records, by schema key. An
+// untouched optional field is absent; a false switch and a zero stay because
+// they are values.
+export function vaultPublicValues(
+  schema: VaultSchema,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of schema.fields) {
+    if (isSecretField(field)) continue;
+    const value = values[field.key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && value === "") continue;
+    out[field.key] = value;
+  }
+  return out;
+}
+
+// The write-only values one schema-shaped write records, by schema key. A
+// field the User typed nothing into is absent rather than an empty secret.
+export function vaultSecretValues(
+  schema: VaultSchema,
+  secrets: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of schema.fields) {
+    if (!isSecretField(field)) continue;
+    const value = secrets[field.key];
+    if (typeof value === "string" && value !== "") out[field.key] = value;
+  }
+  return out;
+}
+
+function isBlank(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value === "";
+  return false;
+}
+
+function matchesType(spec: VaultFieldSpec, value: unknown): boolean {
+  switch (spec.type) {
+    case "string":
+      return typeof value === "string";
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+  }
+}
+
+// The values a request's defaults prefills. A schema field's own default fills
+// in when the request names none for it, so a built-in template's port starts
+// at 22. Only readable fields take a default: a secret is never prefilled.
+export function vaultDefaults(
+  schema: VaultSchema | null | undefined,
+  defaults: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  if (!schema) return {};
+  const named = defaults ?? {};
+  const values: Record<string, unknown> = {};
+  for (const spec of schema.fields) {
+    if (isSecretField(spec)) continue;
+    const key = spec.key;
+    const value = named[key] ?? spec.default;
+    if (value === undefined || value === null) continue;
+    if (!matchesType(spec, value)) continue;
+    values[key] = value;
+  }
+  return values;
+}
+
+// What the User still owes: every required field, and at least one non-empty
+// secret field. The messages are shown per field, so a first refusal names the
+// field it is about.
+export function vaultValidationErrors(
+  schema: VaultSchema,
+  values: Record<string, unknown>,
+  secrets: Record<string, string>,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const required = new Set(schema.required);
+  const secretKeys: string[] = [];
+  for (const spec of schema.fields) {
+    const key = spec.key;
+    if (isSecretField(spec)) {
+      secretKeys.push(key);
+      if (required.has(key) && isBlank(secrets[key])) errors[key] = t("vault.field.required");
+      continue;
+    }
+    if (required.has(key) && isBlank(values[key])) errors[key] = t("vault.field.required");
+  }
+  // A Vault entry holds a credential, so it must carry at least one secret.
+  // Name the first secret field so the error sits on a control.
+  if (secretKeys.length > 0 && secretKeys.every((key) => isBlank(secrets[key]))) {
+    const first = secretKeys[0];
+    if (first !== undefined && errors[first] === undefined) {
+      errors[first] = t("vault.field.secretRequired");
+    }
+  }
+  return errors;
+}
+
+const COMMON_TWO_LABEL_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "com.au",
+  "net.au",
+  "org.au",
+  "com.br",
+  "com.hk",
+  "com.tw",
+  "com.sg",
+  "co.kr",
+  "co.in",
+]);
+
+function extractHost(values: Record<string, unknown> | null | undefined): string | null {
+  if (!values) return null;
+  for (const key of ["url", "host"]) {
+    const raw = values[key];
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    try {
+      const parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      if (host !== "") return host;
+    } catch {
+      const host = trimmed.toLowerCase().replace(/^www\./, "");
+      if (host !== "") return host;
+    }
+  }
+  return null;
+}
+
+function isIpLiteral(host: string): boolean {
+  return host.includes(":") || /^\d+(?:\.\d+)*$/.test(host);
+}
+
+function registrableDomain(host: string): string | null {
+  if (isIpLiteral(host)) return null;
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length < 2) return null;
+  const tailTwo = parts.slice(-2).join(".");
+  if (COMMON_TWO_LABEL_SUFFIXES.has(tailTwo)) {
+    return parts.length >= 3 ? parts.slice(-3).join(".") : null;
+  }
+  return tailTwo;
+}
+
+function hostsMatch(left: string | null, right: string | null): boolean {
+  if (left === null || right === null) return false;
+  if (left === right) return true;
+  if (isIpLiteral(left) || isIpLiteral(right)) return false;
+  const leftDomain = registrableDomain(left);
+  const rightDomain = registrableDomain(right);
+  return leftDomain !== null && leftDomain === rightDomain;
+}
+
+function isCompatibleEntry(entry: VaultEntry, request: VaultRequest): boolean {
+  if (entry.readable === false) return false;
+  if (request.replace != null && entry.entry === request.replace) return true;
+  if (entry.name === request.name) return true;
+  const requested = request.template ?? null;
+  if (requested === null || requested === "secret") {
+    return entry.template == null || entry.template === "secret";
+  }
+  return entry.template === requested;
+}
+
+function reuseRank(entry: VaultEntry, request: VaultRequest, requestHost: string | null): number {
+  if (entry.name === request.name || (request.replace != null && entry.entry === request.replace)) {
+    return 0;
+  }
+  if (hostsMatch(extractHost(entry.values), requestHost)) return 1;
+  return 2;
+}
+
+// The saved entries a request may reuse, compatible entries only, best match
+// first: exact name match, then matching site/host, then matching template.
+// One-off requests (`ephemeral_only`) and unreadable entries never reuse.
+export function vaultReuseCandidates(entries: VaultEntry[], request: VaultRequest): VaultEntry[] {
+  if (request.ephemeral_only === true) return [];
+  const requestHost = extractHost(request.defaults);
+  return entries
+    .filter((entry) => isCompatibleEntry(entry, request))
+    .slice()
+    .sort(
+      (left, right) =>
+        reuseRank(left, request, requestHost) - reuseRank(right, request, requestHost) ||
+        left.label.localeCompare(right.label),
+    );
+}
+
+// Whether the best reuse candidate is a strong match (exact name or matching
+// site/host) so the dialog opens directly on Reuse. A replacing request still
+// opens on Update so the User does not accidentally re-grant a stale secret.
+export function hasStrongReuseMatch(entries: VaultEntry[], request: VaultRequest): boolean {
+  if (request.ephemeral_only === true || request.replace != null) return false;
+  const requestHost = extractHost(request.defaults);
+  return entries.some(
+    (entry) => isCompatibleEntry(entry, request) && reuseRank(entry, request, requestHost) <= 1,
+  );
+}
+
+// Short readable preview shown under a saved entry's label in the reuse picker
+// (e.g. username and site for a login) without surfacing internal slugs first.
+export function vaultEntryPreview(entry: VaultEntry): string | null {
+  const values = entry.values ?? {};
+  const host = extractHost(values);
+  const username =
+    typeof values.username === "string" && values.username.trim() !== ""
+      ? values.username.trim()
+      : null;
+  const email =
+    typeof values.email === "string" && values.email.trim() !== "" ? values.email.trim() : null;
+  const parts = [username ?? email, host].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** The template's name in the reader's language, or null for a legacy entry. */
+export function vaultTemplateLabel(template: string | null | undefined): string | null {
+  switch (template) {
+    case "secret":
+      return t("vault.template.secret");
+    case "ssh":
+      return t("vault.template.ssh");
+    case "login":
+      return t("vault.template.login");
+    case "contact":
+      return t("vault.template.contact");
+    case "database":
+      return t("vault.template.database");
+    case "custom":
+      return t("vault.template.custom");
+    default:
+      return template ? t("vault.template.custom") : null;
+  }
+}
+
+function textField(
+  key: string,
+  title: string,
+  extra: Partial<VaultFieldSpec> = {},
+): VaultFieldSpec {
+  return { key, title, type: "string", format: null, ...extra };
+}
+
+function secretField(
+  key: string,
+  title: string,
+  extra: Partial<VaultFieldSpec> = {},
+): VaultFieldSpec {
+  return { key, title, type: "string", format: null, "x-secret": true, ...extra };
+}
+
+// One built-in template's fields, exactly as the Space declares them, in the
+// reader's language. The custom template carries its own schema in the record.
+export function vaultTemplateSchema(
+  template: VaultTemplate | null | undefined,
+): VaultSchema | null {
+  switch (template) {
+    case "secret":
+      return {
+        type: "object",
+        fields: [
+          secretField("value", t("vault.template.secret"), {
+            description: t("vault.hint.apiKey"),
+          }),
+        ],
+        required: ["value"],
+      };
+    case "ssh":
+      return {
+        type: "object",
+        fields: [
+          textField("host", t("vault.field.host")),
+          {
+            key: "port",
+            title: t("vault.field.port"),
+            type: "integer",
+            format: null,
+            default: 22,
+            description: t("vault.hint.port"),
+          },
+          textField("username", t("vault.field.username")),
+          secretField("private_key", t("vault.field.privateKey"), {
+            format: "multiline",
+            description: t("vault.hint.privateKey"),
+          }),
+          secretField("passphrase", t("vault.field.passphrase")),
+          secretField("password", t("vault.field.password")),
+        ],
+        required: ["host", "username"],
+      };
+    case "login":
+      return {
+        type: "object",
+        fields: [
+          textField("url", t("vault.field.site"), { format: "uri" }),
+          textField("username", t("vault.field.username")),
+          secretField("password", t("vault.field.password")),
+        ],
+        required: ["url", "username", "password"],
+      };
+    case "contact":
+      // Contact details are readable fields alone: a Bot fills a form from
+      // them, and the entry holds no secret to deliver.
+      return {
+        type: "object",
+        fields: [
+          textField("contact", t("vault.contact.name")),
+          textField("phone", t("vault.contact.phone")),
+          textField("email", t("vault.contact.email")),
+          textField("address", t("vault.contact.address")),
+        ],
+        required: ["contact"],
+      };
+    case "database":
+      return {
+        type: "object",
+        fields: [
+          {
+            ...textField("engine", t("vault.field.engine")),
+            enum: ["postgres", "mysql", "redis", "mongodb", "sqlite"],
+          },
+          textField("host", t("vault.field.host")),
+          {
+            key: "port",
+            title: t("vault.field.port"),
+            type: "integer",
+            format: null,
+          },
+          textField("database", t("vault.field.database")),
+          textField("username", t("vault.field.username")),
+          secretField("password", t("vault.field.password")),
+        ],
+        required: ["host", "password"],
+      };
+    default:
+      return null;
+  }
+}
+
+// The schema the page shows for one entry. A built-in template's shape is the
+// template's own, read in the reader's language; a custom entry carries the
+// schema the User declared; a record written before schemas holds neither and
+// shows its legacy single value instead.
+export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
+  if (entry.template !== null && entry.template !== "custom") {
+    const builtIn = vaultTemplateSchema(entry.template);
+    if (builtIn) return builtIn;
+  }
+  return entry.schema ?? null;
+}
+
+// One saved field a controlled screen can blind fill: the Space injects only
+// single-line strings and numbers, so a login entry offers the fields of its
+// schema that hold one. The picker names the field; the value never leaves the
+// Space.
+export interface VaultFillField {
+  key: string;
+  title: string;
+}
+
+/** The fields of a login entry a controlled screen can fill. */
+export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
+  if (entry.template !== "login") return [];
+  const schema = vaultEntrySchema(entry);
+  if (!schema) return [];
+  return schema.fields
+    .filter(
+      (field) =>
+        (field.type === "string" && !isMultilineField(field)) ||
+        field.type === "number" ||
+        field.type === "integer",
+    )
+    .map((field) => ({ key: field.key, title: field.title }))
+    .sort((left, right) => fillFieldOrder(left) - fillFieldOrder(right));
+}
+
+// The order a picker offers the common sign-in fields: the username first, the
+// password next, then any other single-line field, with the address last.
+function fillFieldOrder(field: VaultFillField): number {
+  if (field.key === "username") return 0;
+  if (field.key === "password") return 1;
+  if (field.key === "url") return 3;
+  return 2;
+}
+
+/** The saved login entries that have at least one field a screen can fill. */
+export function vaultFillEntries(entries: readonly VaultEntry[] | undefined): VaultEntry[] {
+  if (!entries || entries.length === 0) return [];
+  return entries.filter((entry) => entry.readable !== false && vaultFillFields(entry).length > 0);
+}
+
+/** One readable field as a row shows it. */
+export interface VaultShownValue {
+  key: string;
+  title: string;
+  text: string;
+}
+
+// One value in the reader's words. A boolean reads as an answer rather than as
+// the wire's word, and a number keeps the digits it was saved with.
+export function vaultValueText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "boolean") {
+    return value ? t("vault.value.true") : t("vault.value.false");
+  }
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  return JSON.stringify(value);
+}
+
+// The non-secret fields an entry holds, in the schema's declared order. A value
+// the schema does not name is left out: only a shape the record declares is a
+// field a reader should see.
+export function vaultShownValues(entry: VaultEntry): VaultShownValue[] {
+  const schema = vaultEntrySchema(entry);
+  const values = entry.values ?? {};
+  if (!schema) return [];
+  const shown: VaultShownValue[] = [];
+  for (const field of schema.fields) {
+    if (isSecretField(field)) continue;
+    if (!Object.hasOwn(values, field.key)) continue;
+    const value = values[field.key];
+    if (value === null || value === undefined) continue;
+    shown.push({ key: field.key, title: field.title, text: vaultValueText(value) });
+  }
+  return shown;
+}

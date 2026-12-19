@@ -908,11 +908,11 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: LIBRARY_SEARCH.to_owned(),
-            description: "Find the Files you delivered and the Pages you wrote by name or \
-                          title, in the Conversations the acting User reads and you take \
-                          part in. Metadata only, never document text: read contents on \
-                          the Computer with `neha file get` or `neha page get`. Read-only; \
-                          no approval."
+            description: "Find Files and Pages in this Conversation or Board's Library by name \
+                          or title, including a Board's reference Files. A shared Group or \
+                          Board hides private OwnerOnly/People Pages. Metadata only, never \
+                          document text: read with `neha file get` or `neha page get`. \
+                          Read-only; no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -7126,6 +7126,19 @@ mod library_tests {
         assert!(
             spec.description.contains("Metadata only"),
             "{}",
+            spec.description
+        );
+        assert!(
+            spec.description
+                .contains("this Conversation or Board's Library")
+                && spec.description.contains("reference Files"),
+            "the description names the current container's Library: {}",
+            spec.description
+        );
+        assert!(
+            spec.description.contains("shared Group or Board")
+                && spec.description.contains("OwnerOnly/People"),
+            "the description states the shared-container Page boundary: {}",
             spec.description
         );
         assert!(spec.description.contains("`neha file get`"));

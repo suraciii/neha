@@ -6,7 +6,7 @@ import {
   closeShortcutLayer,
   forgetShortcutLayers,
   shortcutLayerCount,
-} from "@/shared/lib/shortcuts";
+} from "@/shared/lib/interaction";
 import ConfirmDialog from "./ConfirmDialog";
 
 afterEach(() => {

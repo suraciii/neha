@@ -7,7 +7,7 @@ import {
   validSpaceUrl,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { watchSystemTheme } from "@/shared/lib/theme";
+import { watchSystemTheme } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";

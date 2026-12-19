@@ -1,7 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { Account, Bot, Commands, Computer, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
+import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computers";
 import { taskTags } from "@/shared/lib/domain";
 import Banner from "@/shared/ui/Banner";
 import Checkbox from "@/shared/ui/Checkbox";

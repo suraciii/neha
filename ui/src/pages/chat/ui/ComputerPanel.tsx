@@ -12,20 +12,16 @@ import {
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   computerDisplayName,
-  isCurrentComputer,
-  isWindowsComputer,
-} from "@/shared/lib/computerIdentity";
-import {
+  createProcessList,
   type HostedWorkerState,
   hostedWorkerState,
   hostedWorkerStateLabel,
-} from "@/shared/lib/computerState";
-import {
-  createProcessList,
+  isCurrentComputer,
+  isWindowsComputer,
   runningProcesses,
   sessionsOf,
   watchProcessChanges,
-} from "@/shared/lib/processes";
+} from "@/shared/lib/computers";
 import {
   computeAwakeSeconds,
   computeDrainingReason,

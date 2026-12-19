@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { children, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { dataAttrs } from "@/shared/lib/dataAttrs";
+import { dataAttrs } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import "./Banner.css";

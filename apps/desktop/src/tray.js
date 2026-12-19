@@ -1,9 +1,32 @@
 // A small dependency-injected menu-bar item. Electron stays at the main-process
 // boundary so the tray's state transitions can be tested without a GUI.
 
-const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
-const { connectPhoneItem } = require("./menu");
+const { formatComputerStatus, messages, normalizeLocale, validLocale } = require("./i18n");
+const { CHANNELS } = require("./ipc-channels");
+const { buildMenuTemplate, connectPhoneItem } = require("./menu");
 
+/**
+ * @typedef {{
+ *   Tray: new (iconPath: string) => any,
+ *   Menu: { buildFromTemplate(template: any[]): any },
+ *   platform: string,
+ *   capture?: string,
+ *   iconPath: string,
+ *   locale?: unknown,
+ *   status?: string,
+ *   quitOnClose?: boolean,
+ *   remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null, relayProbeStatus?: string | null },
+ *   show?: () => void,
+ *   openRemoteAccessSettings?: () => void,
+ *   connectPhone?: () => void,
+ *   openLocalSpaceInBrowser?: () => void,
+ *   turnOffRemoteAccess?: () => void,
+ *   onQuitOnClose?: (checked: boolean | undefined) => void,
+ *   quit?: () => void,
+ * }} TrayOptions
+ */
+
+/** @param {TrayOptions} options */
 function createTray({
   Tray,
   Menu,
@@ -13,7 +36,7 @@ function createTray({
   locale = "en-US",
   status = "Offline",
   quitOnClose = false,
-  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -43,6 +66,7 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null } }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
@@ -68,49 +92,51 @@ function createTray({
     const showRemoteAccess = remoteAccessOn || hasLocalSpace;
     const remoteAccessSubmenu = remoteAccessOn
       ? [
-        ...(hasLocalSpace ? [connectPhoneItem(copy, currentRemoteAccess, connectPhone)] : []),
-        { label: copy.remoteAccessSettings, click: openRemoteAccessSettings },
-        { type: "separator" },
-        { label: copy.turnOffRemoteAccess, click: turnOffRemoteAccess },
-      ]
+          ...(hasLocalSpace ? [connectPhoneItem(copy, currentRemoteAccess, connectPhone)] : []),
+          { label: copy.remoteAccessSettings, click: openRemoteAccessSettings },
+          { type: "separator" },
+          { label: copy.turnOffRemoteAccess, click: turnOffRemoteAccess },
+        ]
       : [{ label: copy.remoteAccessSettings, click: openRemoteAccessSettings }];
     const remoteAccessItems = showRemoteAccess
       ? [
-        {
-          label: remoteAccessOn
-            ? currentRemoteAccess.mode === "relay"
-              ? copy.remoteAccessOnRelay
-              : copy.remoteAccessOn(currentRemoteAccess.port)
-            : copy.remoteAccessOff,
-          submenu: remoteAccessSubmenu,
-        },
-      ]
-      : [];
-
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: copy.openNeha, click: show },
-      { type: "separator" },
-      // Running state is read-only: Neha keeps added Spaces online until the
-      // user quits, so the tray never offers Start/Stop controls.
-      { label: copy.localComputerStatus(displayStatus), enabled: false },
-      ...openInBrowserItems,
-      ...remoteAccessItems,
-      // Windows closes to its status item by default, so the quit preference
-      // that controls that behavior sits on the status item's own menu too.
-      ...(platform === "win32"
-        ? [
-          { type: "separator" },
           {
-            label: copy.menuQuitOnClose,
-            type: "checkbox",
-            checked: currentQuitOnClose === true,
-            click: (item) => onQuitOnClose?.(item.checked),
+            label: remoteAccessOn
+              ? currentRemoteAccess.mode === "relay"
+                ? copy.remoteAccessOnRelay
+                : copy.remoteAccessOn(currentRemoteAccess.port)
+              : copy.remoteAccessOff,
+            submenu: remoteAccessSubmenu,
           },
         ]
-        : []),
-      { type: "separator" },
-      { label: copy.quitNeha, click: quit },
-    ]));
+      : [];
+
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: copy.openNeha, click: show },
+        { type: "separator" },
+        // Running state is read-only: Neha keeps added Spaces online until the
+        // user quits, so the tray never offers Start/Stop controls.
+        { label: copy.localComputerStatus(displayStatus), enabled: false },
+        ...openInBrowserItems,
+        ...remoteAccessItems,
+        // Windows closes to its status item by default, so the quit preference
+        // that controls that behavior sits on the status item's own menu too.
+        ...(platform === "win32"
+          ? [
+              { type: "separator" },
+              {
+                label: copy.menuQuitOnClose,
+                type: "checkbox",
+                checked: currentQuitOnClose === true,
+                click: (/** @type {{ checked?: boolean }} */ item) => onQuitOnClose?.(item.checked),
+              },
+            ]
+          : []),
+        { type: "separator" },
+        { label: copy.quitNeha, click: quit },
+      ]),
+    );
   }
 
   function destroy() {
@@ -124,4 +150,414 @@ function createTray({
   return { update, destroy };
 }
 
-module.exports = { createTray };
+/**
+ * The menu, tray, and updater surfaces the trusted shell owns.
+ *
+ * @param {{ ctx: import("./shell-context").ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ */
+function createTrayShell({ ctx, electron, lib }) {
+  const { app, dialog, Menu, shell, Tray } = electron;
+  const { path, process, selection, logs, createTray: makeTray } = lib;
+  const desktopMessages = messages;
+
+  function broadcastUpdaterState() {
+    if (!ctx.desktopUpdater) return;
+    const state = ctx.desktopUpdater.getState();
+    for (const view of [ctx.launcherView, ctx.pickerView]) {
+      if (view && !view.webContents.isDestroyed()) {
+        view.webContents.send(CHANNELS.updaterChanged, state);
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------- picker ---
+
+  function desktopUpdateMenuItems() {
+    const copy = desktopMessages(ctx.effectiveLocale());
+    const state = ctx.desktopUpdater?.getState();
+    const version = state?.currentVersion ?? app.getVersion?.() ?? "0.0.0";
+    const current = { label: `Neha v${version}`, enabled: false };
+    if (!state) return [current, { label: copy.updateCheck, enabled: false }];
+
+    /** @type {string} */
+    let label = copy.updateCheck;
+    let enabled = true;
+    let click = () => void ctx.checkForUpdateFromMenu();
+    if (state.status === "checking") {
+      label = copy.updateChecking;
+      enabled = false;
+    } else if (state.status === "downloading") {
+      label = copy.updateDownloading(state.availableVersion, Math.round(state.progress));
+      enabled = false;
+    } else if (state.status === "available") {
+      label = copy.updateDownloadEllipsis(state.availableVersion);
+      click = () => void ctx.downloadUpdateFromMenu();
+    } else if (state.status === "ready") {
+      label = copy.updateRestartEllipsis(state.availableVersion);
+      click = () => void ctx.installUpdateFromMenu();
+    } else if (state.status === "installing") {
+      label = copy.updateInstalling;
+      enabled = false;
+    }
+    return [current, { label, enabled, click }];
+  }
+
+  function desktopUpdateAvailableMenu() {
+    const copy = desktopMessages(ctx.effectiveLocale());
+    const state = ctx.desktopUpdater?.getState();
+    if (!state) return [];
+    if (state.availableVersion === state.dismissedVersion) return [];
+    if (state?.status === "available") {
+      return [
+        {
+          label: copy.updateAvailable,
+          submenu: [
+            {
+              label: copy.updateDownload(state.availableVersion),
+              click: () => void ctx.downloadUpdateFromMenu(),
+            },
+            { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
+            { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
+          ],
+        },
+      ];
+    }
+    if (state?.status !== "ready") return [];
+    return [
+      {
+        label: copy.updateAvailable,
+        submenu: [
+          {
+            label: copy.updateRestart(state.availableVersion),
+            click: () => void ctx.installUpdateFromMenu(),
+          },
+          { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
+          { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
+        ],
+      },
+    ];
+  }
+
+  /** @param {import("electron").MessageBoxOptions} options */
+  function showMessageDialog(options) {
+    const dialogOptions = { noLink: true, ...options };
+    if (ctx.quitting) {
+      return Promise.resolve({ response: dialogOptions.cancelId ?? -1, checkboxChecked: false });
+    }
+    if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
+      ctx.showMainWindow();
+      return dialog.showMessageBox(ctx.mainWindow, dialogOptions);
+    }
+    return dialog.showMessageBox(dialogOptions);
+  }
+
+  async function checkForUpdateFromMenu() {
+    if (!ctx.desktopUpdater) return;
+    const copy = desktopMessages(ctx.effectiveLocale());
+    const result = await ctx.desktopUpdater.check({ manual: true });
+    if (result.supported === false) {
+      const answer = await ctx.showMessageDialog({
+        type: "info",
+        buttons: [copy.cancel, copy.updateViewReleases],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: copy.updateUnsupportedMessage(result.reason, result.message),
+        detail: copy.updateUnsupportedDetail,
+      });
+      if (answer.response === 1) await ctx.openReleaseNotesFromMenu();
+    } else if (result.ok && result.status === "upToDate") {
+      await ctx.showMessageDialog({
+        type: "info",
+        buttons: [copy.ok],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: copy.updateUpToDate,
+      });
+    } else if (result.ok && result.status === "available") {
+      const state = ctx.desktopUpdater.getState();
+      const answer = await ctx.showMessageDialog({
+        type: "info",
+        buttons: [copy.updateNotNow, copy.updateDownloadNow],
+        defaultId: 1,
+        cancelId: 0,
+        noLink: true,
+        message: copy.updateBetaAvailable(state.availableVersion),
+        detail: copy.updateBetaDetail,
+      });
+      if (answer.response === 1) await ctx.downloadUpdateFromMenu();
+      else ctx.desktopUpdater.dismiss();
+    } else if (!result.ok && result.error) {
+      ctx.log("the update check failed:", result.error);
+      dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+    }
+  }
+
+  async function openReleaseNotesFromMenu() {
+    if (!ctx.desktopUpdater) return;
+    try {
+      await ctx.desktopUpdater.openReleaseNotes();
+    } catch (error) {
+      const copy = desktopMessages(ctx.effectiveLocale());
+      ctx.log(
+        "could not open the release notes:",
+        /** @type {{ message?: string }} */ (error)?.message || String(error),
+      );
+      dialog.showErrorBox(copy.releaseNotesFailedTitle, copy.releaseNotesFailedMessage);
+    }
+  }
+
+  async function installUpdateFromMenu() {
+    if (!ctx.desktopUpdater || ctx.confirmingInstall) return;
+    const copy = desktopMessages(ctx.effectiveLocale());
+    const first = await ctx.desktopUpdater.install();
+    if (!first.confirmationRequired) {
+      if (!first.ok && first.error) {
+        ctx.log("the update could not start:", first.error);
+        dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+      }
+      return;
+    }
+    ctx.confirmingInstall = true;
+    try {
+      const state = ctx.desktopUpdater.getState();
+      const answer = await ctx.showMessageDialog({
+        type: "question",
+        buttons: [copy.cancel, copy.updateRestartAction],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: copy.updateRestartConfirm(state.availableVersion),
+        detail: first.remoteSession ? copy.updateStopDetailRemote : copy.updateStopDetail,
+      });
+      if (answer.response !== 1) return;
+      const result = await ctx.desktopUpdater.install({ confirmed: true });
+      if (!result.ok && result.error) {
+        ctx.log("the update could not be installed:", result.error);
+        dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+      }
+    } finally {
+      ctx.confirmingInstall = false;
+    }
+  }
+
+  async function downloadUpdateFromMenu() {
+    if (!ctx.desktopUpdater) return;
+    const result = await ctx.desktopUpdater.download();
+    if (!result.ok && result.error) {
+      const copy = desktopMessages(ctx.effectiveLocale());
+      ctx.log("the update could not be downloaded:", result.error);
+      dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+    }
+  }
+
+  function installMenu() {
+    const locale = ctx.effectiveLocale();
+    const copy = desktopMessages(locale);
+    const spaceItems = ctx.model.remotes.map(
+      (/** @type {{ url: string, label?: string, name?: string }} */ entry) => {
+        const key = selection.originKey(entry.url);
+        const known = ctx.spaces.get(key);
+        return {
+          label: `${ctx.labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
+          type: "radio",
+          checked: ctx.activeKey === key,
+          click: () => {
+            ctx.showMainWindow();
+            void ctx
+              .showSpace(key)
+              .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+          },
+        };
+      },
+    );
+    if (ctx.model.local) {
+      spaceItems.unshift({
+        label: copy.menuThisComputer,
+        type: "radio",
+        checked: ctx.activeKey === selection.LOCAL_KEY,
+        click: () => {
+          ctx.showMainWindow();
+          void ctx.openLocalSpace().catch((error) => {
+            ctx.showLocalStartFailure(error);
+            void ctx.showLauncher();
+          });
+        },
+      });
+    }
+    let rootItem = null;
+    if (ctx.rootActive && ctx.rootReturnKey !== null) {
+      rootItem = {
+        label: copy.menuBackTo(ctx.labelFor(ctx.rootReturnKey)),
+        click: () => {
+          ctx.showMainWindow();
+          void ctx
+            .returnToRootSpace()
+            .catch((error) =>
+              ctx.logLoadError("cannot return to the Space", ctx.rootReturnKey, error),
+            );
+        },
+      };
+    } else if (!ctx.rootActive && ctx.activeKey !== null && ctx.activeKey !== ctx.LAUNCHER_KEY) {
+      const root = selection.savedRootFor(ctx.model, ctx.activeKey);
+      if (root !== null) {
+        rootItem = {
+          label: copy.menuYourSpaces,
+          click: () => {
+            ctx.showMainWindow();
+            void ctx
+              .openRoot(root, `${root}/`, ctx.activeKey)
+              .catch((error) => ctx.logLoadError("cannot open Your Spaces", root, error));
+          },
+        };
+      }
+    }
+    const active = ctx.activeComputerState();
+    const computerStatus = ctx.aggregateComputerStatus();
+    const template = buildMenuTemplate({
+      platform: process.platform,
+      locale,
+      quitOnClose: ctx.model.quitOnClose,
+      driverState: ctx.aggregateDriverState(),
+      driverLabels: copy.driverLabels,
+      rootItem,
+      spaceItems,
+      computerStatus,
+      activeComputer: active,
+      showComputerSummary: ctx.computerControllers.size > 1,
+      remoteAccess: ctx.remoteAccessStatus(),
+      updateItems: ctx.desktopUpdateMenuItems(),
+      updateAvailableItems: ctx.desktopUpdateAvailableMenu(),
+      onOpenSpaces: () => {
+        ctx.showMainWindow();
+        if (ctx.pickerOpen) {
+          ctx.closePicker();
+          return;
+        }
+        void ctx.openPicker(null, validLocale(ctx.model?.locale) ?? ctx.pickerLocale);
+      },
+      onAddSpace: () => {
+        ctx.showMainWindow();
+        void ctx.showLauncher();
+      },
+      onOpenLogsFolder: () => void shell.openPath(path.dirname(logs.logFile(app))),
+      onRemoteAccessSettings: () => {
+        ctx.showMainWindow();
+        ctx.showRemoteAccessSettings();
+      },
+      onConnectPhone: () => void ctx.connectPhoneFromMenu(),
+      onOpenInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
+      onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      onRetryDriver: ctx.retryDriverInstallation,
+      onQuitOnClose: setQuitOnClose,
+    });
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    ctx.tray?.update({
+      locale,
+      status: computerStatus,
+      quitOnClose: ctx.model.quitOnClose === true,
+      remoteAccess: ctx.remoteAccessStatus(),
+    });
+  }
+
+  /** Saves the close-window preference shared by the menu and the Windows tray. */
+  /** @param {boolean | undefined} checked */
+  function setQuitOnClose(checked) {
+    ctx.writeModel(selection.setQuitOnClose(ctx.model, checked === true));
+    ctx.installMenu();
+    // The launcher's warning about closing the window only holds while
+    // this preference's effective behavior keeps the shell running.
+    ctx.broadcastRemoteAccessChanged(ctx.remoteAccessView());
+  }
+
+  /**
+   * Records that the first close-to-tray notice was shown.
+   *
+   * Resolves false when the notice was already shown or the saved list could
+   * not be written: the notice is only worth showing if it stays one-time.
+   */
+  function markKeepRunningNoticeSeen() {
+    if (ctx.model?.keepRunningNoticeSeen === true) return false;
+    try {
+      ctx.writeModel(selection.setKeepRunningNoticeSeen(ctx.model, true));
+    } catch (error) {
+      ctx.log(
+        "could not save the keep-running notice flag:",
+        /** @type {{ message?: string }} */ (error).message,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /** The menu's retry reads the spaces this shell knows, not a stale singleton. */
+  function retryDriverInstallation() {
+    const controllers = [...ctx.computerControllers.values()];
+    if (controllers.length === 0) {
+      const key = ctx.activeComputerState()?.key;
+      if (key !== null && key !== undefined) ctx.installDriver(ctx.computerController(key));
+      return;
+    }
+    for (const controller of controllers) ctx.installDriver(controller);
+  }
+
+  function installTray() {
+    if (ctx.tray) return;
+    ctx.tray = makeTray({
+      Tray,
+      Menu,
+      platform: process.platform,
+      capture: process.env.NEHA_DESKTOP_CAPTURE,
+      iconPath: trayIconPath(),
+      locale: ctx.effectiveLocale(),
+      status: ctx.aggregateComputerStatus(),
+      quitOnClose: ctx.model.quitOnClose === true,
+      remoteAccess: ctx.remoteAccessStatus(),
+      show: ctx.showMainWindow,
+      openRemoteAccessSettings: () => {
+        ctx.showMainWindow();
+        ctx.showRemoteAccessSettings();
+      },
+      connectPhone: () => void ctx.connectPhoneFromMenu(),
+      openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
+      turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      onQuitOnClose: setQuitOnClose,
+      quit: () => app.quit(),
+    });
+  }
+
+  /** The status-item icon each platform ships. */
+  function trayIconPath() {
+    if (process.platform === "darwin") {
+      return app.isPackaged
+        ? path.join(process.resourcesPath, "trayTemplate.png")
+        : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png");
+    }
+    // Windows uses its application icon in both builds: the packaged resource
+    // copies build/icon.ico, and development reads the same .ico from the tree.
+    // Linux has no status item.
+    return app.isPackaged
+      ? path.join(process.resourcesPath, "icon.ico")
+      : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.ico");
+  }
+
+  return {
+    broadcastUpdaterState,
+    checkForUpdateFromMenu,
+    desktopUpdateAvailableMenu,
+    desktopUpdateMenuItems,
+    downloadUpdateFromMenu,
+    installMenu,
+    installTray,
+    installUpdateFromMenu,
+    markKeepRunningNoticeSeen,
+    openReleaseNotesFromMenu,
+    retryDriverInstallation,
+    setQuitOnClose,
+    showMessageDialog,
+    trayIconPath,
+  };
+}
+
+module.exports = { createTray, createTrayShell };

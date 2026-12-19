@@ -2,7 +2,7 @@ import { createSignal, createTrackedEffect, createUniqueId, For, Show } from "so
 import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
 import type { BotPicture, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isCurrentComputer } from "@/shared/lib/computerIdentity";
+import { isCurrentComputer } from "@/shared/lib/computers";
 import BotAvatar, {
   type AvatarChangeMeta,
   type BotState as BotAvatarState,

@@ -28,10 +28,10 @@ import type {
 import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import { botStateOf } from "@/shared/lib/botState";
+import { botStateOf } from "@/shared/lib/bots";
 import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
-import { botModelReadiness } from "@/shared/lib/modelPresentation";
+import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";

@@ -122,14 +122,14 @@ test("the trusted bridges map each method to its own channel", async () => {
       trustedProxies: "127.0.0.1,::1",
     },
   ]);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[23])),
-    [CHANNELS.updaterSetReceiveBeta, true],
-  );
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[24])),
-    [CHANNELS.updaterInstall, { confirmed: true }],
-  );
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[23])), [
+    CHANNELS.updaterSetReceiveBeta,
+    true,
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[24])), [
+    CHANNELS.updaterInstall,
+    { confirmed: true },
+  ]);
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});

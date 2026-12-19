@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, PageView, User } from "@/shared/api";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { declValue, findFlatRules } from "@/test/cssAudit";
 import PageViewer from "./PageViewer";
 
@@ -716,18 +716,21 @@ describe("the Page exports", () => {
     window.dispatchEvent(
       new MessageEvent("message", {
         data: { type: "neha.page-print.ready" },
+        origin: "null",
         source: window,
       }),
     );
     window.dispatchEvent(
       new MessageEvent("message", {
         data: { type: "neha.page-print.done" },
+        origin: "null",
         source: frame.contentWindow,
       }),
     );
     window.dispatchEvent(
       new MessageEvent("message", {
         data: "neha.page-print.ready",
+        origin: "null",
         source: frame.contentWindow,
       }),
     );
@@ -739,18 +742,64 @@ describe("the Page exports", () => {
     window.dispatchEvent(
       new MessageEvent("message", {
         data: { type: "neha.page-print.ready" },
+        origin: "null",
         source: frame.contentWindow,
       }),
     );
     await flush();
+    // A report from the frame's window under the host's origin is not the
+    // sandboxed print document: its opaque origin serializes as "null".
     window.dispatchEvent(
       new MessageEvent("message", {
         data: { type: "neha.page-print.done" },
+        origin: window.location.origin,
+        source: frame.contentWindow,
+      }),
+    );
+    await flush();
+    expect(h.view.container.querySelector(".page-print")).toBeTruthy();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.done" },
+        origin: "null",
         source: frame.contentWindow,
       }),
     );
     await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeNull());
     expect(h.view.container.querySelector(".page-viewer__error")).toBeNull();
+  });
+
+  it("ignores print messages once its frame is gone", async () => {
+    const h = setup(page(), () => page());
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    printResponse();
+
+    await openExport(h.view);
+    fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
+    const layer = await waitFor(() => element<HTMLElement>(h.view.container, ".page-print"));
+    const frame = await waitFor(() => element<HTMLIFrameElement>(layer, ".page-print__frame"));
+    // A frame whose window is gone no longer has a source to identify itself by.
+    Object.defineProperty(frame, "contentWindow", { configurable: true, value: null });
+
+    // A detached frame has no contentWindow: a message with no source is not
+    // this Page's report, and must not mark the layer ready or close it.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.ready" },
+        origin: "null",
+        source: null,
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.done" },
+        origin: "null",
+        source: null,
+      }),
+    );
+    await flush();
+    expect(h.view.container.querySelector(".page-print")).toBeTruthy();
+    expect(h.onClose).not.toHaveBeenCalled();
   });
 
   it("says so when the print document never arrives", async () => {

@@ -17,11 +17,10 @@ import {
   localScope,
   readApprovalExpandDetails,
   rememberApprovalExpandDetails,
-} from "@/shared/lib/approvals";
-import { computerDisplayName, computerNameOf } from "@/shared/lib/computerIdentity";
-import { computerKind } from "@/shared/lib/computerKind";
+} from "@/shared/lib/chat";
+import { computerDisplayName, computerKind, computerNameOf } from "@/shared/lib/computers";
 import { escapeControls } from "@/shared/lib/format";
-import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
+import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";

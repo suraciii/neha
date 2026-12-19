@@ -33,6 +33,28 @@ use neha::usage::Usage;
 use super::StoreReader;
 use crate::store::{StoreError, StoredRunMetadata, thinking_level_from_text};
 
+/// Maximum rows one keyset-paginated read fetches per SQL statement.
+pub const READ_BATCH_ROWS: usize = 500;
+
+/// The keyset position of one Page in an `updated DESC, page_id DESC` scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageCursor {
+    /// The last returned Page's update time.
+    pub updated: Timestamp,
+    /// The last returned Page's identifier.
+    pub page: Id,
+}
+
+/// One bounded keyset window of Pages, newest updated first.
+#[derive(Clone, Debug)]
+pub struct PageWindow {
+    /// The Pages in this window, ordered by `updated DESC, page_id DESC`.
+    pub pages: Vec<PageView>,
+    /// The cursor that resumes the scan after this window; `None` once the
+    /// scan has returned every matching Page.
+    pub next: Option<PageCursor>,
+}
+
 /// A Bot's projected Library rows before the caller's Hot ACL is applied.
 #[derive(Clone, Debug)]
 pub struct PageLibraryRows {
@@ -902,36 +924,59 @@ impl StoreReader {
             .approvals_by_run()
     }
 
-    /// Reads Pages belonging to `chat`, ordered by `updated DESC`, optionally capped.
-    pub async fn pages_by_chat(
+    /// Reads one bounded keyset window of Pages belonging to `chat`, ordered by
+    /// `updated DESC, page_id DESC`.
+    ///
+    /// A caller that must apply a live ACL passes each window's `next` cursor
+    /// back until it is absent, so a Page that is not readable cannot starve
+    /// an older readable Page from the result.
+    pub async fn pages_by_chat_page(
         &self,
         chat: Id,
-        limit: Option<usize>,
-    ) -> Result<Vec<PageView>, StoreError> {
+        after: Option<PageCursor>,
+        limit: usize,
+    ) -> Result<PageWindow, StoreError> {
         self.backend
-            .projection_read(ReadRequest::PagesByChat { chat, limit })
+            .projection_read(ReadRequest::PagesByChat { chat, after, limit })
             .await?
-            .pages()
+            .page_window()
     }
 
-    /// Reads all Pages owned by `owner`, ordered by `updated DESC`.
-    pub async fn pages_by_owner(&self, owner: Id) -> Result<Vec<PageView>, StoreError> {
+    /// Reads one bounded keyset window of Pages owned by `owner`, ordered by
+    /// `updated DESC, page_id DESC`.
+    pub async fn pages_by_owner_page(
+        &self,
+        owner: Id,
+        after: Option<PageCursor>,
+        limit: usize,
+    ) -> Result<PageWindow, StoreError> {
         self.backend
-            .projection_read(ReadRequest::PagesByOwner { owner })
+            .projection_read(ReadRequest::PagesByOwner {
+                owner,
+                after,
+                limit,
+            })
             .await?
-            .pages()
+            .page_window()
     }
 
-    /// Reads all Pages written by `bot`, ordered by `updated DESC`.
-    pub async fn pages_by_bot(&self, bot: Id) -> Result<Vec<PageView>, StoreError> {
+    /// Reads one bounded keyset window of Pages written by `bot`, ordered by
+    /// `updated DESC, page_id DESC`.
+    pub async fn pages_by_bot_page(
+        &self,
+        bot: Id,
+        after: Option<PageCursor>,
+        limit: usize,
+    ) -> Result<PageWindow, StoreError> {
         self.backend
-            .projection_read(ReadRequest::PagesByBot { bot })
+            .projection_read(ReadRequest::PagesByBot { bot, after, limit })
             .await?
-            .pages()
+            .page_window()
     }
 
     /// Reads a Bot's Memory entries in `seq ASC` order (`active_only = true` filters
-    /// to `superseded = 0`).
+    /// to `superseded = 0`). The SQL read pages through every matching entry in
+    /// bounded keyset batches and never truncates the result.
     pub async fn bot_memories(
         &self,
         bot: Id,
@@ -963,6 +1008,9 @@ impl StoreReader {
     }
 
     /// Reads all Vault credential requests for `(acting, chat)` in `seq ASC` order.
+    ///
+    /// The SQL read pages through every matching request in bounded keyset
+    /// batches and never truncates the result.
     pub async fn vault_requests_in_chat(
         &self,
         acting: Id,
@@ -1017,6 +1065,9 @@ impl StoreReader {
     }
 
     /// Reads every Vault entry ID ever delivered to `computer` (`vault_uses`).
+    ///
+    /// The SQL read pages through every matching entry in bounded keyset
+    /// batches and never truncates the result.
     pub async fn vault_uses_on_computer(&self, computer: Id) -> Result<Vec<Id>, StoreError> {
         self.backend
             .projection_read(ReadRequest::VaultUsesOnComputer { computer })
@@ -1439,10 +1490,6 @@ pub enum ReadRequest {
     Threads {
         group: Id,
     },
-    Files {
-        chat: Id,
-        after: Seq,
-    },
     FilesPage {
         chat: Id,
         before: Option<Seq>,
@@ -1510,6 +1557,10 @@ pub enum ReadRequest {
         bot: Option<Id>,
         since: Option<Timestamp>,
         until: Option<Timestamp>,
+        /// The last Page of the previous search page, as `(updated, id)`;
+        /// the read returns only matches strictly after it in
+        /// `updated DESC, page_id ASC`.
+        after: Option<(Timestamp, Id)>,
         limit: usize,
     },
     PageLibrary {
@@ -1651,13 +1702,18 @@ pub enum ReadRequest {
     },
     PagesByChat {
         chat: Id,
-        limit: Option<usize>,
+        after: Option<PageCursor>,
+        limit: usize,
     },
     PagesByOwner {
         owner: Id,
+        after: Option<PageCursor>,
+        limit: usize,
     },
     PagesByBot {
         bot: Id,
+        after: Option<PageCursor>,
+        limit: usize,
     },
     BotMemories {
         bot: Id,
@@ -1720,6 +1776,7 @@ pub enum ReadResponse {
     ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
     Pages(Vec<PageView>),
+    PageWindow(PageWindow),
     PagePublicLink(Option<PagePublicLinkRow>),
     PagePublicLinks(Vec<PagePublicLinkRow>),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
@@ -1801,6 +1858,13 @@ impl ReadResponse {
         match self {
             Self::Pages(pages) => Ok(pages),
             _ => Err(Self::wrong_response("pages")),
+        }
+    }
+
+    pub fn page_window(self) -> Result<PageWindow, StoreError> {
+        match self {
+            Self::PageWindow(window) => Ok(window),
+            _ => Err(Self::wrong_response("page window")),
         }
     }
 

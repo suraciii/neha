@@ -749,9 +749,16 @@ fn local_computer_prompt(
         PathStyle::Posix => ("a POSIX shell (sh) on macOS or Linux", ""),
     };
     // The machine's owner's workspace and working directory are the owner's
-    // paths. Another User acting through a shared Bot learns only that this
-    // is a restricted Local Computer in shared context.
-    if run_view.acting != computer.owner {
+    // paths. Another User acting through a shared Bot, or the owner acting in a
+    // shared Group or Board, learns only that this is a restricted Local
+    // Computer in shared context: other people read that Conversation.
+    if run_view.acting != computer.owner
+        || !neha_record::state::StateAccess::is_solo_owner_container(
+            state,
+            run_view.chat,
+            run_view.acting,
+        )
+    {
         return Some(format!(
             "\n\nLocal Computer: you run on another User's machine in {shell}, in shared \
              context.{syntax_note} This is a restricted Local Computer: only its owner approves \
@@ -800,16 +807,16 @@ fn local_computer_prompt(
          subject to this Computer's execution policy. Prefer the directory the User names; do \
          not scan the whole home directory or an entire drive unless the User asks.",
     );
-    // Only the owner's own Run learns the managed runtime path; a shared Bot's
-    // other Users already returned the restricted prompt above. The path is a
-    // live fact from the machine's latest greeting, so a missing runtime
-    // injects nothing rather than promising tools the machine does not have.
+    // Only the owner's own private Run learns the managed runtime path; the
+    // shared-context branch above already returned for another User or a
+    // shared Group/Board. The path is a live fact from the machine's latest
+    // greeting, so a missing runtime injects nothing rather than promising
+    // tools the machine does not have.
     if let Some(python) = links.and_then(|links| links.local_office_python(home)) {
         text.push_str(&format!(
             " Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
              is ready at `{}`, and `uv` is on PATH. Use it to create, inspect, or edit \
-             Office/PDF/chart files, verify generated .docx/.pptx/.xlsx by reopening them, \
-             and deliver finished files with `neha chat send --file <path>`.",
+             Office/PDF/chart files, and verify generated .docx/.pptx/.xlsx by reopening them.",
             prompt_line(&python)
         ));
     }
@@ -4749,12 +4756,15 @@ mod tests {
         let expected = format!(
             "Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
              is ready at `{python}`, and `uv` is on PATH. Use it to create, inspect, or edit \
-             Office/PDF/chart files, verify generated .docx/.pptx/.xlsx by reopening them, \
-             and deliver finished files with `neha chat send --file <path>`."
+             Office/PDF/chart files, and verify generated .docx/.pptx/.xlsx by reopening them."
         );
         assert!(
             prompt.contains(&expected),
             "the owner's Local prompt states the verified managed Python: {prompt}"
+        );
+        assert!(
+            !prompt.contains("deliver finished files") && prompt.contains(FILE_SKILL_PROMPT),
+            "delivery stays with FILE_SKILL_PROMPT: {prompt}"
         );
         assert_eq!(
             prompt.matches("Managed office Python").count(),
@@ -4873,6 +4883,232 @@ mod tests {
                 "a {kind} Computer gets no Local managed Python note: {prompt}"
             );
         }
+    }
+
+    #[test]
+    fn a_local_owner_in_a_shared_group_or_board_never_sees_the_managed_office_python() {
+        let python = "/home/ada/.neha/runtime/office/bin/python";
+
+        // A Group holding only the owner and the Bot is still the owner's
+        // private conversation and names the managed Python.
+        let mut group = fixture(true, false);
+        {
+            let computer = group.state.computers.get_mut(&group.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let links = links_with_office_python(group.computer, python);
+        let prompt_for_group = |state: &State| {
+            prompt_for_with_previews(
+                &neha_record::state::SharedState::from_state(state.clone()),
+                "Scout",
+                group.bot,
+                group.chat,
+                group.run,
+                group.owner,
+                "",
+                "",
+                &[],
+                Some(&links),
+            )
+        };
+        let solo = prompt_for_group(&group.state);
+        assert!(
+            solo.contains("Managed office Python") && solo.contains(python),
+            "a solo Group is the owner's private conversation: {solo}"
+        );
+        assert!(!solo.contains("restricted Local Computer"), "{solo}");
+
+        // A second User in the Group makes it shared: the owner no longer
+        // learns its host paths or the managed Python runtime.
+        let group_member = Id::new();
+        apply(
+            &mut group.state,
+            EventKind::UserJoined,
+            Author::User(group_member),
+            None,
+            json!({"display_name": "Mallory", "is_admin": false}),
+            8,
+        );
+        apply(
+            &mut group.state,
+            EventKind::GroupMemberAdded,
+            Author::User(group.owner),
+            None,
+            json!({
+                "group": group.chat,
+                "member": {"kind": "user", "id": group_member},
+                "added_by": group.owner,
+            }),
+            9,
+        );
+        let shared_group = prompt_for_group(&group.state);
+        assert!(
+            shared_group.contains("restricted Local Computer"),
+            "{shared_group}"
+        );
+        assert!(
+            !shared_group.contains(python)
+                && !shared_group.contains("Managed office Python")
+                && !shared_group.contains(".neha/runtime")
+                && !shared_group.contains("/home/ada"),
+            "a shared Group Run must not leak the owner's managed Python or paths: {shared_group}"
+        );
+
+        // The same boundary holds for a standalone Board, and removing the
+        // other User returns the Board to the owner alone.
+        let mut board_fixture = fixture(false, false);
+        {
+            let computer = board_fixture
+                .state
+                .computers
+                .get_mut(&board_fixture.computer)
+                .unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let board_links = links_with_office_python(board_fixture.computer, python);
+        let board_member = Id::new();
+        apply(
+            &mut board_fixture.state,
+            EventKind::UserJoined,
+            Author::User(board_member),
+            None,
+            json!({"display_name": "Mallory", "is_admin": false}),
+            8,
+        );
+        let board = Id::new();
+        apply(
+            &mut board_fixture.state,
+            EventKind::BoardCreated,
+            Author::User(board_fixture.owner),
+            None,
+            json!({
+                "board": board,
+                "owner": board_fixture.owner,
+                "name": "Shared Board",
+                "standalone": true,
+                "claimants": [board_fixture.bot],
+                "tags": [],
+            }),
+            9,
+        );
+        apply(
+            &mut board_fixture.state,
+            EventKind::BoardGrantSet,
+            Author::User(board_fixture.owner),
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "bot", "id": board_fixture.bot},
+                "role": "post",
+            }),
+            10,
+        );
+        apply(
+            &mut board_fixture.state,
+            EventKind::BoardGrantSet,
+            Author::User(board_fixture.owner),
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "user", "id": board_member},
+                "role": "post",
+            }),
+            11,
+        );
+        board_fixture
+            .state
+            .runs
+            .get_mut(&board_fixture.run)
+            .unwrap()
+            .chat = board;
+        let prompt_for_board = |state: &State| {
+            prompt_for_with_previews(
+                &neha_record::state::SharedState::from_state(state.clone()),
+                "Scout",
+                board_fixture.bot,
+                board,
+                board_fixture.run,
+                board_fixture.owner,
+                "",
+                "",
+                &[],
+                Some(&board_links),
+            )
+        };
+        let shared_board = prompt_for_board(&board_fixture.state);
+        assert!(
+            shared_board.contains("restricted Local Computer"),
+            "{shared_board}"
+        );
+        assert!(
+            !shared_board.contains(python)
+                && !shared_board.contains("Managed office Python")
+                && !shared_board.contains(".neha/runtime")
+                && !shared_board.contains("/home/ada"),
+            "a shared Board Run must not leak the owner's managed Python or paths: {shared_board}"
+        );
+        board_fixture
+            .state
+            .boards
+            .get_mut(&board)
+            .unwrap()
+            .members
+            .retain(|entry| {
+                entry.member != neha::record::GroupMemberRef::User { id: board_member }
+            });
+        let solo_board = prompt_for_board(&board_fixture.state);
+        assert!(
+            solo_board.contains("Managed office Python") && solo_board.contains(python),
+            "a Board with only the owner and the Bot stays private to the owner: {solo_board}"
+        );
+        assert!(
+            !solo_board.contains("restricted Local Computer"),
+            "{solo_board}"
+        );
+    }
+
+    #[test]
+    fn a_local_subagent_prompt_has_no_chat_send_contradiction() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let python = "/home/ada/.neha/runtime/office/bin/python";
+        let links = links_with_office_python(local.computer, python);
+        {
+            let run = local.state.runs.get_mut(&local.run).unwrap();
+            run.subagent = Some(Id::new());
+            run.origin = neha::record::RunOrigin::Subagent;
+        }
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        assert!(
+            prompt.contains(SUBAGENT_FILE_PROMPT),
+            "a Subagent keeps its own delivery rule: {prompt}"
+        );
+        assert!(
+            !prompt.contains("neha chat send --file") && !prompt.contains("deliver finished files"),
+            "the Local prompt never contradicts SUBAGENT_FILE_PROMPT: {prompt}"
+        );
+        assert!(
+            prompt.contains(python) && prompt.contains("Managed office Python"),
+            "the owner's private Local Subagent still learns the managed Python path: {prompt}"
+        );
     }
 
     #[test]

@@ -97,12 +97,19 @@ impl OccurrenceLog {
         if self.contains(at) {
             return Ok(());
         }
-        let predecessor = self
-            .intervals
-            .iter()
-            .position(|interval| standing::next_due(trigger, interval.end, time_zone) == Some(at));
+        // A committed occurrence may come from another node's override table
+        // and fall between this node's local due instants. Absorbing it into a
+        // neighbour across a gap with no local due instant keeps the interval
+        // compact without hiding any occurrence this node could visit.
+        let predecessor = self.intervals.iter().position(|interval| {
+            interval.end < at
+                && standing::next_due(trigger, interval.end, time_zone)
+                    .is_none_or(|next| next >= at)
+        });
         let successor = self.intervals.iter().position(|interval| {
-            standing::next_due(trigger, at, time_zone) == Some(interval.start)
+            interval.start > at
+                && standing::next_due(trigger, at, time_zone)
+                    .is_none_or(|next| next >= interval.start)
         });
         if predecessor.is_none()
             && successor.is_none()
@@ -176,14 +183,20 @@ impl WakeupState {
             let anchor = effective_next_due(work);
             let mut occurrences = OccurrenceLog::default();
             let mut record_firing = |scheduled_at: Timestamp| -> Result<(), String> {
+                let committed_beyond_builtin = standing::workday_occurrence_beyond_builtin(
+                    &work.trigger,
+                    scheduled_at,
+                    &work.time_zone,
+                );
                 let retain = anchor.is_none_or(|next_due| {
                     scheduled_at >= next_due
-                        && occurrence_reachable(
-                            &work.trigger,
-                            &work.time_zone,
-                            next_due,
-                            scheduled_at,
-                        )
+                        && (committed_beyond_builtin
+                            || occurrence_reachable(
+                                &work.trigger,
+                                &work.time_zone,
+                                next_due,
+                                scheduled_at,
+                            ))
                 });
                 if retain {
                     occurrences.insert(scheduled_at, &work.trigger, &work.time_zone)?;
@@ -756,7 +769,9 @@ impl WakeupState {
         if at < next_due {
             return Ok(());
         }
-        if !occurrence_reachable(&work.trigger, &work.time_zone, next_due, at) {
+        if !standing::workday_occurrence_beyond_builtin(&work.trigger, at, &work.time_zone)
+            && !occurrence_reachable(&work.trigger, &work.time_zone, next_due, at)
+        {
             // Manual Run now timestamps need not land on the schedule grid.
             // Full State retains them, but next_unhandled can never visit them.
             return Ok(());
@@ -1130,6 +1145,109 @@ mod tests {
         );
         // Consecutive workdays compress into one handled interval.
         assert_eq!(wakeup.occurrence_count(work), 1);
+    }
+
+    #[test]
+    fn committed_2028_workday_firings_replay_identically_with_or_without_the_override_table() {
+        use crate::state::schedule::with_workday_overrides;
+        use neha::workday_calendar::CalendarOverrides;
+
+        let overrides = CalendarOverrides::parse(
+            r#"{"CN": {"2028": {"workdays": ["2028-01-08", "2028-01-15"]}}}"#,
+        )
+        .expect("a valid 2028 override with adjusted Saturdays");
+        let (state, work) = with_workday_overrides(overrides.clone(), || {
+            let (mut state, owner, bot, chat) = workday_state();
+            let work = Id::new();
+            let added = workday_work(
+                work,
+                owner,
+                bot,
+                chat,
+                "07:30",
+                at("2027-12-30T00:00:00Z"),
+                4,
+            );
+            state.apply(&added).unwrap();
+            assert_eq!(
+                state.standing_work[&work].next_due,
+                Some(at("2027-12-30T23:30:00Z"))
+            );
+            // Throttled skips preserve the earliest unhandled 2027-12-31
+            // occurrence. 2028-01-08 and 2028-01-15 are adjusted Saturdays
+            // that only a node with the override table considers workdays.
+            for (seq, scheduled_at) in [
+                (5, at("2027-12-30T23:30:00Z")),
+                (6, at("2028-01-07T23:30:00Z")),
+                (7, at("2028-01-14T23:30:00Z")),
+            ] {
+                let fired = throttled_firing(work, owner, bot, scheduled_at, seq);
+                state.apply(&fired).unwrap();
+            }
+            (state, work)
+        });
+
+        let node_a = with_workday_overrides(overrides, || {
+            WakeupState::from_state(&state).expect("the override node replays")
+        });
+        let node_b = with_workday_overrides(CalendarOverrides::default(), || {
+            WakeupState::from_state(&state).expect("the node without the override replays")
+        });
+        assert_eq!(
+            node_a, node_b,
+            "committed 2028+ firings replay identically across calendar configurations"
+        );
+        assert_eq!(node_b.occurrence_count(work), 3);
+        assert!(node_b.occurrences[&work].contains(at("2028-01-07T23:30:00Z")));
+        assert!(node_b.occurrences[&work].contains(at("2028-01-14T23:30:00Z")));
+        let now = at("2028-01-16T00:00:00Z");
+        assert_eq!(
+            node_a.next_wakeup_at(&state, now),
+            node_b.next_wakeup_at(&state, now)
+        );
+    }
+
+    #[test]
+    fn an_incremental_2028_workday_firing_is_recorded_without_the_override_table() {
+        use crate::state::schedule::with_workday_overrides;
+        use neha::workday_calendar::CalendarOverrides;
+
+        let overrides = CalendarOverrides::parse(
+            r#"{"CN": {"2028": {"workdays": ["2028-01-08", "2028-01-15"]}}}"#,
+        )
+        .expect("a valid 2028 override with adjusted Saturdays");
+        let (mut state, work, owner, bot) = with_workday_overrides(overrides, || {
+            let (mut state, owner, bot, chat) = workday_state();
+            let work = Id::new();
+            let added = workday_work(
+                work,
+                owner,
+                bot,
+                chat,
+                "07:30",
+                at("2027-12-30T00:00:00Z"),
+                4,
+            );
+            state.apply(&added).unwrap();
+            (state, work, owner, bot)
+        });
+
+        // 2028-01-08 07:30 Asia/Shanghai is an adjusted Saturday workday on
+        // the override node but a Saturday fallback on this node.
+        let fired = throttled_firing(work, owner, bot, at("2028-01-07T23:30:00Z"), 5);
+        let mut wakeup = with_workday_overrides(CalendarOverrides::default(), || {
+            WakeupState::from_state(&state).unwrap()
+        });
+        state.apply(&fired).unwrap();
+        with_workday_overrides(CalendarOverrides::default(), || {
+            wakeup.apply_event(&fired, &state).unwrap();
+        });
+        assert_eq!(wakeup.occurrence_count(work), 1);
+        assert!(wakeup.occurrences[&work].contains(at("2028-01-07T23:30:00Z")));
+        let rebuilt = with_workday_overrides(CalendarOverrides::default(), || {
+            WakeupState::from_state(&state).unwrap()
+        });
+        assert_eq!(wakeup, rebuilt);
     }
 
     fn run_view(

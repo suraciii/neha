@@ -2,9 +2,9 @@
 // table. A sandboxed preload cannot require a local module, so the channel map
 // is written into the generated file; `--check` fails when it is stale.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,5 +28,7 @@ if (process.argv.includes("--check")) {
   console.log("preload channels are generated from src/ipc-channels.js");
 } else {
   fs.writeFileSync(outputPath, generated);
-  console.log(`wrote ${path.relative(root, outputPath)} from ${Object.keys(CHANNELS).length} channels`);
+  console.log(
+    `wrote ${path.relative(root, outputPath)} from ${Object.keys(CHANNELS).length} channels`,
+  );
 }

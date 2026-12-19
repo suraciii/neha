@@ -12,7 +12,7 @@ import type {
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
 import { requestComputerAdd } from "../../model/settings";
 import type { DesktopCapability } from "../../model/store";
@@ -3362,5 +3362,189 @@ describe("ComputersSection screen size", () => {
         "hd",
       ),
     );
+  });
+});
+
+describe("ComputersSection transient detail state", () => {
+  const localComputer = (overrides: Partial<Computer> = {}) =>
+    makeComputer({
+      kind: "local",
+      name: "Work",
+      screen: false,
+      sandboxed: false,
+      ...overrides,
+    });
+
+  it("keeps the workspace draft, refusal error, and permission feedback across a list refresh", async () => {
+    const machine = localComputer({
+      workspace: "/workspace/work",
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([machine]);
+    const onSetWorkspace = vi.fn(async () => ({
+      ok: false as const,
+      error: new ProtocolError("invalid_argument", "a working directory cannot contain `..`"),
+    }));
+    const onRequestPermission = vi.fn(async () => "opened the permission guide");
+    const props = defaults({ onSetWorkspace, onRequestPermission });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detailNow = () => {
+      const found = view.container.querySelector<HTMLElement>(".computers-detail");
+      if (!found) throw new Error("no Computer detail");
+      return found;
+    };
+
+    openDetail(view, "Work");
+    press(within(detailNow()).getByRole("button", { name: /Device permissions/ }));
+    press(
+      within(detailNow()).getAllByRole("button", {
+        name: "Request permission",
+      })[0] as HTMLButtonElement,
+    );
+    await waitFor(() => expect(detailNow().textContent).toContain("opened the permission guide"));
+
+    press(within(detailNow()).getByRole("button", { name: "Change" }));
+    const input = detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/work/../etc" } }));
+    press(within(detailNow()).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(detailNow()).getByRole("alert").textContent).toBe(
+        "a working directory cannot contain `..`",
+      ),
+    );
+
+    // A list refresh creates fresh Computer objects with the same id; the
+    // section-level draft, refusal, and permission feedback must survive it.
+    flush(() => setComputers([{ ...machine }]));
+    expect(
+      detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]')?.value,
+    ).toBe("/work/../etc");
+    expect(within(detailNow()).getByRole("alert").textContent).toBe(
+      "a working directory cannot contain `..`",
+    );
+    expect(detailNow().textContent).toContain("opened the permission guide");
+  });
+
+  it("keeps an in-flight execution policy write across a list refresh", async () => {
+    const machine = localComputer({ execution_policy: "ask_first" });
+    const [computers, setComputers] = createSignal<Computer[]>([machine]);
+    let finish = () => {};
+    const onSetExecutionPolicy = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = () => resolve(true);
+        }),
+    );
+    const onNote = vi.fn();
+    const props = defaults({ onSetExecutionPolicy, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detailNow = () => {
+      const found = view.container.querySelector<HTMLElement>(".computers-detail");
+      if (!found) throw new Error("no Computer detail");
+      return found;
+    };
+    const checkedPolicy = () =>
+      [
+        ...detailNow().querySelectorAll<HTMLInputElement>(
+          'input[name^="computer_execution_policy_"]',
+        ),
+      ].find((input) => input.checked)?.value;
+
+    openDetail(view, "Work");
+    press(within(detailNow()).getByRole("radio", { name: /Run directly/ }));
+    expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1);
+    expect(checkedPolicy()).toBe("allow");
+
+    flush(() => setComputers([{ ...machine }]));
+    expect(checkedPolicy()).toBe("allow");
+
+    finish();
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.policy.saved"));
+  });
+
+  it("keeps an in-flight screen size write across a list refresh", async () => {
+    const machine = makeComputer({ screen_geometry: "standard" });
+    const [computers, setComputers] = createSignal<Computer[]>([machine]);
+    let finish = () => {};
+    const onSetScreenGeometry = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = () => resolve(true);
+        }),
+    );
+    const onNote = vi.fn();
+    const props = defaults({ onSetScreenGeometry, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detailNow = () => {
+      const found = view.container.querySelector<HTMLElement>(".computers-detail");
+      if (!found) throw new Error("no Computer detail");
+      return found;
+    };
+    const pressedSize = () =>
+      [...detailNow().querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.getAttribute("aria-pressed") === "true",
+      )?.textContent;
+
+    openDetail(view, "Work");
+    press(within(detailNow()).getByRole("button", { name: "HD · 1920×1080" }));
+    expect(onSetScreenGeometry).toHaveBeenCalledTimes(1);
+    expect(pressedSize()).toContain("1920×1080");
+
+    flush(() => setComputers([{ ...machine }]));
+    expect(pressedSize()).toContain("1920×1080");
+
+    finish();
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.screen.saved"));
+  });
+
+  it("clears workspace draft, error, and permission feedback when selecting another Computer", async () => {
+    const work = localComputer({
+      id: "c1",
+      name: "Work",
+      workspace: "/workspace/work",
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    });
+    const studio = localComputer({ id: "c2", name: "Studio", workspace: "/workspace/studio" });
+    const onSetWorkspace = vi.fn(async () => ({
+      ok: false as const,
+      error: new ProtocolError("invalid_argument", "a working directory cannot contain `..`"),
+    }));
+    const onRequestPermission = vi.fn(async () => "opened the permission guide");
+    const view = renderSection({
+      computers: [work, studio],
+      onSetWorkspace,
+      onRequestPermission,
+    });
+    const detailNow = () => {
+      const found = view.container.querySelector<HTMLElement>(".computers-detail");
+      if (!found) throw new Error("no Computer detail");
+      return found;
+    };
+
+    openDetail(view, "Work");
+    press(within(detailNow()).getByRole("button", { name: /Device permissions/ }));
+    press(
+      within(detailNow()).getAllByRole("button", {
+        name: "Request permission",
+      })[0] as HTMLButtonElement,
+    );
+    await waitFor(() => expect(detailNow().textContent).toContain("opened the permission guide"));
+    press(within(detailNow()).getByRole("button", { name: "Change" }));
+    const input = detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/work/../etc" } }));
+    press(within(detailNow()).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(detailNow()).getByRole("alert").textContent).toBe(
+        "a working directory cannot contain `..`",
+      ),
+    );
+
+    openDetail(view, "Studio");
+    openDetail(view, "Work");
+    expect(detailNow().querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(within(detailNow()).queryByRole("alert")).toBeNull();
+    expect(detailNow().textContent).not.toContain("opened the permission guide");
   });
 });

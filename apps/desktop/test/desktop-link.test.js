@@ -51,10 +51,7 @@ function shell(handler, { confirm = 1 } = {}) {
 
 test("a join link redeems its code and opens the Space it names", async () => {
   const { link, opened, requests } = shell((url, init) => {
-    assert.equal(
-      url,
-      "https://acme.example/api/host/space-invitations/desktop-redeem",
-    );
+    assert.equal(url, "https://acme.example/api/host/space-invitations/desktop-redeem");
     assert.deepEqual(JSON.parse(init.body), { code: CODE });
     return {
       ok: true,
@@ -63,9 +60,7 @@ test("a join link redeems its code and opens the Space it names", async () => {
     };
   });
   link.markDesktopLinkReady();
-  await link.handleDesktopLink(
-    `neha://join?code=${CODE}&origin=https%3A%2F%2Facme.example`,
-  );
+  await link.handleDesktopLink(`neha://join?code=${CODE}&origin=https%3A%2F%2Facme.example`);
   await flush();
   assert.deepEqual(opened, ["https://design.acme.example/"]);
   assert.equal(requests.length, 1);

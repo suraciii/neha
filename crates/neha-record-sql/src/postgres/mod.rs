@@ -14,7 +14,6 @@
 pub mod cluster;
 pub mod lease;
 pub mod schema;
-mod v54_rename;
 
 use std::sync::Arc;
 
@@ -29,13 +28,8 @@ use neha_sql::postgres::{DEFAULT_POOL_MAX_CONNECTIONS, build_pool_with, shared_p
 pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
-    backfill_message_bot_ids, backfill_run_finished_at, backfill_v54_renamed_tables,
-    drop_v54_mirror_functions_for_contract, drop_v54_mirror_triggers_for_contract,
-    finalize_v54_expand_mirror, v37_tables_present, v38_tables_present, v40_tables_present,
-    v42_tables_present, v44_tables_present, v45_tables_present, v46_schema_present,
-    v48_schema_present, v49_schema_present, v50_schema_present, v51_schema_present,
-    v52_schema_present, v54_clean_indexes_valid, v54_schema_present, v55_schema_present,
-    v56_schema_present, v57_schema_present, v58_schema_present,
+    backfill_run_finished_at, clean_space_indexes_valid, space_tables_present, v56_schema_present,
+    v57_schema_present, v58_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -220,26 +214,14 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     )
     .await?;
     if supported == current {
-        if !schema::v37_tables_present(&mut connection).await?
-            || !schema::v38_tables_present(&mut connection).await?
-            || !schema::v40_tables_present(&mut connection).await?
-            || !schema::v42_tables_present(&mut connection).await?
-            || !schema::v44_tables_present(&mut connection).await?
-            || !schema::v45_tables_present(&mut connection).await?
-            || !schema::v46_schema_present(&mut connection).await?
-            || !schema::v48_schema_present(&mut connection).await?
-            || !schema::v49_schema_present(&mut connection).await?
-            || !schema::v50_schema_present(&mut connection).await?
-            || !schema::v51_schema_present(&mut connection).await?
-            || !schema::v52_schema_present(&mut connection).await?
-            || !schema::v54_schema_present(&mut connection).await?
-            || !schema::v55_schema_present(&mut connection).await?
+        if !schema::space_tables_present(&mut connection).await?
             || !schema::v56_schema_present(&mut connection).await?
             || !schema::v57_schema_present(&mut connection).await?
             || !schema::v58_schema_present(&mut connection).await?
+            || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57, or 58 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing required Space tables, schema 56/57/58 objects, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }
@@ -865,7 +847,12 @@ mod tests {
         let hot = Id::new();
         let other = Id::new();
         let semaphore = super::space_semaphore(hot);
-        assert_eq!(semaphore.available_permits(), max.saturating_sub(2).max(1));
+        let permits = (max / 2).max(1);
+        assert!(
+            permits < max,
+            "a Space must leave pool capacity for other Spaces and bookkeeping"
+        );
+        assert_eq!(semaphore.available_permits(), permits);
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let control_pool = super::control_pool_from(&pool).await.unwrap();
         let node =
@@ -876,7 +863,7 @@ mod tests {
             .await
             .unwrap();
         let mut held = Vec::new();
-        for _ in 0..max.saturating_sub(2).max(1) {
+        for _ in 0..permits {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             let connection = pool.acquire().await.unwrap();
             held.push((permit, connection));

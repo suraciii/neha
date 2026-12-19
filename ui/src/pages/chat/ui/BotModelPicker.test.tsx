@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
 const vendors: CatalogVendor[] = [

@@ -13,9 +13,9 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botStateOf } from "@/shared/lib/botState";
+import { botStateOf } from "@/shared/lib/bots";
 import { messageFor } from "@/shared/lib/errors";
-import { compareSeq } from "@/shared/lib/seq";
+import { compareSeq } from "@/shared/lib/primitives";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

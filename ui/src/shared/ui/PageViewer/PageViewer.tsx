@@ -8,11 +8,13 @@
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { downloadPageHtml } from "@/shared/lib/pageExport";
-import { pageContentUrl } from "@/shared/lib/pageUrl";
-import { coverSiblingsOf, openShortcutLayer } from "@/shared/lib/shortcuts";
-import { createNarrowViewport } from "@/shared/lib/viewport";
+import {
+  coverSiblingsOf,
+  createNarrowViewport,
+  holdFocusIn,
+  openShortcutLayer,
+} from "@/shared/lib/interaction";
+import { downloadPageHtml, pageContentUrl } from "@/shared/lib/navigation";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

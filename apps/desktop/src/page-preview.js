@@ -31,12 +31,21 @@ const PREVIEW_CSP =
  * protocol handler and this registry live at module scope; a restarted Local
  * Space reuses the already-registered handler instead of registering it twice.
  */
+/** @typedef {{ page: string, version: number, content_url: string }} PendingPage */
+/** @typedef {{ setTimeout: (callback: () => void, milliseconds: number) => any, clearTimeout: (id: any) => void, setInterval: (callback: () => void, milliseconds: number) => any, clearInterval: (id: any) => void }} PreviewTimers */
+/** @typedef {{ controller: AbortController, timer: any }} PreviewRender */
+
+/** @type {Map<string, string>} */
 const previewDocuments = new Map();
 let nextPreviewDocument = 0;
 /** Prepared preview sessions; Electron returns the same session for a partition. */
+/** @type {WeakMap<object, Promise<any>>} */
 const preparedPreviewSessions = new WeakMap();
 
-/** Serves one preview document from memory with the strict Page CSP. */
+/**
+ * Serves one preview document from memory with the strict Page CSP.
+ * @param {{ url?: unknown } | null | undefined} request
+ */
 function previewProtocolResponse(request) {
   const url = typeof request?.url === "string" ? request.url : "";
   let target;
@@ -59,7 +68,11 @@ function previewProtocolResponse(request) {
   });
 }
 
-/** Registers the protocol and fences on a fresh Electron session, once. */
+/**
+ * Registers the protocol and fences on a fresh Electron session, once.
+ * @param {any} created
+ * @returns {Promise<any>}
+ */
 async function registerPreviewSession(created) {
   // The HTML is served from memory, so a legal 2 MiB Page never hits
   // Chromium's data: URL length limit, and the response carries the same
@@ -81,9 +94,15 @@ async function registerPreviewSession(created) {
   }
   // The preview is untrusted Page HTML: grant it no device permissions.
   if (typeof created.setPermissionRequestHandler === "function") {
-    created.setPermissionRequestHandler((_contents, _permission, callback) => {
-      callback(false);
-    });
+    created.setPermissionRequestHandler(
+      (
+        /** @type {any} */ _contents,
+        /** @type {any} */ _permission,
+        /** @type {(allowed: boolean) => void} */ callback,
+      ) => {
+        callback(false);
+      },
+    );
   }
   if (typeof created.setPermissionCheckHandler === "function") {
     created.setPermissionCheckHandler(() => false);
@@ -91,12 +110,18 @@ async function registerPreviewSession(created) {
   // Everything this renderer may load lives inline in the document served
   // over the private protocol. Any attempt to reach the network, the
   // filesystem, or another scheme is cancelled before it leaves the process.
-  created.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
-    const url = typeof details?.url === "string" ? details.url : "";
-    const allowed =
-      url.startsWith(`${PREVIEW_SCHEME}://${PREVIEW_HOST}/`) || url.startsWith("data:");
-    callback({ cancel: !allowed });
-  });
+  created.webRequest.onBeforeRequest(
+    { urls: ["<all_urls>"] },
+    (
+      /** @type {{ url?: unknown } | null | undefined} */ details,
+      /** @type {(response: { cancel: boolean }) => void} */ callback,
+    ) => {
+      const url = typeof details?.url === "string" ? details.url : "";
+      const allowed =
+        url.startsWith(`${PREVIEW_SCHEME}://${PREVIEW_HOST}/`) || url.startsWith("data:");
+      callback({ cancel: !allowed });
+    },
+  );
   return created;
 }
 
@@ -107,6 +132,10 @@ async function registerPreviewSession(created) {
  * protocol registration, request interception, and permission fences run
  * once; a restarted poller awaits the same prepared session and reuses the
  * shared document registry.
+ */
+/**
+ * @param {any} session
+ * @returns {Promise<any>}
  */
 async function preparePreviewSession(session) {
   if (typeof session?.fromPartition !== "function") {
@@ -167,14 +196,19 @@ function destroyWindow(window) {
 
 /**
  * Runs one promise against the render deadline.
- * @param {Promise<any>} promise
+ * @template T
+ * @param {Promise<T> | T} promise
  * @param {AbortSignal} signal
+ * @returns {Promise<T>}
  */
 async function withAbort(promise, signal) {
   // Attach a rejection handler before deciding the race: when the deadline
   // already fired, or wins later, the losing promise must not surface as an
   // unhandledRejection in the main process.
-  if (promise && typeof promise.catch === "function") promise.catch(() => {});
+  const guarded = /** @type {{ catch?: (handler: () => void) => void } | null | undefined} */ (
+    promise
+  );
+  if (guarded && typeof guarded.catch === "function") guarded.catch(() => {});
   if (signal.aborted) throw new Error("the Page preview timed out");
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(new Error("the Page preview timed out"));
@@ -196,7 +230,7 @@ async function withAbort(promise, signal) {
  * Waits for the paint settle unless the render deadline arrives first.
  * @param {number} milliseconds
  * @param {AbortSignal} signal
- * @param {any} timers
+ * @param {PreviewTimers} timers
  * @returns {Promise<void>}
  */
 function settle(milliseconds, signal, timers) {
@@ -206,6 +240,7 @@ function settle(milliseconds, signal, timers) {
       reject(new Error("the Page preview timed out"));
       return;
     }
+    /** @type {any} */
     let timer = null;
     const onAbort = () => {
       if (timer !== null) timers.clearTimeout(timer);
@@ -225,15 +260,17 @@ function settle(milliseconds, signal, timers) {
  */
 function pendingPages(body) {
   if (!body || !Array.isArray(body.pages)) return [];
-  return body.pages.filter(
-    (item) =>
+  const pages = body.pages.filter(
+    (/** @type {Record<string, unknown> | null | undefined} */ item) =>
       item &&
       typeof item.page === "string" &&
       item.page !== "" &&
+      typeof item.version === "number" &&
       Number.isInteger(item.version) &&
       item.version >= 0 &&
       typeof item.content_url === "string",
   );
+  return /** @type {PendingPage[]} */ (pages);
 }
 
 /**
@@ -258,17 +295,18 @@ function createPagePreviewPoller(options = {}) {
     throw new Error("Page previews need an HTTP Local Space origin");
   }
   const originUrl = base.origin;
-  const fetch =
-    options.fetch ?? session?.defaultSession?.fetch?.bind(session.defaultSession);
+  const fetch = options.fetch ?? session?.defaultSession?.fetch?.bind(session.defaultSession);
   if (typeof fetch !== "function") {
     throw new Error("Page previews need a fetch function");
   }
+  /** @type {((options: any) => any) | null} */
   const makeWindow =
     typeof createWindow === "function"
       ? createWindow
       : typeof BrowserWindow === "function"
-        ? (windowOptions) => new BrowserWindow(windowOptions)
+        ? (/** @type {any} */ windowOptions) => new BrowserWindow(windowOptions)
         : null;
+  /** @type {PreviewTimers} */
   const timers = {
     setTimeout: options.setTimeout ?? globalThis.setTimeout,
     clearTimeout: options.clearTimeout ?? globalThis.clearTimeout,
@@ -289,13 +327,16 @@ function createPagePreviewPoller(options = {}) {
 
   let running = false;
   let stopped = false;
+  /** @type {any} */
   let interval = null;
   let inFlight = false;
+  /** @type {PreviewRender | null} */
   let activeRender = null;
   /** Failure times by `page:version`, pruned as each backoff window passes. */
   const failures = new Map();
 
   /** Options every hidden preview window is built with. */
+  /** @param {any} preview */
   function windowOptions(preview) {
     return {
       show: false,
@@ -325,8 +366,10 @@ function createPagePreviewPoller(options = {}) {
   }
 
   /** Starts the one render deadline; the window teardown lives in `finally`. */
+  /** @returns {PreviewRender} */
   function beginRender() {
     const controller = new AbortControllerImpl();
+    /** @type {PreviewRender} */
     const render = { controller, timer: null };
     render.timer = timers.setTimeout(() => {
       try {
@@ -337,6 +380,7 @@ function createPagePreviewPoller(options = {}) {
     return render;
   }
 
+  /** @param {PreviewRender} render */
   function endRender(render) {
     if (render.timer !== null) {
       timers.clearTimeout(render.timer);
@@ -346,6 +390,7 @@ function createPagePreviewPoller(options = {}) {
   }
 
   /** Fetches a pending Page's HTML and renders it to a PNG. */
+  /** @param {PendingPage} item @param {PreviewRender} render */
   async function renderPage(item, render) {
     const signal = render.controller.signal;
     const target = new URL(item.content_url, originUrl);
@@ -374,7 +419,7 @@ function createPagePreviewPoller(options = {}) {
     let documentToken = null;
     try {
       const preview = await withAbort(preparePreviewSession(session), signal);
-      hidden = makeWindow(windowOptions(preview));
+      hidden = /** @type {(options: any) => any} */ (makeWindow)(windowOptions(preview));
       if (!hidden || !hidden.webContents) {
         throw new Error("the Page preview window is unavailable");
       }
@@ -392,7 +437,7 @@ function createPagePreviewPoller(options = {}) {
       }
       // A Page never navigates away from its own document; external URI
       // schemes and nested data: navigations are refused outright.
-      const blockNavigation = (event) => {
+      const blockNavigation = (/** @type {any} */ event) => {
         if (event && typeof event.preventDefault === "function") event.preventDefault();
       };
       if (typeof contents.on === "function") {
@@ -403,14 +448,18 @@ function createPagePreviewPoller(options = {}) {
         contents.once("did-finish-load", resolve);
         contents.once(
           "did-fail-load",
-          (_event, _code, _description, _url, isMainFrame) => {
+          (
+            /** @type {any} */ _event,
+            /** @type {any} */ _code,
+            /** @type {any} */ _description,
+            /** @type {any} */ _url,
+            /** @type {any} */ isMainFrame,
+          ) => {
             if (isMainFrame === false) return;
             reject(new Error("the Page failed to load"));
           },
         );
-        contents.once("render-process-gone", () =>
-          reject(new Error("the Page renderer exited")),
-        );
+        contents.once("render-process-gone", () => reject(new Error("the Page renderer exited")));
       });
       loaded.catch(() => {});
       documentToken = `${item.page}:${item.version}:${++nextPreviewDocument}`;
@@ -421,10 +470,7 @@ function createPagePreviewPoller(options = {}) {
       await withAbort(Promise.all([loading, loaded]), signal);
       await settle(settleMs, signal, timers);
       if (signal.aborted) throw new Error("the Page preview timed out");
-      const image = await withAbort(
-        contents.capturePage({ x: 0, y: 0, width, height }),
-        signal,
-      );
+      const image = await withAbort(contents.capturePage({ x: 0, y: 0, width, height }), signal);
       if (!image || typeof image.toPNG !== "function") {
         throw new Error("the Page preview returned no image");
       }
@@ -453,6 +499,7 @@ function createPagePreviewPoller(options = {}) {
   }
 
   /** Returns one rendered PNG to the Space for the pending Page version. */
+  /** @param {PendingPage} item @param {Buffer} png @param {AbortSignal} signal */
   async function uploadPreview(item, png, signal) {
     const url = `${originUrl}/api/page-previews/${encodeURIComponent(item.page)}?version=${encodeURIComponent(String(item.version))}`;
     const response = await fetch(url, {
@@ -467,6 +514,7 @@ function createPagePreviewPoller(options = {}) {
     }
   }
 
+  /** @param {PendingPage} item */
   async function renderAndUpload(item) {
     const render = beginRender();
     try {
@@ -484,6 +532,7 @@ function createPagePreviewPoller(options = {}) {
     try {
       pruneFailures();
       const deadline = new AbortControllerImpl();
+      /** @type {any} */
       let timer = null;
       timer = timers.setTimeout(() => {
         try {
@@ -501,7 +550,9 @@ function createPagePreviewPoller(options = {}) {
         if (!response || !response.ok) return false;
         body = await response.json();
       } catch (error) {
-        log(`Page previews are unavailable: ${error?.message ?? error}`);
+        log(
+          `Page previews are unavailable: ${/** @type {{ message?: string }} */ (error)?.message ?? error}`,
+        );
         return false;
       } finally {
         if (timer !== null) timers.clearTimeout(timer);
@@ -515,7 +566,9 @@ function createPagePreviewPoller(options = {}) {
           failures.delete(key);
         } catch (error) {
           failures.set(key, now());
-          log(`Page preview failed for ${item.page}: ${error?.message ?? error}`);
+          log(
+            `Page preview failed for ${item.page}: ${/** @type {{ message?: string }} */ (error)?.message ?? error}`,
+          );
         }
       }
       return true;
@@ -537,7 +590,9 @@ function createPagePreviewPoller(options = {}) {
 
   function pollQuietly() {
     pollOnce().catch((error) => {
-      log(`Page preview polling failed: ${error?.message ?? error}`);
+      log(
+        `Page preview polling failed: ${/** @type {{ message?: string }} */ (error)?.message ?? error}`,
+      );
     });
   }
 

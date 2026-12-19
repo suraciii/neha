@@ -1512,7 +1512,8 @@ define_state_access! {
         insert insert_group; remove remove_group; update_where update_groups_where;
     };
     map notification_mutes : NotificationMutes, (Id, NotificationScope) => bool {
-        insert insert_notification_mute; retain retain_notification_mutes;
+        insert insert_notification_mute; remove remove_notification_mute;
+        retain retain_notification_mutes;
     };
     map in_flight_modes : InFlightModes, Id => neha::record::InFlightMode {
         insert insert_in_flight_mode; remove remove_in_flight_mode;

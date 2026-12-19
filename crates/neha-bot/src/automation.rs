@@ -382,7 +382,8 @@ impl<'a> StandingOps<'a> {
         .at_version(version);
         draft.validate().map_err(invalid_event)?;
         let at = self.expiry.clock().now();
-        let next = neha_record::state::update_standing_work(&work, &data, at, account);
+        let mut next = neha_record::state::update_standing_work(&work, &data, at, account);
+        neha_record::state::schedule::fill_workday_calendar_known(&mut next);
         self.append_with_result_at(
             command,
             fingerprint,
@@ -485,13 +486,16 @@ impl<'a> StandingOps<'a> {
 
     /// Returns a view after an append.
     pub fn view(&self, work: Id) -> Result<StandingWorkView, BotError> {
-        self.state
+        let mut view = self
+            .state
             .read()
             .map_err(|_| BotError::internal("state lock"))?
             .standing_work
             .get(&work)
             .cloned()
-            .ok_or_else(|| BotError::not_found("no such Standing Work"))
+            .ok_or_else(|| BotError::not_found("no such Standing Work"))?;
+        neha_record::state::schedule::fill_workday_calendar_known(&mut view);
+        Ok(view)
     }
 
     /// Checks the creator-or-Bot-owner permission shared by mutations.

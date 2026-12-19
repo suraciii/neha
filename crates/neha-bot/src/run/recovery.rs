@@ -2523,7 +2523,6 @@ mod tests {
             "skill": "email",
             "script": "mail-send.sh",
             "arguments": [
-                "--reply-to", "message-1",
                 "--to", "new@example.com",
                 "--subject", "New",
                 "--body", "Edited body",
@@ -2537,7 +2536,6 @@ mod tests {
                 "--to", "old@example.com",
                 "--subject", "Old",
                 "--body", "Old body",
-                "--reply-to", "message-1",
             ],
         });
         let approval: neha_record::state::ApprovalView =
@@ -2637,7 +2635,6 @@ mod tests {
             "skill": "email",
             "script": "mail-send.sh",
             "arguments": [
-                "--reply-to", "message-1",
                 "--to", "new@example.com",
                 "--subject", "New",
                 "--body", "Edited body",
@@ -2652,7 +2649,6 @@ mod tests {
                 "--to", "old@example.com",
                 "--subject", "Old",
                 "--body", "Old body",
-                "--reply-to", "message-1",
             ],
         });
         let second_call = recorded_call("call-shell", "shell", None);

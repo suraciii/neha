@@ -1,0 +1,47 @@
+{
+  // The desktop shell's lint and format policy. `just desktop-check` runs
+  // `biome check` through the package's `check` script, and `just fix` writes
+  // its fixes beside the browser client's.
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "files": {
+    // `src/preload.js` is generated from `src/preload.template.js` and
+    // `src/ipc-channels.js`; `generate-preload --check` compares it byte for
+    // byte, so the generated file and its template stay out of the formatter.
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/dist",
+      "!src/preload.js",
+      "!src/preload.template.js",
+      "!**/*.svg"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "jsxQuoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  }
+}

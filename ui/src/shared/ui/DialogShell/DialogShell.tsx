@@ -3,8 +3,7 @@ import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
-import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { firstFocusable, holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import "./DialogShell.css";

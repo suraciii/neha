@@ -37,8 +37,8 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { modelSourceLabel } from "@/shared/lib/modelPresentation";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
+import { modelSourceLabel } from "@/shared/lib/models";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";

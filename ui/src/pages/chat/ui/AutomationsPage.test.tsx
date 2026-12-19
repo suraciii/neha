@@ -145,4 +145,35 @@ describe("AutomationsPage", () => {
     );
     expect(view.container.textContent).toContain("No Automations yet.");
   });
+
+  it("uses the Space's workday calendar knowledge for a schedule hint", async () => {
+    const row = (id: string, workday_calendar_known?: boolean) =>
+      work({
+        work: id,
+        name: id,
+        trigger: { kind: "schedule", workdays: { calendar: "CN", time: "07:30" } },
+        time_zone: "Asia/Shanghai",
+        next_due: "2028-01-03T07:30:00.000Z",
+        ...(workday_calendar_known === undefined ? {} : { workday_calendar_known }),
+      });
+    const { commands: transport } = commands((name) =>
+      name === "standing_work_list"
+        ? [row("known", true), row("unknown", false)]
+        : { standing_work_paused: false },
+    );
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("unknown"));
+    const hints = [...view.container.querySelectorAll<HTMLElement>(".automations-page__hint")];
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.closest(".automations-page__row")?.getAttribute("data-work")).toBe("unknown");
+    expect(hints[0]?.textContent).toContain("public-holiday table");
+  });
 });

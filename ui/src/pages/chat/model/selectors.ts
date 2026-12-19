@@ -20,12 +20,8 @@ import {
   type RunWait,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import {
-  approvalConversation,
-  isAudienceApproval,
-  isWaitingApproval,
-} from "@/shared/lib/approvals";
-import { actionDetail } from "@/shared/lib/toolNames";
+import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
+import { actionDetail } from "@/shared/lib/tools";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
 import { planProgress, type RunStep } from "./runs";

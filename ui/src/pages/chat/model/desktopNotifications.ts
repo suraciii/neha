@@ -8,7 +8,7 @@ import {
   nativeNotificationsAvailable,
   showNativeNotification,
   windowIsWatched,
-} from "@/shared/lib/push";
+} from "@/shared/lib/browser";
 
 export interface DesktopNotificationsDeps {
   accountId: () => string | null;

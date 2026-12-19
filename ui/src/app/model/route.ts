@@ -31,9 +31,9 @@ import {
   type ShortcutMatch,
   shortcutFor,
   shortcutLayerCount,
-} from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
-import { watchViewportHeight } from "@/shared/lib/viewport";
+  watchSystemTheme,
+  watchViewportHeight,
+} from "@/shared/lib/interaction";
 
 // What one step of a phone's history says the screen showed. A phone shows one
 // surface at a time, so its system Back walks the same steps the page's own Back
@@ -121,10 +121,6 @@ export interface RouteDeps {
   // and the Boards list is what tells a Board apart from a container that is
   // gone.
   boards: () => BoardView[];
-  // Opens a Page whose Chat, Group, or Board this page cannot open: its Bot
-  // and container are gone and the Space keeps it read-only. The shell's own
-  // viewer shows it, so no result is a dead link.
-  showPage: (page: string) => void;
   // The Hosted Space's directory name, or null while its read is on its way
   // and for a Local Space. The window title names the Space this browser
   // serves, so it follows this as well as the desktop shell's label.
@@ -166,6 +162,11 @@ export function createRoute(deps: RouteDeps) {
   function navigationRevision(): number {
     return navigationRevisionCount;
   }
+  // The shell's own Page viewer belongs to the screen the User chose it on. A
+  // move to a Chat, Group, Board, Automations, Settings, or Plugins leaves it.
+  function clearStrayPage(): void {
+    setStrayPage(null);
+  }
   // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
   // or the task boards.
   const [view, setView] = createSignal<ShellView>("chats");
@@ -178,6 +179,10 @@ export function createRoute(deps: RouteDeps) {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // Whether the search surface is open over the client.
   const [searchOpen, setSearchOpen] = createSignal(false);
+  // A Page whose own Chat, Group, and Board are gone: the shell's own viewer
+  // shows it over the main area. Navigation clears it, so it never stays over
+  // the surface the User moves to next.
+  const [strayPage, setStrayPage] = createSignal<string | null>(null);
   // The control that opened the search surface, which takes the focus back
   // when the surface closes. A chosen result moves the User somewhere else, so
   // it clears the wish first.
@@ -239,6 +244,7 @@ export function createRoute(deps: RouteDeps) {
 
   function selectView(next: ShellView) {
     noteNavigation();
+    clearStrayPage();
     if (next === "chats" && view() === "plugins" && isMobile() && onPhoneStep()) {
       history.back();
       return;
@@ -320,6 +326,7 @@ export function createRoute(deps: RouteDeps) {
 
   function openBoardTask(task: string, options: { replace?: boolean } = {}) {
     noteNavigation();
+    clearStrayPage();
     setBoardTask(task);
     if (isMobile()) {
       const next = { ...screen(), boardTask: task };
@@ -330,6 +337,7 @@ export function createRoute(deps: RouteDeps) {
 
   function closeBoardTask() {
     noteNavigation();
+    clearStrayPage();
     if (boardTask() === null) return;
     if (isMobile() && onPhoneStep()) {
       history.back();
@@ -360,6 +368,7 @@ export function createRoute(deps: RouteDeps) {
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
     noteNavigation();
+    clearStrayPage();
     setView(next);
     if (next === "plugins") {
       setLibraryOpenings((count) => count + 1);
@@ -538,6 +547,7 @@ export function createRoute(deps: RouteDeps) {
   // screen it left rather than on an empty shell.
   async function showScreen(shown: Screen) {
     noteNavigation();
+    clearStrayPage();
     if (shown.bot === null) {
       if (chat().pageBotId() !== null) {
         chat().closeBotPage();
@@ -581,6 +591,7 @@ export function createRoute(deps: RouteDeps) {
   // The shell's reset after a session ends: the Chats view and nothing over it.
   function reset(): void {
     noteNavigation();
+    clearStrayPage();
     returnFocus = null;
     returnToOverview = false;
     setView("chats");
@@ -595,6 +606,7 @@ export function createRoute(deps: RouteDeps) {
 
   function openSettings() {
     noteNavigation();
+    clearStrayPage();
     if (isMobile()) setSettingsSection(null);
     setSettingsOpen(true);
     // The phone's history gets the dialog, so its system Back closes it the way
@@ -676,6 +688,7 @@ export function createRoute(deps: RouteDeps) {
   // mounted ChatView to open the same ThreadView every other surface uses.
   function openGroupThread(group: string, thread: string) {
     noteNavigation();
+    clearStrayPage();
     setThreadRequest({ group, thread, request: ++threadRequests });
   }
 
@@ -709,6 +722,7 @@ export function createRoute(deps: RouteDeps) {
   // Back would undo: the Settings entry becomes the target entry.
   function leaveSettingsTo(next: Screen): void {
     noteNavigation();
+    clearStrayPage();
     accountWanted = true;
     const onStep = isMobile() && onPhoneStep();
     // A dialog opened from a Settings address leaves that address for the
@@ -752,6 +766,7 @@ export function createRoute(deps: RouteDeps) {
   // The result takes Search's history step so Back never reopens a blank search.
   function leaveSearchForChat(chat: string) {
     noteNavigation();
+    clearStrayPage();
     searchReturnFocus = null;
     if (view() === "bots") deps.chat().closeBotPage();
     setView("chats");
@@ -778,6 +793,20 @@ export function createRoute(deps: RouteDeps) {
     if (view() === "bots") deps.chat().closeBotPage();
     setSearchOpen(false);
     openBoard(board, { replace: true, focus: focus ?? null });
+  }
+
+  // Opens a Page whose own Chat, Group, and Board are all gone in the shell's
+  // own viewer. Plugins inerts the main area and hides it on a phone, so the
+  // viewer leaves Plugins for the main shell first. The phone's history takes
+  // the viewer's step in place of Search rather than walking back into it.
+  function showPage(page: string) {
+    noteNavigation();
+    searchReturnFocus = null;
+    if (view() === "plugins") showView("chats");
+    if (isMobile()) {
+      history.replaceState({ ...screen(), settings: false, search: false, section: null }, "");
+    }
+    setStrayPage(page);
   }
 
   // Opens one search result at its place. A result whose place this page cannot
@@ -836,7 +865,7 @@ export function createRoute(deps: RouteDeps) {
         leaveSearchForBoard(place, { tab: "library", page: result.id });
         return true;
       }
-      deps.showPage(result.id);
+      showPage(result.id);
       return true;
     }
     // A place that is neither a Chat nor a Group can be a Board whose list has
@@ -896,6 +925,7 @@ export function createRoute(deps: RouteDeps) {
     if (press.id === "roster-row") {
       const rows = rosterRows();
       const row = rows[(press.row ?? 0) - 1];
+      if (row) clearStrayPage();
       if (row?.bot) void chat().openBotChat(row.bot);
       else if (row?.chat) void chat().selectChat(row.chat);
       return;
@@ -911,6 +941,7 @@ export function createRoute(deps: RouteDeps) {
       );
       const start = at === -1 ? (step === 1 ? -1 : rows.length) : at;
       const row = rows[start + step];
+      if (row) clearStrayPage();
       if (row?.bot) void chat().openBotChat(row.bot);
       else if (row?.chat) void chat().selectChat(row.chat);
     }
@@ -956,6 +987,7 @@ export function createRoute(deps: RouteDeps) {
   function openBotOverview() {
     noteNavigation();
     if (!chatState.activeChat || chatState.activeGroup) return;
+    clearStrayPage();
     remember({ ...screen(), view: "bot-overview", bot: null });
     setView("bot-overview");
   }
@@ -963,6 +995,7 @@ export function createRoute(deps: RouteDeps) {
   function closeBotOverview(focus: "title" | "composer" = "title") {
     noteNavigation();
     if (view() !== "bot-overview") return;
+    clearStrayPage();
     returnFocus = focus;
     if (isMobile() && onPhoneStep()) history.back();
     else setView("chats");
@@ -975,6 +1008,7 @@ export function createRoute(deps: RouteDeps) {
 
   function closeBotPanel() {
     noteNavigation();
+    clearStrayPage();
     // The panel is closing, so a read it asked for belongs to a panel that is
     // gone: the count moves on, and the answer is dropped when it lands.
     returnFocus = "settings";
@@ -1170,6 +1204,7 @@ export function createRoute(deps: RouteDeps) {
     view,
     pluginsTab,
     setView: (next: ShellView) => {
+      clearStrayPage();
       setView(next);
       noteNavigation();
     },
@@ -1187,6 +1222,8 @@ export function createRoute(deps: RouteDeps) {
     setSettingsOpen,
     searchOpen,
     setSearchOpen,
+    strayPage,
+    setStrayPage,
     settingsSection,
     setSettingsSection,
     newBotRequest,

@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId } from "solid-js";
 
-import { dataAttrs } from "@/shared/lib/dataAttrs";
+import { dataAttrs } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import "./Disclosure.css";
 

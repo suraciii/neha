@@ -1701,6 +1701,7 @@ const app = {
   "roster.shared": "Shared",
   "roster.sharedBy": "Shared by {name}",
   "roster.signOut": "Sign out",
+  "roster.signOut.failed": "Could not sign out. {reason}",
   "roster.start": "Start a Chat",
   "roster.startChat": "Start a Chat with {name}",
   "roster.workspaceNav": "Space navigation",

@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { fileOf } from "@/test/fakeSpace";
+import { pinStorageKey } from "../model/library";
 import BotLibrary from "./BotLibrary";
 
 const file = fileOf({ name: "report.html" });
@@ -26,7 +27,7 @@ const otherBot = { id: "b2", name: "Robin", computer: "p1" } as unknown as Bot;
 
 // The Library can swap its Bot while it is on screen, so the test renders the
 // Bot through a signal the case controls.
-function renderLibrary(shown = bot) {
+function renderLibrary(shown = bot, source: Commands = commands) {
   const [current, setCurrent] = createSignal(shown);
   const view = render(() => (
     <BotLibrary
@@ -34,7 +35,7 @@ function renderLibrary(shown = bot) {
       account={account}
       users={[] as User[]}
       boards={[] as BoardView[]}
-      commands={commands}
+      commands={source}
       pageEvents={0}
       fileEvents={0}
     />
@@ -71,6 +72,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   Reflect.deleteProperty(window, "nehaDesktop");
 });
 
@@ -236,6 +238,109 @@ describe("the Bot Library's File rows", () => {
     await waitFor(() => expect(view.container.querySelector('[role="status"]')).toBeNull());
     expect(view.container.textContent).not.toContain("Showed the file");
     expect(view.container.querySelector(".bot-library__open")).not.toBeNull();
+  });
+
+  it("reads the next Bot's pins while the previous Bot's pin write is on its way", async () => {
+    const fileOne = fileOf({ id: "f1", name: "one.txt", author: { kind: "bot", id: "b1" } });
+    const fileTwo = fileOf({ id: "f2", name: "two.txt", author: { kind: "bot", id: "b2" } });
+    let releasePin: (() => void) | undefined;
+    const command = vi.fn(async (name: string, args: { bot?: string; scope?: string }) => {
+      if (name === "page_library") {
+        const target = args.bot;
+        return {
+          bot: target,
+          pages: [],
+          files: [target === "b1" ? fileOne : fileTwo],
+          pins: target === "b2" ? [{ item_kind: "file", item_id: "f2" }] : [],
+        };
+      }
+      if (name === "library_pin_set") {
+        await new Promise<void>((resolve) => {
+          releasePin = resolve;
+        });
+        return {};
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const staged = { command } as unknown as Commands;
+    const { view, setCurrent } = renderLibrary(bot, staged);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="f1"]')).toBeTruthy(),
+    );
+
+    const pin = view.container.querySelector<HTMLButtonElement>('[data-pin-key="file:f1"]');
+    if (!pin) throw new Error("no pin control on the first Bot's row");
+    flush(() => fireEvent.click(pin));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("library_pin_set", {
+        scope: "b1",
+        item_kind: "file",
+        item_id: "f1",
+        pinned: true,
+      }),
+    );
+
+    // The next Bot's Library reads its own pins while the first Bot's write is
+    // still in flight: the old write must not swallow them.
+    setCurrent(otherBot);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="f2"]')).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector<HTMLButtonElement>('[data-pin-key="file:f2"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>(".bot-library__group-title")].map(
+        (known) => known.textContent,
+      ),
+    ).toContain("Pinned");
+
+    // The first Bot's write landing changes nothing about the Bot on screen.
+    releasePin?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-pin-key="file:f2"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("sends no page_library after it unmounts while carrying legacy pins", async () => {
+    localStorage.setItem(pinStorageKey(account.id, bot.id), JSON.stringify(["file:f1"]));
+    const pageReads: string[] = [];
+    let pinWrites = 0;
+    let releasePin: (() => void) | undefined;
+    const command = vi.fn(async (name: string, args: { bot?: string }) => {
+      if (name === "page_library") {
+        pageReads.push(args.bot ?? "");
+        return { bot: args.bot, pages: [], files: [file], pins: [] };
+      }
+      if (name === "library_pin_set") {
+        pinWrites += 1;
+        await new Promise<void>((resolve) => {
+          releasePin = resolve;
+        });
+        return {};
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const staged = { command } as unknown as Commands;
+    const { view } = renderLibrary(bot, staged);
+
+    await waitFor(() => expect(pageReads).toHaveLength(1));
+    await waitFor(() => expect(pinWrites).toBe(1));
+    // The reader leaves while the legacy pin write is still on its way: the
+    // read that follows that write belongs to no mounted Library.
+    cleanup();
+    releasePin?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pageReads).toEqual(["b1"]);
+    expect(pinWrites).toBe(1);
+    expect(view.container.querySelector("[data-library-file]")).toBeNull();
   });
 });
 

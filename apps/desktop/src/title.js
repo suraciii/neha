@@ -15,6 +15,7 @@ const SUFFIX_END = /\s*—\s*Neha$/;
 const PREFIX = /^\((\d+)\)\s+/;
 
 /** The page's title as the shell reads it, or null when it names no Space. */
+/** @param {unknown} title */
 function parseSpaceTitle(title) {
   if (typeof title !== "string") return null;
   let rest = title.trim();
@@ -31,6 +32,10 @@ function parseSpaceTitle(title) {
 }
 
 /** The title for one Space, in the shape `parseSpaceTitle` reads. */
+/**
+ * @param {unknown} label
+ * @param {unknown} waiting
+ */
 function formatSpaceTitle(label, waiting) {
   const count = Math.max(0, Math.floor(Number(waiting) || 0));
   return `${count > 0 ? `(${count}) ` : ""}${label}${SUFFIX}`;

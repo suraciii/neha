@@ -2,13 +2,12 @@
 // shows, and the row identity a refresh must keep.
 
 import type { Handoff, Message, Preview } from "@/shared/api";
-import { messageFiles } from "@/shared/lib/messageFiles";
+import { messageFiles } from "@/shared/lib/chat";
 
 export { unpackMessagePage } from "@/shared/api";
-export { messageFiles } from "@/shared/lib/messageFiles";
+export { messageFiles } from "@/shared/lib/chat";
 
-import { sameJson } from "@/shared/lib/same-json";
-import { compareSeq } from "@/shared/lib/seq";
+import { compareSeq, sameJson } from "@/shared/lib/primitives";
 
 // Reads the handoff projection carried by a Bot Message. A malformed chain is
 // ignored rather than rendered as a route the Space never recorded.

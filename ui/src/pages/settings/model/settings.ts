@@ -45,8 +45,8 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { isInvalidArgument, providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
+import { uuidv7 } from "@/shared/lib/primitives";
 import type { UsageKind } from "@/shared/lib/usage";
-import { uuidv7 } from "@/shared/lib/uuid";
 import {
   type CustomProviderInput,
   customProviderArguments,

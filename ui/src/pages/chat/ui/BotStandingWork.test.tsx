@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot } from "@/shared/api";
+import type { Account, Bot, StandingWorkView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { StandingWorkState } from "../model/standing";
 import BotStandingWork from "./BotStandingWork";
@@ -25,14 +25,14 @@ function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState
   };
 }
 
-function renderStanding(soloLocal?: boolean) {
+function renderStanding(soloLocal?: boolean, rows: StandingWorkView[] = []) {
   return render(() => (
     <BotStandingWork
       bot={bot}
       account={account}
       soloLocal={soloLocal}
       users={[]}
-      standing={standing({ spacePaused: true })}
+      standing={standing({ spacePaused: true, rows })}
       onLoad={vi.fn()}
       onHistory={vi.fn()}
       onPause={vi.fn()}
@@ -59,5 +59,33 @@ describe("BotStandingWork pause banner", () => {
     const shared = renderStanding();
     expect(shared.container.textContent).toContain("An admin has paused all Automations");
     shared.unmount();
+  });
+
+  it("uses the Space's workday calendar knowledge for a schedule hint", () => {
+    const row = (workday_calendar_known?: boolean): StandingWorkView => ({
+      work: "w1",
+      bot: "b1",
+      conversation: "h1",
+      creator: "u1",
+      name: "Morning report",
+      trigger: { kind: "schedule", workdays: { calendar: "CN", time: "07:30" } },
+      prompt: "Write it.",
+      time_zone: "Asia/Shanghai",
+      paused: false,
+      done: false,
+      next_due: "2028-01-03T07:30:00.000Z",
+      failures: 0,
+      seq: "1",
+      ...(workday_calendar_known === undefined ? {} : { workday_calendar_known }),
+    });
+    const known = renderStanding(false, [row(true)]);
+    expect(known.container.querySelector(".standing-work__hint")).toBeNull();
+    known.unmount();
+
+    const unknown = renderStanding(false, [row(false)]);
+    expect(unknown.container.querySelector(".standing-work__hint")?.textContent).toContain(
+      "public-holiday table",
+    );
+    unknown.unmount();
   });
 });

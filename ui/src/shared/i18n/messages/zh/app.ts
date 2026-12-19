@@ -1639,6 +1639,7 @@ const app: Record<AppKey, string> = {
   "roster.shared": "共享",
   "roster.sharedBy": "共享自 {name}",
   "roster.signOut": "退出登录",
+  "roster.signOut.failed": "无法退出登录：{reason}",
   "roster.start": "开始聊天",
   "roster.startChat": "和 {name} 打个招呼",
   "roster.workspaceNav": "Space 导航",
