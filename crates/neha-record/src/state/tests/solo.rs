@@ -3,7 +3,7 @@
 use super::*;
 use crate::state::StateAccess as _;
 
-fn group(state: &mut State, owner: Id, seq: i64) -> Id {
+fn group(state: &mut ReplayState, owner: Id, seq: i64) -> Id {
     let group = Id::new();
     state
         .apply(&event(
@@ -16,7 +16,7 @@ fn group(state: &mut State, owner: Id, seq: i64) -> Id {
     group
 }
 
-fn add_group_user(state: &mut State, group: Id, owner: Id, member: Id, seq: i64) {
+fn add_group_user(state: &mut ReplayState, group: Id, owner: Id, member: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::GroupMemberAdded,
@@ -31,7 +31,7 @@ fn add_group_user(state: &mut State, group: Id, owner: Id, member: Id, seq: i64)
         .unwrap();
 }
 
-fn add_group_bot(state: &mut State, group: Id, owner: Id, bot: Id, seq: i64) {
+fn add_group_bot(state: &mut ReplayState, group: Id, owner: Id, bot: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::GroupMemberAdded,
@@ -46,7 +46,7 @@ fn add_group_bot(state: &mut State, group: Id, owner: Id, bot: Id, seq: i64) {
         .unwrap();
 }
 
-fn make_group_public(state: &mut State, group: Id, owner: Id, seq: i64) {
+fn make_group_public(state: &mut ReplayState, group: Id, owner: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::GroupGrantSet,
@@ -61,7 +61,7 @@ fn make_group_public(state: &mut State, group: Id, owner: Id, seq: i64) {
         .unwrap();
 }
 
-fn board(state: &mut State, owner: Id, standalone: bool, seq: i64) -> Id {
+fn board(state: &mut ReplayState, owner: Id, standalone: bool, seq: i64) -> Id {
     let board = Id::new();
     state
         .apply(&event(
@@ -82,7 +82,7 @@ fn board(state: &mut State, owner: Id, standalone: bool, seq: i64) -> Id {
 }
 
 fn set_board_grant(
-    state: &mut State,
+    state: &mut ReplayState,
     board: Id,
     owner: Id,
     principal: serde_json::Value,
@@ -98,7 +98,7 @@ fn set_board_grant(
         .unwrap();
 }
 
-fn archive_board(state: &mut State, board: Id, owner: Id, seq: i64) {
+fn archive_board(state: &mut ReplayState, board: Id, owner: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::BoardArchived,
@@ -113,7 +113,7 @@ fn archive_board(state: &mut State, board: Id, owner: Id, seq: i64) {
 fn a_private_chat_is_solo_only_for_its_owner() {
     let owner = Id::new();
     let other = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     a_user(&mut state, other, 2);
     let bot = a_bot(&mut state, owner, 3);
@@ -135,7 +135,7 @@ fn a_private_chat_is_solo_only_for_its_owner() {
 fn a_group_stays_solo_until_a_second_human_or_a_public_role_arrives() {
     let owner = Id::new();
     let other = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     a_user(&mut state, other, 2);
     let bot = a_bot(&mut state, owner, 3);
@@ -155,7 +155,7 @@ fn a_group_stays_solo_until_a_second_human_or_a_public_role_arrives() {
 #[test]
 fn a_public_group_loses_solo_trust_without_a_second_member() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     let group = group(&mut state, owner, 2);
     assert!(state.is_solo_owner_container(group, owner));
@@ -171,7 +171,7 @@ fn a_public_group_loses_solo_trust_without_a_second_member() {
 fn a_standalone_private_board_behaves_like_a_solo_group() {
     let owner = Id::new();
     let other = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     a_user(&mut state, other, 2);
     let bot = a_bot(&mut state, owner, 3);
@@ -216,7 +216,7 @@ fn a_standalone_private_board_behaves_like_a_solo_group() {
 #[test]
 fn a_legacy_attached_board_is_never_a_container() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     let attached = board(&mut state, owner, false, 2);
 

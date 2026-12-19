@@ -45,7 +45,7 @@ pub(super) fn recovering_state(
     first_calls: serde_json::Value,
     first_actions: &[(Id, &str, serde_json::Value)],
     second: Option<(serde_json::Value, Vec<(Id, &str, serde_json::Value, bool)>)>,
-) -> (State, crate::state::RunView) {
+) -> (crate::state::ReplayState, crate::state::RunView) {
     let user = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -186,7 +186,7 @@ pub(super) fn recovering_state(
             }
         }
     }
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }

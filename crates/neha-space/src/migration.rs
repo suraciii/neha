@@ -216,7 +216,11 @@ impl SourceSpace {
 
     fn summary_counts(&self) -> (usize, usize, usize) {
         if let Some(state) = &self.state {
-            (state.users.len(), state.bots.len(), state.messages.len())
+            (
+                state.users.len(),
+                state.bots.len(),
+                state.cold_snapshot().messages.len(),
+            )
         } else {
             let table_count = |clean: &'static str| {
                 usize::try_from(self.counts.get(clean).copied().unwrap_or(0)).unwrap_or(0)

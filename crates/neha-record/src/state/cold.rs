@@ -6,23 +6,510 @@
 //! types back a complete replay oracle when [`ReadSet::all`] permits every
 //! point read.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use thiserror::Error;
 
 use super::access::{EntityKey, EntityKind, Lookup, ReadEntity, ReadSet};
-use super::history::HistoryError;
-use super::overlay::{Change, MapDelta, SetDelta, Touch};
+use super::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta, Touch};
 use super::{
-    ApprovalView, CompactionView, FileView, HistoryCollection, MemoryView, MessageView, PageAcl,
-    PageRecord, QuestionView, RunScope, RunView, StandingWorkFireView, State, TaskView, ThreadView,
+    ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
+    QuestionView, RunScope, RunView, StandingWorkFireView, State, TaskView, ThreadView,
     VaultRequestView,
 };
 
 pub use super::access::required;
+
+/// The stable cursor, ID, and Chat tie-breaker for one history entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HistoryOrder(pub Seq, pub Id, pub Id);
+
+/// A File's stable identity within its Conversation.
+pub type HistoryKey = (Id, Id);
+
+/// The identity, cursor order, and scope index an entity contributes.
+///
+/// A File is keyed by `(id, chat)`; a Message by `(id, seq)`, so one Message
+/// ID may name several cursors. Writes to one key are last-wins and never move
+/// another key.
+pub trait HistoryEntity: Clone {
+    /// The storage key.
+    type Key: Copy + Ord + Hash + std::fmt::Debug;
+
+    /// The stable identifier used for point lookup.
+    fn history_id(&self) -> Id;
+    /// The key used for point lookup.
+    fn history_key(&self) -> Self::Key;
+    /// The cursor order; the ID breaks ties between equal cursors.
+    fn history_order(&self) -> HistoryOrder;
+    /// The Conversation whose cascade removes this entity.
+    fn history_scope(&self) -> Id;
+}
+
+impl HistoryEntity for FileView {
+    type Key = HistoryKey;
+
+    fn history_id(&self) -> Id {
+        self.id
+    }
+
+    fn history_key(&self) -> Self::Key {
+        (self.id, self.chat)
+    }
+
+    fn history_order(&self) -> HistoryOrder {
+        HistoryOrder(self.seq, self.id, self.chat)
+    }
+
+    fn history_scope(&self) -> Id {
+        self.chat
+    }
+}
+
+impl HistoryEntity for MessageView {
+    type Key = (Id, Seq);
+
+    fn history_id(&self) -> Id {
+        self.id
+    }
+
+    fn history_key(&self) -> Self::Key {
+        (self.id, self.seq)
+    }
+
+    fn history_order(&self) -> HistoryOrder {
+        HistoryOrder(self.seq, self.id, self.chat)
+    }
+
+    fn history_scope(&self) -> Id {
+        self.chat
+    }
+}
+
+/// A history invariant or a cursor the batch's preload did not load.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum HistoryError {
+    /// The batch's read set did not load this Conversation cursor.
+    ///
+    /// The wording matches the reducer's point-read [`Lookup::NotLoaded`]
+    /// refusal so a cursor read cannot leak a different sentence pattern.
+    #[error("reducer read set omitted Messages ({0:?}, {1:?})")]
+    NotLoaded(Id, Seq),
+}
+
+/// The final after-image or tombstone for one touched history identifier.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HistoryChange<T> {
+    /// Insert a new entity or replace one in its current Conversation.
+    Upsert(T),
+    /// Replace an entity removed earlier in the same batch, at its new cursor.
+    Recreate(T),
+    /// The entity is absent after the batch.
+    Delete,
+}
+
+/// The last projection-visible write or deletion for one entity ID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryProjectionChange<T> {
+    /// The event sequence that produced this after-image or tombstone.
+    pub seq: Seq,
+    /// The after-image, or `None` for a deletion.
+    pub value: Option<T>,
+}
+
+/// Touched history identifiers and the independent single-ID projection log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryDelta<T: HistoryEntity> {
+    /// One final change per touched identifier.
+    pub changes: BTreeMap<T::Key, HistoryChange<T>>,
+    /// The last actual write or deletion per projection primary key.
+    pub projection: BTreeMap<Id, HistoryProjectionChange<T>>,
+}
+
+impl<T: HistoryEntity> Default for HistoryDelta<T> {
+    fn default() -> Self {
+        Self {
+            changes: BTreeMap::new(),
+            projection: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: HistoryEntity> HistoryDelta<T> {
+    /// Returns whether this delta changes no history entity.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// Applies only touched identifiers without cloning the collection.
+    pub fn apply_to(&self, state: &mut HistoryLog<T>) {
+        if self.is_empty() {
+            return;
+        }
+        state.apply(self);
+    }
+
+    /// Applies the delta to a clone of `base` for an A/B check.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn materialize(&self, base: &HistoryLog<T>) -> HistoryLog<T> {
+        let mut state = base.clone();
+        state.apply(self);
+        state
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct HistoryEntry<T> {
+    order: HistoryOrder,
+    value: T,
+}
+
+/// Cold history keyed by its stable identity, cursor order, and Conversation.
+///
+/// Point reads need no completeness promise: a cursor read is allowed only
+/// when the snapshot either is the complete replay oracle or explicitly
+/// preloaded that `(scope, seq)` cursor. Iteration covers the loaded rows.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(private_bounds)]
+pub struct HistoryLog<T: HistoryEntity> {
+    by_key: HashMap<T::Key, HistoryEntry<T>>,
+    by_order: BTreeMap<HistoryOrder, T::Key>,
+    by_scope: HashMap<Id, BTreeSet<T::Key>>,
+    /// Each `(id, scope)` and the cursor orders that name it, so a point read
+    /// returns the earliest entity like the old positional scan did.
+    by_id: HashMap<(Id, Id), BTreeSet<HistoryOrder>>,
+    /// Each `(scope, seq)` and the keys that occupy that cursor.
+    by_scope_order: HashMap<(Id, Seq), BTreeSet<T::Key>>,
+    complete: bool,
+    complete_cursors: HashSet<(Id, Seq)>,
+}
+
+/// The cold Message history: every loaded or same-batch Message by `(id, seq)`.
+pub type MessageLog = HistoryLog<MessageView>;
+
+/// The cold File history: every loaded or same-batch File by `(id, chat)`.
+pub type FileLog = HistoryLog<FileView>;
+
+impl<T: HistoryEntity> Default for HistoryLog<T> {
+    fn default() -> Self {
+        Self {
+            by_key: HashMap::new(),
+            by_order: BTreeMap::new(),
+            by_scope: HashMap::new(),
+            by_id: HashMap::new(),
+            by_scope_order: HashMap::new(),
+            complete: true,
+            complete_cursors: HashSet::new(),
+        }
+    }
+}
+
+/// Empties a cold collection and returns its allocation once it grew past a
+/// small threshold, so one burst does not pin peak heap memory.
+pub(crate) trait ClearAndShrink {
+    /// Clears the collection and shrinks it when its capacity exceeds `threshold`.
+    fn clear_and_shrink(&mut self, threshold: usize);
+}
+
+impl<K: Eq + Hash, V> ClearAndShrink for HashMap<K, V> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<T: Eq + Hash> ClearAndShrink for HashSet<T> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<T> ClearAndShrink for Vec<T> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<K, V> ClearAndShrink for BTreeMap<K, V> {
+    fn clear_and_shrink(&mut self, _threshold: usize) {
+        self.clear();
+    }
+}
+
+#[allow(private_bounds)]
+impl<T: HistoryEntity> HistoryLog<T> {
+    /// Rebuilds a complete log from an entity set.
+    pub fn from_complete(values: impl IntoIterator<Item = T>) -> Self {
+        let mut log = Self::default();
+        for value in values {
+            log.push(value);
+        }
+        log
+    }
+
+    /// Builds a partial log whose only readable cursor reads are the named
+    /// `(scope, seq)` cursors.
+    pub fn preloaded(
+        values: impl IntoIterator<Item = T>,
+        complete_cursors: impl IntoIterator<Item = (Id, Seq)>,
+    ) -> Self {
+        let mut log = Self::from_complete(values);
+        log.complete = false;
+        log.complete_cursors = complete_cursors.into_iter().collect();
+        log
+    }
+
+    /// Clears all resident entries while keeping log metadata.
+    pub fn clear(&mut self) {
+        self.by_key.clear();
+        self.by_order.clear();
+        self.by_scope.clear();
+        self.by_id.clear();
+        self.by_scope_order.clear();
+    }
+
+    /// Clears all resident entries and releases indexes that outgrew `threshold`.
+    pub fn clear_and_shrink(&mut self, threshold: usize) {
+        self.by_key.clear_and_shrink(threshold);
+        self.by_order.clear_and_shrink(threshold);
+        self.by_scope.clear_and_shrink(threshold);
+        self.by_id.clear_and_shrink(threshold);
+        self.by_scope_order.clear_and_shrink(threshold);
+    }
+
+    /// Returns the number of retained entities.
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    /// Returns whether no entities are retained.
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+
+    /// Looks up one storage key without requiring a complete log.
+    pub fn get_keyed(&self, key: &T::Key) -> Option<&T> {
+        self.by_key.get(key).map(|entry| &entry.value)
+    }
+
+    /// Looks up the earliest entity for one `(id, scope)` pair.
+    ///
+    /// A repeated entity ID may name several cursors. A point read keeps the
+    /// old positional scan's semantics and returns the first in cursor order;
+    /// it does not require the scope to be complete.
+    pub fn get_first(&self, id: Id, scope: Id) -> Option<&T> {
+        self.by_id
+            .get(&(id, scope))
+            .and_then(|orders| orders.first())
+            .and_then(|order| self.by_order.get(order))
+            .map(|key| &self.by_key[key].value)
+    }
+
+    /// Looks up the entity at one cursor within a Conversation.
+    pub fn get_at(&self, scope: Id, seq: Seq) -> Result<Option<&T>, HistoryError> {
+        if !self.cursor_complete(scope, seq) {
+            return Err(HistoryError::NotLoaded(scope, seq));
+        }
+        Ok(self.by_scope_order.get(&(scope, seq)).and_then(|keys| {
+            keys.iter()
+                .min_by_key(|key| self.by_key[*key].order)
+                .map(|key| &self.by_key[key].value)
+        }))
+    }
+
+    /// Iterates a complete log's entities in cursor order.
+    pub fn iter(&self) -> HistoryIter<'_, T> {
+        debug_assert!(
+            self.complete,
+            "cannot iterate an incomplete history log; use iter_loaded for loaded rows"
+        );
+        self.iter_loaded()
+    }
+
+    /// Iterates the loaded entities in cursor order without requiring a
+    /// complete scope.
+    pub fn iter_loaded(&self) -> HistoryIter<'_, T> {
+        HistoryIter {
+            orders: self.by_order.values(),
+            by_key: &self.by_key,
+        }
+    }
+
+    /// Returns the cursor-latest entity of a complete log.
+    pub fn last(&self) -> Option<&T> {
+        debug_assert!(
+            self.complete,
+            "cannot read the end of an incomplete history log"
+        );
+        self.by_order
+            .values()
+            .next_back()
+            .and_then(|key| self.by_key.get(key))
+            .map(|entry| &entry.value)
+    }
+
+    /// Inserts an entity, or replaces the entity already at that key. One File
+    /// ID in another Chat and one Message ID at another cursor are distinct
+    /// entities and remain independently addressable.
+    pub fn push(&mut self, value: T) {
+        let key = value.history_key();
+        self.remove_value(&key);
+        self.insert_value(value);
+    }
+
+    /// Removes one entity by key.
+    pub fn remove(&mut self, key: &T::Key) -> Option<T> {
+        self.remove_value(key)
+    }
+
+    /// Atomically removes every loaded entity in the given Conversation scopes.
+    pub fn remove_scopes(&mut self, scopes: &HashSet<Id>) -> Vec<T> {
+        let mut removed = Vec::new();
+        for scope in scopes {
+            let Some(keys) = self.by_scope.get(scope) else {
+                continue;
+            };
+            let keys = keys.iter().copied().collect::<Vec<_>>();
+            for key in keys {
+                if let Some(value) = self.remove_value(&key) {
+                    removed.push(value);
+                }
+            }
+        }
+        removed
+    }
+
+    /// Applies a coalesced delta by composite key.
+    pub fn apply(&mut self, delta: &HistoryDelta<T>) {
+        if delta.is_empty() {
+            return;
+        }
+        for (key, change) in &delta.changes {
+            match change {
+                HistoryChange::Delete => {
+                    self.remove_value(key);
+                }
+                HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
+                    self.remove_value(key);
+                    self.insert_value(value.clone());
+                }
+            }
+        }
+    }
+
+    /// Returns every loaded key in one Conversation scope.
+    fn keys_in_scope(&self, scope: &Id) -> impl Iterator<Item = T::Key> + '_ {
+        self.by_scope.get(scope).into_iter().flatten().copied()
+    }
+
+    fn cursor_complete(&self, scope: Id, seq: Seq) -> bool {
+        self.complete || self.complete_cursors.contains(&(scope, seq))
+    }
+
+    fn insert_value(&mut self, value: T) {
+        let key = value.history_key();
+        let order = value.history_order();
+        let scope = value.history_scope();
+        self.by_id
+            .entry((value.history_id(), scope))
+            .or_default()
+            .insert(order);
+        self.by_scope_order
+            .entry((scope, order.0))
+            .or_default()
+            .insert(key);
+        self.by_key.insert(key, HistoryEntry { order, value });
+        self.by_order.insert(order, key);
+        self.by_scope.entry(scope).or_default().insert(key);
+    }
+
+    fn remove_value(&mut self, key: &T::Key) -> Option<T> {
+        let entry = self.by_key.remove(key)?;
+        self.by_order.remove(&entry.order);
+        let scope = entry.value.history_scope();
+        if let Some(orders) = self.by_id.get_mut(&(entry.value.history_id(), scope)) {
+            orders.remove(&entry.order);
+            if orders.is_empty() {
+                self.by_id.remove(&(entry.value.history_id(), scope));
+            }
+        }
+        if let Some(keys) = self.by_scope_order.get_mut(&(scope, entry.order.0)) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.by_scope_order.remove(&(scope, entry.order.0));
+            }
+        }
+        let remove_scope = if let Some(ids) = self.by_scope.get_mut(&scope) {
+            ids.remove(key);
+            ids.is_empty()
+        } else {
+            false
+        };
+        if remove_scope {
+            self.by_scope.remove(&scope);
+        }
+        Some(entry.value)
+    }
+}
+
+impl HistoryLog<MessageView> {
+    /// Looks up one Message by its `(identifier, cursor)` key.
+    pub fn get(&self, key: &(Id, Seq)) -> Option<&MessageView> {
+        self.get_keyed(key)
+    }
+}
+
+impl HistoryLog<FileView> {
+    /// Looks up one File in a Conversation.
+    pub fn get(&self, chat: Id, id: Id) -> Option<&FileView> {
+        self.get_keyed(&(id, chat))
+    }
+}
+
+/// Cursor-ordered iteration over a cold history log.
+#[allow(private_bounds)]
+pub struct HistoryIter<'a, T: HistoryEntity> {
+    orders: btree_map::Values<'a, HistoryOrder, T::Key>,
+    by_key: &'a HashMap<T::Key, HistoryEntry<T>>,
+}
+
+impl<'a, T: HistoryEntity> Iterator for HistoryIter<'a, T> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.orders.next()?;
+        Some(&self.by_key[id].value)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.orders.size_hint()
+    }
+}
+
+impl<T: HistoryEntity> ExactSizeIterator for HistoryIter<'_, T> {}
+impl<T: HistoryEntity> std::iter::FusedIterator for HistoryIter<'_, T> {}
+
+impl<'a, T: HistoryEntity> IntoIterator for &'a HistoryLog<T> {
+    type Item = &'a T;
+    type IntoIter = HistoryIter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 
 /// A typed key in the Memory collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,14 +581,59 @@ impl EntityKind for StandingFirings {
     }
 }
 
+/// A typed key in the Message history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Messages;
+
+impl EntityKind for Messages {
+    type Key = (Id, Id);
+    const NAME: &'static str = "Messages";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Message(*key))
+    }
+}
+
+/// A typed key in the File history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Files;
+
+impl EntityKind for Files {
+    type Key = HistoryKey;
+    const NAME: &'static str = "Files";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::File(*key))
+    }
+}
+
+/// The typed key for one Group Thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupThreads;
+
+impl EntityKind for GroupThreads {
+    type Key = (Id, Id);
+    const NAME: &'static str = "group_threads";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::GroupThread {
+            group: key.0,
+            thread: key.1,
+        })
+    }
+}
+
 /// The cold snapshot one commit batch reads from the projection.
 ///
 /// M1.2a populates `memories`, `vault_requests`, and `vault_uses`; M1.2b adds
-/// `approvals`, `compactions`, and `standing_firings`, plus the preloaded
-/// Message cursor rows `message_at` reads while Messages remain in Hot state.
-/// The remaining fields are reserved for the later cold-family slices of M1.2;
-/// they stay empty and unread here so a later slice can move one family
-/// without reshaping this type or the plan surface.
+/// `approvals`, `compactions`, and `standing_firings`; M1.2c adds `messages`,
+/// `files`, and `group_threads`. The remaining fields are reserved for the
+/// later cold-family slices of M1.2; they stay empty and unread here so a
+/// later slice can move one family without reshaping this type or the plan
+/// surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColdSnapshot {
     /// The projection cursor this snapshot was read at.
@@ -118,15 +650,18 @@ pub struct ColdSnapshot {
     pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     /// Standing Work firing histories loaded for this batch.
     pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
-    // Reserved for the remaining cold families (M1.2b–e).
-    pub messages: HistoryCollection<MessageView>,
-    pub files: HashMap<(Id, Id), FileView>,
+    /// Messages loaded for this batch, indexed by ID, cursor, and Conversation.
+    pub messages: MessageLog,
+    /// Files loaded for this batch, indexed by ID and Conversation.
+    pub files: FileLog,
+    /// Group Threads loaded for this batch, by Group and root Message.
+    pub group_threads: HashMap<Id, HashMap<Id, ThreadView>>,
+    // Reserved for the remaining cold families (M1.2d–e).
     pub pages: HashMap<Id, PageRecord>,
     pub page_acls: HashMap<Id, PageAcl>,
     pub tasks: BTreeMap<Id, TaskView>,
     pub terminal_runs: HashMap<Id, RunView>,
     pub questions: HashMap<Id, QuestionView>,
-    pub group_threads: HashMap<(Id, Id), ThreadView>,
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
@@ -141,14 +676,14 @@ impl Default for ColdSnapshot {
             approvals: HashMap::new(),
             compactions: HashMap::new(),
             standing_firings: HashMap::new(),
-            messages: HistoryCollection::default(),
-            files: HashMap::new(),
+            messages: MessageLog::default(),
+            files: FileLog::default(),
+            group_threads: HashMap::new(),
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
             terminal_runs: HashMap::new(),
             questions: HashMap::new(),
-            group_threads: HashMap::new(),
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
         }
@@ -181,6 +716,12 @@ pub struct ColdDelta {
     pub compactions: MapDelta<(Id, Option<Id>, Id), CompactionView>,
     /// Final changes to Standing Work firing histories.
     pub standing_firings: MapDelta<Id, Vec<StandingWorkFireView>>,
+    /// Final changes and projection log for Message history.
+    pub messages: HistoryDelta<MessageView>,
+    /// Final changes and projection log for File history.
+    pub files: HistoryDelta<FileView>,
+    /// Touched Group Threads and group structure.
+    pub group_threads: GroupThreadsDelta,
 }
 
 impl ColdDelta {
@@ -193,6 +734,10 @@ impl ColdDelta {
             && self.approvals.changes.is_empty()
             && self.compactions.changes.is_empty()
             && self.standing_firings.changes.is_empty()
+            && self.messages.is_empty()
+            && self.files.is_empty()
+            && self.group_threads.threads.is_empty()
+            && self.group_threads.groups.is_empty()
     }
 
     /// Applies this delta to a materialized cold snapshot.
@@ -254,6 +799,9 @@ impl ColdDelta {
                 }
             }
         }
+        self.messages.apply_to(&mut snapshot.messages);
+        self.files.apply_to(&mut snapshot.files);
+        self.group_threads.apply_to(&mut snapshot.group_threads);
     }
 }
 
@@ -375,11 +923,180 @@ pub trait ColdAccess: Sized {
         })
     }
 
+    /// Reads one Message by identifier and Conversation, returning the
+    /// earliest cursor when an old record reused the ID.
+    fn message(&self, id: Id, chat: Id) -> Lookup<&MessageView, Messages>;
+    /// Inserts one Message at its `(id, seq)` cursor.
+    fn push_message(&mut self, value: MessageView);
+    /// Removes every loaded Message in the given Conversations.
+    fn remove_messages_in_chats(&mut self, scopes: &HashSet<Id>, seq: Seq);
+
+    /// Reads one File in a Conversation.
+    fn file(&self, key: &HistoryKey) -> Lookup<&FileView, Files>;
+    /// Reads one File in a Conversation without hiding an unloaded point read.
+    fn file_of(&self, chat: Id, file: Id) -> Lookup<&FileView, Files> {
+        match self.file(&(file, chat)) {
+            Lookup::Loaded(view) if view.chat == chat => Lookup::Loaded(view),
+            Lookup::Loaded(_) => Lookup::Absent,
+            missing => missing,
+        }
+    }
+    /// Stores one File at its `(id, chat)` key.
+    fn push_file(&mut self, value: FileView);
+    /// Removes one File and records its projection tombstone.
+    fn remove_file(&mut self, key: &HistoryKey, seq: Seq) -> bool;
+    /// Removes every loaded File in the given Conversations.
+    fn remove_files_in_chats(&mut self, scopes: &HashSet<Id>, seq: Seq);
+
+    /// Reads one Group Thread.
+    fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, GroupThreads>;
+    /// Reads one Group Thread for an in-place update.
+    fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, GroupThreads>;
+    /// Records one Thread summary.
+    fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView);
+    /// Replaces one Group's thread map with an empty map.
+    fn create_group_threads(&mut self, group: Id);
+    /// Removes one Group's threads.
+    fn remove_group_threads(&mut self, group: Id) -> bool;
+
     /// Reads the Message at one Conversation cursor from the loaded snapshot.
-    ///
-    /// Messages still live in Hot State during M1.2b; this cold point read
-    /// serves the projection snapshot preloaded for `ChatCompacted`.
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError>;
+}
+
+/// Point-write log for one history collection inside an event batch.
+#[derive(Clone, Debug, PartialEq)]
+struct LogWrites<T: HistoryEntity> {
+    changes: BTreeMap<T::Key, HistoryChange<T>>,
+    projection: BTreeMap<Id, HistoryProjectionChange<T>>,
+}
+
+impl<T: HistoryEntity> Default for LogWrites<T> {
+    fn default() -> Self {
+        Self {
+            changes: BTreeMap::new(),
+            projection: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: HistoryEntity> LogWrites<T> {
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.projection.is_empty()
+    }
+
+    fn push(&mut self, value: T) {
+        let id = value.history_id();
+        let seq = value.history_order().0;
+        self.record_projection(id, seq, Some(value.clone()));
+        let key = value.history_key();
+        let change = match self.changes.get(&key) {
+            Some(HistoryChange::Upsert(_)) => HistoryChange::Upsert(value),
+            Some(HistoryChange::Recreate(_) | HistoryChange::Delete) => {
+                HistoryChange::Recreate(value)
+            }
+            None => HistoryChange::Upsert(value),
+        };
+        self.changes.insert(key, change);
+    }
+
+    fn remove_key(&mut self, key: &T::Key, seq: Seq, base: &HistoryLog<T>) -> bool {
+        let id = match self.changes.get(key) {
+            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                Some(value.history_id())
+            }
+            Some(HistoryChange::Delete) => None,
+            None => base.get_keyed(key).map(HistoryEntity::history_id),
+        };
+        let Some(id) = id else {
+            return false;
+        };
+        self.record_projection(id, seq, None);
+        if base.get_keyed(key).is_some() {
+            self.changes.insert(*key, HistoryChange::Delete);
+        } else {
+            self.changes.remove(key);
+        }
+        true
+    }
+
+    fn remove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq, base: &HistoryLog<T>) {
+        let mut keys = BTreeSet::new();
+        for scope in scopes {
+            for key in base.keys_in_scope(scope) {
+                if matches!(self.changes.get(&key), Some(HistoryChange::Delete)) {
+                    continue;
+                }
+                keys.insert(key);
+            }
+        }
+        for (key, change) in &self.changes {
+            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+                continue;
+            };
+            if scopes.contains(&value.history_scope()) {
+                keys.insert(*key);
+            }
+        }
+        for key in keys {
+            let id = self
+                .changes
+                .get(&key)
+                .and_then(|change| match change {
+                    HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
+                        Some(value.history_id())
+                    }
+                    HistoryChange::Delete => None,
+                })
+                .or_else(|| base.get_keyed(&key).map(HistoryEntity::history_id))
+                .expect("a scoped key names a live entity");
+            self.record_projection(id, seq, None);
+            if base.get_keyed(&key).is_some() {
+                self.changes.insert(key, HistoryChange::Delete);
+            } else {
+                self.changes.remove(&key);
+            }
+        }
+    }
+
+    fn into_delta(self) -> HistoryDelta<T> {
+        HistoryDelta {
+            changes: self.changes,
+            projection: self.projection,
+        }
+    }
+
+    fn record_projection(&mut self, id: Id, seq: Seq, value: Option<T>) {
+        if self.projection.get(&id).is_none_or(|old| seq >= old.seq) {
+            self.projection
+                .insert(id, HistoryProjectionChange { seq, value });
+        }
+    }
+}
+
+/// Nested Group Thread writes with base-thread replacement and deletion.
+#[derive(Clone, Debug, PartialEq)]
+enum GroupDelta<V> {
+    Replace {
+        threads: HashMap<Id, V>,
+        touched: HashMap<Id, Seq>,
+        seq: Seq,
+    },
+    Delete {
+        seq: Seq,
+    },
+}
+
+/// Point writes for Group Threads inside an event batch.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct GroupWrites {
+    changes: HashMap<(Id, Id), Change<ThreadView>>,
+    groups: HashMap<Id, GroupDelta<ThreadView>>,
+}
+
+impl GroupWrites {
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.groups.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -390,6 +1107,9 @@ struct ColdWrites {
     approvals: HashMap<Id, Change<ApprovalView>>,
     compactions: HashMap<(Id, Option<Id>, Id), Change<CompactionView>>,
     standing_firings: HashMap<Id, Change<Vec<StandingWorkFireView>>>,
+    messages: LogWrites<MessageView>,
+    files: LogWrites<FileView>,
+    group_threads: GroupWrites,
 }
 
 /// One batch's cold overlay over an immutable projection snapshot.
@@ -404,11 +1124,15 @@ pub struct ColdStore {
     writes: ColdWrites,
     current_seq: Seq,
     checkpoint: Option<Box<ColdStore>>,
+    preloaded: bool,
 }
 
 impl PartialEq for ColdStore {
     fn eq(&self, other: &Self) -> bool {
-        self.base == other.base && self.read_set == other.read_set && self.writes == other.writes
+        self.base == other.base
+            && self.read_set == other.read_set
+            && self.writes == other.writes
+            && self.preloaded == other.preloaded
     }
 }
 
@@ -422,6 +1146,20 @@ impl ColdStore {
             writes: ColdWrites::default(),
             current_seq: Seq::ZERO,
             checkpoint: None,
+            preloaded: false,
+        }
+    }
+
+    /// Builds an overlay over a projection snapshot read for a commit batch.
+    ///
+    /// A batch whose reducer removes a Group records the Group's thread-scope
+    /// delete even when the snapshot loaded no Thread rows, because the SQL
+    /// predicate removes the rows the snapshot did not name.
+    #[must_use]
+    pub fn from_preloaded_snapshot(snapshot: ColdSnapshot, read_set: ReadSet) -> Self {
+        Self {
+            preloaded: true,
+            ..Self::from_snapshot(snapshot, read_set)
         }
     }
 
@@ -435,6 +1173,7 @@ impl ColdStore {
             writes: ColdWrites::default(),
             current_seq: Seq::ZERO,
             checkpoint: None,
+            preloaded: false,
         }
     }
 
@@ -505,6 +1244,212 @@ impl ColdStore {
             Some(Change::Delete { .. }) => None,
             None => self.base.standing_firings.get(work),
         }
+    }
+
+    /// Returns the earliest Message with one ID in one Conversation from the
+    /// base snapshot or pending writes without read-set gating.
+    #[must_use]
+    pub fn message_value(&self, id: Id, chat: Id) -> Option<&MessageView> {
+        let changes = &self.writes.messages.changes;
+        let base = &self.base.messages;
+        let mut best: Option<(HistoryOrder, &MessageView)> = None;
+        if let Some(orders) = base.by_id.get(&(id, chat)) {
+            for order in orders {
+                let key = base.by_order[order];
+                match changes.get(&key) {
+                    Some(HistoryChange::Delete) => continue,
+                    Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                        best = Some((*order, value));
+                        break;
+                    }
+                    None => {
+                        best = Some((*order, &base.by_key[&key].value));
+                        break;
+                    }
+                }
+            }
+        }
+        for change in changes.values() {
+            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+                continue;
+            };
+            if value.id != id || value.chat != chat {
+                continue;
+            }
+            let order = value.history_order();
+            if best.is_none_or(|(known, _)| order < known) {
+                best = Some((order, value));
+            }
+        }
+        best.map(|(_, value)| value)
+    }
+
+    /// Returns one File in a Conversation from the base snapshot or pending
+    /// writes without read-set gating.
+    #[must_use]
+    pub fn file_value(&self, chat: Id, file: Id) -> Option<&FileView> {
+        let key = (file, chat);
+        match self.writes.files.changes.get(&key) {
+            Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => Some(value),
+            Some(HistoryChange::Delete) => None,
+            None => self.base.files.get_keyed(&key),
+        }
+    }
+
+    /// Returns one Group Thread from the base snapshot or pending writes
+    /// without read-set gating.
+    #[must_use]
+    pub fn thread_value(&self, group: Id, thread: Id) -> Option<&ThreadView> {
+        match self.writes.group_threads.groups.get(&group) {
+            Some(GroupDelta::Delete { .. }) => None,
+            Some(GroupDelta::Replace { threads, .. }) => threads.get(&thread),
+            None => match self.writes.group_threads.changes.get(&(group, thread)) {
+                Some(Change::Upsert(touch)) => Some(&touch.value),
+                Some(Change::Delete { .. }) => None,
+                None => self
+                    .base
+                    .group_threads
+                    .get(&group)
+                    .and_then(|threads| threads.get(&thread)),
+            },
+        }
+    }
+
+    /// Returns every Message from the base snapshot and pending writes in
+    /// cursor order.
+    #[must_use]
+    pub fn message_values(&self) -> Vec<&MessageView> {
+        let writes = &self.writes.messages.changes;
+        let mut values: Vec<&MessageView> = self
+            .base
+            .messages
+            .iter()
+            .filter(|message| !writes.contains_key(&message.history_key()))
+            .collect();
+        values.extend(writes.values().filter_map(|change| match change {
+            HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => Some(value),
+            HistoryChange::Delete => None,
+        }));
+        values.sort_by_key(|message| message.history_order());
+        values
+    }
+
+    /// Returns every File from the base snapshot and pending writes in cursor
+    /// order.
+    #[must_use]
+    pub fn file_values(&self) -> Vec<&FileView> {
+        let writes = &self.writes.files.changes;
+        let mut values: Vec<&FileView> = self
+            .base
+            .files
+            .iter()
+            .filter(|file| !writes.contains_key(&file.history_key()))
+            .collect();
+        values.extend(writes.values().filter_map(|change| match change {
+            HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => Some(value),
+            HistoryChange::Delete => None,
+        }));
+        values.sort_by_key(|file| file.history_order());
+        values
+    }
+
+    /// Returns a Chat's Messages after a cursor, marking the compaction
+    /// boundary a caller resolved from the cold store.
+    #[must_use]
+    pub fn messages_of_with_boundary(
+        &self,
+        chat: Id,
+        from: Option<Seq>,
+        boundary: Option<&CompactionView>,
+    ) -> Vec<MessageView> {
+        let after = from.unwrap_or(Seq::ZERO);
+        self.message_values()
+            .into_iter()
+            .filter(|message| message.chat == chat && message.seq > after)
+            .map(|message| {
+                let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
+                MessageView {
+                    compacted: Some(at_boundary),
+                    compacted_summary: boundary
+                        .filter(|_| at_boundary)
+                        .map(|view| view.summary.clone()),
+                    ..message.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// Builds the Model history for a Chat, oldest first.
+    #[must_use]
+    pub fn history(&self, chat: Id) -> Vec<(neha::record::Author, String)> {
+        self.message_values()
+            .into_iter()
+            .filter(|message| message.chat == chat)
+            .filter(|message| super::speaks_to_the_model(message))
+            .map(|message| (message.author, self.model_text(message)))
+            .collect()
+    }
+
+    /// Builds the Model history for a Chat between two cursors.
+    #[must_use]
+    pub fn history_between(
+        &self,
+        chat: Id,
+        after: Seq,
+        until: Seq,
+    ) -> Vec<(neha::record::Author, String)> {
+        self.message_values()
+            .into_iter()
+            .filter(|message| message.chat == chat && message.seq > after && message.seq <= until)
+            .filter(|message| super::speaks_to_the_model(message))
+            .map(|message| (message.author, self.model_text(message)))
+            .collect()
+    }
+
+    /// Returns what the Model reads for one Message.
+    #[must_use]
+    pub fn model_text(&self, message: &MessageView) -> String {
+        let mut text = self.message_text(message.chat, &message.text, &message.file_ids());
+        text.push_str(&super::app_context_prompt(&message.app_context));
+        text
+    }
+
+    /// Renders Message text and its Files from the same Conversation.
+    #[must_use]
+    pub fn message_text(&self, chat: Id, text: &str, file_ids: &[Id]) -> String {
+        super::chats::format_message_text(
+            text,
+            file_ids
+                .iter()
+                .filter_map(|file| self.file_value(chat, *file)),
+        )
+    }
+
+    /// Returns a Chat's Files after a cursor.
+    #[must_use]
+    pub fn files_of(&self, chat: Id, from: Option<Seq>) -> Vec<&FileView> {
+        let after = from.unwrap_or(Seq::ZERO);
+        self.file_values()
+            .into_iter()
+            .filter(|file| file.chat == chat && file.seq > after)
+            .collect()
+    }
+
+    /// Returns one Group's Threads, most recently active first.
+    #[must_use]
+    pub fn thread_values(&self, group: Id) -> Vec<ThreadView> {
+        let snapshot = self.snapshot();
+        let Some(threads) = snapshot.group_threads.get(&group) else {
+            return Vec::new();
+        };
+        let mut threads = threads.values().cloned().collect::<Vec<_>>();
+        threads.sort_by(|left, right| {
+            right
+                .last_activity_seq
+                .cmp(&left.last_activity_seq)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        threads
     }
 
     /// Iterates the loaded Memory entries and current in-batch writes.
@@ -605,6 +1550,15 @@ impl ColdStore {
             approvals: map_delta(&self.writes.approvals),
             compactions: map_delta(&self.writes.compactions),
             standing_firings: map_delta(&self.writes.standing_firings),
+            messages: HistoryDelta {
+                changes: self.writes.messages.changes.clone(),
+                projection: self.writes.messages.projection.clone(),
+            },
+            files: HistoryDelta {
+                changes: self.writes.files.changes.clone(),
+                projection: self.writes.files.projection.clone(),
+            },
+            group_threads: self.group_threads_delta(),
             vault_uses: SetDelta {
                 changes: {
                     let mut changes: Vec<((Id, Id), bool, Seq)> = self
@@ -620,6 +1574,76 @@ impl ColdStore {
         }
     }
 
+    fn group_threads_delta(&self) -> GroupThreadsDelta {
+        let mut group_ids = self
+            .writes
+            .group_threads
+            .groups
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        group_ids.sort_unstable();
+        let mut group_changes = Vec::with_capacity(group_ids.len());
+        let mut thread_changes = self
+            .writes
+            .group_threads
+            .changes
+            .iter()
+            .map(|(key, change)| (*key, change.clone()))
+            .collect::<Vec<_>>();
+        for group in group_ids {
+            match self
+                .writes
+                .group_threads
+                .groups
+                .get(&group)
+                .expect("a listed group exists")
+            {
+                GroupDelta::Delete { seq } => {
+                    thread_changes.retain(|(known, _)| known.0 != group);
+                    if self.base.group_threads.contains_key(&group) || self.preloaded {
+                        group_changes
+                            .push((group, super::overlay::GroupChange::Delete { seq: *seq }));
+                    }
+                }
+                GroupDelta::Replace {
+                    threads,
+                    touched,
+                    seq,
+                } => {
+                    let mut removed = self
+                        .base
+                        .group_threads
+                        .get(&group)
+                        .into_iter()
+                        .flat_map(|threads| threads.keys())
+                        .copied()
+                        .filter(|thread| !threads.contains_key(thread))
+                        .collect::<Vec<_>>();
+                    removed.sort_unstable();
+                    group_changes.push((
+                        group,
+                        super::overlay::GroupChange::Replace { seq: *seq, removed },
+                    ));
+                    for (thread, value) in threads {
+                        thread_changes.push((
+                            (group, *thread),
+                            Change::Upsert(Touch {
+                                value: value.clone(),
+                                seq: touched.get(thread).copied().unwrap_or(*seq),
+                            }),
+                        ));
+                    }
+                }
+            }
+        }
+        thread_changes.sort_by_key(|((group, thread), _)| (*group, *thread));
+        GroupThreadsDelta {
+            threads: thread_changes,
+            groups: group_changes,
+        }
+    }
+
     /// Folds this overlay's pending writes into its mutable base snapshot.
     ///
     /// Complete replay states flush after each applied event so their delta
@@ -631,9 +1655,13 @@ impl ColdStore {
             && self.writes.approvals.is_empty()
             && self.writes.compactions.is_empty()
             && self.writes.standing_firings.is_empty()
+            && self.writes.messages.is_empty()
+            && self.writes.files.is_empty()
+            && self.writes.group_threads.is_empty()
         {
             return;
         }
+        let group_delta = self.group_threads_delta();
         let writes = std::mem::take(&mut self.writes);
         let delta = ColdDelta {
             memories: map_delta(&writes.memories),
@@ -641,6 +1669,9 @@ impl ColdStore {
             approvals: map_delta(&writes.approvals),
             compactions: map_delta(&writes.compactions),
             standing_firings: map_delta(&writes.standing_firings),
+            messages: writes.messages.into_delta(),
+            files: writes.files.into_delta(),
+            group_threads: group_delta,
             vault_uses: SetDelta {
                 changes: writes
                     .vault_uses
@@ -1118,8 +2149,254 @@ impl ColdAccess for ColdStore {
         ColdStore::standing_firing_history(self, work)
     }
 
+    fn message(&self, id: Id, chat: Id) -> Lookup<&MessageView, Messages> {
+        if !self.read_set.contains::<Messages>(&(id, chat)) {
+            return Lookup::NotLoaded(EntityKey { key: (id, chat) });
+        }
+        self.message_value(id, chat)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn push_message(&mut self, value: MessageView) {
+        self.writes.messages.push(value);
+    }
+
+    fn remove_messages_in_chats(&mut self, scopes: &HashSet<Id>, seq: Seq) {
+        self.writes
+            .messages
+            .remove_scopes(scopes, seq, &self.base.messages);
+    }
+
+    fn file(&self, key: &HistoryKey) -> Lookup<&FileView, Files> {
+        if let Some(change) = self.writes.files.changes.get(key) {
+            return match change {
+                HistoryChange::Upsert(value) | HistoryChange::Recreate(value) => {
+                    Lookup::Loaded(value)
+                }
+                HistoryChange::Delete => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Files>(key) {
+            return Lookup::NotLoaded(EntityKey { key: *key });
+        }
+        self.base
+            .files
+            .get_keyed(key)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn push_file(&mut self, value: FileView) {
+        self.writes.files.push(value);
+    }
+
+    fn remove_file(&mut self, key: &HistoryKey, seq: Seq) -> bool {
+        self.writes.files.remove_key(key, seq, &self.base.files)
+    }
+
+    fn remove_files_in_chats(&mut self, scopes: &HashSet<Id>, seq: Seq) {
+        self.writes
+            .files
+            .remove_scopes(scopes, seq, &self.base.files);
+    }
+
+    fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, GroupThreads> {
+        if let Some(GroupDelta::Delete { .. }) = self.writes.group_threads.groups.get(&group) {
+            return Lookup::Absent;
+        }
+        if let Some(GroupDelta::Replace { threads, .. }) =
+            self.writes.group_threads.groups.get(&group)
+        {
+            return threads.get(&thread).map_or(Lookup::Absent, Lookup::Loaded);
+        }
+        if let Some(change) = self.writes.group_threads.changes.get(&(group, thread)) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<GroupThreads>(&(group, thread)) {
+            return Lookup::NotLoaded(EntityKey {
+                key: (group, thread),
+            });
+        }
+        self.base
+            .group_threads
+            .get(&group)
+            .and_then(|threads| threads.get(&thread))
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, GroupThreads> {
+        let seq = self.current_seq;
+        if self.writes.group_threads.groups.contains_key(&group) {
+            return match self.writes.group_threads.groups.get_mut(&group) {
+                Some(GroupDelta::Delete { .. }) => Lookup::Absent,
+                Some(GroupDelta::Replace {
+                    threads, touched, ..
+                }) => match threads.get_mut(&thread) {
+                    Some(value) => {
+                        touched.insert(thread, seq);
+                        Lookup::Loaded(value)
+                    }
+                    None => Lookup::Absent,
+                },
+                None => unreachable!("the group delta was just found"),
+            };
+        }
+        if !self
+            .writes
+            .group_threads
+            .changes
+            .contains_key(&(group, thread))
+        {
+            if !self.read_set.contains::<GroupThreads>(&(group, thread)) {
+                return Lookup::NotLoaded(EntityKey {
+                    key: (group, thread),
+                });
+            }
+            if let Some(value) = self
+                .base
+                .group_threads
+                .get(&group)
+                .and_then(|threads| threads.get(&thread))
+                .cloned()
+            {
+                self.writes
+                    .group_threads
+                    .changes
+                    .insert((group, thread), Change::Upsert(Touch { value, seq }));
+            }
+        }
+        if let Some(Change::Upsert(touch)) =
+            self.writes.group_threads.changes.get_mut(&(group, thread))
+        {
+            touch.seq = seq;
+        }
+        match self.writes.group_threads.changes.get_mut(&(group, thread)) {
+            Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
+        let seq = self.current_seq;
+        if matches!(
+            self.writes.group_threads.groups.get(&group),
+            Some(GroupDelta::Delete { .. })
+        ) {
+            self.writes.group_threads.groups.insert(
+                group,
+                GroupDelta::Replace {
+                    threads: HashMap::new(),
+                    touched: HashMap::new(),
+                    seq,
+                },
+            );
+        }
+        if let Some(GroupDelta::Replace {
+            threads, touched, ..
+        }) = self.writes.group_threads.groups.get_mut(&group)
+        {
+            threads.insert(thread, value);
+            touched.insert(thread, seq);
+            return;
+        }
+        self.writes
+            .group_threads
+            .changes
+            .insert((group, thread), Change::Upsert(Touch { value, seq }));
+    }
+
+    fn create_group_threads(&mut self, group: Id) {
+        let seq = self.current_seq;
+        self.writes
+            .group_threads
+            .changes
+            .retain(|(known, _), _| *known != group);
+        self.writes.group_threads.groups.insert(
+            group,
+            GroupDelta::Replace {
+                threads: HashMap::new(),
+                touched: HashMap::new(),
+                seq,
+            },
+        );
+    }
+
+    fn remove_group_threads(&mut self, group: Id) -> bool {
+        let seq = self.current_seq;
+        let existed = match self.writes.group_threads.groups.get(&group) {
+            Some(GroupDelta::Delete { .. }) => false,
+            Some(GroupDelta::Replace { .. }) => true,
+            None => {
+                self.base.group_threads.contains_key(&group)
+                    || self
+                        .writes
+                        .group_threads
+                        .changes
+                        .keys()
+                        .any(|(known, _)| *known == group)
+            }
+        };
+        if !existed {
+            if self.preloaded
+                && !matches!(
+                    self.writes.group_threads.groups.get(&group),
+                    Some(GroupDelta::Delete { .. })
+                )
+            {
+                self.writes
+                    .group_threads
+                    .groups
+                    .insert(group, GroupDelta::Delete { seq });
+            }
+            return false;
+        }
+        self.writes
+            .group_threads
+            .changes
+            .retain(|(known, _), _| *known != group);
+        self.writes
+            .group_threads
+            .groups
+            .insert(group, GroupDelta::Delete { seq });
+        true
+    }
+
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError> {
-        self.base.messages.get_at(chat, seq)
+        if !self.base.messages.cursor_complete(chat, seq) {
+            return Err(HistoryError::NotLoaded(chat, seq));
+        }
+        let mut best: Option<&MessageView> = None;
+        for change in self.writes.messages.changes.values() {
+            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+                continue;
+            };
+            if value.chat == chat
+                && value.seq == seq
+                && best.is_none_or(|known| value.history_order() < known.history_order())
+            {
+                best = Some(value);
+            }
+        }
+        if let Some(value) = best {
+            return Ok(Some(value));
+        }
+        let Some(base) = self.base.messages.get_at(chat, seq)? else {
+            return Ok(None);
+        };
+        Ok(
+            match self.writes.messages.changes.get(&base.history_key()) {
+                Some(HistoryChange::Delete) => None,
+                Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value))
+                    if value.seq == seq =>
+                {
+                    Some(value)
+                }
+                Some(HistoryChange::Upsert(_) | HistoryChange::Recreate(_)) => None,
+                None => Some(base),
+            },
+        )
     }
 }
 
@@ -1404,7 +2681,103 @@ impl ReplayState {
         } else {
             self.compaction(chat)
         };
-        self.hot.messages_of_with_boundary(chat, from, compaction)
+        self.cold.messages_of_with_boundary(chat, from, compaction)
+    }
+
+    /// Returns one Message in a Conversation.
+    ///
+    /// A repeated Message ID may name several cursors; this returns the
+    /// earliest entry in cursor order.
+    #[must_use]
+    pub fn message(&self, id: Id, chat: Id) -> Option<&MessageView> {
+        self.cold.message_value(id, chat)
+    }
+
+    /// Returns the Message at one Conversation cursor.
+    pub fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError> {
+        self.cold.message_at(chat, seq)
+    }
+
+    /// Returns one File of a Chat.
+    #[must_use]
+    pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
+        self.cold.file_value(chat, file)
+    }
+
+    /// Returns a File in a Conversation the User can read.
+    #[must_use]
+    pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
+        self.cold.file_values().into_iter().find(|view| {
+            view.id == file
+                && (self.hot.owned_chat(view.chat, owner).is_some()
+                    || self.hot.reads_group(view.chat, owner).is_some())
+        })
+    }
+
+    /// Returns a Chat's Files after a cursor.
+    #[must_use]
+    pub fn files_of(&self, chat: Id, from: Option<Seq>) -> Vec<&FileView> {
+        self.cold.files_of(chat, from)
+    }
+
+    /// Builds the Model history for a Chat, oldest first.
+    #[must_use]
+    pub fn history(&self, chat: Id) -> Vec<(neha::record::Author, String)> {
+        self.cold.history(chat)
+    }
+
+    /// Builds the Model history for a Chat between two cursors.
+    #[must_use]
+    pub fn history_between(
+        &self,
+        chat: Id,
+        after: Seq,
+        until: Seq,
+    ) -> Vec<(neha::record::Author, String)> {
+        self.cold.history_between(chat, after, until)
+    }
+
+    /// Returns what the Model reads for one Message.
+    #[must_use]
+    pub fn model_text(&self, message: &MessageView) -> String {
+        self.cold.model_text(message)
+    }
+
+    /// Renders Message text and its Files from the same Conversation.
+    #[must_use]
+    pub fn message_text(&self, chat: Id, text: &str, file_ids: &[Id]) -> String {
+        self.cold.message_text(chat, text, file_ids)
+    }
+
+    /// Returns one Thread of a Group.
+    #[must_use]
+    pub fn thread(&self, group: Id, root: Id) -> Option<&ThreadView> {
+        self.cold.thread_value(group, root)
+    }
+
+    /// Returns a Group's Threads, most recently active first.
+    #[must_use]
+    pub fn threads_of(&self, group: Id) -> Vec<super::ThreadSummary> {
+        self.cold
+            .thread_values(group)
+            .into_iter()
+            .map(|thread| super::ThreadSummary {
+                status: self.hot.thread_status(group, thread.id),
+                background: Some(self.hot.background_for_thread(group, thread.id, None)),
+                thread,
+            })
+            .collect()
+    }
+
+    /// Returns the exact answer recorded for one Question call.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
+        self.hot
+            .question_answer_with(run, step, call, |answer, chat| {
+                self.cold
+                    .message_value(answer, chat)
+                    .map(|message| self.cold.model_text(message))
+            })
     }
 
     /// Returns recent firings, newest first.

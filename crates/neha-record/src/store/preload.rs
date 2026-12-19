@@ -1,18 +1,17 @@
 //! The historical state a commit batch reads before reducing its events.
 //!
-//! The live State still carries every File today. A Space that unloads that
-//! history instead reads the Files one batch's reducer will point-read from the
-//! projection, before the append transaction opens. The preload records the
+//! A Space that unloads cold history reads the Files and Messages one batch's
+//! reducer will point-read from the projection, before the append transaction
+//! opens. The preload records the
 //! projection snapshot's cursor and manifest, so [`crate::commit::CommitPlan`]
 //! can refuse a snapshot that is not the plan's expected sequence.
 //!
 //! A File is keyed by `(id, chat)`: one ID may exist in two Conversations, so a
-//! point read names both. `file_scopes` stores exactly that key, which
-//! means a requested Conversation's row proves that attachment and a missing
-//! row is the File being absent from that Conversation, not an unprovable one.
-//! A whole Conversation's File scope is complete when the reader fetched it in
-//! one snapshot, so a Conversation cascade either removes every File or fails
-//! as a whole before it changes anything.
+//! point read names both. `file_scopes` stores exactly that key, which means a
+//! requested Conversation's row proves that attachment and a missing row is
+//! the File being absent from that Conversation, not an unprovable one.
+//! `file_scopes` also loads the rows a Conversation cascade removes, because
+//! the projection deletes those rows per File.
 //!
 //! A cascade that deletes a Bot or removes a User also deletes Runs. The
 //! reducer may not scan the resident Run history for them once that history is
@@ -21,9 +20,8 @@
 //! writers apply (#657), and the reducer deletes those typed ids instead of
 //! retaining the Run map.
 //!
-//! Only File history and the cascaded Run ids are preloaded at this stage. A
-//! batch that point-reads another historical collection needs that collection's
-//! own preload entries.
+//! A batch that point-reads another historical collection needs that
+//! collection's own preload entries.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -37,8 +35,8 @@ use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    ColdSnapshot, FileView, HistoryCollection, MessageView, PageAcl, PageRecord, QuestionView,
-    ReadSet, RunView, State, StateAccess, TaskView, ThreadView,
+    ColdSnapshot, FileLog, FileView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView,
+    ReadSet, RunView, State, StateAccess, TaskView,
 };
 
 use super::StoreError;
@@ -89,9 +87,6 @@ pub struct PreloadRequest {
     pub file_ids: BTreeSet<Id>,
     /// The Conversations whose complete File scope the batch's cascades touch.
     pub file_scopes: BTreeSet<Id>,
-    /// The private Chats whose Messages a cascade removes in SQL without
-    /// loading their rows into RAM.
-    pub message_scopes: BTreeSet<Id>,
     /// Specific `(chat, up_to_seq)` cursors checked by `ChatCompacted`.
     pub message_cursors: BTreeSet<(Id, Seq)>,
     /// `(message, chat)` point reads to fetch from SQL.
@@ -161,7 +156,6 @@ impl Default for PreloadRequest {
             expected_seq: Seq::ZERO,
             file_ids: BTreeSet::new(),
             file_scopes: BTreeSet::new(),
-            message_scopes: BTreeSet::new(),
             message_cursors: BTreeSet::new(),
             sql_messages: BTreeSet::new(),
             sql_pages: BTreeSet::new(),
@@ -615,13 +609,11 @@ impl PreloadRequest {
                     }
                 }
                 EventData::BoardDeleted(deleted) => {
-                    request.message_scopes.insert(deleted.board);
                     file_scopes.insert(deleted.board);
                 }
                 EventData::UserRemoved(removed) => {
                     let chats = take_chats(&mut chats, |(owner, _)| *owner == removed.user);
                     file_scopes.extend(chats.iter().copied());
-                    request.message_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Chats(chats));
                     request.page_owner_scopes.insert(removed.user);
                     for (page, acl) in &base.page_acls {
@@ -633,7 +625,6 @@ impl PreloadRequest {
                 EventData::BotDeleted(deleted) => {
                     let chats = take_chats(&mut chats, |(_, bot)| *bot == deleted.bot);
                     file_scopes.extend(chats.iter().copied());
-                    request.message_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Bot {
                         bot: deleted.bot,
                         chats,
@@ -795,10 +786,6 @@ pub struct PreloadBatch {
     pub watermark: Seq,
     /// Whether the reader observed a different cursor than the request named.
     pub stale: bool,
-    /// The projected Files, keyed by ID and Conversation.
-    pub files: HistoryCollection<FileView>,
-    /// The projected Messages, when loaded for a partial-base commit.
-    pub messages: Option<HistoryCollection<MessageView>>,
     /// The projected Pages and their immutable versions.
     pub pages: HashMap<Id, PageRecord>,
     /// The projected Page ACLs (for `UserRemoved` ACL sync & `PageCreated` checks).
@@ -811,10 +798,6 @@ pub struct PreloadBatch {
     pub runs: HashMap<Id, RunView>,
     /// The projected historical Questions not resident in Hot `State::questions`.
     pub questions: HashMap<Id, QuestionView>,
-    /// The projected Group Threads.
-    pub group_threads: HashMap<(Id, Id), ThreadView>,
-    /// The Conversations whose whole File scope is resident.
-    pub complete_file_scopes: HashSet<Id>,
     /// The historical point reads the rows make available.
     pub read_set: ReadSet,
     /// The Runs each cascade scope removes, as the projection named them.
@@ -824,34 +807,17 @@ pub struct PreloadBatch {
 }
 
 impl PreloadBatch {
-    /// Assembles a batch from an already validated File row set.
-    pub fn new(
-        watermark: Seq,
-        mut read_set: ReadSet,
-        rows: impl IntoIterator<Item = FileView>,
-        complete_file_scopes: HashSet<Id>,
-    ) -> Self {
-        let mut files = BTreeMap::new();
-        for row in rows {
-            read_set.insert_file(row.id, row.chat);
-            files.insert((row.id, row.chat), row);
-        }
+    /// Builds a zero-SQL batch with the batch's read set at one watermark.
+    pub fn new(watermark: Seq, read_set: ReadSet) -> Self {
         Self {
             watermark,
             stale: false,
-            files: HistoryCollection::preloaded(
-                files.into_values(),
-                complete_file_scopes.iter().copied(),
-            ),
-            messages: None,
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
             cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
-            group_threads: HashMap::new(),
-            complete_file_scopes,
             read_set,
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
@@ -860,9 +826,15 @@ impl PreloadBatch {
 
     /// Builds a zero-SQL batch for a request that needs no projection reads.
     pub fn empty_for_request(watermark: Seq, request: PreloadRequest) -> Self {
-        let message_scopes = request.message_scopes;
-        let message_cursors = request.message_cursors;
-        let complete_file_scopes = request.file_scopes.into_iter().collect::<HashSet<_>>();
+        let mut cold = ColdSnapshot::new(watermark);
+        cold.messages = MessageLog::preloaded(
+            std::iter::empty::<MessageView>(),
+            request.message_cursors.iter().copied(),
+        );
+        cold.files = FileLog::preloaded(
+            std::iter::empty::<FileView>(),
+            std::iter::empty::<(Id, Seq)>(),
+        );
         let mut run_ids = BTreeMap::new();
         let mut active_run_ids = BTreeMap::new();
         for scope in request.run_scopes {
@@ -874,22 +846,12 @@ impl PreloadBatch {
         Self {
             watermark,
             stale: false,
-            files: HistoryCollection::preloaded(
-                std::iter::empty::<FileView>(),
-                complete_file_scopes.iter().copied(),
-            ),
-            messages: Some(
-                HistoryCollection::preloaded(std::iter::empty::<MessageView>(), message_scopes)
-                    .with_complete_cursors(message_cursors),
-            ),
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
-            cold: ColdSnapshot::new(watermark),
+            cold,
             runs: HashMap::new(),
             questions: HashMap::new(),
-            group_threads: HashMap::new(),
-            complete_file_scopes,
             read_set: request.read_set,
             run_ids,
             active_run_ids,
@@ -917,13 +879,6 @@ impl PreloadBatch {
         for (scope, ids) in active_run_ids {
             self.active_run_ids.entry(scope).or_default().extend(ids);
         }
-        self
-    }
-
-    /// Attaches preloaded Messages, complete scopes, and complete cursors.
-    #[must_use]
-    pub fn with_messages(mut self, messages: HistoryCollection<MessageView>) -> Self {
-        self.messages = Some(messages);
         self
     }
 
@@ -963,6 +918,9 @@ impl PreloadBatch {
     /// Attaches the projected cold snapshot.
     #[must_use]
     pub fn with_cold(mut self, cold: ColdSnapshot) -> Self {
+        for file in cold.files.iter_loaded() {
+            self.read_set.insert_file(file.id, file.chat);
+        }
         self.cold = cold;
         self
     }
@@ -981,23 +939,14 @@ impl PreloadBatch {
         self
     }
 
-    /// Attaches preloaded Group Threads.
-    #[must_use]
-    pub fn with_group_threads(mut self, group_threads: HashMap<(Id, Id), ThreadView>) -> Self {
-        self.group_threads = group_threads;
-        self
-    }
-
     /// Assembles a batch from one projection snapshot's row set.
     pub fn from_projection(
         watermark: Seq,
         request: PreloadRequest,
-        rows: impl IntoIterator<Item = FileView>,
         run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
         active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     ) -> Self {
-        let complete_file_scopes = request.file_scopes.into_iter().collect::<HashSet<_>>();
-        Self::new(watermark, request.read_set, rows, complete_file_scopes)
+        Self::new(watermark, request.read_set)
             .with_run_ids(run_ids)
             .with_active_run_ids(active_run_ids)
     }
@@ -1006,24 +955,8 @@ impl PreloadBatch {
     /// expected sequence. `CommitPlan` rejects it before reducing anything.
     pub fn stale(watermark: Seq, read_set: ReadSet) -> Self {
         Self {
-            watermark,
             stale: true,
-            files: HistoryCollection::preloaded(
-                std::iter::empty::<FileView>(),
-                std::iter::empty::<Id>(),
-            ),
-            messages: None,
-            pages: HashMap::new(),
-            page_acls: HashMap::new(),
-            tasks: BTreeMap::new(),
-            cold: ColdSnapshot::new(watermark),
-            runs: HashMap::new(),
-            questions: HashMap::new(),
-            group_threads: HashMap::new(),
-            complete_file_scopes: HashSet::new(),
-            read_set,
-            run_ids: BTreeMap::new(),
-            active_run_ids: BTreeMap::new(),
+            ..Self::new(watermark, read_set)
         }
     }
 }
@@ -1059,7 +992,7 @@ mod tests {
 
     use super::*;
     use crate::projection::HOT_STATE_MANIFEST_VERSION;
-    use crate::state::{ChatStatus, ChatView, HistoryCollection};
+    use crate::state::{ChatStatus, ChatView, FileLog};
 
     fn seq(value: i64) -> Seq {
         Seq::from_i64(value).unwrap()
@@ -1204,14 +1137,13 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_board_preloads_its_complete_message_and_file_scopes() {
+    fn deleting_a_board_preloads_its_complete_file_scope() {
         let board = Id::new();
         let deletion = draft(
             EventKind::BoardDeleted,
             json!({"board": board, "members": [Id::new()]}),
         );
         let request = PreloadRequest::for_batch(&State::default(), seq(9), &[deletion]);
-        assert_eq!(request.message_scopes, BTreeSet::from([board]));
         assert_eq!(request.file_scopes, BTreeSet::from([board]));
         assert!(request.run_scopes.is_empty());
     }
@@ -1223,7 +1155,6 @@ mod tests {
         let chat = Id::new();
         let mut base = State::default();
         base.chats.insert(chat, chat_view(member, Id::new()));
-        base.files = HistoryCollection::preloaded([], []);
         let drafts = [draft(
             EventKind::UserRemoved,
             json!({"user": member, "owner": owner}),
@@ -1303,17 +1234,12 @@ mod tests {
             chats: vec![chat_a],
         };
         let chat_scope = RunScope::Chats(vec![chat_b]);
-        let batch = PreloadBatch::new(
-            seq(4),
-            ReadSet::default(),
-            std::iter::empty::<FileView>(),
-            HashSet::new(),
-        )
-        .with_run_ids([
-            (bot_scope.clone(), BTreeSet::from([first, second])),
-            (chat_scope.clone(), BTreeSet::from([third])),
-        ])
-        .with_active_run_ids([(bot_scope.clone(), BTreeSet::from([first]))]);
+        let batch = PreloadBatch::new(seq(4), ReadSet::default())
+            .with_run_ids([
+                (bot_scope.clone(), BTreeSet::from([first, second])),
+                (chat_scope.clone(), BTreeSet::from([third])),
+            ])
+            .with_active_run_ids([(bot_scope.clone(), BTreeSet::from([first]))]);
 
         assert_eq!(
             batch.run_ids.get(&bot_scope),
@@ -1341,38 +1267,33 @@ mod tests {
         read_set.insert_file(file, one);
         read_set.insert_file(file, two);
 
-        let batch = PreloadBatch::new(
-            seq(4),
-            read_set,
-            [
+        let batch = PreloadBatch::new(seq(4), read_set).with_cold(ColdSnapshot {
+            files: FileLog::from_complete([
                 file_view(one, file),
                 file_view(two, file),
                 file_view(one, file),
-            ],
-            HashSet::from([one]),
-        );
+            ]),
+            ..ColdSnapshot::new(seq(4))
+        });
 
         assert_eq!(batch.watermark, seq(4));
-        assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get_keyed(&(file, one)).unwrap().chat, one);
-        assert_eq!(batch.files.get_keyed(&(file, two)).unwrap().chat, two);
-        assert_eq!(batch.complete_file_scopes, HashSet::from([one]));
+        assert_eq!(batch.cold.files.len(), 2);
+        assert_eq!(batch.cold.files.get_keyed(&(file, one)).unwrap().chat, one);
+        assert_eq!(batch.cold.files.get_keyed(&(file, two)).unwrap().chat, two);
         assert!(batch.read_set.allows_file(file, one));
         assert!(batch.read_set.allows_file(file, two));
     }
 
     #[test]
-    fn a_requested_scope_is_complete_even_when_it_holds_no_files() {
+    fn a_requested_scope_with_no_files_stays_absent() {
         let (chat, file) = (Id::new(), Id::new());
         let batch = PreloadBatch::from_projection(
             seq(3),
             preload_request(3, [file], [chat], &[]),
-            [],
             BTreeMap::new(),
             BTreeMap::new(),
         );
-        assert!(batch.files.is_empty());
-        assert_eq!(batch.complete_file_scopes, HashSet::from([chat]));
+        assert!(batch.cold.files.is_empty());
         assert!(!batch.read_set.allows_file(file, chat));
     }
 
@@ -1382,12 +1303,10 @@ mod tests {
         let batch = PreloadBatch::from_projection(
             seq(3),
             preload_request(3, [file], [], &[]),
-            [],
             BTreeMap::new(),
             BTreeMap::new(),
         );
-        assert!(batch.files.is_empty());
-        assert!(batch.complete_file_scopes.is_empty());
+        assert!(batch.cold.files.is_empty());
         assert!(!batch.read_set.allows_file(file, Id::new()));
     }
 
@@ -1401,17 +1320,24 @@ mod tests {
             [chat_a, chat_b],
             &[(file, chat_a), (file, chat_b)],
         );
-        let batch = PreloadBatch::from_projection(
-            seq(3),
-            request,
-            [file_view(chat_a, file), file_view(chat_b, file)],
-            BTreeMap::new(),
-            BTreeMap::new(),
+        let batch =
+            PreloadBatch::from_projection(seq(3), request, BTreeMap::new(), BTreeMap::new())
+                .with_cold(ColdSnapshot {
+                    files: FileLog::from_complete([
+                        file_view(chat_a, file),
+                        file_view(chat_b, file),
+                    ]),
+                    ..ColdSnapshot::new(seq(3))
+                });
+        assert_eq!(batch.cold.files.len(), 2);
+        assert_eq!(
+            batch.cold.files.get_keyed(&(file, chat_a)).unwrap().chat,
+            chat_a
         );
-        assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get_keyed(&(file, chat_a)).unwrap().chat, chat_a);
-        assert_eq!(batch.files.get_keyed(&(file, chat_b)).unwrap().chat, chat_b);
-        assert_eq!(batch.complete_file_scopes, HashSet::from([chat_a, chat_b]));
+        assert_eq!(
+            batch.cold.files.get_keyed(&(file, chat_b)).unwrap().chat,
+            chat_b
+        );
     }
 
     /// The writer manifest covers `BoardDto.failed`, `BoardDto.deleted_bots`,
@@ -1526,7 +1452,6 @@ mod tests {
         let batch = PreloadBatch::stale(seq(6), ReadSet::default());
         assert!(batch.stale);
         assert_eq!(batch.watermark, seq(6));
-        assert!(batch.files.is_empty());
-        assert!(batch.complete_file_scopes.is_empty());
+        assert!(batch.cold.files.is_empty());
     }
 }

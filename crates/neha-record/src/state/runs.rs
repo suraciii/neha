@@ -16,7 +16,12 @@ use super::waits::{self, ResumeKind, WaitTransition};
 use super::*;
 
 /// Projects one `RunQueued` event into its Run and Conversation state.
-pub(super) fn apply_queued<S>(state: &mut S, event: &Event, data: RunQueued) -> Result<(), String>
+pub(super) fn apply_queued<S, C: ColdAccess>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunQueued,
+) -> Result<(), String>
 where
     S: StateAccess,
 {
@@ -31,7 +36,7 @@ where
     } else if !state.can_act_in_conversation(data.chat, data.bot, acting) {
         return Err("a queued Group run needs a member and its Bot Access".to_owned());
     }
-    if let Some(message) = optional(state.message(data.message, data.chat))?
+    if let Some(message) = optional(cold.message(data.message, data.chat))?
         && let Some(handoff) = &message.handoff
         // A child Run and a delivery Run anchor to the Handoff Message for
         // their Thread, but they are not the Handoff's target: they carry
@@ -53,7 +58,7 @@ where
     if present(state.run(&data.run))? {
         return Err("a run is queued once".to_owned());
     }
-    let source_message = optional(state.message(data.message, data.chat))?;
+    let source_message = optional(cold.message(data.message, data.chat))?;
     let thread_id = source_message
         .and_then(|message| message.thread_id)
         .or_else(|| process_wake_thread(&data));
@@ -155,7 +160,12 @@ pub(super) fn process_wake_thread(data: &neha::record::RunQueued) -> Option<Id> 
 }
 
 /// Projects one `RunStarted` event into its Run and Conversation state.
-pub(super) fn apply_started<S>(state: &mut S, event: &Event, data: RunStarted) -> Result<(), String>
+pub(super) fn apply_started<S, C: ColdAccess>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunStarted,
+) -> Result<(), String>
 where
     S: StateAccess,
 {
@@ -170,7 +180,7 @@ where
     } else {
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
-        let source_message = optional(state.message(data.message, data.chat))?;
+        let source_message = optional(cold.message(data.message, data.chat))?;
         let thread_id = source_message.and_then(|message| message.thread_id);
         let attended =
             source_message.is_some_and(|message| matches!(message.author, Author::User(_)));
@@ -583,8 +593,9 @@ where
 }
 
 /// Projects one `RunReply` event into its Run and Conversation state.
-pub(super) fn apply_reply<S: StateAccess>(
+pub(super) fn apply_reply<S: StateAccess, C: ColdAccess>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: RunReply,
 ) -> Result<(), String> {
@@ -594,7 +605,7 @@ pub(super) fn apply_reply<S: StateAccess>(
     }
     let (run_bot, run_chat, run_acting) = (run.bot, run.chat, run.acting);
     let parent_thread =
-        optional(state.message(run.message, run_chat))?.and_then(|message| message.thread_id);
+        optional(cold.message(run.message, run_chat))?.and_then(|message| message.thread_id);
     let pair = run.computer.map(|computer| (computer, run_bot));
     // A reply consumes exactly the steered Messages the request read. The
     // record's own list decides the input a replay rebuilds, so a list that
@@ -657,7 +668,7 @@ pub(super) fn apply_reply<S: StateAccess>(
     }
     for child in &data.consumed_deliveries {
         let child_run = required(state.run(child), "a delivery must name an existing Run")?;
-        let child_thread = optional(state.message(child_run.message, child_run.chat))?
+        let child_thread = optional(cold.message(child_run.message, child_run.chat))?
             .and_then(|message| message.thread_id);
         if child_run.subagent.is_none()
             || child_run.bot != run_bot
@@ -686,7 +697,12 @@ pub(super) fn apply_reply<S: StateAccess>(
 /// and still be working, its acting User must be the author, and the Message
 /// must be that User's Message in the Run's Conversation. The write path
 /// checks the same rules against the Bot's one active Run.
-pub(super) fn apply_steered<S>(state: &mut S, event: &Event, data: RunSteered) -> Result<(), String>
+pub(super) fn apply_steered<S, C: ColdAccess>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunSteered,
+) -> Result<(), String>
 where
     S: StateAccess,
 {
@@ -704,7 +720,7 @@ where
         return Err("a steer names the User its Run acts for".to_owned());
     }
     let message = required(
-        state.message(data.message, run.chat),
+        cold.message(data.message, run.chat),
         "a steer names a recorded Message",
     )?;
     if message.chat != run.chat || message.author != Author::User(sender) {
@@ -1225,10 +1241,10 @@ impl State {
             return Vec::new();
         }
         // A Group Thread is its own Conversation: a Subagent spawned in one
-        // Thread is never delivered to a Run in another.
-        let thread = self
-            .message(view.message, view.chat)
-            .and_then(|message| message.thread_id);
+        // Thread is never delivered to a Run in another. The Run records the
+        // Thread it was queued under; Message history is cold, so a legacy Run
+        // without a recorded Thread falls back to no Thread for both sides.
+        let thread = view.thread_id;
         let mut deliveries: Vec<RunView> = self
             .runs
             .values()
@@ -1237,10 +1253,7 @@ impl State {
                     && child.bot == view.bot
                     && child.chat == view.chat
                     && child.acting == view.acting
-                    && self
-                        .message(child.message, child.chat)
-                        .and_then(|message| message.thread_id)
-                        == thread
+                    && child.thread_id == thread
                     && child.status.is_terminal()
                     && !child.delivered
             })

@@ -9,31 +9,6 @@ use super::*;
 /// projection keeps the Run for the later status wait.
 async fn wait_for_child(running: &Running, chat: Id) -> Id {
     for _ in 0..500 {
-        {
-            let state = running.test_fields().state.read().unwrap();
-            if let Some(run) = state
-                .runs
-                .values()
-                .find(|run| run.chat == chat && run.subagent.is_some())
-            {
-                return run.id;
-            }
-            if let Some(child) = state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
-                })
-                .find_map(|run| {
-                    state
-                        .messages
-                        .get_first(run.message, chat)
-                        .and_then(|message| message.run)
-                })
-            {
-                return child;
-            }
-        }
         let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
@@ -48,19 +23,19 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
         {
             return run.id;
         }
-        let mut replayed = neha_space::state::ReplayState::default();
-        running
-            .test_fields()
-            .store
-            .replay(&mut replayed)
-            .await
-            .unwrap();
-        if let Some(run) = replayed
+        if let Some(child) = replayed
             .runs
             .values()
-            .find(|run| run.chat == chat && run.subagent.is_some())
+            .filter(|run| {
+                run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
+            })
+            .find_map(|run| {
+                replayed
+                    .message(run.message, chat)
+                    .and_then(|message| message.run)
+            })
         {
-            return run.id;
+            return child;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }

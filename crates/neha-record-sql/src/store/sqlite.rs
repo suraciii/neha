@@ -4183,7 +4183,7 @@ mod preload_tests {
     }
 
     #[tokio::test]
-    async fn preload_reads_ids_and_complete_scopes_from_one_snapshot() {
+    async fn preload_reads_ids_and_file_scopes_from_one_snapshot() {
         let pool = pool().await;
         insert_markers(
             &pool,
@@ -4209,14 +4209,19 @@ mod preload_tests {
             .unwrap();
 
         assert_eq!(batch.watermark, Seq::from_i64(5).unwrap());
-        assert_eq!(batch.complete_file_scopes, [chat_a].into_iter().collect());
-        assert_eq!(batch.files.len(), 3);
-        assert_eq!(batch.files.get_keyed(&(by_id, chat_a)).unwrap().id, by_id);
+        assert_eq!(batch.cold.files.len(), 3);
         assert_eq!(
-            batch.files.get_keyed(&(by_scope, chat_a)).unwrap().id,
+            batch.cold.files.get_keyed(&(by_id, chat_a)).unwrap().id,
+            by_id
+        );
+        assert_eq!(
+            batch.cold.files.get_keyed(&(by_scope, chat_a)).unwrap().id,
             by_scope
         );
-        assert_eq!(batch.files.get_keyed(&(shared, chat_b)).unwrap().id, shared);
+        assert_eq!(
+            batch.cold.files.get_keyed(&(shared, chat_b)).unwrap().id,
+            shared
+        );
         assert!(batch.read_set.allows_file(by_id, chat_a));
         assert!(batch.read_set.allows_file(by_scope, chat_a));
         assert!(batch.read_set.allows_file(shared, chat_b));
@@ -4241,9 +4246,15 @@ mod preload_tests {
             .preload(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
             .await
             .unwrap();
-        assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get_keyed(&(file, chat_a)).unwrap().chat, chat_a);
-        assert_eq!(batch.files.get_keyed(&(file, chat_b)).unwrap().chat, chat_b);
+        assert_eq!(batch.cold.files.len(), 2);
+        assert_eq!(
+            batch.cold.files.get_keyed(&(file, chat_a)).unwrap().chat,
+            chat_a
+        );
+        assert_eq!(
+            batch.cold.files.get_keyed(&(file, chat_b)).unwrap().chat,
+            chat_b
+        );
     }
 
     #[tokio::test]
@@ -4262,8 +4273,7 @@ mod preload_tests {
             .preload(request(5, [file], [chat], &[(file, chat)]))
             .await
             .unwrap();
-        assert!(batch.files.is_empty());
-        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
+        assert!(batch.cold.files.is_empty());
         assert!(batch.read_set.allows_file(file, chat));
     }
 
@@ -4284,8 +4294,7 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(batch.watermark, Seq::from_i64(7).unwrap());
-        assert!(batch.files.is_empty());
-        assert!(batch.complete_file_scopes.is_empty());
+        assert!(batch.cold.files.is_empty());
     }
 
     #[tokio::test]
@@ -4345,8 +4354,7 @@ mod preload_tests {
             .preload(request(9, [], [chat], &pairs))
             .await
             .unwrap();
-        assert_eq!(batch.files.len(), count);
-        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
+        assert_eq!(batch.cold.files.len(), count);
         assert_eq!(count, 1_001);
     }
 
@@ -4371,10 +4379,15 @@ mod preload_tests {
             .preload(request(5, [], [], &[(file, chat_a)]))
             .await
             .unwrap();
-        assert_eq!(batch.files.len(), 1);
-        assert!(batch.files.get_keyed(&(file, chat_a)).is_some());
-        assert!(batch.files.get_keyed(&(file, unrelated_chat)).is_none());
-        assert!(batch.complete_file_scopes.is_empty());
+        assert_eq!(batch.cold.files.len(), 1);
+        assert!(batch.cold.files.get_keyed(&(file, chat_a)).is_some());
+        assert!(
+            batch
+                .cold
+                .files
+                .get_keyed(&(file, unrelated_chat))
+                .is_none()
+        );
         assert!(batch.read_set.allows_file(file, chat_a));
         assert!(!batch.read_set.allows_file(file, unrelated_chat));
     }

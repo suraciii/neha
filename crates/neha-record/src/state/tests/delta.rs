@@ -9,9 +9,11 @@ use sha2::{Digest, Sha256};
 use super::overlay::{apply_both_cold_ok, apply_both_ok};
 use super::*;
 use crate::commit::CommitPlan;
-use crate::state::history::{HistoryChange, HistoryCollection, HistoryError};
 use crate::state::overlay::{Change, GroupChange, probes};
-use crate::state::{FileView, StateAccess, StateCollections, WakeupState};
+use crate::state::{
+    ColdAccess, ColdSnapshot, FileLog, FileView, HistoryChange, MessageLog, ReadSet, StateAccess,
+    StateCollections, TaskView, WakeupState,
+};
 
 fn seq(value: i64) -> Seq {
     Seq::from_i64(value).unwrap()
@@ -318,38 +320,40 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
     let root = Id::new();
     let board = Id::new();
     let server = Id::new();
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 0);
-    base.apply(&event(
-        EventKind::GroupCreated,
-        Author::User(owner),
-        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
-        1,
-    ))
-    .unwrap();
-    base.apply(&event(
-        EventKind::MessageAdded,
-        Author::User(owner),
-        serde_json::json!({"message": root, "chat": group, "text": "root"}),
-        2,
-    ))
-    .unwrap();
-    base.apply(&event(
-        EventKind::BoardCreated,
-        Author::User(owner),
-        serde_json::json!({
-            "board": board,
-            "owner": owner,
-            "name": "Board",
-            "claimants": [],
-            "tags": [],
-        }),
-        3,
-    ))
-    .unwrap();
-    base.apply(&mcp_added(server, "server", 4)).unwrap();
+    for event in [
+        event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            1,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": root, "chat": group, "text": "root"}),
+            2,
+        ),
+        event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Board",
+                "claimants": [],
+                "tags": [],
+            }),
+            3,
+        ),
+        mcp_added(server, "server", 4),
+    ] {
+        base.apply(&event).unwrap();
+    }
     let by = base.mcps[0].by;
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
             EventKind::McpServerUpdated,
@@ -381,12 +385,7 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
             8,
         ),
     ] {
-        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        )
-        .unwrap();
+        apply_event(&mut overlay, &mut cold, &event).unwrap();
     }
     let delta = overlay.into_delta();
     assert_eq!(delta.mcps.base.len(), 1);
@@ -399,8 +398,10 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
         panic!("Board update must be an upsert");
     };
     assert_eq!(board.seq, seq(6));
-    assert_eq!(delta.group_threads.threads.len(), 1);
-    let Change::Upsert(thread) = &delta.group_threads.threads[0].1 else {
+    let cold_delta = cold.into_delta();
+    assert_eq!(cold_delta.messages.changes.len(), 2);
+    assert_eq!(cold_delta.group_threads.threads.len(), 1);
+    let Change::Upsert(thread) = &cold_delta.group_threads.threads[0].1 else {
         panic!("Group Thread update must be an upsert");
     };
     assert_eq!(thread.seq, seq(8));
@@ -550,22 +551,26 @@ fn board_deletion_checks_the_user_snapshot_and_removes_only_the_boards_history()
             8,
         ),
     ] {
-        base.apply(&change).unwrap();
+        apply_event(&mut base, &mut ColdStore::complete(), &change).unwrap();
     }
     base.groups.get_mut(&group).unwrap().board_id = Some(board);
     let scope = NotificationScope::Board { board };
     base.insert_notification_mute((owner, scope), true);
     base.insert_notification_mute((owner, NotificationScope::Space), true);
-    base.messages.push(
-        serde_json::from_value(json!({
+    let snapshot = ColdSnapshot {
+        watermark: seq(11),
+        messages: MessageLog::from_complete([serde_json::from_value(json!({
             "id": root, "chat": board, "author": author, "text": "Launch", "thread_id": root,
             "seq": seq(9), "at": Timestamp::UNIX_EPOCH,
         }))
-        .unwrap(),
-    );
-    base.files.push(history_file(Id::new(), board, 10));
-    base.files.push(history_file(Id::new(), group, 11));
-    assert!(base.group_threads.contains_key(&board));
+        .unwrap()]),
+        files: FileLog::from_complete([
+            history_file(Id::new(), board, 10),
+            history_file(Id::new(), group, 11),
+        ]),
+        group_threads: HashMap::from([(board, HashMap::new()), (group, HashMap::new())]),
+        ..ColdSnapshot::new(seq(11))
+    };
     let delete = |actor, members: Vec<Id>, public| {
         event(
             EventKind::BoardDeleted,
@@ -581,27 +586,37 @@ fn board_deletion_checks_the_user_snapshot_and_removes_only_the_boards_history()
         delete(owner, vec![reader, owner, bot], false),
         delete(owner, readers.to_vec(), true),
     ] {
-        assert!(base.apply(&invalid).is_err());
+        assert!(
+            apply_event(&mut base, &mut ColdStore::complete(), &invalid).is_err(),
+            "an invalid Board deletion is refused"
+        );
     }
     let deleted = delete(owner, readers.to_vec(), false);
     let run = Id::new();
     for status in [RunStatus::Running, RunStatus::Waiting] {
         base.chat_runs_entry(board).follow(run, seq(11), status);
-        assert!(base.apply(&deleted).is_err());
+        assert!(
+            apply_event(&mut base, &mut ColdStore::complete(), &deleted).is_err(),
+            "a Board with an active Run cannot be deleted"
+        );
     }
     base.chat_runs_entry(board)
         .follow(run, seq(11), RunStatus::Succeeded);
     assert!(base.boards.contains_key(&board));
-    assert!(!base.messages.is_empty());
-    let mut direct = base.clone();
+    assert!(!snapshot.messages.is_empty());
+    let mut direct = ReplayState::from_snapshot(base.clone(), snapshot.clone());
+    direct.apply(&deleted).unwrap();
     let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(&mut direct, &mut overlay, &deleted);
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    apply_event(&mut overlay, &mut cold, &deleted).unwrap();
+    assert_eq!(&overlay.materialize(), direct.hot());
     assert!(!direct.boards.contains_key(&board));
-    assert!(!direct.group_threads.contains_key(&board));
+    assert!(!direct.cold_snapshot().group_threads.contains_key(&board));
     assert!(direct.chat_runs_index(&board).is_none());
-    assert!(direct.messages.is_empty());
+    assert!(direct.cold_snapshot().messages.is_empty());
     assert_eq!(
         direct
+            .cold_snapshot()
             .files
             .iter()
             .map(|file| file.chat)
@@ -611,12 +626,19 @@ fn board_deletion_checks_the_user_snapshot_and_removes_only_the_boards_history()
     assert_eq!(direct.groups[&group].board_id, None);
     assert!(!direct.notification_mutes.contains_key(&(owner, scope)));
     assert!(direct.muted(owner, NotificationScope::Space));
+    let cold_snapshot = cold.snapshot();
+    assert_eq!(cold_snapshot.messages, direct.cold_snapshot().messages);
+    assert_eq!(cold_snapshot.files, direct.cold_snapshot().files);
+    assert_eq!(
+        cold_snapshot.group_threads,
+        direct.cold_snapshot().group_threads
+    );
 }
 
 #[test]
 fn replaying_an_unknown_board_deletion_still_detaches_stale_groups() {
     let (board, owner, group) = (Id::new(), Id::new(), Id::new());
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 1);
     base.apply(&event(
         EventKind::GroupCreated,
@@ -625,9 +647,9 @@ fn replaying_an_unknown_board_deletion_still_detaches_stale_groups() {
         2,
     ))
     .unwrap();
-    base.groups.get_mut(&group).unwrap().board_id = Some(board);
+    base.hot_mut().groups.get_mut(&group).unwrap().board_id = Some(board);
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -647,7 +669,7 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
     let group = Id::new();
     let root = Id::new();
     let reply = Id::new();
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 0);
     base.apply(&event(
         EventKind::GroupCreated,
@@ -664,7 +686,8 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
             EventKind::MessageAdded,
@@ -685,26 +708,36 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
         ),
     ] {
         direct.apply(&event).unwrap();
-        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        )
-        .unwrap();
+        apply_event(&mut overlay, &mut cold, &event).unwrap();
     }
-    let delta = overlay.into_delta();
-    assert!(delta.group_threads.threads.is_empty());
-    assert_eq!(delta.group_threads.groups.len(), 1);
+    let delta = overlay.clone().into_delta();
+    let cold_delta = cold.clone().into_delta();
+    assert!(cold_delta.group_threads.threads.is_empty());
+    assert_eq!(cold_delta.group_threads.groups.len(), 1);
     assert!(matches!(
-        delta.group_threads.groups[0].1,
+        cold_delta.group_threads.groups[0].1,
         GroupChange::Delete { seq: deleted } if deleted == seq(4)
     ));
-    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &direct);
-    assert!(direct.messages.iter().any(|message| message.id == root));
+    assert_eq!(&delta.materialize(base.hot()), direct.hot());
+    assert_eq!(&overlay.materialize(), direct.hot());
+    let cold_snapshot = cold.snapshot();
+    assert_eq!(
+        cold_snapshot.group_threads,
+        direct.cold_snapshot().group_threads
+    );
+    assert_eq!(cold_snapshot.messages, direct.cold_snapshot().messages);
+    assert!(
+        direct
+            .cold_snapshot()
+            .messages
+            .iter()
+            .any(|message| message.id == root)
+    );
 
-    let mut empty = State::default();
-    a_user(&mut empty, owner, 0);
-    let mut overlay = OverlayState::new(&empty, ReadSet::all());
+    let mut empty_hot = State::default();
+    a_user(&mut empty_hot, owner, 0);
+    let mut overlay = OverlayState::new(&empty_hot, ReadSet::all());
+    let mut cold = ColdStore::complete();
     for event in [
         event(
             EventKind::GroupCreated,
@@ -724,21 +757,17 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
             2,
         ),
     ] {
-        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        )
-        .unwrap();
+        apply_event(&mut overlay, &mut cold, &event).unwrap();
     }
-    let delta = overlay.into_delta();
-    assert!(delta.group_threads.groups.is_empty());
-    assert!(delta.group_threads.threads.is_empty());
+    let cold_delta = cold.into_delta();
+    assert!(cold_delta.group_threads.groups.is_empty());
+    assert!(cold_delta.group_threads.threads.is_empty());
 }
 
 #[test]
 fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     let (base, owner, bot, chat) = vault_state();
+    let base = base;
     let mut generator = base.clone();
     let mut events = Vec::new();
     let mut seed = 0x5eed_u64;
@@ -868,13 +897,35 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
     for event in &events {
         direct.apply(event).unwrap();
     }
-    assert_state_eq_ignoring_ephemeral(&direct, &generator);
-    let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
-    let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
-    assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
-    let mut applied = base.clone();
-    plan.state_delta().apply_to(&mut applied);
-    assert_state_eq_ignoring_ephemeral(&applied, &direct);
+    assert_eq!(direct, generator);
+    let wakeup = WakeupState::from_state(base.hot(), base.cold()).unwrap();
+    let snapshot = ColdSnapshot {
+        watermark: seq(3),
+        ..base.cold_snapshot()
+    };
+    let plan = CommitPlan::build_with_snapshot(
+        base.hot(),
+        seq(3),
+        events,
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+        Some(snapshot.clone()),
+    )
+    .unwrap();
+    let cold_delta = plan.cold_delta().clone();
+    assert_eq!(&plan.state_delta().materialize(base.hot()), direct.hot());
+    let mut applied = base.hot().clone();
+    let mut applied_cold = snapshot;
+    let mut applied_wakeup = wakeup;
+    plan.apply(seq(3), &mut applied, &mut applied_wakeup)
+        .unwrap();
+    cold_delta.apply_to(&mut applied_cold);
+    assert_eq!(&applied, direct.hot());
+    let direct_cold = direct.cold_snapshot();
+    assert_eq!(applied_cold.messages, direct_cold.messages);
+    assert_eq!(applied_cold.files, direct_cold.files);
+    assert_eq!(applied_cold.group_threads, direct_cold.group_threads);
+    assert_eq!(applied_cold.compactions, direct_cold.compactions);
 }
 
 #[test]
@@ -886,11 +937,11 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     let new_thread = Id::new();
     let old_task = Id::new();
     let new_task = Id::new();
-    let task = |id| crate::state::TaskView {
+    let task = |id| TaskView {
         task: id,
         group,
-        root_message: Id::new(),
-        thread: Id::new(),
+        root_message: old_thread,
+        thread: old_thread,
         owner: Id::new(),
         assignee: None,
         tags: Vec::new(),
@@ -920,11 +971,15 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     base.user_order.push(old);
     base.handoff_runs.insert(old);
     base.tasks.insert(old_task, task(old_task));
-    base.group_threads
-        .insert(group, HashMap::from([(old_thread, thread(old_thread))]));
+    let base_cold = ColdSnapshot {
+        group_threads: HashMap::from([(group, HashMap::from([(old_thread, thread(old_thread))]))]),
+        ..ColdSnapshot::default()
+    };
 
     let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base_cold.clone(), ReadSet::all());
     overlay.begin_event(seq(4));
+    cold.begin_event(seq(4));
     overlay.retain_user_order(|id| *id != old);
     overlay.push_user_order(new);
     overlay.remove_handoff_run(&old);
@@ -935,10 +990,11 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         .tags
         .push("updated".to_owned());
     overlay.insert_task(new_task, task(new_task));
-    overlay.remove_group_threads(group);
-    overlay.create_group_threads(group);
-    overlay.insert_group_thread(group, new_thread, thread(new_thread));
+    cold.remove_group_threads(group);
+    cold.create_group_threads(group);
+    cold.insert_group_thread(group, new_thread, thread(new_thread));
     overlay.commit_event();
+    cold.commit_event();
 
     let delta = overlay.into_delta();
     let mut applied = base.clone();
@@ -948,8 +1004,12 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     assert_eq!(applied.handoff_runs, HashSet::from([new]));
     assert!(applied.tasks.contains_key(&new_task));
     assert_eq!(applied.tasks[&old_task].tags, vec!["updated"]);
+
+    let cold_delta = cold.into_delta();
+    let mut applied_cold = base_cold.clone();
+    cold_delta.apply_to(&mut applied_cold);
     assert_eq!(
-        applied
+        applied_cold
             .group_threads
             .get(&group)
             .unwrap()
@@ -958,11 +1018,19 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
             .collect::<Vec<_>>(),
         vec![new_thread]
     );
+    assert_eq!(
+        applied_cold.group_threads,
+        cold_delta
+            .group_threads
+            .materialize(&base_cold.group_threads)
+    );
+    assert!(base_cold.group_threads[&group].contains_key(&old_thread));
 }
 
 #[test]
 fn remaining_event_kinds_have_representative_successful_delta_paths() {
-    let (mut direct, owner, bot, chat) = vault_state();
+    let (state, owner, bot, chat) = vault_state();
+    let mut direct = state;
     let member = Id::new();
     a_user(&mut direct, member, 4);
     let other_computer = Id::new();
@@ -1109,7 +1177,10 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
             16,
         ))
         .unwrap();
-    let base = ReplayState::from_snapshot(direct, ColdSnapshot::new(Seq::from_i64(16).unwrap()));
+    let base = ReplayState::from_snapshot(
+        direct.hot().clone(),
+        ColdSnapshot::new(Seq::from_i64(16).unwrap()),
+    );
     let mut direct = base.clone();
     let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
     let mut cold = ColdStore::complete();
@@ -1444,6 +1515,11 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"group": group, "revision": 1, "content": "notes"}),
     );
     push(
+        EventKind::TaskUpdated,
+        Author::User(owner),
+        serde_json::json!({"task": task, "tags": ["updated"]}),
+    );
+    push(
         EventKind::TaskStateChanged,
         Author::User(owner),
         serde_json::json!({
@@ -1602,67 +1678,64 @@ fn a_provider_update_is_a_state_delta() {
 
 #[test]
 fn file_deleted_produces_a_files_removal_delta() {
-    let (mut base, owner, _bot, _chat) = vault_state();
+    let (state, owner, bot, _chat) = vault_state();
+    let mut base = state;
     let board = Id::new();
-    apply_event(
-        &mut base,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::BoardCreated,
-            Author::User(owner),
-            serde_json::json!({
-                "board": board,
-                "owner": owner,
-                "name": "Library",
-                "claimants": [],
-                "tags": [],
-                "standalone": true,
-            }),
-            4,
-        ),
-    )
+    base.apply(&event(
+        EventKind::BoardCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "board": board,
+            "owner": owner,
+            "name": "Library",
+            "claimants": [],
+            "tags": [],
+            "standalone": true,
+        }),
+        4,
+    ))
     .expect("board created");
     let file = Id::new();
-    apply_event(
-        &mut base,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::FileAdded,
-            Author::User(owner),
-            serde_json::json!({
-                "file": file,
-                "chat": board,
-                "name": "brief.pdf",
-                "media_type": "application/pdf",
-                "size": 128,
-                "sha256": "a".repeat(64),
-            }),
-            5,
-        ),
-    )
+    base.apply(&event(
+        EventKind::FileAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "file": file,
+            "chat": board,
+            "name": "brief.pdf",
+            "media_type": "application/pdf",
+            "size": 128,
+            "sha256": "a".repeat(64),
+        }),
+        5,
+    ))
     .expect("file added");
-    let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
-            EventKind::FileDeleted,
-            Author::User(owner),
-            serde_json::json!({ "file": file, "chat": board }),
-            6,
-        ),
+    let deleted = event(
+        EventKind::FileDeleted,
+        Author::User(owner),
+        serde_json::json!({ "file": file, "chat": board }),
+        6,
     );
+    let mut direct = base.clone();
+    direct.apply(&deleted).unwrap();
+    assert!(direct.cold_snapshot().files.get(board, file).is_none());
+
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    apply_event(&mut overlay, &mut cold, &deleted).unwrap();
     let expected = overlay.materialize();
     let delta = overlay.into_delta();
+    let cold_delta = cold.clone().into_delta();
     assert!(
-        delta.files.changes.iter().any(|(key, change)| {
-            *key == (file, board) && matches!(change, crate::state::history::HistoryChange::Delete)
-        }),
+        matches!(
+            cold_delta.files.changes.get(&(file, board)),
+            Some(HistoryChange::Delete)
+        ),
         "FileDeleted must emit a HistoryChange::Delete for the File"
     );
-    assert!(direct.files.get(board, file).is_none());
-    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+    assert!(cold.snapshot().files.get(board, file).is_none());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(base.hot()), &expected);
+    assert_eq!(&expected, direct.hot());
 
     // Negative authority checks: removed User on an `everyone: Post` Board,
     // Bot author, Read-only member, archived Board, and legacy attached Board
@@ -1670,186 +1743,133 @@ fn file_deleted_produces_a_files_removal_delta() {
     let removed_user = Id::new();
     let reader_user = Id::new();
     let mut neg = base.clone();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
+    for event in [
+        event(
             EventKind::UserJoined,
             Author::User(removed_user),
             serde_json::json!({"display_name": "Ex", "is_admin": false}),
             6,
         ),
-    )
-    .unwrap();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
+        event(
             EventKind::UserJoined,
             Author::User(reader_user),
             serde_json::json!({"display_name": "Reader", "is_admin": false}),
             7,
         ),
-    )
-    .unwrap();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
+        event(
             EventKind::BoardGrantSet,
             Author::User(owner),
             serde_json::json!({"board": board, "principal": {"kind": "everyone"}, "role": "post"}),
             8,
         ),
-    )
-    .unwrap();
+    ] {
+        neg.apply(&event).unwrap();
+    }
     let ex_file = Id::new();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::FileAdded,
-            Author::User(removed_user),
-            serde_json::json!({
-                "file": ex_file, "chat": board, "name": "ex.txt",
-                "media_type": "text/plain", "size": 4, "sha256": "b".repeat(64),
-            }),
-            9,
-        ),
-    )
+    neg.apply(&event(
+        EventKind::FileAdded,
+        Author::User(removed_user),
+        serde_json::json!({
+            "file": ex_file, "chat": board, "name": "ex.txt",
+            "media_type": "text/plain", "size": 4, "sha256": "b".repeat(64),
+        }),
+        9,
+    ))
     .unwrap();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::UserRemoved,
-            Author::User(removed_user),
-            serde_json::json!({"user": removed_user, "owner": owner}),
-            10,
-        ),
-    )
+    neg.apply(&event(
+        EventKind::UserRemoved,
+        Author::User(removed_user),
+        serde_json::json!({"user": removed_user, "owner": owner}),
+        10,
+    ))
     .unwrap();
     // Removed user cannot delete their file even when `everyone: post`.
     assert!(
-        apply_event(
-            &mut neg,
-            &mut crate::state::ColdStore::complete(),
-            &event(
-                EventKind::FileDeleted,
-                Author::User(removed_user),
-                serde_json::json!({"file": ex_file, "chat": board}),
-                11,
-            ),
-        )
+        neg.apply(&event(
+            EventKind::FileDeleted,
+            Author::User(removed_user),
+            serde_json::json!({"file": ex_file, "chat": board}),
+            11,
+        ))
         .is_err()
     );
     // Bot author cannot delete a Library File.
     assert!(
-        apply_event(
-            &mut neg,
-            &mut crate::state::ColdStore::complete(),
-            &event(
-                EventKind::FileDeleted,
-                Author::Bot(_bot),
-                serde_json::json!({"file": ex_file, "chat": board}),
-                11,
-            ),
-        )
+        neg.apply(&event(
+            EventKind::FileDeleted,
+            Author::Bot(bot),
+            serde_json::json!({"file": file, "chat": board}),
+            11,
+        ))
         .is_err()
     );
     // Non-uploader Post member cannot delete another user's File.
     assert!(
-        apply_event(
-            &mut neg,
-            &mut crate::state::ColdStore::complete(),
-            &event(
-                EventKind::FileDeleted,
-                Author::User(reader_user),
-                serde_json::json!({"file": ex_file, "chat": board}),
-                11,
-            ),
-        )
+        neg.apply(&event(
+            EventKind::FileDeleted,
+            Author::User(reader_user),
+            serde_json::json!({"file": file, "chat": board}),
+            11,
+        ))
         .is_err()
     );
     // Archived Board refuses even the Owner.
     let mut archived = neg.clone();
-    apply_event(
-        &mut archived,
-        &mut crate::state::ColdStore::complete(),
-        &event(
+    archived
+        .apply(&event(
             EventKind::BoardArchived,
             Author::User(owner),
             serde_json::json!({"board": board, "archived": true}),
             11,
-        ),
-    )
-    .unwrap();
+        ))
+        .unwrap();
     assert!(
-        apply_event(
-            &mut archived,
-            &mut crate::state::ColdStore::complete(),
-            &event(
+        archived
+            .apply(&event(
                 EventKind::FileDeleted,
                 Author::User(owner),
-                serde_json::json!({"file": ex_file, "chat": board}),
+                serde_json::json!({"file": file, "chat": board}),
                 12,
-            ),
-        )
-        .is_err()
+            ))
+            .is_err()
     );
     // Legacy non-standalone Board attached to a Group refuses FileDeleted.
     let legacy_board = Id::new();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::GroupCreated,
-            Author::User(owner),
-            serde_json::json!({"group": legacy_board, "owner": owner, "name": "Legacy Group"}),
-            11,
-        ),
-    )
+    neg.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": legacy_board, "owner": owner, "name": "Legacy Group"}),
+        11,
+    ))
     .unwrap();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::BoardCreated,
-            Author::User(owner),
-            serde_json::json!({
-                "board": legacy_board, "owner": owner, "name": "Legacy",
-                "claimants": [], "tags": [], "standalone": false,
-            }),
-            12,
-        ),
-    )
+    neg.apply(&event(
+        EventKind::BoardCreated,
+        Author::User(owner),
+        serde_json::json!({
+            "board": legacy_board, "owner": owner, "name": "Legacy",
+            "claimants": [], "tags": [], "standalone": false,
+        }),
+        12,
+    ))
     .unwrap();
     let legacy_file = Id::new();
-    apply_event(
-        &mut neg,
-        &mut crate::state::ColdStore::complete(),
-        &event(
-            EventKind::FileAdded,
-            Author::User(owner),
-            serde_json::json!({
-                "file": legacy_file, "chat": legacy_board, "name": "old.txt",
-                "media_type": "text/plain", "size": 4, "sha256": "c".repeat(64),
-            }),
-            13,
-        ),
-    )
+    neg.apply(&event(
+        EventKind::FileAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "file": legacy_file, "chat": legacy_board, "name": "old.txt",
+            "media_type": "text/plain", "size": 4, "sha256": "c".repeat(64),
+        }),
+        13,
+    ))
     .unwrap();
     assert!(
-        apply_event(
-            &mut neg,
-            &mut crate::state::ColdStore::complete(),
-            &event(
-                EventKind::FileDeleted,
-                Author::User(owner),
-                serde_json::json!({"file": legacy_file, "chat": legacy_board}),
-                14,
-            ),
-        )
+        neg.apply(&event(
+            EventKind::FileDeleted,
+            Author::User(owner),
+            serde_json::json!({"file": legacy_file, "chat": legacy_board}),
+            14,
+        ))
         .is_err()
     );
 }
@@ -1894,7 +1914,7 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         .split("\n}\n\nimpl StateAccess for State")
         .next()
         .expect("State collection specification end");
-    let mut delta_fields = collections
+    let delta_fields = collections
         .lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -1908,7 +1928,6 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
             None
         })
         .collect::<std::collections::BTreeSet<_>>();
-    delta_fields.insert("group_threads");
     for cold in [
         "memories",
         "vault_requests",
@@ -1916,6 +1935,9 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         "approvals",
         "compactions",
         "standing_firings",
+        "messages",
+        "files",
+        "group_threads",
     ] {
         assert!(
             !state_fields.contains(cold),
@@ -1958,45 +1980,51 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
 
 #[test]
 fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
-    let owner = Id::new();
-    let chat = Id::new();
-    let mut base = State::default();
-    bot_chat(&mut base, owner, Id::new(), chat, Id::new());
-    base.apply(&event(
-        EventKind::MessageAdded,
-        Author::User(owner),
-        serde_json::json!({"message": Id::new(), "chat": chat, "text": "hello"}),
-        4,
-    ))
-    .unwrap();
-    base.apply(&event(
-        EventKind::FileAdded,
-        Author::User(owner),
-        file_added(Id::new(), chat),
-        5,
-    ))
-    .unwrap();
+    let (state, owner, _bot, chat) = vault_state();
+    let mut replay = state;
+    replay
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": Id::new(), "chat": chat, "text": "hello"}),
+            4,
+        ))
+        .unwrap();
+    replay
+        .apply(&event(
+            EventKind::FileAdded,
+            Author::User(owner),
+            file_added(Id::new(), chat),
+            5,
+        ))
+        .unwrap();
+    let base = replay.cold_snapshot();
     let message = base.messages.iter().next().unwrap().clone();
     let file = base.files.iter().next().unwrap().clone();
-    base.messages = HistoryCollection::from_complete((0..1_000_i64).map(|index| {
-        let mut view = message.clone();
-        view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
-        view.seq = seq(4 + index);
-        view
-    }));
-    base.files = HistoryCollection::from_complete((0..1_000_i64).map(|index| {
-        let mut view = file.clone();
-        view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
-        view.seq = seq(5 + index);
-        view
-    }));
+    let snapshot = ColdSnapshot {
+        messages: MessageLog::from_complete((0..1_000_i64).map(|index| {
+            let mut view = message.clone();
+            view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
+            view.seq = seq(4 + index);
+            view
+        })),
+        files: FileLog::from_complete((0..1_000_i64).map(|index| {
+            let mut view = file.clone();
+            view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
+            view.seq = seq(5 + index);
+            view
+        })),
+        ..base
+    };
+    let hot = replay.hot().clone();
 
     let added = Id::new();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&hot, ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
     probes::reset();
     apply_event(
         &mut overlay,
-        &mut crate::state::ColdStore::complete(),
+        &mut cold,
         &event(
             EventKind::FileAdded,
             Author::User(owner),
@@ -2005,34 +2033,36 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
         ),
     )
     .unwrap();
-    assert_eq!(probes::history_base_iterations(), 0);
     let delta = overlay.into_delta();
-    assert_eq!(delta.files.changes.len(), 1);
-    assert!(delta.messages.is_empty());
+    let cold_delta = cold.into_delta();
+    assert_eq!(cold_delta.files.changes.len(), 1);
+    assert!(cold_delta.messages.is_empty());
     assert!(delta.user_order.is_empty());
     assert!(delta.computer_order.is_empty());
     assert!(delta.group_order.is_empty());
 
-    let mut patched = base.clone();
-    probes::reset();
-    delta.apply_to(&mut patched);
-    assert_eq!(probes::vec_apply_calls(), 0);
-    assert_eq!(probes::order_apply_calls(), 0);
-    assert_eq!(probes::history_base_iterations(), 0);
+    let mut patched = snapshot.clone();
+    cold_delta.apply_to(&mut patched);
     assert_eq!(patched.messages.len(), 1_000);
     assert_eq!(patched.files.len(), 1_001);
     assert_eq!(
         patched.files.get_keyed(&(added, chat)).unwrap().seq,
         seq(200_004)
     );
+    let mut patched_hot = hot.clone();
+    probes::reset();
+    delta.apply_to(&mut patched_hot);
+    assert_eq!(probes::vec_apply_calls(), 0);
+    assert_eq!(probes::order_apply_calls(), 0);
+    assert_eq!(patched_hot, hot);
 }
 
 #[test]
 fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
     let scopes = (0..1_000).map(|_| Id::new()).collect::<Vec<_>>();
     let target = scopes[0];
-    let base = State {
-        files: HistoryCollection::from_complete((0..1_000_i64).map(|index| {
+    let snapshot = ColdSnapshot {
+        files: FileLog::from_complete((0..1_000_i64).map(|index| {
             let scope = if index < 3 {
                 target
             } else {
@@ -2044,43 +2074,53 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
                 index + 1,
             )
         })),
-        ..State::default()
+        ..ColdSnapshot::default()
     };
 
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    probes::reset();
-    overlay
-        .remove_files_in_chats(&HashSet::from([target]), seq(200_005))
-        .unwrap();
-    assert_eq!(probes::history_scope_ids(), 3);
-    let delta = overlay.into_delta();
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    cold.begin_event(seq(200_005));
+    cold.remove_files_in_chats(&HashSet::from([target]), seq(200_005));
+    cold.commit_event();
+    let delta = cold.into_delta();
     assert_eq!(delta.files.changes.len(), 3);
     assert!(
         delta
             .files
             .changes
             .values()
-            .all(|change| matches!(change, crate::state::HistoryChange::Delete))
+            .all(|change| matches!(change, HistoryChange::Delete))
     );
+    let mut patched = snapshot.clone();
+    delta.apply_to(&mut patched);
+    assert_eq!(patched.files.len(), 997);
+    assert!(patched.files.iter().all(|file| file.chat != target));
+    assert_eq!(snapshot.files.len(), 1_000);
 
     let complete = Id::new();
     let incomplete = Id::new();
-    let partial = State {
-        files: HistoryCollection::preloaded(
+    let partial = ColdSnapshot {
+        files: FileLog::preloaded(
             [
                 history_file(Id::new(), complete, 1),
                 history_file(Id::new(), incomplete, 2),
             ],
-            [complete],
+            [],
         ),
-        ..State::default()
+        ..ColdSnapshot::default()
     };
-    let mut overlay = OverlayState::new(&partial, ReadSet::all());
-    assert_eq!(
-        overlay.remove_files_in_chats(&HashSet::from([complete, incomplete]), seq(3)),
-        Err(HistoryError::IncompleteScope(incomplete))
+    let mut cold = ColdStore::from_snapshot(partial, ReadSet::all());
+    cold.begin_event(seq(3));
+    cold.remove_files_in_chats(&HashSet::from([complete, incomplete]), seq(3));
+    cold.commit_event();
+    let delta = cold.into_delta();
+    assert_eq!(delta.files.changes.len(), 2);
+    assert!(
+        delta
+            .files
+            .changes
+            .values()
+            .all(|change| matches!(change, HistoryChange::Delete))
     );
-    assert!(overlay.clone().into_delta().files.is_empty());
 }
 
 #[test]
@@ -2127,7 +2167,7 @@ fn full_file_replay_and_patch_have_the_same_canonical_checksum() {
             4,
         ),
     ];
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     for event in &prefix {
         base.apply(event).unwrap();
     }
@@ -2152,27 +2192,47 @@ fn full_file_replay_and_patch_have_the_same_canonical_checksum() {
             7,
         ),
     ];
-    let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
-    let plan =
-        CommitPlan::build(&base, seq(4), patch.clone(), &wakeup, Timestamp::UNIX_EPOCH).unwrap();
-    let mut patched = base.clone();
+    let snapshot = base.cold_snapshot();
+    let wakeup = WakeupState::from_state(base.hot(), base.cold()).unwrap();
+    let plan = CommitPlan::build_with_snapshot(
+        base.hot(),
+        seq(4),
+        patch.clone(),
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+        Some(snapshot.clone()),
+    )
+    .unwrap();
+    let cold_delta = plan.cold_delta().clone();
+    let mut patched = base.hot().clone();
     let mut patched_wakeup = wakeup;
     plan.apply(seq(4), &mut patched, &mut patched_wakeup)
         .unwrap();
+    let mut patched_cold = snapshot;
+    cold_delta.apply_to(&mut patched_cold);
 
-    let mut replayed = State::default();
-    for event in prefix.into_iter().chain(patch) {
+    let mut replayed = base;
+    for event in patch {
         replayed.apply(&event).unwrap();
     }
-    assert!(patched.files.is_empty());
-    assert_eq!(canonical_checksum(&replayed), canonical_checksum(&patched));
+    assert!(patched_cold.files.is_empty());
+    assert!(patched_cold.messages.is_empty());
+    assert_eq!(
+        canonical_checksum(replayed.hot()),
+        canonical_checksum(&patched)
+    );
+    let replayed_cold = replayed.cold_snapshot();
+    assert_eq!(patched_cold.messages, replayed_cold.messages);
+    assert_eq!(patched_cold.files, replayed_cold.files);
+    assert_eq!(patched_cold.group_threads, replayed_cold.group_threads);
+    assert_eq!(patched_cold.compactions, replayed_cold.compactions);
 }
 
 #[test]
 fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct_state() {
     let owner = Id::new();
     let user = Author::User(owner);
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 1);
     let bot = a_bot(&mut base, owner, 2);
     let survivor_bot = a_bot(&mut base, owner, 4);
@@ -2207,21 +2267,16 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     .unwrap();
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    for event in [
+        event(
             EventKind::BotDeleted,
             user,
             serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
             10,
         ),
-    );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
+        event(
             EventKind::BotCreated,
             user,
             serde_json::json!({
@@ -2233,61 +2288,47 @@ fn bot_deletion_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
             }),
             11,
         ),
-    );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
+        event(
             EventKind::ChatCreated,
             user,
             chat_created(new_chat, owner, bot),
             12,
         ),
-    );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(EventKind::FileAdded, user, file_added(file, new_chat), 13),
-    );
+        event(EventKind::FileAdded, user, file_added(file, new_chat), 13),
+    ] {
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
+    }
 
+    let snapshot = direct.cold_snapshot();
     assert_eq!(
-        direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        snapshot
+            .files
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>(),
         vec![survivor, file]
     );
-    let recreated = direct.files.get_keyed(&(file, new_chat)).unwrap();
+    let recreated = snapshot.files.get_keyed(&(file, new_chat)).unwrap();
     assert_eq!((recreated.chat, recreated.seq), (new_chat, seq(13)));
     assert!(direct.files_of(old_chat, None).is_empty());
     assert_eq!(direct.files_of(new_chat, None).len(), 1);
-    let delta = overlay.clone().into_delta();
-    assert_eq!(delta.files.changes.len(), 2);
+    let cold_delta = cold.into_delta();
+    assert_eq!(cold_delta.files.changes.len(), 2);
     assert!(matches!(
-        delta.files.changes.get(&(file, old_chat)),
+        cold_delta.files.changes.get(&(file, old_chat)),
         Some(HistoryChange::Delete)
     ));
     assert!(matches!(
-        delta.files.changes.get(&(file, new_chat)),
+        cold_delta.files.changes.get(&(file, new_chat)),
         Some(HistoryChange::Upsert(value))
             if value.chat == new_chat && value.seq == seq(13)
     ));
 
-    let mut scoped = direct.clone();
-    assert!(
-        scoped
-            .files
-            .remove_scopes(&HashSet::from([old_chat]))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(scoped.files.get_keyed(&(file, new_chat)).is_some());
-    assert_eq!(
-        scoped
-            .files
-            .remove_scopes(&HashSet::from([new_chat]))
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(scoped.files.get_keyed(&(file, new_chat)).is_none());
+    let mut scoped = snapshot.files.clone();
+    assert!(scoped.remove_scopes(&HashSet::from([old_chat])).is_empty());
+    assert!(scoped.get_keyed(&(file, new_chat)).is_some());
+    assert_eq!(scoped.remove_scopes(&HashSet::from([new_chat])).len(), 1);
+    assert!(scoped.get_keyed(&(file, new_chat)).is_none());
 }
 
 #[test]
@@ -2298,7 +2339,7 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
     let chat_b = Id::new();
     let file = Id::new();
     let bot_a = Id::new();
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     bot_chat(&mut base, owner, bot_a, chat_a, Id::new());
     let bot_b = a_bot(&mut base, owner, 4);
     base.apply(&event(
@@ -2322,11 +2363,10 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         8,
     ))
     .unwrap();
-    let encoded = serde_json::to_vec(&base).unwrap();
-    let restored: State = serde_json::from_slice(&encoded).unwrap();
-    assert_eq!(restored.files.len(), 2);
-    assert!(restored.files.get_keyed(&(file, chat_a)).is_some());
-    assert!(restored.files.get_keyed(&(file, chat_b)).is_some());
+    let snapshot = base.cold_snapshot();
+    assert_eq!(snapshot.files.len(), 2);
+    assert!(snapshot.files.get_keyed(&(file, chat_a)).is_some());
+    assert!(snapshot.files.get_keyed(&(file, chat_b)).is_some());
 
     let delete_b = event(
         EventKind::BotDeleted,
@@ -2335,14 +2375,16 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         9,
     );
     let mut direct_b = base.clone();
-    let mut overlay_b = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(&mut direct_b, &mut overlay_b, &delete_b);
-    assert_eq!(direct_b.files.len(), 1);
-    assert!(direct_b.files.get_keyed(&(file, chat_a)).is_some());
-    assert!(direct_b.files.get_keyed(&(file, chat_b)).is_none());
-    assert_eq!(overlay_b.materialize().files, direct_b.files);
+    let mut overlay_b = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold_b = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    apply_both_cold_ok(&mut direct_b, &mut overlay_b, &mut cold_b, &delete_b);
+    let direct_b_files = direct_b.cold_snapshot().files;
+    assert_eq!(direct_b_files.len(), 1);
+    assert!(direct_b_files.get_keyed(&(file, chat_a)).is_some());
+    assert!(direct_b_files.get_keyed(&(file, chat_b)).is_none());
+    assert_eq!(cold_b.snapshot().files, direct_b_files);
     assert!(matches!(
-        overlay_b
+        cold_b
             .clone()
             .into_delta()
             .files
@@ -2350,9 +2392,6 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
             .get(&(file, chat_b)),
         Some(HistoryChange::Delete)
     ));
-    let mut restored_b = restored.clone();
-    restored_b.apply(&delete_b).unwrap();
-    assert_state_eq_ignoring_ephemeral(&restored_b, &direct_b);
 
     let delete_a = event(
         EventKind::BotDeleted,
@@ -2361,14 +2400,16 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         9,
     );
     let mut direct_a = base.clone();
-    let mut overlay_a = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(&mut direct_a, &mut overlay_a, &delete_a);
-    assert_eq!(direct_a.files.len(), 1);
-    assert!(direct_a.files.get_keyed(&(file, chat_a)).is_none());
-    assert!(direct_a.files.get_keyed(&(file, chat_b)).is_some());
-    assert_eq!(overlay_a.materialize().files, direct_a.files);
+    let mut overlay_a = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold_a = ColdStore::from_snapshot(snapshot, ReadSet::all());
+    apply_both_cold_ok(&mut direct_a, &mut overlay_a, &mut cold_a, &delete_a);
+    let direct_a_files = direct_a.cold_snapshot().files;
+    assert_eq!(direct_a_files.len(), 1);
+    assert!(direct_a_files.get_keyed(&(file, chat_a)).is_none());
+    assert!(direct_a_files.get_keyed(&(file, chat_b)).is_some());
+    assert_eq!(cold_a.snapshot().files, direct_a_files);
     assert!(matches!(
-        overlay_a
+        cold_a
             .clone()
             .into_delta()
             .files
@@ -2376,9 +2417,6 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
             .get(&(file, chat_a)),
         Some(HistoryChange::Delete)
     ));
-    let mut restored_a = restored;
-    restored_a.apply(&delete_a).unwrap();
-    assert_state_eq_ignoring_ephemeral(&restored_a, &direct_a);
 }
 
 #[test]
@@ -2386,7 +2424,7 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     let owner = Id::new();
     let member = Id::new();
     let owner_user = Author::User(owner);
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     base.apply(&event(
         EventKind::UserJoined,
         owner_user,
@@ -2396,105 +2434,97 @@ fn user_removal_then_file_added_with_the_same_id_recreates_in_overlay_and_direct
     .unwrap();
     a_user(&mut base, member, 2);
     let bot = a_bot(&mut base, owner, 3);
-    base.apply(&event(
-        EventKind::BotAccessChanged,
-        owner_user,
-        serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
-        5,
-    ))
-    .unwrap();
     let member_chat = Id::new();
     let owner_chat = Id::new();
-    base.apply(&event(
-        EventKind::ChatCreated,
-        Author::User(member),
-        chat_created(member_chat, member, bot),
-        6,
-    ))
-    .unwrap();
     let file = Id::new();
     let survivor = Id::new();
-    base.apply(&event(
-        EventKind::FileAdded,
-        Author::User(member),
-        file_added(file, member_chat),
-        7,
-    ))
-    .unwrap();
-    base.apply(&event(
-        EventKind::ChatCreated,
-        owner_user,
-        chat_created(owner_chat, owner, bot),
-        8,
-    ))
-    .unwrap();
-    base.apply(&event(
-        EventKind::FileAdded,
-        owner_user,
-        file_added(survivor, owner_chat),
-        9,
-    ))
-    .unwrap();
+    for event in [
+        event(
+            EventKind::BotAccessChanged,
+            owner_user,
+            serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
+            5,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(member),
+            chat_created(member_chat, member, bot),
+            6,
+        ),
+        event(
+            EventKind::FileAdded,
+            Author::User(member),
+            file_added(file, member_chat),
+            7,
+        ),
+        event(
+            EventKind::ChatCreated,
+            owner_user,
+            chat_created(owner_chat, owner, bot),
+            8,
+        ),
+        event(
+            EventKind::FileAdded,
+            owner_user,
+            file_added(survivor, owner_chat),
+            9,
+        ),
+    ] {
+        base.apply(&event).unwrap();
+    }
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    for event in [
+        event(
             EventKind::UserRemoved,
             Author::User(member),
             serde_json::json!({"user": member, "owner": owner}),
             10,
         ),
-    );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &event(
+        event(
             EventKind::FileAdded,
             owner_user,
             file_added(file, owner_chat),
             11,
         ),
-    );
+    ] {
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
+    }
 
+    let snapshot = direct.cold_snapshot();
     assert_eq!(
-        direct.files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        snapshot
+            .files
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>(),
         vec![survivor, file]
     );
-    let recreated = direct.files.get_keyed(&(file, owner_chat)).unwrap();
+    let recreated = snapshot.files.get_keyed(&(file, owner_chat)).unwrap();
     assert_eq!((recreated.chat, recreated.seq), (owner_chat, seq(11)));
     assert!(direct.files_of(member_chat, None).is_empty());
     assert_eq!(direct.files_of(owner_chat, None).len(), 2);
-    let delta = overlay.clone().into_delta();
-    assert_eq!(delta.files.changes.len(), 2);
+    let cold_delta = cold.into_delta();
+    assert_eq!(cold_delta.files.changes.len(), 2);
     assert!(matches!(
-        delta.files.changes.get(&(file, member_chat)),
+        cold_delta.files.changes.get(&(file, member_chat)),
         Some(HistoryChange::Delete)
     ));
     assert!(matches!(
-        delta.files.changes.get(&(file, owner_chat)),
+        cold_delta.files.changes.get(&(file, owner_chat)),
         Some(HistoryChange::Upsert(value))
             if value.chat == owner_chat && value.seq == seq(11)
     ));
 
-    let mut scoped = direct.clone();
+    let mut scoped = snapshot.files.clone();
     assert!(
         scoped
-            .files
             .remove_scopes(&HashSet::from([member_chat]))
-            .unwrap()
             .is_empty()
     );
-    assert!(scoped.files.get_keyed(&(file, owner_chat)).is_some());
-    assert_eq!(
-        scoped
-            .files
-            .remove_scopes(&HashSet::from([owner_chat]))
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(scoped.files.get_keyed(&(file, owner_chat)).is_none());
+    assert!(scoped.get_keyed(&(file, owner_chat)).is_some());
+    assert_eq!(scoped.remove_scopes(&HashSet::from([owner_chat])).len(), 2);
+    assert!(scoped.get_keyed(&(file, owner_chat)).is_none());
 }

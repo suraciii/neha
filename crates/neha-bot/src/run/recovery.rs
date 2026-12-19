@@ -311,14 +311,8 @@ fn question_answer(
     step: u32,
     call: &str,
 ) -> Option<String> {
-    state.question_answer_with(run, step, call, |answer, chat| {
-        snapshot
-            .and_then(|snap| snap.message(answer).map(|message| snap.model_text(message)))
-            .or_else(|| {
-                state
-                    .message(answer, chat)
-                    .map(|message| state.model_text(message))
-            })
+    state.question_answer_with(run, step, call, |answer, _chat| {
+        snapshot.and_then(|snap| snap.message(answer).map(|message| snap.model_text(message)))
     })
 }
 
@@ -2922,10 +2916,10 @@ mod tests {
 
         let mut state = state_with(run.clone(), vec![step_one.clone(), step_two]);
         state.run_steers.insert(id, vec![steer_id]);
-        state.messages.push(steer_message.clone());
+        state.cold_mut().push_message(steer_message.clone());
 
         let mcp = McpCatalog::build(Vec::new());
-        let build_input = |state: &State| {
+        let build_input = |state: &neha_record::state::ReplayState| {
             let snapshot = HistorySnapshot::from_state(
                 neha_record::store::read::HistoryRequest {
                     run: id,
@@ -2969,7 +2963,7 @@ mod tests {
         step_two_final.consumed_steers = vec![steer_id];
         let mut final_state = state_with(run.clone(), vec![step_one, step_two_final]);
         final_state.run_steers.insert(id, vec![steer_id]);
-        final_state.messages.push(steer_message);
+        final_state.cold_mut().push_message(steer_message);
 
         let plan = prepare_recovery(
             &final_state,

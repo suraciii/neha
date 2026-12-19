@@ -5,13 +5,7 @@ use neha::memory::MemoryScope;
 
 /// A ReplayState over the Hot fixture, with a complete cold projection.
 fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
-    let (state, owner, bot, chat) = bot_state(seq);
-    (
-        ReplayState::from_snapshot(state, ColdSnapshot::default()),
-        owner,
-        bot,
-        chat,
-    )
+    bot_state(seq)
 }
 
 #[test]
@@ -619,7 +613,7 @@ fn a_replaced_memory_entry_cannot_be_removed() {
 }
 
 /// Adds the Space Owner, who is the first User to join.
-fn a_space_owner(state: &mut State, id: Id, seq: i64) {
+fn a_space_owner(state: &mut ReplayState, id: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -631,7 +625,7 @@ fn a_space_owner(state: &mut State, id: Id, seq: i64) {
 }
 
 /// Adds a Group owned by `owner`.
-fn a_group(state: &mut State, owner: Id, seq: i64) -> Id {
+fn a_group(state: &mut ReplayState, owner: Id, seq: i64) -> Id {
     let group = Id::new();
     state
         .apply(&event(

@@ -29,8 +29,8 @@ use neha_record::entities::ApprovalCardDto;
 use neha_record::state::waits::ExpirableWait;
 use neha_record::state::wakeup::PendingWaitExpiry;
 use neha_record::state::{
-    ApprovalView, BotUsage, ColdSnapshot, CompactionView, FileView, HistoryCollection,
-    LastMessagePreview, MemoryView, MessageView, PageAcl, PageRecord, QuestionView, RunView,
+    ApprovalView, BotUsage, ColdSnapshot, CompactionView, FileLog, FileView, LastMessagePreview,
+    MemoryView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView, RunView,
     StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
 };
 
@@ -2161,11 +2161,10 @@ async fn read_preload_rows(
             request.read_set.insert_group_thread(*group, thread_id);
         }
     }
-    let messages_collection = HistoryCollection::preloaded(
+    let messages = MessageLog::preloaded(
         messages_by_key.into_values(),
-        request.message_scopes.iter().copied(),
-    )
-    .with_complete_cursors(request.message_cursors.iter().copied());
+        request.message_cursors.iter().copied(),
+    );
 
     // Load requested Pages + immutable versions.
     let mut pages: HashMap<Id, PageRecord> = HashMap::new();
@@ -2496,7 +2495,7 @@ async fn read_preload_rows(
     }
 
     // Load requested Group Threads.
-    let mut group_threads: HashMap<(Id, Id), ThreadView> = HashMap::new();
+    let mut group_threads: HashMap<Id, HashMap<Id, ThreadView>> = HashMap::new();
     let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
     for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
         let mut q = exec.sql();
@@ -2515,7 +2514,10 @@ async fn read_preload_rows(
         q.push(")");
         for row in exec.fetch_all(q).await? {
             let view = ThreadRow::from_db_row(&row)?.into_snapshot()?.thread;
-            group_threads.insert((view.chat, view.id), view);
+            group_threads
+                .entry(view.chat)
+                .or_default()
+                .insert(view.id, view);
         }
     }
 
@@ -2526,24 +2528,20 @@ async fn read_preload_rows(
         approvals,
         compactions,
         standing_firings,
-        messages: messages_collection.clone(),
+        messages,
+        files: FileLog::preloaded(files.into_values(), std::iter::empty::<(Id, Seq)>()),
+        group_threads,
         ..ColdSnapshot::default()
     };
-    Ok(PreloadBatch::from_projection(
-        watermark,
-        request,
-        files.into_values(),
-        run_ids,
-        active_run_ids,
+    Ok(
+        PreloadBatch::from_projection(watermark, request, run_ids, active_run_ids)
+            .with_pages(pages)
+            .with_page_acls(page_acls)
+            .with_tasks(tasks)
+            .with_cold(cold)
+            .with_runs(runs)
+            .with_questions(questions),
     )
-    .with_messages(messages_collection)
-    .with_pages(pages)
-    .with_page_acls(page_acls)
-    .with_tasks(tasks)
-    .with_cold(cold)
-    .with_runs(runs)
-    .with_questions(questions)
-    .with_group_threads(group_threads))
 }
 
 /// Reads every projected row one prompt or recovery history needs inside one

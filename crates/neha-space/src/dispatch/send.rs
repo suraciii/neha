@@ -540,19 +540,7 @@ async fn scrub_app_context(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let entry_servers: Vec<Option<Id>> = entries
-            .iter()
-            .zip(projected_entry_servers)
-            .map(|(entry, projected)| {
-                projected.or_else(|| {
-                    state
-                        .message(entry.message, conversation)
-                        .and_then(|message| message.card.as_ref())
-                        .filter(|card| card.kind == neha::record::APP_CARD_KIND)
-                        .and_then(|card| card.server)
-                })
-            })
-            .collect();
+        let entry_servers: Vec<Option<Id>> = projected_entry_servers;
         let referenced_servers: HashSet<Id> = entry_servers.iter().flatten().copied().collect();
         let mut mcp_servers: HashSet<Id> = state
             .mcps

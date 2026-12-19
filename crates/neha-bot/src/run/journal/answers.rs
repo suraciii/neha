@@ -1331,7 +1331,6 @@ pub fn subagent_latest_run(
                 .values()
                 .find(|run| run.message == message && run.chat == chat && run.thread_id.is_some())
                 .and_then(|run| run.thread_id)
-                .or_else(|| state.message(message, chat).and_then(|view| view.thread_id))
         },
         bot,
         chat,

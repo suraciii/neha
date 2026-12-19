@@ -4,8 +4,9 @@ use neha::record::{QuestionInput, RunStatus, TaskState};
 
 use super::*;
 use crate::commit::{CommitPlan, CommitPlanError};
+use crate::state::ColdAccess;
 use crate::state::access::StateCollections;
-use crate::state::{QuestionView, StateAccess, TaskView, WakeupState};
+use crate::state::{QuestionView, TaskView, WakeupState};
 
 fn first_difference<'a>(
     left: &'a serde_json::Value,
@@ -306,6 +307,27 @@ fn apply_both_cold(
                 event.kind.as_str(),
                 event.seq
             );
+            assert_eq!(
+                planned_cold.messages,
+                direct_cold.messages,
+                "CommitPlan Messages delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.files,
+                direct_cold.files,
+                "CommitPlan Files delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.group_threads,
+                direct_cold.group_threads,
+                "CommitPlan GroupThreads delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
             let mut planned = direct_before.hot().clone();
             let mut planned_wakeup = wakeup;
             plan.apply(base_seq, &mut planned, &mut planned_wakeup)
@@ -417,6 +439,27 @@ fn apply_both_cold(
             event.kind.as_str(),
             event.seq
         );
+        assert_eq!(
+            overlay_cold.messages,
+            direct_cold.messages,
+            "ColdDelta Messages differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.files,
+            direct_cold.files,
+            "ColdDelta Files differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.group_threads,
+            direct_cold.group_threads,
+            "ColdDelta GroupThreads differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
     } else {
         let delta = overlay.clone().into_delta();
         assert_state_eq_ignoring_ephemeral_with_message(
@@ -510,7 +553,8 @@ fn run_activity_is_updated_by_the_shared_reducer_for_state_and_overlay() {
 
 #[test]
 fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
-    let (mut base, owner, bot, chat) = vault_state();
+    let (state, owner, bot, chat) = vault_state();
+    let mut base = state;
     let run = Id::new();
     queue_run(&mut base, owner, bot, chat, run, 4);
     let message = Id::new();
@@ -536,50 +580,52 @@ fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
         6,
     ))
     .unwrap();
+    let snapshot = base.cold_snapshot();
 
-    let overlay = OverlayState::new(&base, ReadSet::default());
+    let cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
+    assert!(matches!(cold.message(message, chat), Lookup::NotLoaded(_)));
     assert!(matches!(
-        overlay.message(message, chat),
+        cold.message(Id::new(), chat),
         Lookup::NotLoaded(_)
     ));
+    let cold = ColdStore::from_snapshot(
+        snapshot.clone(),
+        ReadSet::default().with_message(message, chat),
+    );
+    assert!(matches!(cold.message(message, chat), Lookup::Loaded(_)));
+    assert!(matches!(
+        cold.message(Id::new(), chat),
+        Lookup::NotLoaded(_)
+    ));
+
+    let hot = base.hot().clone();
+    let overlay = OverlayState::new(&hot, ReadSet::default());
     assert!(matches!(overlay.run(&run), Lookup::NotLoaded(_)));
     assert!(matches!(overlay.page(&page), Lookup::NotLoaded(_)));
-    assert!(matches!(
-        overlay.message(Id::new(), chat),
-        Lookup::NotLoaded(_)
-    ));
 
-    let mut overlay = OverlayState::new(
-        &base,
-        ReadSet::default()
-            .with_message(message, chat)
-            .with_run(run)
-            .with_page(page),
-    );
-    assert!(matches!(overlay.message(message, chat), Lookup::Loaded(_)));
+    let mut overlay = OverlayState::new(&hot, ReadSet::default().with_run(run).with_page(page));
     assert!(matches!(overlay.run(&run), Lookup::Loaded(_)));
     assert!(matches!(overlay.page(&page), Lookup::Loaded(_)));
-    assert!(matches!(
-        overlay.message(Id::new(), chat),
-        Lookup::NotLoaded(_)
-    ));
 
     overlay.user_mut(&owner).unwrap().display_name = "Changed".to_owned();
     overlay.set_standing_work_paused(true);
     overlay.push_user_order(Id::new());
-    overlay
-        .remove_messages_in_chats(
-            &std::collections::HashSet::from([chat]),
-            Seq::from_i64(6).unwrap(),
-        )
-        .unwrap();
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    cold.begin_event(Seq::from_i64(6).unwrap());
+    cold.remove_messages_in_chats(
+        &std::collections::HashSet::from([chat]),
+        Seq::from_i64(6).unwrap(),
+    );
+    cold.commit_event();
+    let mut patched = snapshot.clone();
+    cold.into_delta().apply_to(&mut patched);
     assert_eq!(base.users[&owner].display_name, "Ada");
     assert!(!base.standing_work_paused);
-    assert_eq!(base.messages.len(), 1);
+    assert_eq!(snapshot.messages.len(), 1);
+    assert!(patched.messages.is_empty());
     let materialized = overlay.materialize();
     assert_eq!(materialized.users[&owner].display_name, "Changed");
     assert!(materialized.standing_work_paused);
-    assert!(materialized.messages.is_empty());
 }
 
 #[test]
@@ -605,7 +651,7 @@ fn a_rejected_event_rolls_back_overlay_but_preserves_legacy_direct_behavior() {
     );
     assert!(direct_result.is_err());
     // The old reducer touches replay/token collections before checking the Run.
-    assert_ne!(&direct, overlay.base());
+    assert_ne!(direct.hot(), overlay.base());
     let mut overlay = overlay;
     let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
         &mut overlay,
@@ -688,7 +734,7 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
 #[test]
 fn representative_success_prefixes_match_including_cascades() {
     let (base, owner, bot, chat) = vault_state();
-    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
+    let mut base = base;
     let member = Id::new();
     a_user(&mut base, member, 1);
     let group = Id::new();
@@ -942,7 +988,13 @@ fn representative_success_prefixes_match_including_cascades() {
     }
     assert_eq!(direct.tasks[&task].state, TaskState::Failed);
     assert!(direct.questions[&question].closed);
-    assert!(direct.messages.iter().any(|message| message.chat == group));
+    assert!(
+        direct
+            .cold_snapshot()
+            .messages
+            .iter()
+            .any(|message| message.chat == group)
+    );
 }
 
 #[test]
@@ -1051,8 +1103,12 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
     let message = Id::new();
     let page = Id::new();
     let group = Id::new();
+    let mut snapshot = base.cold_snapshot();
+    snapshot.watermark = Seq::from_i64(3).unwrap();
+    let base = ReplayState::from_snapshot(base.hot().clone(), snapshot);
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::complete();
     let events = [
         event(
             EventKind::ComputerCreated,
@@ -1153,11 +1209,11 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
         ),
     ];
     for event in events {
-        apply_both_ok(&mut direct, &mut overlay, &event);
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
     }
     assert!(!direct.bots.contains_key(&bot));
     assert!(!direct.computers.contains_key(&computer));
-    assert!(direct.messages.is_empty());
+    assert!(direct.cold_snapshot().messages.is_empty());
     assert!(direct.pages.is_empty());
     assert!(direct.groups.is_empty());
 }
@@ -1166,7 +1222,10 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
 fn additional_success_variants_match_between_state_and_overlay() {
     let (base, owner, bot, chat) = vault_state();
     let computer = base.bots[&bot].computer;
-    let base = ReplayState::from_snapshot(base, ColdSnapshot::new(Seq::from_i64(3).unwrap()));
+    let base = ReplayState::from_snapshot(
+        base.hot().clone(),
+        ColdSnapshot::new(Seq::from_i64(3).unwrap()),
+    );
     let mut direct = base.clone();
     let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
     let mut cold = ColdStore::complete();
@@ -1686,7 +1745,7 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
     )
     .unwrap_err();
     assert!(error.contains("reducer read set omitted Pages"), "{error}");
-    assert_eq!(unloaded.materialize(), base);
+    assert_eq!(&unloaded.materialize(), base.hot());
 
     let mut loaded = OverlayState::new(&base, ReadSet::default().with_page(page));
     assert!(
@@ -1697,7 +1756,7 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
         )
         .is_ok()
     );
-    assert_eq!(&direct, &loaded.materialize());
+    assert_eq!(direct.hot(), &loaded.materialize());
 }
 
 #[test]
@@ -1740,7 +1799,7 @@ fn a_rejected_event_preserves_earlier_overlay_deltas() {
     assert_eq!(direct_result, overlay_result);
     assert!(overlay_result.is_err());
     assert_eq!(overlay.materialize(), prior);
-    assert_eq!(overlay.base(), &base);
+    assert_eq!(overlay.base(), base.hot());
 }
 
 #[test]
@@ -1926,7 +1985,7 @@ fn duplicate_ordered_ids_preserve_first_match_and_position_semantics() {
 #[test]
 fn duplicate_message_id_uses_the_just_pushed_value() {
     let owner = Id::new();
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 0);
     let group = Id::new();
     base.apply(&event(
@@ -1945,30 +2004,47 @@ fn duplicate_message_id_uses_the_just_pushed_value() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
-        &mut direct,
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    apply_event(
         &mut overlay,
+        &mut cold,
         &event(
             EventKind::MessageAdded,
             Author::User(owner),
             serde_json::json!({"message": message, "chat": group, "text": "second"}),
             3,
         ),
-    );
-    assert_eq!(direct.group_threads[&group][&message].preview, "second");
+    )
+    .unwrap();
+    direct
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": message, "chat": group, "text": "second"}),
+            3,
+        ))
+        .unwrap();
     assert_eq!(
-        direct.messages.len(),
+        direct.cold_snapshot().group_threads[&group][&message].preview,
+        "second"
+    );
+    assert_eq!(
+        direct.cold_snapshot().messages.len(),
         2,
         "two MessageAdded events keep two cursors for one ID"
     );
-    assert_eq!(overlay.materialize(), direct);
+    assert_eq!(&overlay.materialize(), direct.hot());
+    let cold_snapshot = cold.snapshot();
+    let direct_cold = direct.cold_snapshot();
+    assert_eq!(cold_snapshot.messages, direct_cold.messages);
+    assert_eq!(cold_snapshot.group_threads, direct_cold.group_threads);
 }
 
 #[test]
 fn nested_group_remove_is_idempotent() {
     let owner = Id::new();
-    let mut base = State::default();
+    let mut base = ReplayState::default();
     a_user(&mut base, owner, 0);
     let group = Id::new();
     base.apply(&event(
@@ -1986,17 +2062,17 @@ fn nested_group_remove_is_idempotent() {
         2,
     ))
     .unwrap();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    assert!(overlay.remove_group_threads(group));
-    assert!(!overlay.remove_group_threads(group));
-    assert!(!overlay.materialize().group_threads.contains_key(&group));
-    assert!(base.group_threads.contains_key(&group));
+    let snapshot = base.cold_snapshot();
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    assert!(cold.remove_group_threads(group));
+    assert!(!cold.remove_group_threads(group));
+    assert!(!cold.snapshot().group_threads.contains_key(&group));
+    assert!(snapshot.group_threads.contains_key(&group));
 }
 
 #[test]
 fn approval_requested_rejection_order_matches_for_state_and_overlay() {
-    let (base, owner, bot, chat) = vault_state();
-    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
+    let (mut base, owner, bot, chat) = vault_state();
     let run = Id::new();
     start_run(&mut base, bot, owner, chat, run, 4);
     let approval = Id::new();
@@ -2054,8 +2130,7 @@ fn approval_requested_rejection_order_matches_for_state_and_overlay() {
 
 #[test]
 fn approval_decided_preserves_legacy_partial_mutation_order() {
-    let (base, owner, bot, chat) = vault_state();
-    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
+    let (mut base, owner, bot, chat) = vault_state();
     let run = Id::new();
     start_run(&mut base, bot, owner, chat, run, 4);
     let approval = Id::new();
@@ -2192,8 +2267,9 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
 }
 
 #[test]
-fn message_history_overlay_touches_only_the_changed_key() {
-    let (mut base, owner, _bot, chat) = vault_state();
+fn message_history_write_touches_only_the_changed_key() {
+    let (state, owner, _bot, chat) = vault_state();
+    let mut base = state;
     let first = Id::new();
     base.apply(&event(
         EventKind::MessageAdded,
@@ -2202,36 +2278,39 @@ fn message_history_overlay_touches_only_the_changed_key() {
         4,
     ))
     .unwrap();
-    let mut large = base.clone();
-    for index in 0..1000_i64 {
-        let mut message = large.messages.iter().next().unwrap().clone();
-        message.id = Id::new();
+    let template = base.message(first, chat).unwrap().clone();
+    let snapshot = base.cold_snapshot();
+    let mut messages = snapshot.messages.clone();
+    for index in 0..1_000_i64 {
+        let mut message = template.clone();
+        message.id = Id::from_deterministic(11, &[&(index as u64).to_be_bytes()]);
         message.seq = Seq::from_i64(5 + index).unwrap();
-        large.messages.push(message);
+        messages.push(message);
     }
-
-    let mut small = OverlayState::new(&base, ReadSet::all());
-    let mut large = OverlayState::new(&large, ReadSet::all());
-    assert_eq!(small.message_change_count(), 0);
-    assert_eq!(large.message_change_count(), 0);
-    small.begin_event(Seq::from_i64(2000).unwrap());
-    large.begin_event(Seq::from_i64(2000).unwrap());
-    assert_eq!(small.checkpoint_message_change_count(), 0);
-    assert_eq!(large.checkpoint_message_change_count(), 0);
-
-    let mut changed = large.base().messages.iter().next().unwrap().clone();
+    let snapshot = ColdSnapshot {
+        messages,
+        ..snapshot
+    };
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
+    cold.begin_event(Seq::from_i64(2000).unwrap());
+    let mut changed = cold.message_value(first, chat).unwrap().clone();
     changed.text = "changed".to_owned();
-    large.push_message(changed);
-    assert_eq!(large.message_change_count(), 1);
-    assert_eq!(large.checkpoint_message_change_count(), 0);
-    let patched = large.materialize();
-    assert_eq!(patched.messages.len(), 1001);
+    cold.push_message(changed);
+    cold.commit_event();
+    let delta = cold.into_delta();
+    assert_eq!(delta.messages.changes.len(), 1);
+    let mut patched = snapshot.clone();
+    delta.apply_to(&mut patched);
+    assert_eq!(patched.messages.len(), 1_001);
     assert_eq!(
         patched.messages.get_first(first, chat).unwrap().text,
         "changed"
     );
-    assert_eq!(large.base().messages.len(), 1001);
-    assert_eq!(small.materialize().messages.len(), 1);
+    assert_eq!(snapshot.messages.len(), 1_001);
+    assert_eq!(
+        snapshot.messages.get_first(first, chat).unwrap().text,
+        "first"
+    );
 }
 
 #[test]
@@ -2407,7 +2486,7 @@ fn an_oauth_client_change_replays_identically_through_the_overlay() {
     ] {
         apply_both_ok(&mut direct, &mut overlay, &change);
     }
-    assert_eq!(overlay.materialize(), direct);
+    assert_eq!(&overlay.materialize(), &direct);
     assert_eq!(direct.mcp(server).unwrap().oauth_client, None);
     assert!(direct.mcp(server).unwrap().auth_required);
 }
@@ -2448,7 +2527,7 @@ fn a_local_execution_policy_projects_the_same_way_in_state_and_overlay() {
         direct.computers.get(&computer).unwrap().execution_policy,
         Some(neha::record::LocalExecutionPolicy::AskEvery)
     );
-    assert_eq!(overlay.materialize(), direct);
+    assert_eq!(&overlay.materialize(), direct.hot());
 }
 
 #[test]

@@ -798,14 +798,14 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         .append(AppendRequest::new(Id::new(), "seed", drafts))
         .await
         .unwrap();
+    let mut cold = neha_record::state::ColdStore::complete();
     for event in appended.events {
-        running
-            .test_fields()
-            .state
-            .write()
-            .unwrap()
-            .apply(&event)
-            .unwrap();
+        neha_record::state::apply_event(
+            &mut *running.test_fields().state.write().unwrap(),
+            &mut cold,
+            &event,
+        )
+        .unwrap();
     }
     // The first create also records the owner's Space Computer; a later
     // create joins it and writes only the Bot and its Chat.

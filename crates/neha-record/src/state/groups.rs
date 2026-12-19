@@ -67,13 +67,15 @@ impl State {
 }
 
 /// Applies one `neha.group.created` event.
-pub(super) fn apply_created<S>(
+pub(super) fn apply_created<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: GroupCreated,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     let Author::User(owner) = event.author else {
         return Err("a Group must be created by a User".to_owned());
@@ -110,7 +112,7 @@ where
             description: data.description,
         },
     );
-    state.create_group_threads(data.group);
+    cold.create_group_threads(data.group);
     state.push_group_order(data.group);
     Ok(())
 }
@@ -514,13 +516,15 @@ where
 }
 
 /// Applies one `neha.group.deleted` event.
-pub(super) fn apply_deleted<S>(
+pub(super) fn apply_deleted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: GroupDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     let Author::User(deleter) = event.author else {
         return Err("a Group is deleted by a User".to_owned());
@@ -551,7 +555,7 @@ where
     state.retain_notification_mutes(|(_, scope), _| {
         *scope != neha::record::NotificationScope::Group { group: data.group }
     });
-    state.remove_group_threads(data.group);
+    cold.remove_group_threads(data.group);
     state.remove_chat_runs(&data.group);
     state.update_standing_work_where(
         |_, work| work.conversation == data.group,

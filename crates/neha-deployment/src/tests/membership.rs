@@ -2482,7 +2482,13 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         })
         .await
         .expect("the Computer channel closes with its member");
-        let messages_before = server.state.read().unwrap().messages.len();
+        let messages_before = server
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap()
+            .len();
         neha_space::server::test_support::enqueue_bot_for_test(server, bot);
         (run, bot, messages_before)
     };

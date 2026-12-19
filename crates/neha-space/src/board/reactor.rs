@@ -60,7 +60,7 @@ pub(crate) async fn derive_task_transitions(
     if !drafts.iter().any(may_affect_task) {
         return Ok(drafts);
     }
-    let batch = collect_batch(store, state, &drafts).await?;
+    let batch = collect_batch(store, &drafts).await?;
     let mut transitioned: HashSet<Id> = drafts
         .iter()
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
@@ -152,7 +152,6 @@ fn parse_status(draft: &EventDraft) -> Option<RunStatus> {
 /// order.
 async fn collect_batch(
     store: &dyn crate::store::RecordBackend,
-    state: &SharedState,
     drafts: &[EventDraft],
 ) -> Result<Batch, StoreError> {
     let mut batch = Batch::default();
@@ -166,7 +165,7 @@ async fn collect_batch(
                 }
             }
             EventKind::RunQueued => {
-                if let Some(queued) = queued_run(state, draft)? {
+                if let Some(queued) = queued_run(draft)? {
                     batch.queued.push(queued);
                 }
             }
@@ -298,7 +297,7 @@ fn awaitless_state(state: &SharedState) -> Result<crate::state::StateRead<'_>, S
 }
 
 /// Returns the `RunQueued` fact one draft records, if it is one.
-fn queued_run(state: &SharedState, draft: &EventDraft) -> Result<Option<QueuedRun>, StoreError> {
+fn queued_run(draft: &EventDraft) -> Result<Option<QueuedRun>, StoreError> {
     let Some(run) = parse_id(&draft.data, "run") else {
         return Ok(None);
     };
@@ -313,15 +312,7 @@ fn queued_run(state: &SharedState, draft: &EventDraft) -> Result<Option<QueuedRu
         .unwrap_or_default();
     let subagent_parent = parse_id(&draft.data, "subagent_parent");
     let subagent = parse_id(&draft.data, "subagent");
-    let thread = {
-        let state = awaitless_state(state)?;
-        let message = parse_id(&draft.data, "message");
-        message
-            .and_then(|message| state.message(message, chat))
-            .and_then(|message| message.thread_id)
-            .or(message)
-            .unwrap_or(chat)
-    };
+    let thread = parse_id(&draft.data, "message").unwrap_or(chat);
     Ok(Some(QueuedRun {
         run,
         chat,

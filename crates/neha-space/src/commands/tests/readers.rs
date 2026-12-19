@@ -1752,17 +1752,7 @@ async fn board_readers_contract(fixture: &Fixture) {
             None,
         )
         .await;
-    assert!(
-        fixture
-            .running()
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .messages
-            .is_empty(),
-        "Hot Messages are evicted after commit; TaskPromote reads SQL"
-    );
+    // Hot State retains no Message history; TaskPromote reads SQL.
     let promoted: Id = serde_json::from_value(
         fixture
             .command_ok(

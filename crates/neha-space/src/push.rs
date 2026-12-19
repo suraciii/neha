@@ -765,20 +765,20 @@ impl Push {
     /// Builds the same notices from a Hot fixture for classification unit tests.
     /// Production always reads `notices_batch` from the SQL projection snapshot.
     #[cfg(test)]
-    fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+    fn notices(&self, event: &Event, state: &crate::state::ReplayState) -> Vec<Notice> {
         self.notices_for(std::slice::from_ref(event), state)
     }
 
     /// Builds the notices one batch would emit from a Hot fixture.
     #[cfg(test)]
-    fn notices_for(&self, events: &[Event], state: &State) -> Vec<Notice> {
+    fn notices_for(&self, events: &[Event], state: &crate::state::ReplayState) -> Vec<Notice> {
         let projections = projections_from_state(state);
+        let hot = state.hot();
         let mut notices = events
             .iter()
-            .flat_map(|event| event_notices(event, state, &projections))
+            .flat_map(|event| event_notices(event, hot, &projections))
             .collect::<Vec<_>>();
-        notices
-            .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
+        notices.retain(|notice| !hot.notification_muted(notice.account, notice.scope, notice.bot));
         notices
     }
 
@@ -1444,9 +1444,9 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
 }
 
 #[cfg(test)]
-fn projections_from_state(state: &State) -> PushNotifications {
+fn projections_from_state(state: &crate::state::ReplayState) -> PushNotifications {
     let mut projections = PushNotifications::default();
-    for message in &state.messages {
+    for message in state.cold().message_values() {
         projections.messages.insert(
             message.id,
             PushMessage {

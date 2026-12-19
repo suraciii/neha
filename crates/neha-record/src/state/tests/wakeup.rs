@@ -140,8 +140,8 @@ fn group_grant_metadata_controls_later_work_pauses() {
             5,
         ))
         .unwrap();
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
-    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
+    assert_wakeup_matches(state.hot(), &wakeup, Timestamp::UNIX_EPOCH);
 
     let events = [
         event(
@@ -196,9 +196,9 @@ fn group_grant_metadata_controls_later_work_pauses() {
     for event in events {
         state.apply(&event).unwrap();
         wakeup
-            .apply_event(&event, &state, &crate::state::ColdStore::complete())
+            .apply_event(&event, state.hot(), state.cold())
             .unwrap();
-        assert_wakeup_matches(&state, &wakeup, event.at);
+        assert_wakeup_matches(state.hot(), &wakeup, event.at);
     }
     assert!(state.standing_work[&work].paused);
     assert_eq!(state.groups[&group].everyone, None);
@@ -349,7 +349,7 @@ fn a_legacy_run_without_chat_metadata_survives_user_removal() {
     let (mut state, owner, bot, _chat) = vault_state();
     let member = Id::new();
     a_user(&mut state, member, 1);
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     let run = Id::new();
     let unknown_chat = Id::new();
     let started = acted_event(
@@ -361,7 +361,7 @@ fn a_legacy_run_without_chat_metadata_survives_user_removal() {
     );
     state.apply(&started).unwrap();
     wakeup
-        .apply_event(&started, &state, &crate::state::ColdStore::complete())
+        .apply_event(&started, state.hot(), state.cold())
         .unwrap();
     assert_eq!(state.runs[&run].status, RunStatus::Running);
 
@@ -381,7 +381,7 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
     let (mut state, owner, bot, _chat) = vault_state();
     let member = Id::new();
     a_user(&mut state, member, 1);
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     let run = Id::new();
     let unknown_chat = Id::new();
     let started = acted_event(
@@ -393,7 +393,7 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
     );
     state.apply(&started).unwrap();
     wakeup
-        .apply_event(&started, &state, &crate::state::ColdStore::complete())
+        .apply_event(&started, state.hot(), state.cold())
         .unwrap();
 
     let deleted = event(
@@ -470,7 +470,7 @@ fn bot_deletion_removes_a_foreign_bot_run_from_its_known_private_chat() {
             5,
         ))
         .unwrap();
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     let run = Id::new();
     let started = acted_event(
         EventKind::RunStarted,
@@ -481,7 +481,7 @@ fn bot_deletion_removes_a_foreign_bot_run_from_its_known_private_chat() {
     );
     state.apply(&started).unwrap();
     wakeup
-        .apply_event(&started, &state, &crate::state::ColdStore::complete())
+        .apply_event(&started, state.hot(), state.cold())
         .unwrap();
     assert_eq!(state.runs[&run].status, RunStatus::Running);
 
@@ -620,7 +620,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
 #[test]
 fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
     let (state, owner, bot, chat) = vault_state();
-    let mut state = ReplayState::from_snapshot(state, ColdSnapshot::default());
+    let mut state = state;
     let run = Id::new();
     let request = Id::new();
     start_run(&mut state, bot, owner, chat, run, 4);
@@ -705,7 +705,7 @@ fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
 #[test]
 fn an_active_vault_answer_clears_request_metadata_without_an_expiry() {
     let (state, owner, bot, chat) = vault_state();
-    let mut state = ReplayState::from_snapshot(state, ColdSnapshot::default());
+    let mut state = state;
     let run = Id::new();
     let request = Id::new();
     start_run(&mut state, bot, owner, chat, run, 4);
@@ -897,7 +897,7 @@ fn a_late_question_decision_cannot_revive_a_terminal_run() {
             7,
         ))
         .unwrap();
-    let wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
     let decided = acted_event(
         EventKind::QuestionDecided,
@@ -1185,10 +1185,10 @@ fn a_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     queued["standing_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     state.apply(&queued).unwrap();
     wakeup
-        .apply_event(&queued, &state, &crate::state::ColdStore::complete())
+        .apply_event(&queued, state.hot(), state.cold())
         .unwrap();
     let added = acted_event(
         EventKind::StandingWorkAdded,
@@ -1199,9 +1199,9 @@ fn a_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     );
     apply_commit(&mut state, &mut wakeup, added);
     assert_eq!(wakeup.occurrence_count(work), 1);
-    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_wakeup_matches(state.hot(), &wakeup, Timestamp::UNIX_EPOCH);
     assert_eq!(
-        wakeup.next_wakeup_at(&state, Timestamp::UNIX_EPOCH),
+        wakeup.next_wakeup_at(state.hot(), Timestamp::UNIX_EPOCH),
         Some(Timestamp::from_microseconds(600_000_000).unwrap())
     );
 }
@@ -1218,10 +1218,10 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     queued["standing_scheduled_at"] = serde_json::json!(due);
     queued["quiet"] = serde_json::json!(true);
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 4);
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     state.apply(&queued).unwrap();
     wakeup
-        .apply_event(&queued, &state, &crate::state::ColdStore::complete())
+        .apply_event(&queued, state.hot(), state.cold())
         .unwrap();
     assert_eq!(wakeup.orphan_quiet_count(), 1);
 
@@ -1234,7 +1234,7 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     );
     state.apply(&finished).unwrap();
     wakeup
-        .apply_event(&finished, &state, &crate::state::ColdStore::complete())
+        .apply_event(&finished, state.hot(), state.cold())
         .unwrap();
     assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
     assert_eq!(wakeup.orphan_quiet_count(), 1);
@@ -1249,9 +1249,9 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     apply_commit(&mut state, &mut wakeup, added);
     assert_eq!(wakeup.orphan_quiet_count(), 0);
     assert_eq!(wakeup.occurrence_count(work), 1);
-    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_wakeup_matches(state.hot(), &wakeup, Timestamp::UNIX_EPOCH);
     assert_eq!(
-        wakeup.next_wakeup_at(&state, Timestamp::UNIX_EPOCH),
+        wakeup.next_wakeup_at(state.hot(), Timestamp::UNIX_EPOCH),
         Some(Timestamp::from_microseconds(600_000_000).unwrap())
     );
 }
@@ -1269,7 +1269,7 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
             4,
         ))
         .unwrap();
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     let run = Id::new();
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
     let mut queued = run_data(chat, bot, run);
@@ -1280,7 +1280,7 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
     let queued = acted_event(EventKind::RunQueued, Author::Bot(bot), owner, queued, 5);
     state.apply(&queued).unwrap();
     wakeup
-        .apply_event(&queued, &state, &crate::state::ColdStore::complete())
+        .apply_event(&queued, state.hot(), state.cold())
         .unwrap();
     for (seq, paused) in [(6, true), (7, false)] {
         let event = acted_event(
@@ -1292,13 +1292,13 @@ fn pausing_keeps_future_quiet_occurrences_for_an_unchanged_resume_due() {
         );
         state.apply(&event).unwrap();
         wakeup
-            .apply_event(&event, &state, &crate::state::ColdStore::complete())
+            .apply_event(&event, state.hot(), state.cold())
             .unwrap();
     }
     assert_eq!(wakeup.occurrence_count(work), 1);
-    assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
+    assert_wakeup_matches(state.hot(), &wakeup, Timestamp::UNIX_EPOCH);
     assert_eq!(
-        wakeup.next_wakeup_at(&state, Timestamp::UNIX_EPOCH),
+        wakeup.next_wakeup_at(state.hot(), Timestamp::UNIX_EPOCH),
         Some(Timestamp::from_microseconds(600_000_000).unwrap())
     );
 }
@@ -1317,7 +1317,7 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
             4,
         ))
         .unwrap();
-    let mut wakeup = WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+    let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
     let removed = acted_event(
         EventKind::StandingWorkRemoved,
         Author::Bot(bot),
@@ -1327,7 +1327,7 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
     );
     state.apply(&removed).unwrap();
     wakeup
-        .apply_event(&removed, &state, &crate::state::ColdStore::complete())
+        .apply_event(&removed, state.hot(), state.cold())
         .unwrap();
 
     let reused = acted_event(
@@ -1346,7 +1346,7 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
     // this synthetic path, but WakeupState intentionally does not preserve the
     // removed work's unbounded history or claim runtime reuse detection.
     wakeup
-        .apply_event(&reused, &state, &crate::state::ColdStore::complete())
+        .apply_event(&reused, state.hot(), state.cold())
         .unwrap();
     assert_eq!(wakeup.occurrence_count(work), 0);
 }
@@ -1354,7 +1354,7 @@ fn synthetic_standing_work_id_reuse_is_outside_the_cache_contract() {
 #[test]
 fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
     let (base, owner, bot, chat) = vault_state();
-    let mut expected = ReplayState::from_snapshot(base, ColdSnapshot::default());
+    let mut expected = base;
     let work = Id::new();
     expected
         .apply(&acted_event(

@@ -2979,8 +2979,8 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
         &first_actions,
         Some((calls.clone(), Vec::new())),
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3007,8 +3007,8 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
             100,
         ))
         .expect("the fabricated answer applies");
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3050,8 +3050,8 @@ fn an_old_refused_vault_call_replays_its_failed_action() {
         )),
     );
 
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),

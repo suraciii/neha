@@ -1601,58 +1601,46 @@ impl RunCardScan {
 
 /// Finds the last Page, action, and invitation Card one finished Run carried.
 ///
-/// The hot collection is read first; when it was evicted at commit, the
-/// projection is paged after the Run's queue cursor up to the terminal event.
+/// The projection is paged after the Run's queue cursor up to the terminal
+/// event.
 async fn finished_run_cards(
     server: &SpaceServer,
     run: &RunView,
     upper: Option<Seq>,
 ) -> (Option<FinishedRunPage>, Option<ActionCardInput>, Option<Id>) {
     let mut scan = RunCardScan::default();
-    {
-        let Ok(state) = server.state.read() else {
-            return (None, None, None);
+    let reader = server.store.reader();
+    let mut cursor = run.seq;
+    'pages: loop {
+        let Ok(page) = reader
+            .message_page(crate::store::read::MessagePageQuery {
+                chat: run.chat,
+                thread: None,
+                roots_only: false,
+                after: Some(cursor),
+                before: None,
+                message: None,
+                limit: 256,
+            })
+            .await
+        else {
+            break;
         };
-        if let Ok(messages) = state.messages.try_iter() {
-            for message in messages {
-                scan.observe(message, run.id);
-            }
+        if page.messages.is_empty() {
+            break;
         }
-    }
-    if scan.page.is_none() || scan.action.is_none() || scan.invitation.is_none() {
-        let reader = server.store.reader();
-        let mut cursor = run.seq;
-        'pages: loop {
-            let Ok(page) = reader
-                .message_page(crate::store::read::MessagePageQuery {
-                    chat: run.chat,
-                    thread: None,
-                    roots_only: false,
-                    after: Some(cursor),
-                    before: None,
-                    message: None,
-                    limit: 256,
-                })
-                .await
-            else {
-                break;
-            };
-            if page.messages.is_empty() {
-                break;
+        let mut last = cursor;
+        for message in &page.messages {
+            if upper.is_some_and(|upper| message.seq >= upper) {
+                break 'pages;
             }
-            let mut last = cursor;
-            for message in &page.messages {
-                if upper.is_some_and(|upper| message.seq >= upper) {
-                    break 'pages;
-                }
-                last = message.seq;
-                scan.observe(message, run.id);
-            }
-            if !page.has_more || last <= cursor {
-                break;
-            }
-            cursor = last;
+            last = message.seq;
+            scan.observe(message, run.id);
         }
+        if !page.has_more || last <= cursor {
+            break;
+        }
+        cursor = last;
     }
     let action = scan.action.map(|(_, card)| card);
     let invitation = scan.invitation.map(|(_, card)| card.invitation_id);
@@ -2523,13 +2511,13 @@ pub(crate) async fn container_source(server: &SpaceServer, chat: Id, run: Id, bo
     match container {
         Some(ContainerKind::Chat) => bot_name,
         Some(ContainerKind::Board) => {
-            let title = message_title(server, chat, root, TASK_TITLE_LIMIT)
+            let title = message_title(server, root, TASK_TITLE_LIMIT)
                 .await
                 .unwrap_or_else(|| "任务".to_owned());
             format!("{} · {title}", label.unwrap_or_else(|| "看板".to_owned()))
         }
         Some(ContainerKind::Group) => {
-            let title = message_title(server, chat, root, TASK_TITLE_LIMIT)
+            let title = message_title(server, root, TASK_TITLE_LIMIT)
                 .await
                 .unwrap_or(bot_name);
             format!("{} · {title}", label.unwrap_or_else(|| "群".to_owned()))
@@ -2565,30 +2553,17 @@ async fn board_task_root(server: &SpaceServer, chat: Id, run: Id) -> Option<Id> 
     fallback
 }
 
-/// Reads one Message's collapsed title from Hot state or the projection.
-async fn message_title(
-    server: &SpaceServer,
-    chat: Id,
-    root: Option<Id>,
-    limit: usize,
-) -> Option<String> {
+/// Reads one Message's collapsed title from the projection.
+async fn message_title(server: &SpaceServer, root: Option<Id>, limit: usize) -> Option<String> {
     let root = root?;
-    let from_state = server.state.read().ok().and_then(|state| {
-        state
-            .message(root, chat)
-            .map(|message| message.text.clone())
-    });
-    let text = match from_state {
-        Some(text) => Some(text),
-        None => server
-            .store
-            .reader()
-            .message_by_id(root)
-            .await
-            .ok()
-            .flatten()
-            .map(|message| message.text),
-    };
+    let text = server
+        .store
+        .reader()
+        .message_by_id(root)
+        .await
+        .ok()
+        .flatten()
+        .map(|message| message.text);
     text.and_then(|text| short_field(&text, limit))
 }
 
@@ -3608,22 +3583,14 @@ async fn enqueue_terminal(
         return;
     }
     let title = {
-        let from_state = server.state.read().ok().and_then(|state| {
-            state
-                .message(root, board)
-                .map(|message| message.text.clone())
-        });
-        let text = match from_state {
-            Some(text) => Some(text),
-            None => server
-                .store
-                .reader()
-                .message_by_id(root)
-                .await
-                .ok()
-                .flatten()
-                .map(|message| message.text),
-        };
+        let text = server
+            .store
+            .reader()
+            .message_by_id(root)
+            .await
+            .ok()
+            .flatten()
+            .map(|message| message.text);
         text.and_then(|text| short_field(&text, TASK_TITLE_LIMIT))
             .unwrap_or_else(|| "任务".to_owned())
     };

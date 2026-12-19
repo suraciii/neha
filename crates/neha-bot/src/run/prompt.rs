@@ -1275,17 +1275,17 @@ fn handoff_prompt(state: neha_record::state::StateRef<'_>, chat: Id, source: Id)
 /// Returns what the Model reads for one Chat Message.
 #[cfg(any(test, feature = "test-support"))]
 pub fn model_message(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     message: &neha_record::state::MessageView,
     bot: Id,
     _acting: Option<Id>,
 ) -> LoopMessage {
     model_message_with_text(
-        state,
+        state.hot(),
         message,
         bot,
-        state.model_text(message),
-        neha_record::state::StateAccess::is_threaded_container(state, message.chat),
+        state.cold().model_text(message),
+        neha_record::state::StateAccess::is_threaded_container(state.hot(), message.chat),
     )
 }
 
@@ -1345,10 +1345,6 @@ pub fn snapshot_message_text(
         && *seq == message.seq
     {
         text.push_str(&neha_record::state::app_context_prompt(entries));
-    } else if let Some(hot) = state.message(message.id, message.chat)
-        && hot.seq == message.seq
-    {
-        text.push_str(&neha_record::state::app_context_prompt(&hot.app_context));
     }
 
     text
@@ -1449,7 +1445,7 @@ fn history_parts(
 
 #[cfg(any(test, feature = "test-support"))]
 fn snapshot_for_test(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     chat: Id,
     bot: Id,
     acting: Id,
@@ -1461,7 +1457,7 @@ fn snapshot_for_test(
 
 #[cfg(any(test, feature = "test-support"))]
 fn snapshot_for_test_with_compactions(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     compactions: Vec<neha_record::state::CompactionView>,
     chat: Id,
     bot: Id,
@@ -1469,11 +1465,12 @@ fn snapshot_for_test_with_compactions(
     cutoff: Seq,
     run_message: Option<Id>,
 ) -> HistorySnapshot {
-    let group = neha_record::state::StateAccess::is_threaded_container(state, chat);
+    let group = neha_record::state::StateAccess::is_threaded_container(state.hot(), chat);
     let thread = run_message.and_then(|run_message| {
         state
-            .messages
-            .iter()
+            .cold()
+            .message_values()
+            .into_iter()
             .find(|message| message.id == run_message)
             .and_then(|message| message.thread_id)
     });
@@ -1504,7 +1501,7 @@ fn snapshot_for_test_with_compactions(
 /// the original text after the cut; every other Chat sends its Messages whole.
 #[cfg(any(test, feature = "test-support"))]
 pub fn history_messages(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     chat: Id,
     bot: Id,
     acting: Id,
@@ -1515,7 +1512,7 @@ pub fn history_messages(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn history_messages_for_run(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     chat: Id,
     bot: Id,
     acting: Id,
@@ -1523,7 +1520,7 @@ pub fn history_messages_for_run(
     run_message: Option<Id>,
 ) -> Vec<LoopMessage> {
     let snapshot = snapshot_for_test(state, chat, bot, acting, cutoff, run_message);
-    history_messages_from_snapshot(&snapshot, state, run_message, &HashMap::new())
+    history_messages_from_snapshot(&snapshot, state.hot(), run_message, &HashMap::new())
 }
 
 /// Builds history only from the rows in one projected snapshot.
@@ -1972,7 +1969,7 @@ pub fn compaction_span(
     run_message: Option<Id>,
 ) -> Option<CompactionSpan> {
     let snapshot = snapshot_for_test_with_compactions(
-        state.hot(),
+        state,
         state.cold_snapshot().compactions.into_values().collect(),
         chat,
         bot,
@@ -2108,6 +2105,10 @@ pub fn build_history(
     pending: &PendingRun,
 ) -> Result<Vec<LoopMessage>, BotError> {
     let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+    let replay = neha_record::state::ReplayState::from_snapshot(
+        state.clone(),
+        neha_record::state::ColdSnapshot::default(),
+    );
     let request = state.runs.get(&pending.run).map_or_else(
         || HistoryRequest {
             run: pending.run,
@@ -2127,7 +2128,7 @@ pub fn build_history(
         |run| HistoryRequest::for_run(run, &state),
     );
     Ok(build_history_from_snapshot(
-        &HistorySnapshot::from_state(request, &state),
+        &HistorySnapshot::from_state(request, &replay),
         &state,
         pending,
         &HashMap::new(),
@@ -2673,7 +2674,7 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let (tools, text) = run_tools_and_skills(
             &state,
             fixture.bot,
@@ -2721,7 +2722,7 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let text = |solo_local| {
             run_tools_and_skills(
                 &state,
@@ -2795,7 +2796,7 @@ mod tests {
             9,
         );
         fixture.state.primary_bots.insert(fixture.owner, other);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let text = |solo_local| {
             run_tools_and_skills(
                 &state,
@@ -2833,7 +2834,7 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let (tools, _text) = run_tools_and_skills(
             &state,
             fixture.bot,
@@ -2867,7 +2868,7 @@ mod tests {
     #[test]
     fn hosted_browser_tools_do_not_need_a_vision_model_while_screen_tools_do() {
         let fixture = fixture(true, false);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let offered = |images, browser| {
             let (tools, _) = run_tools_and_skills(
                 &state,
@@ -2928,7 +2929,7 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let catalog = crate::run::journal::McpCatalog::default().with_neha_group();
         let prompt = prompt_for_with_previews(
             &state,
@@ -2968,7 +2969,7 @@ mod tests {
         // A non-Primary Bot has no group and pays no catalog tokens.
         let mut plain = fixture;
         plain.state.primary_bots.clear();
-        let plain_state = neha_record::state::SharedState::from_state(plain.state.clone());
+        let plain_state = neha_record::state::SharedState::from_state(plain.state.hot().clone());
         let plain_catalog = crate::run::journal::McpCatalog::default();
         assert_eq!(plain_catalog.prompt_catalog(), "");
         let plain_prompt = prompt_for_with_previews(
@@ -2995,7 +2996,7 @@ mod tests {
             .primary_bots
             .insert(fixture.owner, fixture.bot);
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         for solo_local in [false, true] {
             let (tools, skills) = run_tools_and_skills(
                 &state,
@@ -3249,7 +3250,7 @@ mod tests {
 
     /// Applies one event to a fresh State the way the projection does.
     fn apply(
-        state: &mut State,
+        state: &mut neha_record::state::ReplayState,
         kind: EventKind,
         author: Author,
         acting: Option<Id>,
@@ -3266,17 +3267,12 @@ mod tests {
             command: Some(Id::new()),
             data,
         };
-        neha_record::state::apply_event::<State, neha_record::state::ColdStore>(
-            state,
-            &mut neha_record::state::ColdStore::complete(),
-            &event,
-        )
-        .unwrap();
+        state.apply(&event).unwrap();
     }
 
     /// A Space with one started Run in a Group or a Chat.
     struct Fixture {
-        state: State,
+        state: neha_record::state::ReplayState,
         owner: Id,
         bot: Id,
         chat: Id,
@@ -3289,7 +3285,7 @@ mod tests {
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
-        let mut state = State::default();
+        let mut state = neha_record::state::ReplayState::default();
         apply(
             &mut state,
             EventKind::UserJoined,
@@ -3429,7 +3425,7 @@ mod tests {
 
     fn prompt(fixture: &Fixture) -> String {
         prompt_for(
-            &neha_record::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -3441,7 +3437,7 @@ mod tests {
 
     fn prompt_with_catalog(fixture: &Fixture, catalog: &str) -> String {
         prompt_for_with_previews(
-            &neha_record::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -4438,7 +4434,7 @@ mod tests {
     fn a_hosted_worker_prompt_rides_main_and_subagent_prompts_before_the_token_rule() {
         let mut fixture = fixture(false, false);
         let links = worker_links(true);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let prompt = prompt_for_with_previews(
             &state,
             "Scout",
@@ -4487,7 +4483,8 @@ mod tests {
             run.subagent = Some(Id::new());
             run.origin = neha::record::RunOrigin::Subagent;
         }
-        let subagent_state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let subagent_state =
+            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let subagent = prompt_for_with_previews(
             &subagent_state,
             "Scout",
@@ -4529,7 +4526,7 @@ mod tests {
         second.id = Id::new();
         second.chat = Id::new();
         local.state.bots.insert(second.id, second);
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let prompt_with = |version: Option<u32>| {
             let links = DeclaredPathLinks {
                 styles: HashMap::new(),
@@ -4588,7 +4585,7 @@ mod tests {
             computer.workspace = "/home/ada/Recorded".to_owned();
         }
         local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let prompt = |reported: HashMap<Id, String>, pinned: HashMap<(Id, Id), String>| {
             let links = DeclaredPathLinks {
                 styles: HashMap::from([(local.computer, PathStyle::Posix)]),
@@ -4660,7 +4657,7 @@ mod tests {
         second.chat = Id::new();
         local.state.bots.insert(second.id, second);
         let prompt = |acting: Id| {
-            let mut state = local.state.clone();
+            let mut state = local.state.hot().clone();
             state.runs.get_mut(&local.run).unwrap().acting = acting;
             let state = neha_record::state::SharedState::from_state(state);
             let links = DeclaredPathLinks {
@@ -4758,7 +4755,7 @@ mod tests {
             computer.workspace = "/home/ada/Neha".to_owned();
         }
         let python = "/home/ada/.neha/runtime/office/bin/python";
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let links = links_with_office_python(local.computer, python);
         let prompt = prompt_for_with_previews(
             &state,
@@ -4800,7 +4797,7 @@ mod tests {
             computer.kind = "local".to_owned();
             computer.workspace = "/home/ada/Neha".to_owned();
         }
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let links = DeclaredPathLinks {
             styles: HashMap::new(),
             versions: HashMap::new(),
@@ -4846,7 +4843,7 @@ mod tests {
 
         // A shared Bot acting for another User takes the restricted branch,
         // which names no owner path.
-        let mut shared = local.state.clone();
+        let mut shared = local.state.hot().clone();
         shared.runs.get_mut(&local.run).unwrap().acting = other;
         let shared = neha_record::state::SharedState::from_state(shared);
         let prompt = prompt_for_with_previews(
@@ -4870,7 +4867,7 @@ mod tests {
         );
 
         // The owner also gets no managed Python note on a non-Local Computer.
-        let mut hosted_state = local.state.clone();
+        let mut hosted_state = local.state.hot().clone();
         hosted_state
             .computers
             .get_mut(&local.computer)
@@ -4882,7 +4879,7 @@ mod tests {
             "only a Local Computer produces the Local prompt"
         );
         for kind in ["hosted", "ssh"] {
-            let mut state = local.state.clone();
+            let mut state = local.state.hot().clone();
             state.computers.get_mut(&local.computer).unwrap().kind = kind.to_owned();
             let state = neha_record::state::SharedState::from_state(state);
             let prompt = prompt_for_with_previews(
@@ -5103,7 +5100,7 @@ mod tests {
             run.subagent = Some(Id::new());
             run.origin = neha::record::RunOrigin::Subagent;
         }
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let prompt = prompt_for_with_previews(
             &state,
             "Scout",
@@ -5144,7 +5141,7 @@ mod tests {
         add_user_message(&mut fixture, "both inputs", &[first, second], 10);
 
         assert_eq!(
-            super::prerequisite_file_ids(&fixture.state.messages),
+            super::prerequisite_file_ids(fixture.state.cold().message_values()),
             vec![first, second],
             "the second attachment is evidence too"
         );
@@ -5698,7 +5695,7 @@ mod tests {
         // its Computer, so even a Run that is not acting for the owner reads no
         // endpoint.
         let prompt = prompt_for(
-            &neha_record::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -5732,7 +5729,7 @@ mod tests {
         fixture.state.computer_grants.insert((other, fixture.bot));
 
         let text = multi_computer_prompt(
-            &neha_record::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
             fixture.run,
             fixture.bot,
             None,
@@ -5832,7 +5829,7 @@ mod tests {
             computer.workspace = String::new();
             computer.space = true;
         }
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let links = DeclaredPathLinks {
             styles: HashMap::from([(local.computer, PathStyle::Windows)]),
             versions: HashMap::new(),
@@ -5900,7 +5897,7 @@ mod tests {
 
         // Even before a handshake, a Windows Run cwd keeps PowerShell active.
         local.state.runs.get_mut(&local.run).unwrap().cwd = Some(r"D:\work\ticketing".to_owned());
-        let offline_state = neha_record::state::SharedState::from_state(local.state.clone());
+        let offline_state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let offline_prompt = prompt_for_with_previews(
             &offline_state,
             "Scout",
@@ -5945,7 +5942,7 @@ mod tests {
             run.subagent = Some(Id::new());
             run.origin = neha::record::RunOrigin::Subagent;
         }
-        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
         let links = DeclaredPathLinks {
             styles: HashMap::from([
                 (local.computer, PathStyle::Windows),
@@ -6011,7 +6008,7 @@ mod tests {
         fixture.state.computer_order.push(win_pc);
         fixture.state.computer_grants.insert((win_pc, fixture.bot));
 
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let links = DeclaredPathLinks {
             styles: HashMap::from([(win_pc, PathStyle::Windows)]),
             versions: HashMap::new(),
@@ -6054,7 +6051,7 @@ mod tests {
     #[test]
     fn local_application_tool_offers_follow_the_channel_version() {
         let fixture = fixture(false, false);
-        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let offered = |app_tools: crate::run::AppToolsOffer| {
             run_tools_and_skills(
                 &state,

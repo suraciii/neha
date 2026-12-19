@@ -339,7 +339,7 @@ fn apply_recorded(state: &mut impl ApplyEventTest, record: &mut Vec<Event>, even
 }
 
 /// A Space with one owner, one Bot, and its Chat with the owner.
-fn bot_state(seq: i64) -> (State, Id, Id, Id) {
+fn bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -381,7 +381,12 @@ fn bot_state(seq: i64) -> (State, Id, Id, Id) {
         ))
         .unwrap();
 
-    (state, owner, bot, chat)
+    (
+        ReplayState::from_snapshot(state, ColdSnapshot::default()),
+        owner,
+        bot,
+        chat,
+    )
 }
 
 /// One memory write as the record keeps it.
@@ -881,7 +886,7 @@ fn a_replayed_provider_update_keeps_its_name_and_enabled_state() {
 ///
 /// The owner is a joined User as well, so an event that names the owner of
 /// a Vault entry can project.
-pub(super) fn vault_state() -> (State, Id, Id, Id) {
+pub(super) fn vault_state() -> (ReplayState, Id, Id, Id) {
     let (mut state, owner, bot, chat) = bot_state(1);
     state
         .apply(&event(
@@ -897,13 +902,7 @@ pub(super) fn vault_state() -> (State, Id, Id, Id) {
 
 /// The same Space, with its complete cold projection ready for cold events.
 pub(super) fn replay_vault_state() -> (ReplayState, Id, Id, Id) {
-    let (state, owner, bot, chat) = vault_state();
-    (
-        ReplayState::from_snapshot(state, ColdSnapshot::default()),
-        owner,
-        bot,
-        chat,
-    )
+    vault_state()
 }
 
 /// Queues one run of a known Bot and Chat.
@@ -934,10 +933,10 @@ pub(super) fn queue_run(
 
 #[test]
 fn attendance_is_derived_from_the_source_message_author() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (state, owner, bot, chat) = vault_state();
+    let mut state = state;
     let run = Id::new();
-    queue_run(&mut state, owner, bot, chat, run, 4);
-    let message = state.runs[&run].message;
+    let message = Id::new();
     state
         .apply(&event(
             EventKind::MessageAdded,
@@ -948,27 +947,48 @@ fn attendance_is_derived_from_the_source_message_author() {
                 "text": "start",
                 "run": run,
             }),
-            5,
+            4,
         ))
         .unwrap();
-    assert!(state.attended(&state.runs[&run]));
-
-    state.messages = crate::state::HistoryCollection::default();
     state
         .apply(&acted_event(
-            EventKind::MessageAdded,
+            EventKind::RunQueued,
             Author::Bot(bot),
             owner,
             serde_json::json!({
-                "message": message,
-                "chat": chat,
-                "text": "handoff",
                 "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": message,
             }),
             5,
         ))
         .unwrap();
-    assert!(!state.attended(&state.runs[&run]));
+    assert!(state.attended(&state.runs[&run]));
+    assert!(
+        state
+            .cold_snapshot()
+            .messages
+            .iter()
+            .any(|view| view.id == message)
+    );
+
+    // A hydrated Hot state records the attended Run without its source
+    // Message history; the attended set alone decides.
+    let mut replayed = state.cold_snapshot();
+    replayed.messages = crate::state::MessageLog::default();
+    let mut hot = state.hot().clone();
+    hot.attended_runs.clear();
+    let state = ReplayState::from_snapshot(hot, replayed);
+    hot = state.hot().clone();
+    hot.attended_runs.insert(run);
+    assert!(
+        ReplayState::from_snapshot(hot.clone(), ColdSnapshot::default())
+            .attended(&state.runs[&run])
+    );
+    hot.attended_runs.clear();
+    assert!(!ReplayState::from_snapshot(hot, ColdSnapshot::default()).attended(&state.runs[&run]));
 }
 
 #[test]
@@ -2284,7 +2304,7 @@ fn run_usage_counts_each_billed_model_call_once() {
 }
 
 /// Adds a Chat, a User's Message, and a queued-then-started Run.
-fn a_working_run(state: &mut State, owner: Id, bot: Id, chat: Id, seq: i64) -> (Id, Id) {
+fn a_working_run(state: &mut ReplayState, owner: Id, bot: Id, chat: Id, seq: i64) -> (Id, Id) {
     state
         .apply(&event(
             EventKind::ChatCreated,
@@ -2339,7 +2359,7 @@ fn a_working_run(state: &mut State, owner: Id, bot: Id, chat: Id, seq: i64) -> (
 
 #[test]
 fn a_steer_binds_to_its_working_run_and_only_its_acting_user() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     a_user(&mut state, owner, 1);
     let bot = a_bot(&mut state, owner, 2);
@@ -2427,7 +2447,7 @@ fn a_steer_binds_to_its_working_run_and_only_its_acting_user() {
 
 #[test]
 fn a_steer_refuses_another_user_a_bot_message_and_an_ended_run() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     let other = Id::new();
     a_user(&mut state, owner, 1);
@@ -2581,7 +2601,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         .unwrap();
 
     let mut seq = 7_i64;
-    let start_task = |state: &mut State, seq: &mut i64| -> (Id, Id) {
+    let start_task = |state: &mut ReplayState, seq: &mut i64| -> (Id, Id) {
         let root = Id::new();
         let task = Id::new();
         let run = Id::new();
@@ -3002,7 +3022,7 @@ fn deletes_clean_orphan_consents_mutes_generations_and_bot_private_scripts() {
     let group = Id::new();
     let space_skill = Id::new();
     let bot_skill = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut seq = 1_i64;
     let mut next_seq = || {
         let current = seq;

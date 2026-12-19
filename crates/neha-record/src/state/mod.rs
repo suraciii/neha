@@ -21,12 +21,12 @@ use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
-pub use cold::{ColdAccess, ColdDelta, ColdSnapshot, ColdStore, ReplayState};
+use cold::ClearAndShrink;
+pub use cold::{
+    ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog, GroupThreads, HistoryChange,
+    HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, ReplayState,
+};
 pub use container::{ContainerKind, HasGrants};
-use history::ClearAndShrink;
-pub use history::HistoryChange;
-pub use history::HistoryKey;
-pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
 pub mod view;
 #[cfg(any(test, feature = "test-support"))]
 pub use overlay::MaterializeStateDelta;
@@ -125,7 +125,6 @@ pub use chats::format_message_text;
 pub mod computers;
 pub mod container;
 pub mod groups;
-pub mod history;
 pub mod mcp;
 pub mod memory;
 pub mod pages;
@@ -656,11 +655,11 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 /// Bounded single-writer Hot directory cache (Class A config/roster/routing
 /// entities plus active Runs and pending Questions).
 ///
-/// Cold and large collections (`messages`, `files`, `pages`, `page_acls`,
-/// `tasks`, `approvals`, `memories`, `vault_requests`, `vault_uses`,
-/// `group_threads`, `compactions`, `standing_firings`, and terminal `runs`) are
-/// evicted after every commit by [`State::evict_cold_history`] and served
-/// authoritatively from SQL.
+/// Cold and large collections (`messages`, `files`, `group_threads`, `pages`,
+/// `page_acls`, `tasks`, `approvals`, `memories`, `vault_requests`,
+/// `vault_uses`, `compactions`, `standing_firings`, and terminal `runs`) are
+/// served from SQL; the collections still resident here during M1.2 are
+/// evicted after every commit by [`State::evict_cold_history`].
 pub type SpaceDirectoryCache = State;
 
 /// The control state shared by commands, runs, screens, and fanout.
@@ -880,8 +879,6 @@ pub struct State {
     pub groups: HashMap<Id, GroupView>,
     /// The Groups in the order the record created them.
     pub group_order: Vec<Id>,
-    /// The Threads of each Group, by root Message.
-    pub group_threads: HashMap<Id, HashMap<Id, ThreadView>>,
     /// The Tasks, by identifier.
     pub tasks: BTreeMap<Id, TaskView>,
     /// The Boards, by identifier.
@@ -904,13 +901,6 @@ pub struct State {
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     pub chat_runs: HashMap<Id, chats::ChatRuns>,
-    /// The Messages, keyed by ID and cursor and ordered by cursor.
-    ///
-    /// One Message ID may name several cursors in an old record, so a point
-    /// read names the Conversation and returns the earliest entry.
-    pub messages: HistoryCollection<MessageView>,
-    /// The Files, keyed by ID and indexed in cursor and Conversation order.
-    pub files: HistoryCollection<FileView>,
     /// The Pages, by identifier.
     pub pages: HashMap<Id, PageRecord>,
     /// The lightweight Page authorization index, by Page identifier.
@@ -1442,12 +1432,9 @@ impl State {
         self.background(chat, Some(thread), viewer)
     }
 
-    /// Returns a Run's Group Thread without requiring Hot Message history.
+    /// Returns a Run's recorded Group Thread.
     pub fn run_thread_id(&self, run: &RunView) -> Option<Id> {
-        run.thread_id.or_else(|| {
-            self.message(run.message, run.chat)
-                .and_then(|message| message.thread_id)
-        })
+        run.thread_id
     }
 
     /// Returns the Thread a Run's work belongs to.
@@ -1525,12 +1512,9 @@ impl State {
     /// never pins peak heap memory for the rest of the Space's life.
     pub fn evict_cold_history(&mut self) {
         const COLD_CAPACITY_THRESHOLD: usize = 64;
-        self.messages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.files.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.pages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.page_acls.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.tasks.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.group_threads.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.runs.retain(|_, run| run.status.is_active());
         let active_runs = &self.runs;
         self.run_usage
@@ -1740,7 +1724,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                 computers::apply_execution_policy_set(state, event, data)?
             }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
-            EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,
+            EventData::GroupCreated(data) => groups::apply_created(state, cold, event, data)?,
             EventData::GroupUpdated(data) => groups::apply_updated(state, event, data)?,
             EventData::GroupMemberAdded(data) => groups::apply_member_added(state, event, data)?,
             EventData::GroupMemberRemoved(data) => {
@@ -1751,14 +1735,14 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::GroupBotSubscriptionSet(data) => {
                 groups::apply_subscription_set(state, event, data)?
             }
-            EventData::GroupDeleted(data) => groups::apply_deleted(state, event, data)?,
+            EventData::GroupDeleted(data) => groups::apply_deleted(state, cold, event, data)?,
             EventData::GroupStateChanged(_) => {}
             EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
             EventData::GroupCanvasSaved(data) => groups::apply_canvas_saved(state, event, data)?,
-            EventData::TaskCreated(data) => board::apply_created(state, event, data)?,
+            EventData::TaskCreated(data) => board::apply_created(state, cold, event, data)?,
             EventData::TaskUpdated(data) => board::apply_updated(state, event, data)?,
             EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
-            EventData::BoardCreated(data) => board::apply_board_created(state, event, data)?,
+            EventData::BoardCreated(data) => board::apply_board_created(state, cold, event, data)?,
             EventData::BoardUpdated(data) => board::apply_board_updated(state, event, data)?,
             EventData::BoardGrantSet(data) => board::apply_board_grant_set(state, event, data)?,
             EventData::BoardGrantRevoked(data) => {
@@ -1833,8 +1817,8 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                     }
                 }
             }
-            EventData::FileAdded(data) => chats::apply_file_added(state, event, data)?,
-            EventData::FileDeleted(data) => chats::apply_file_deleted(state, event, data)?,
+            EventData::FileAdded(data) => chats::apply_file_added(state, cold, event, data)?,
+            EventData::FileDeleted(data) => chats::apply_file_deleted(state, cold, event, data)?,
             EventData::PageCreated(data) => pages::apply_created(state, event, data)?,
             EventData::PageSaved(data) => pages::apply_saved(state, event, data)?,
             EventData::PageRenamed(data) => pages::apply_renamed(state, event, data)?,
@@ -1848,17 +1832,17 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::PagePublicLinkRevoked(data) => {
                 pages::apply_public_link_revoked(state, event, data)?
             }
-            EventData::MessageAdded(data) => chats::apply_message_added(state, event, data)?,
-            EventData::RunQueued(data) => runs::apply_queued(state, event, data)?,
-            EventData::RunStarted(data) => runs::apply_started(state, event, data)?,
+            EventData::MessageAdded(data) => chats::apply_message_added(state, cold, event, data)?,
+            EventData::RunQueued(data) => runs::apply_queued(state, cold, event, data)?,
+            EventData::RunStarted(data) => runs::apply_started(state, cold, event, data)?,
             EventData::RunContext(data) => runs::apply_context(state, event, data)?,
             EventData::RunAccess(data) => runs::apply_access(state, event, data)?,
             EventData::RunFinished(data) => runs::apply_finished(state, cold, event, data)?,
             EventData::RunStep(data) => runs::apply_step(state, event, data)?,
             EventData::ActionStarted(data) => runs::apply_action_started(state, event, data)?,
             EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
-            EventData::RunReply(data) => runs::apply_reply(state, event, data)?,
-            EventData::RunSteered(data) => runs::apply_steered(state, event, data)?,
+            EventData::RunReply(data) => runs::apply_reply(state, cold, event, data)?,
+            EventData::RunSteered(data) => runs::apply_steered(state, cold, event, data)?,
             EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, event, data)?,
             EventData::ApprovalRequested(data) => {
                 approvals::apply_requested(state, cold, event, data)?
@@ -1905,8 +1889,10 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::VaultRequestGranted(data) => {
                 vault::apply_request_granted(state, cold, event, data)?
             }
-            EventData::QuestionRequested(data) => questions::apply_requested(state, event, data)?,
-            EventData::QuestionDecided(data) => questions::apply_decided(state, event, data)?,
+            EventData::QuestionRequested(data) => {
+                questions::apply_requested(state, cold, event, data)?
+            }
+            EventData::QuestionDecided(data) => questions::apply_decided(state, cold, event, data)?,
             EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,
             EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
             EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
@@ -2092,21 +2078,6 @@ mod cold_state_tests {
         }
     }
 
-    fn file_view(index: i64) -> FileView {
-        FileView {
-            id: Id::new(),
-            chat: Id::new(),
-            name: format!("file-{index}"),
-            media_type: "text/plain".to_owned(),
-            size: 5,
-            sha256: "a".repeat(64),
-            author: Author::User(Id::new()),
-            acting: None,
-            at: Timestamp::UNIX_EPOCH,
-            seq: Seq::from_i64(index).unwrap(),
-        }
-    }
-
     fn page_record(index: i64) -> PageRecord {
         PageRecord {
             view: neha::surface::PageView {
@@ -2254,24 +2225,6 @@ mod cold_state_tests {
         }
     }
 
-    fn thread_view(index: i64) -> ThreadView {
-        ThreadView {
-            id: Id::new(),
-            chat: Id::new(),
-            author: Author::User(Id::new()),
-            preview: format!("thread-{index}"),
-            card: None,
-            file: None,
-            created: Timestamp::UNIX_EPOCH,
-            created_seq: Seq::from_i64(index).unwrap(),
-            reply_count: 0,
-            latest: None,
-            participants: Vec::new(),
-            last_activity: Timestamp::UNIX_EPOCH,
-            last_activity_seq: Seq::from_i64(index).unwrap(),
-        }
-    }
-
     fn compaction_view(index: i64) -> CompactionView {
         CompactionView {
             chat: Id::new(),
@@ -2300,34 +2253,21 @@ mod cold_state_tests {
         let mut state = State::default();
         for index in 0..count {
             let index = i64::try_from(index).unwrap();
-            state.messages.push(message_view(index + 1));
-            state.files.push(file_view(index + 1));
             state.pages.insert(Id::new(), page_record(index + 1));
             state.page_acls.insert(Id::new(), page_acl());
             state.tasks.insert(Id::new(), task_view(index + 1));
-            state.group_threads.insert(
-                Id::new(),
-                HashMap::from([(Id::new(), thread_view(index + 1))]),
-            );
         }
         state
     }
 
-    fn capacities(state: &State) -> [usize; 3] {
-        [
-            state.pages.capacity(),
-            state.page_acls.capacity(),
-            state.group_threads.capacity(),
-        ]
+    fn capacities(state: &State) -> [usize; 2] {
+        [state.pages.capacity(), state.page_acls.capacity()]
     }
 
     fn assert_cold_collections_empty(state: &State) {
-        assert!(state.messages.is_empty(), "messages");
-        assert!(state.files.is_empty(), "files");
         assert!(state.pages.is_empty(), "pages");
         assert!(state.page_acls.is_empty(), "page_acls");
         assert!(state.tasks.is_empty(), "tasks");
-        assert!(state.group_threads.is_empty(), "group_threads");
     }
 
     #[test]
@@ -2401,7 +2341,8 @@ mod cold_state_tests {
     fn cold_store_reads_vault_request_writes_inside_one_batch() {
         use super::tests::{acted_event, queue_run, vault_requested, vault_saved, vault_state};
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
         let run = Id::new();
         let request = Id::new();
@@ -2655,11 +2596,11 @@ mod cold_state_tests {
             "a reducer read outside its Approval read set must report NotLoaded"
         );
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let mut message = message_view(3);
         message.chat = chat;
         message.seq = Seq::from_i64(3).unwrap();
-        state.messages.push(message);
         let key = (chat, None, bot);
         let mut compaction = compaction_view(8);
         compaction.chat = chat;
@@ -2667,6 +2608,7 @@ mod cold_state_tests {
         let mut cold = ColdStore::from_snapshot(
             ColdSnapshot {
                 compactions: HashMap::from([(key, compaction)]),
+                messages: crate::state::MessageLog::from_complete([message]),
                 ..ColdSnapshot::default()
             },
             ReadSet::default(),
@@ -2689,7 +2631,8 @@ mod cold_state_tests {
             "a reducer read outside its Compaction read set must report NotLoaded"
         );
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let work = Id::new();
         let run = Id::new();
         queue_run(&mut state, owner, bot, chat, run, 4);
@@ -2730,7 +2673,8 @@ mod cold_state_tests {
             acted_event, approval_decided, approval_requested, queue_run, run_data, vault_state,
         };
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let computer = state.bots[&bot].computer;
         let run = Id::new();
         queue_run(&mut state, owner, bot, chat, run, 4);
@@ -2810,16 +2754,24 @@ mod cold_state_tests {
                     && touch.value.decided == Some(true)
         ));
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
+        let mut messages = Vec::new();
         for (seq, text) in [(4, "a"), (5, "b")] {
             let mut message = message_view(seq);
             message.chat = chat;
             message.seq = Seq::from_i64(seq).unwrap();
             message.text = text.to_owned();
-            state.messages.push(message);
+            messages.push(message);
         }
         let key = (chat, None, bot);
-        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        let mut cold = ColdStore::from_snapshot(
+            ColdSnapshot {
+                messages: crate::state::MessageLog::from_complete(messages),
+                ..ColdSnapshot::default()
+            },
+            ReadSet::all(),
+        );
         for (seq, up_to_seq, summary) in [(6, 4, "first"), (7, 5, "second")] {
             apply_event(
                 &mut state,
@@ -2880,7 +2832,8 @@ mod cold_state_tests {
     fn cold_store_reads_standing_firing_and_run_finish_writes_inside_one_batch() {
         use crate::state::tests::{acted_event, queue_run, run_data, vault_state};
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let work = Id::new();
         let run = Id::new();
         let at = Timestamp::from_microseconds(300_000_000).unwrap();
@@ -2975,15 +2928,13 @@ mod cold_state_tests {
 
         let chat = Id::new();
         let message = Id::new();
-        let mut snapshot_messages = HistoryCollection::default();
         let mut stored = message_view(4);
         stored.id = message;
         stored.chat = chat;
         stored.seq = Seq::from_i64(4).unwrap();
-        snapshot_messages.push(stored.clone());
         let cold = ColdStore::from_snapshot(
             ColdSnapshot {
-                messages: snapshot_messages,
+                messages: crate::state::MessageLog::from_complete([stored.clone()]),
                 ..ColdSnapshot::default()
             },
             ReadSet::default(),
@@ -2995,7 +2946,8 @@ mod cold_state_tests {
         );
         assert_eq!(cold.message_at(chat, Seq::from_i64(5).unwrap()), Ok(None));
 
-        let (mut state, owner, bot, chat) = vault_state();
+        let (state, owner, bot, chat) = vault_state();
+        let mut state = state.hot().clone();
         let message = Id::new();
         let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
         apply_event(
