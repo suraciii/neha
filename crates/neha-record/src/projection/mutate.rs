@@ -1748,13 +1748,15 @@ fn collect_config_entities(
     // 5. `notification_mutes`, consent tables, and screen state.
     for ((user, scope), change) in &delta.notification_mutes.changes {
         match change {
-            Change::Upsert(touch) => {
+            Change::Upsert(touch) if touch.value => {
                 output.upsert(
-                    &NotificationMuteRow::from_parts(*user, *scope, touch.value)?,
+                    &NotificationMuteRow::from_parts(*user, *scope, true)?,
                     false,
                 )?;
             }
-            Change::Delete { .. } => {
+            Change::Upsert(_) | Change::Delete { .. } => {
+                // The record stores only muted scopes: an unmute deletes the
+                // row rather than writing a `muted = 0` tombstone.
                 output.delete(ProjectionMutation::NotificationMuteDelete {
                     user_id: *user,
                     scope_json: encode_sorted_json(scope)?,
@@ -2346,4 +2348,68 @@ fn collect_active_run_answers<T: Clone + Serialize>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Touch;
+    use neha::record::NotificationScope;
+
+    #[test]
+    fn a_false_notification_mute_projects_a_delete_instead_of_a_tombstone_row() {
+        let owner = Id::new();
+        let unmuted_bot = NotificationScope::Bot { bot: Id::new() };
+        let unmuted_group = NotificationScope::Group { group: Id::new() };
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let base = State::default();
+        let mut delta = StateDelta::default();
+        delta.notification_mutes.changes.extend([
+            (
+                (owner, NotificationScope::Space),
+                Change::Upsert(Touch {
+                    value: true,
+                    seq: seq(1),
+                }),
+            ),
+            (
+                (owner, unmuted_bot),
+                Change::Upsert(Touch {
+                    value: false,
+                    seq: seq(2),
+                }),
+            ),
+            ((owner, unmuted_group), Change::Delete { seq: seq(3) }),
+        ]);
+
+        let mutations = ProjectionPlanner::mutations(&base, &delta, &[], &[]).unwrap();
+
+        assert!(
+            mutations.iter().all(|mutation| !matches!(
+                mutation,
+                ProjectionMutation::NotificationMuteUpsert(row) if row.muted == 0
+            )),
+            "no notification mute row may store a false tombstone"
+        );
+        assert_eq!(
+            mutations
+                .iter()
+                .filter(|mutation| matches!(
+                    mutation,
+                    ProjectionMutation::NotificationMuteUpsert(_)
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            mutations
+                .iter()
+                .filter(|mutation| matches!(
+                    mutation,
+                    ProjectionMutation::NotificationMuteDelete { .. }
+                ))
+                .count(),
+            2
+        );
+    }
 }

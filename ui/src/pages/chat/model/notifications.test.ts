@@ -48,6 +48,77 @@ describe("notification mute restoration", () => {
     expect(mutes.muted({ kind: "space" })).toBe(false);
   });
 
+  it("merges listed mutes and clears scopes the server omitted", async () => {
+    const kept = { kind: "bot", bot: "b1" } as const;
+    const stale = { kind: "bot", bot: "b2" } as const;
+    const mutes = harness(async () => ({
+      mutes: [{ scope: kept, muted: true }],
+    }));
+    mutes.applyEvent(mutedEvent(kept, true));
+    mutes.applyEvent(mutedEvent(stale, true));
+
+    await mutes.loadMutes();
+
+    expect(mutes.muted(kept)).toBe(true);
+    expect(mutes.muted(stale)).toBe(false);
+  });
+
+  it("clears stale local state when the server lists a scope as unmuted", async () => {
+    const scope = { kind: "board", board: "bd1" } as const;
+    const mutes = harness(async () => ({ mutes: [{ scope, muted: false }] }));
+    mutes.applyEvent(mutedEvent(scope, true));
+
+    await mutes.loadMutes();
+
+    expect(mutes.muted(scope)).toBe(false);
+  });
+
+  it("keeps a pending local mute that the server list predates", async () => {
+    const scope = { kind: "group", group: "g1" } as const;
+    let answer!: (list: NotificationList) => void;
+    let finish!: () => void;
+    const command = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    const mutes = harness(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      command,
+    );
+    const writing = mutes.setMuted(scope, true);
+    const loading = mutes.loadMutes();
+    answer({ mutes: [] });
+
+    await loading;
+    expect(mutes.muted(scope)).toBe(true);
+    expect(mutes.busy(scope)).toBe(true);
+    finish();
+    await expect(writing).resolves.toBe(true);
+    expect(mutes.muted(scope)).toBe(true);
+  });
+
+  it("keeps a live mute when the in-flight list predates it", async () => {
+    const scope = { kind: "space" } as const;
+    let answer!: (list: NotificationList) => void;
+    const mutes = harness(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const loading = mutes.loadMutes();
+    mutes.applyEvent(mutedEvent(scope, true));
+    answer({ mutes: [] });
+
+    await loading;
+    expect(mutes.muted(scope)).toBe(true);
+  });
+
   it("keeps an incremental event that arrives while the list is in flight", async () => {
     let answer!: (list: NotificationList) => void;
     const mutes = harness(
