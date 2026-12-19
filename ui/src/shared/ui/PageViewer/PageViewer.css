@@ -624,6 +624,9 @@
     inset: 0;
     z-index: var(--z-dialog);
     height: var(--viewport-height, 100%);
+    width: auto;
+    max-width: none;
+    border-left: 0;
   }
 
   /* Presentation covers the whole viewport with the Page alone: the head

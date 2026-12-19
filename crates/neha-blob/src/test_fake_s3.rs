@@ -20,6 +20,10 @@ pub struct FakeStore {
     pub fail_delete: Arc<std::sync::atomic::AtomicBool>,
     /// Whether every `CopyObject` answers `500`.
     pub fail_copy: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether every `CopyObject` answers like a store rejecting conditional
+    /// copies with `NoSuchBucket` (OpenDAL classifies it `ConfigInvalid`, the
+    /// same fallback arm as `Unsupported`).
+    pub unsupported_copy: Arc<std::sync::atomic::AtomicBool>,
     /// How many `DELETE` requests reached the fake.
     pub delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
     /// Per-object LastModified override: `Some(iso)` replaces the default old
@@ -54,6 +58,12 @@ impl FakeStore {
     pub fn set_copy_failure(&self, fail: bool) {
         self.fail_copy
             .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes every following `CopyObject` reject conditional copy when `unsupported` is true.
+    pub fn set_unsupported_copy(&self, unsupported: bool) {
+        self.unsupported_copy
+            .store(unsupported, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Returns how many `DELETE` requests reached the fake.
@@ -318,6 +328,17 @@ async fn fake_s3_handler(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         &[],
                         b"s3 copy failed".to_vec(),
+                    );
+                }
+                if store
+                    .unsupported_copy
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return response(
+                        StatusCode::NOT_FOUND,
+                        &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                        b"<Error><Code>NoSuchBucket</Code><Message>copy unsupported</Message></Error>"
+                            .to_vec(),
                     );
                 }
                 let source = percent_decode(source.strip_prefix("neha/").unwrap_or(&source));

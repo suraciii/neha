@@ -384,43 +384,6 @@ export async function apiRequestVoid(path: string, init?: RequestInit): Promise<
   }
 }
 
-interface StagedUploadStart {
-  staging: string;
-  upload_url: string;
-  headers: Record<string, string>;
-  method: string;
-  expires_in: number;
-}
-
-async function uploadFileDirect(
-  chat: string,
-  file: Blob,
-  name: string,
-  mediaType: string,
-): Promise<FileSummary> {
-  const started = await apiRequest<StagedUploadStart>("/api/files/staging", {
-    method: "POST",
-    body: JSON.stringify({ chat, name, media_type: mediaType }),
-  });
-  const uploaded = await fetch(started.upload_url, {
-    method: started.method,
-    headers: started.headers,
-    body: file,
-    credentials: "omit",
-  });
-  if (!uploaded.ok) {
-    throw new Error(`the direct upload answered ${uploaded.status}`);
-  }
-  return apiRequest<FileSummary>(
-    `/api/files/staging/${encodeURIComponent(started.staging)}/promote`,
-    {
-      method: "POST",
-      body: JSON.stringify({ chat, name, media_type: mediaType }),
-    },
-    { retry: true },
-  );
-}
-
 export const api = {
   me: () => apiRequest<Account>("/api/me"),
   spaceBootstrap: () => apiRequest<SpaceBootstrap>("/api/space/bootstrap"),
@@ -702,16 +665,7 @@ export const api = {
     file: Blob,
     name: string,
     mediaType: string,
-    direct = false,
   ): Promise<FileSummary> => {
-    if (direct) {
-      try {
-        return await uploadFileDirect(chat, file, name, mediaType);
-      } catch {
-        // A Space that cannot sign, an S3 endpoint the browser cannot reach,
-        // or a failed promote keeps the ordinary streamed route as fallback.
-      }
-    }
     return apiRequest<FileSummary>(
       `/api/chats/${encodeURIComponent(chat)}/files?${new URLSearchParams({ name, media_type: mediaType })}`,
       { method: "POST", body: file, headers: { "content-type": mediaType } },

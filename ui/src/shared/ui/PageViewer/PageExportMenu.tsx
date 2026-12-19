@@ -1,9 +1,9 @@
-// The owner's one Share & export popover: the Page as an offline file or a
-// printout, the way into who may read it, and its public read-only link. The
-// popover is not a modal: it never covers the Page, Escape or a press
-// elsewhere dismisses it, the keyboard may Tab out of it, and focus returns
-// to the control that opened it. A one-person Local Deployment offers the
-// exports alone, under the name Export.
+// The Page's export popover: every reader can save the HTML or print it, while
+// only its owner can change who may read it or offer a public link. The popover
+// is not a modal: it never covers the Page, Escape or a press elsewhere
+// dismisses it, the keyboard may Tab out of it, and focus returns to the
+// control that opened it. A one-person Local Deployment offers the exports
+// alone, under the name Export.
 
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
@@ -19,9 +19,10 @@ export interface PageExportMenuProps {
   // The trigger's words, and the popover's name for a reader.
   label: string;
   icon: IconName;
-  // A one-person Local Deployment has nobody to share with: the popover
-  // offers the exports alone.
-  soloLocal: boolean;
+  // Ownership, not a Deployment's shape, gates the sharing controls. A
+  // one-person Local Deployment additionally has nobody to share with.
+  owner: boolean;
+  canShare: boolean;
   // Whether the Space serves public Pages, so the owner may offer a public
   // link at all.
   publicPagesEnabled: boolean;
@@ -154,7 +155,7 @@ export default function PageExportMenu(props: PageExportMenuProps) {
               {t("page.export.print")}
             </Button>
           </section>
-          <Show when={!props.soloLocal}>
+          <Show when={props.owner && props.canShare}>
             <section class="page-export__group" aria-labelledby={`${id}-share`}>
               <h3 class="page-export__label" id={`${id}-share`}>
                 {t("page.share.title")}
@@ -174,7 +175,7 @@ export default function PageExportMenu(props: PageExportMenuProps) {
               </Button>
             </section>
           </Show>
-          <Show when={!props.soloLocal && props.publicPagesEnabled}>
+          <Show when={props.owner && props.canShare && props.publicPagesEnabled}>
             <PageLinkSection
               link={props.link}
               busy={props.linkBusy}

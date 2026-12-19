@@ -35,8 +35,9 @@ use super::journal::{
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
-    attach_current_turn_pictures, compaction_span_from_snapshot, history_has_file_pointer,
-    history_messages_from_snapshot, load_history_snapshot, prompt_for_with_previews_and_memories,
+    attach_current_turn_pictures, compaction_span_from_snapshot, current_turn_user_indices,
+    history_has_file_pointer, history_messages_from_snapshot, load_history_snapshot,
+    prompt_for_with_previews_and_memories,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -1390,6 +1391,49 @@ impl neha_loop::Model for PortedModel<'_> {
     }
 }
 
+/// Whether this execution needs the full history snapshot to attach its turn.
+///
+/// Vision capability alone says nothing about attachments. Plain-text turns,
+/// including vision-model turns, skip the query; Subagents never inject User
+/// attachments through this path.
+fn current_turn_needs_snapshot(history: &[LoopMessage], subagent: Option<Id>) -> bool {
+    subagent.is_none() && history_has_file_pointer(history)
+}
+
+/// Loads the snapshot and resolves replay positions without carrying the Hot
+/// State guard into the later blob reads.
+async fn load_turn_picture_inputs(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    history: &[LoopMessage],
+    pending: &PendingRun,
+) -> Option<(neha_record::store::read::HistorySnapshot, Vec<(Id, usize)>)> {
+    if !current_turn_needs_snapshot(history, pending.subagent) {
+        return None;
+    }
+    let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
+        return None;
+    };
+    let turn = current_turn_user_indices(&snapshot, &state, pending.message, history);
+    Some((snapshot, turn))
+}
+
+/// Attaches the trigger and recovered consumed Steers at their real positions.
+async fn attach_turn_pictures(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    history: &mut [LoopMessage],
+    pending: &PendingRun,
+    blobs: &dyn BotBlobPort,
+) {
+    let Some((snapshot, turn)) = load_turn_picture_inputs(store, state, history, pending).await
+    else {
+        return;
+    };
+    attach_current_turn_pictures(history, &snapshot, &turn, pending.model.reads_images, blobs)
+        .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_run<R: RunActionRuntime>(
     execution: RunExecution<'_, R>,
@@ -1590,29 +1634,7 @@ pub async fn execute_run<R: RunActionRuntime>(
     // same snapshot, so the hidden summary and any trigger prompt keep the
     // indices aligned. A text-only turn without a File pointer skips the
     // snapshot read.
-    let current_turn = if pending.subagent.is_none()
-        && (pending.model.reads_images || history_has_file_pointer(&history))
-    {
-        match load_history_snapshot(store, state, pending.run).await {
-            Ok((snapshot, state)) => {
-                drop(state);
-                Some(snapshot)
-            }
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-    if let Some(snapshot) = &current_turn {
-        attach_current_turn_pictures(
-            &mut history,
-            snapshot,
-            pending.message,
-            pending.model.reads_images,
-            blobs,
-        )
-        .await;
-    }
+    attach_turn_pictures(store, state, &mut history, &pending, blobs).await;
     log.history_cursors = history_cursors;
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
@@ -1726,6 +1748,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         .with_allow_silent(allow_silent)
         // A Thread may already have a visible answer from a tool.
         .with_allow_empty(pending.chat.is_threaded())
+        .with_reads_images(pending.model.reads_images)
         .with_continuation(continuation.take());
         if let Some(resume) = resume.take() {
             // A resumed step's calls come from the record; the loop continues
@@ -1832,6 +1855,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 recorder.recorded_takeover_wait = false;
                 history = next.history;
                 recorder.log.history_cursors = next.history_cursors;
+                attach_turn_pictures(store, state, &mut history, &pending, blobs).await;
                 continuation = None;
                 resume = next.resume;
                 start_step = Some(next.start_step);
@@ -1856,6 +1880,21 @@ mod tests {
             state,
             std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
         )
+    }
+
+    #[test]
+    fn a_plain_vision_turn_skips_the_history_snapshot_query() {
+        let plain = vec![neha_loop::model::Message::user("hello")];
+        assert!(!super::current_turn_needs_snapshot(&plain, None));
+
+        let attached = vec![neha_loop::model::Message::user(
+            "[File id=00000000-0000-0000-0000-000000000001 name=\"a.png\"]",
+        )];
+        assert!(super::current_turn_needs_snapshot(&attached, None));
+        assert!(
+            !super::current_turn_needs_snapshot(&attached, Some(Id::new())),
+            "a Subagent never loads this User-attachment snapshot"
+        );
     }
 
     /// A Bot boundary with no live Computers, for environment rules that never

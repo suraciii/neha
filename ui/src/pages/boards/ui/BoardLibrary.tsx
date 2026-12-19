@@ -214,11 +214,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
           continue;
         }
         try {
-          if (props.commands.supportsFileStaging?.() ?? false) {
-            await api.uploadFile(targetBoard, file, file.name, mediaTypeFor(file), true);
-          } else {
-            await api.uploadFile(targetBoard, file, file.name, mediaTypeFor(file));
-          }
+          await api.uploadFile(targetBoard, file, file.name, mediaTypeFor(file));
           uploadedAny = true;
         } catch (reason) {
           if (disposed || props.board.board !== targetBoard || op !== uploadGeneration) return;

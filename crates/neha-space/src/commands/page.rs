@@ -29,14 +29,54 @@ use sha2::{Digest, Sha256};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{HasGrants, StateAccess};
+use crate::store::SecretWrite;
 
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, json_error, recorded_outcome, replay_owned,
-    store_error,
+    CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// The auxiliary-secret name that seals one Page's public-link token.
 const PUBLIC_LINK_SECRET_PREFIX: &str = "page-public-link:";
+
+#[cfg(test)]
+type PublicLinkEnablePause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(test)]
+static PUBLIC_LINK_ENABLE_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, PublicLinkEnablePause>>,
+> = std::sync::Mutex::new(None);
+
+/// Pauses one public-link enable after its candidate assets are ready and
+/// before its append, so a test can make another append win.
+#[cfg(test)]
+pub(crate) fn pause_public_link_enable_for_test(command: Id) -> PublicLinkEnablePause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    PUBLIC_LINK_ENABLE_PAUSES
+        .lock()
+        .expect("public-link enable pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_public_link_enable(command: Id) {
+    let pause = PUBLIC_LINK_ENABLE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
 
 fn public_link_secret_name(page: Id) -> String {
     format!("{PUBLIC_LINK_SECRET_PREFIX}{page}")
@@ -436,17 +476,23 @@ pub(super) async fn page_public_link_enable(
         .blobs
         .put_public_page(&token_hash, bytes.into())
         .await?;
-    if let Err(error) = context
+    let secret_name = public_link_secret_name(page);
+    let ciphertext = match context
         .secrets
-        .put_named_secret(&public_link_secret_name(page), token.as_bytes())
-        .await
+        .seal_named_secret(&secret_name, token.as_bytes())
     {
-        let _ = context.blobs.delete_public_page(&token_hash).await;
-        let _ = error;
-        return Err(ApiError::internal(
-            "the Page public link could not be stored",
-        ));
-    }
+        Ok(ciphertext) => ciphertext,
+        Err(_) => {
+            let _ = context.blobs.delete_public_page(&token_hash).await;
+            return Err(ApiError::internal(
+                "the Page public link could not be stored",
+            ));
+        }
+    };
+    let secret_write = SecretWrite::Upsert {
+        name: secret_name,
+        ciphertext,
+    };
     let draft = EventDraft::new(
         EventKind::PagePublicLinkEnabled,
         Author::User(account.id),
@@ -464,32 +510,36 @@ pub(super) async fn page_public_link_enable(
         user: account.id,
     })
     .map_err(json_error)?;
-    let appended = match append(
+    #[cfg(test)]
+    pause_public_link_enable(command_id).await;
+    let appended = match append_with_secrets(
         context.store,
         command_id,
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        None,
+        vec![secret_write],
     )
     .await
     {
         Ok(appended) => appended,
         Err(error) => {
-            let _ = context.blobs.delete_public_page(&token_hash).await;
-            let _ = context
-                .secrets
-                .delete_named_secret(&public_link_secret_name(page))
-                .await;
+            // An append can report an error after its transaction committed.
+            // Remove the candidate snapshot only when this call did not record
+            // the link; the sealed token itself commits atomically with it.
+            // A committed command keeps its snapshot. If the commit is
+            // unknown, keep the candidate too: deleting it could close a
+            // link whose event and secret actually committed.
+            if let Ok(None) = context.store.command(command_id).await {
+                let _ = context.blobs.delete_public_page(&token_hash).await;
+            }
             return Err(error);
         }
     };
     if appended.existing {
         let _ = context.blobs.delete_public_page(&token_hash).await;
-        let _ = context
-            .secrets
-            .delete_named_secret(&public_link_secret_name(page))
-            .await;
+        // The winning append already sealed its token. This call only wrote
+        // a candidate snapshot under a different hash, never that secret.
         return recorded_outcome(context.store, command_id).await;
     }
     Ok(Outcome {

@@ -80,6 +80,7 @@ const DOMAIN_COMPOSITES: Readonly<Record<string, string>> = {
     "the folder picker uses the local computer id and Space page bridge from @/shared/desktop",
   GroupCanvas: "the group canvas models Group, Author, Bot, and Commands from @/shared/api",
   MemberPictures: "the member avatar strip models Bot, Group, and User from @/shared/api",
+  MessageFiles: "the message attachment list renders FileSummary records from @/shared/api",
   ModelCaps: "model capability marks read the Model type from @/shared/api",
   PageViewer: "the page viewer models Page, PageAccess, BoardView, and Commands from @/shared/api",
   ProviderConnectForm: "provider setup drives provider commands and records from @/shared/api",

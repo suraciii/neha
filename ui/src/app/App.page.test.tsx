@@ -253,14 +253,21 @@ describe("the Page viewer", () => {
     const view = await openPageViewer(pageOf({ owner: "u2", access: { kind: "space" } }));
     expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
     expect(element(view, ".page-viewer__meta").textContent).toContain("Shared");
-    // The reader keeps Back and the title alone: no export or share popover,
-    // no presentation toggle, and no menu with Rename or Delete behind it.
-    expect(view.container.querySelector(".page-viewer__actions")).toBeNull();
+    // Every reader can export or present the Page, but only its owner can
+    // rename, delete, or change sharing.
+    expect(element(view, '[aria-label="Export"]')).toBeTruthy();
+    expect(element(view, '[aria-label="Fullscreen"]')).toBeTruthy();
     expect(maybeButton(view, "Rename")).toBeNull();
     expect(maybeButton(view, "Delete")).toBeNull();
     expect(view.container.querySelector('[aria-label="Share & export"]')).toBeNull();
     expect(view.container.querySelector('[aria-label="More actions"]')).toBeNull();
     expect(view.container.querySelector(".page-share")).toBeNull();
+    flush(() => fireEvent.click(element(view, '[aria-label="Export"]')));
+    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
+    expect(portal(".page-export").textContent).toContain("Download HTML");
+    expect(portal(".page-export").textContent).toContain("Print or save as PDF");
+    expect(portal(".page-export").textContent).not.toContain("Who can read this page");
+    expect(portal(".page-export").textContent).not.toContain("Public read-only link");
   });
 
   it("presents the Page over everything, and Escape steps out before closing", async () => {
@@ -510,6 +517,32 @@ describe("the Page beside the Chat", () => {
     expect(element<HTMLTextAreaElement>(view, "form.composer textarea").value).toBe(
       "keep this draft",
     );
+  });
+
+  it("presents a docked Page over the whole main area and restores the non-inert pane", async () => {
+    desktop();
+    const view = await openPageViewer();
+    const viewer = element(view, ".page-viewer");
+    const composer = element(view, "form.composer");
+    expect(viewer.classList.contains("page-viewer--docked")).toBe(true);
+    expect(element(view, ".chat__conversation").hasAttribute("inert")).toBe(false);
+
+    flush(() => fireEvent.click(element(view, '[aria-label="Fullscreen"]')));
+    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(true));
+    // The docked class remains, while presentation's CSS override removes the
+    // pane width/border and its cover makes the Chat inert.
+    expect(viewer.classList.contains("page-viewer--docked")).toBe(true);
+    expect(viewer.getAttribute("aria-modal")).toBe("true");
+    expect(element(view, ".chat__conversation").closest("[inert]")).toBeTruthy();
+    expect(composer.closest("[inert]")).toBeTruthy();
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(false));
+    expect(viewer.classList.contains("page-viewer--docked")).toBe(true);
+    expect(viewer.getAttribute("aria-modal")).toBeNull();
+    expect(element(view, ".chat__conversation").hasAttribute("inert")).toBe(false);
+    expect(composer.closest("[inert]")).toBeNull();
+    expect(element(view, "form.composer")).toBe(composer);
   });
 
   it("lets a Group sheet open over the docked Page, and gives a Thread the pane's place", async () => {

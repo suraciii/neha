@@ -30,9 +30,7 @@ import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import {
-  type ComposerContext,
-  type ComposerContextAccepted,
-  type ComposerContextField,
+  type ComposerContextKeep,
   type ComposerContextSlot,
   createComposer,
 } from "./chat/useComposer";
@@ -61,11 +59,8 @@ type ThreadViewProps = ChatViewProps & {
   // The visit-local reply parts this Thread carries, kept in the Group view so
   // a replacement Thread view hears an older view's async send settle.
   threadComposerState?: () => ComposerContextSlot | undefined;
-  onThreadComposerPublish?: <K extends ComposerContextField>(
-    field: K,
-    value: ComposerContext[K],
-    base: number,
-  ) => ComposerContextAccepted | null;
+  onThreadComposerPublish?: NonNullable<ComposerContextKeep["publish"]>;
+  onThreadComposerRelease?: ComposerContextKeep["release"];
 };
 
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
@@ -518,6 +513,7 @@ export default function ThreadView(props: ThreadViewProps) {
     {
       current: props.threadComposerState,
       publish: props.onThreadComposerPublish,
+      release: props.onThreadComposerRelease,
     },
   );
 

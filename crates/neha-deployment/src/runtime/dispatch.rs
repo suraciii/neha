@@ -422,6 +422,16 @@ impl DeploymentRuntime {
             }
             return self.oneshot_host(request).await;
         }
+        if is_public_page {
+            let host = request
+                .headers()
+                .get(HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if !self.public_pages_host_matches(default.id, host).await {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+        }
         let runtime = match self.space(address).await {
             Ok(runtime) => runtime,
             Err(status) => {
@@ -433,6 +443,31 @@ impl DeploymentRuntime {
         };
         self.oneshot_space(Some(default.id), &runtime, request)
             .await
+    }
+
+    /// Checks the public Page Host against the cold Space's own configuration.
+    ///
+    /// This reads only `config.toml`; it never opens the Record, starts the
+    /// runtime, or populates the serving map. Unknown Hosts therefore cannot
+    /// turn a `/p/` probe into a cold-Space wake.
+    async fn public_pages_host_matches(&self, space_id: Id, host: &str) -> bool {
+        let Ok(config) = neha_space::config::Config::load_with_storage_at(
+            &self.space_path(space_id),
+            Some(self.cp.storage.for_space(space_id)),
+        ) else {
+            return false;
+        };
+        if !config
+            .public_pages
+            .enabled(self.cp.proxy.deployment(), &self.cp.policy.address_mode)
+        {
+            return false;
+        }
+        config.public_pages.origin.as_deref().is_some_and(|origin| {
+            reqwest::Url::parse(origin)
+                .ok()
+                .is_some_and(|origin| single_origin_host(host, &origin))
+        })
     }
 
     async fn dispatch_subdomain_space(

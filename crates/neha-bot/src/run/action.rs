@@ -33,8 +33,7 @@ use crate::run::McpCatalog;
 use crate::run::recovery::recorded_call_result;
 use neha_record::state::{FileView, MessageView, PageView, State};
 use neha_record::store::read::{
-    HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest,
-    ThreadActivityRequest, message_model_text,
+    HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest, ThreadActivityRequest,
 };
 
 /// The longest answer one history call records, in UTF-8 bytes.
@@ -351,7 +350,7 @@ async fn search_matches(
     matches.sort_by_key(|message| std::cmp::Reverse(message.seq));
     let mut has_more = matches.len() > query.limit;
     matches.truncate(query.limit);
-    let file_ids: Vec<Id> = matches.iter().filter_map(|message| message.file).collect();
+    let file_ids: Vec<Id> = matches.iter().flat_map(MessageView::file_ids).collect();
     let files = store
         .reader()
         .files_in_scope(scope.chat, file_ids)
@@ -362,25 +361,7 @@ async fn search_matches(
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
     let mut entries: Vec<SearchMatch> = matches
         .iter()
-        .map(|message| {
-            let (kind, name) = author_fields(&state, message.author);
-            SearchMatch {
-                seq: message.seq.as_i64(),
-                message: message.id,
-                thread: message.thread_id,
-                at: message.at,
-                author_kind: kind,
-                author_name: name,
-                snippet: snippet(&files, message, &terms),
-                file: message
-                    .file
-                    .and_then(|file| files.get(&file))
-                    .map(|file| FileRef {
-                        id: file.id,
-                        name: file.name.clone(),
-                    }),
-            }
-        })
+        .map(|message| search_match(&state, &files, message, &terms))
         .collect();
     // A wide snippet may serialize larger than its text: drop the oldest
     // matches until the whole document fits, and report where to continue.
@@ -603,7 +584,7 @@ async fn group_thread(
         })
         .await
         .map_err(|error| LoopError::Record(format!("Group Thread read: {error}")))?;
-    let file_ids: Vec<Id> = messages.iter().filter_map(|message| message.file).collect();
+    let file_ids: Vec<Id> = messages.iter().flat_map(MessageView::file_ids).collect();
     let files = store
         .reader()
         .files_in_scope(scope.chat, file_ids)
@@ -1000,7 +981,7 @@ async fn read(
                     .await
                     .map_err(|error| LoopError::Record(format!("history window: {error}")))?
             };
-            let file_ids: Vec<Id> = messages.iter().filter_map(|message| message.file).collect();
+            let file_ids: Vec<Id> = messages.iter().flat_map(MessageView::file_ids).collect();
             let files = store
                 .reader()
                 .files_in_scope(scope.chat, file_ids)
@@ -1468,8 +1449,7 @@ fn snippet(
     message: &MessageView,
     terms: &[String],
 ) -> String {
-    let file = message.file.and_then(|file| files.get(&file));
-    let text = message_model_text(message, file);
+    let text = message_text(files, message);
     if terms.is_empty() {
         return preview(&text, SNIPPET_CHARS);
     }
@@ -1495,6 +1475,56 @@ fn snippet(
     }
 
     snippet
+}
+
+/// Every resolved File row one Message carries, in canonical order.
+fn message_file_views<'a>(
+    files: &'a std::collections::HashMap<Id, neha_record::state::FileView>,
+    message: &MessageView,
+) -> Vec<&'a neha_record::state::FileView> {
+    message
+        .file_ids()
+        .into_iter()
+        .filter_map(|file| files.get(&file))
+        .collect()
+}
+
+/// Renders one Message with every attachment, not only the legacy first File.
+fn message_text(
+    files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    message: &MessageView,
+) -> String {
+    neha_record::state::format_message_text(&message.text, message_file_views(files, message))
+}
+
+/// Formats one search hit, keeping the legacy first File beside the full list.
+fn search_match(
+    state: &State,
+    files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    message: &MessageView,
+    terms: &[String],
+) -> SearchMatch {
+    let (kind, name) = author_fields(state, message.author);
+    let file_refs: Vec<FileRef> = message
+        .file_ids()
+        .into_iter()
+        .filter_map(|file| files.get(&file))
+        .map(|file| FileRef {
+            id: file.id,
+            name: file.name.clone(),
+        })
+        .collect();
+    SearchMatch {
+        seq: message.seq.as_i64(),
+        message: message.id,
+        thread: message.thread_id,
+        at: message.at,
+        author_kind: kind,
+        author_name: name,
+        snippet: snippet(files, message, terms),
+        file: file_refs.first().cloned(),
+        files: file_refs,
+    }
 }
 
 /// Finds the first and last original character the folded words cover.
@@ -1542,7 +1572,6 @@ fn history_message(
     message: &MessageView,
 ) -> HistoryMessageEntry {
     let (kind, name) = author_fields(state, message.author);
-    let file = message.file.and_then(|file| files.get(&file));
 
     HistoryMessageEntry {
         seq: message.seq.as_i64(),
@@ -1551,7 +1580,7 @@ fn history_message(
         at: message.at,
         author_kind: kind,
         author_name: name,
-        text: message_model_text(message, file),
+        text: message_text(files, message),
     }
 }
 
@@ -1615,6 +1644,9 @@ struct SearchMatch {
     snippet: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<FileRef>,
+    /// Every attachment in canonical order; `file` keeps the first for older
+    /// callers that only know the single-File shape.
+    files: Vec<FileRef>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1693,6 +1725,7 @@ struct CallOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn message(seq: i64, text: &str) -> MessageView {
         MessageView {
@@ -1718,6 +1751,21 @@ mod tests {
             run_summary: None,
             automation: None,
             app_context: Vec::new(),
+        }
+    }
+
+    fn attachment(id: Id, name: &str) -> neha_record::state::FileView {
+        neha_record::state::FileView {
+            id,
+            chat: Id::new(),
+            name: name.to_owned(),
+            media_type: "text/plain".to_owned(),
+            sha256: String::new(),
+            size: 12,
+            author: Author::User(Id::new()),
+            acting: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(2).unwrap(),
         }
     }
 
@@ -2052,22 +2100,62 @@ mod tests {
 
     #[test]
     fn a_message_text_carries_its_file_line() {
-        let file = neha_record::state::FileView {
-            id: Id::new(),
-            chat: Id::new(),
-            name: "notes.md".to_owned(),
-            media_type: "text/markdown".to_owned(),
-            sha256: String::new(),
-            size: 12,
-            author: Author::User(Id::new()),
-            acting: None,
-            at: Timestamp::UNIX_EPOCH,
-            seq: Seq::from_i64(2).unwrap(),
-        };
-        let message = message(1, "see the note");
-        let text = message_model_text(&message, Some(&file));
+        let file = attachment(Id::new(), "notes.md");
+        let mut message = message(1, "see the note");
+        message.file = Some(file.id);
+        let files = HashMap::from([(file.id, file)]);
+        let text = message_text(&files, &message);
         assert!(text.starts_with("see the note\n\n[File id="));
         assert!(text.contains("notes.md"));
+    }
+
+    #[test]
+    fn a_message_snippet_history_and_search_keep_every_attachment_in_order() {
+        let first = Id::new();
+        let second = Id::new();
+        let files = HashMap::from([
+            (first, attachment(first, "first.txt")),
+            (second, attachment(second, "second.txt")),
+        ]);
+        let mut entry = message(1, "see the attachments");
+        entry.file = Some(first);
+        entry.files = vec![first, second];
+        let terms = ["attachments".to_owned()];
+
+        let text = message_text(&files, &entry);
+        let first_at = text
+            .find(&format!("[File id={first} "))
+            .expect("the first File");
+        let second_at = text
+            .find(&format!("[File id={second} "))
+            .expect("the second File");
+        assert!(
+            first_at < second_at,
+            "attachments keep canonical order: {text}"
+        );
+        let found = snippet(&files, &entry, &terms);
+        assert!(found.contains(&format!("[File id={first} ")), "{found}");
+        assert!(found.contains(&format!("[File id={second} ")), "{found}");
+
+        let state = State::default();
+        let history = history_message(&state, &files, &entry);
+        assert_eq!(history.text, text, "history renders every attachment too");
+        let mut group = scope();
+        group.group = true;
+        let group_answer = group_window_output(&state, &files, &group, vec![entry.clone()]);
+        let group: serde_json::Value = serde_json::from_str(&group_answer).unwrap();
+        assert_eq!(group["messages"][0]["text"], json!(text));
+
+        let matched = search_match(&state, &files, &entry, &terms);
+        let value = serde_json::to_value(matched).unwrap();
+        assert_eq!(
+            value["file"]["id"],
+            json!(first),
+            "the legacy field stays first"
+        );
+        assert_eq!(value["files"][0]["id"], json!(first));
+        assert_eq!(value["files"][1]["id"], json!(second));
+        assert_eq!(value["snippet"], json!(found));
     }
 
     #[test]

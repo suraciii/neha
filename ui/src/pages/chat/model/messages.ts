@@ -2,21 +2,13 @@
 // shows, and the row identity a refresh must keep.
 
 import type { Handoff, Message, Preview } from "@/shared/api";
+import { messageFiles } from "@/shared/lib/messageFiles";
 
 export { unpackMessagePage } from "@/shared/api";
+export { messageFiles } from "@/shared/lib/messageFiles";
 
 import { sameJson } from "@/shared/lib/same-json";
 import { compareSeq } from "@/shared/lib/seq";
-
-// A Message's Files: the multi-file projection when the Space sends it, and
-// the original single File for records written before `files` existed.
-type MessageWithFiles = Message & { files?: string[] | null };
-
-export function messageFiles(message: Message): string[] {
-  const files = (message as MessageWithFiles).files;
-  if (Array.isArray(files) && files.length > 0) return files;
-  return message.file ? [message.file] : [];
-}
 
 // Reads the handoff projection carried by a Bot Message. A malformed chain is
 // ignored rather than rendered as a route the Space never recorded.

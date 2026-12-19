@@ -1302,8 +1302,25 @@ fn file(name: &str, media_type: &str, size: u64, sha256: &str) -> FileAdded {
 #[test]
 fn a_file_keeps_the_bounds_a_space_accepts() {
     let digest = "ab".repeat(32);
-    let edge = file(&"a".repeat(255), &"m".repeat(127), MAX_FILE_BYTES, &digest);
+    let edge_type = format!("text/plain; x={}", "a".repeat(113));
+    assert_eq!(edge_type.len(), 127);
+    let edge = file(&"a".repeat(255), &edge_type, MAX_FILE_BYTES, &digest);
     assert_eq!(edge.validate(), Ok(()));
+
+    for media_type in [
+        "text/plain",
+        "text/plain; charset=utf-8",
+        "application/vnd.example+json; version=1",
+        "text/plain; charset=\"utf-8\"",
+        "text/plain; note=\"a b;c\\\"d\\\\e\"",
+        "text/plain; note=\"\"",
+    ] {
+        assert_eq!(
+            FileAdded::check_media_type(media_type),
+            Ok(()),
+            "{media_type:?}"
+        );
+    }
 
     let long_name = file(&"a".repeat(256), "text/plain", 1, &digest);
     assert_eq!(long_name.validate(), Err(FileError::Name));
@@ -1314,9 +1331,37 @@ fn a_file_keeps_the_bounds_a_space_accepts() {
         );
     }
 
-    let long_type = file("a.txt", &"m".repeat(128), 1, &digest);
+    let long_type = file(
+        "a.txt",
+        &format!("text/plain; x={}", "a".repeat(114)),
+        1,
+        &digest,
+    );
     assert_eq!(long_type.validate(), Err(FileError::MediaType));
-    for media_type in ["", "text/plain\n", "tëxt/plain"] {
+    for media_type in [
+        "",
+        "text/plain\n",
+        "text/plain\t; charset=utf-8",
+        "tëxt/plain",
+        "textplain",
+        "text/",
+        "/plain",
+        "text /plain",
+        "text/ plain",
+        "text/plain/extra",
+        "text/pl@in",
+        "image/png; , text/html",
+        "image/png, text/html",
+        "text/plain;",
+        "text/plain; charset",
+        "text/plain; charset=",
+        "text/plain; =utf-8",
+        "text/plain; charset=utf 8",
+        "text/plain; charset=\"unterminated",
+        "text/plain; charset=\"bad\\\"",
+        "text/plain; charset=\"utf-8\"junk",
+        "text/plain; note=\"a,b\"",
+    ] {
         assert_eq!(
             file("a.txt", media_type, 1, &digest).validate(),
             Err(FileError::MediaType)

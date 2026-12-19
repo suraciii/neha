@@ -7,49 +7,80 @@
 //! the original JPEG when it is small enough, and a failure of any kind is
 //! `None`: a picture is optional Model input and never fails a Run.
 
+use std::sync::{Arc, LazyLock};
+
 use bytes::Bytes;
 use neha::computer::PictureFormat;
 use neha_blob::blobs::{Blobs, DerivedKind};
-use neha_computer::picture::{Picture, VISION_FALLBACK_MAX_BYTES, encode_vision, vision_from_jpeg};
+use neha_computer::picture::{
+    Picture, VISION_FALLBACK_MAX_BYTES, encode_vision, vision_from_jpeg, vision_from_jpeg_header,
+};
+use tokio::sync::Semaphore;
 
 /// The suffix every standard vision picture carries.
 const VISION_KEY_SUFFIX: &str = ".jpg";
 
+/// Image codecs are CPU-bound and may allocate large pixel buffers. Keep them
+/// off Tokio's worker threads and bound how many run at once.
+static VISION_CPU: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::const_new(4)));
+
+/// Runs one blocking vision operation with its concurrency permit held.
+///
+/// A cancelled or panicked blocking task is optional Model input, so both the
+/// semaphore close and a `JoinError` degrade to no picture.
+async fn blocking_vision<T>(work: impl FnOnce() -> T + Send + 'static) -> Option<T>
+where
+    T: Send + 'static,
+{
+    let permit = VISION_CPU.clone().acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()
+}
+
 /// Returns the standard vision picture for the bytes stored under one digest.
 ///
-/// A cached `derived/vision` picture is decoded first; a miss or an unusable
-/// cache entry normalizes the original bytes and rewrites the cache. Only a
-/// raster the file reader accepts (PNG, JPEG, WebP, GIF) is encoded. When
-/// normalization fails, an original JPEG of at most two MiB stands in for it
-/// without being cached; everything else yields `None`.
+/// A cached `derived/vision` picture is read from its JPEG header first; a miss
+/// or an unusable cache entry normalizes the original bytes and rewrites the
+/// cache. Only a raster the file reader accepts (PNG, JPEG, WebP, GIF) is
+/// encoded. When normalization fails, an original JPEG of at most two MiB
+/// stands in for it without being cached; everything else yields `None`.
 pub async fn vision_picture(blobs: &Blobs, sha256: &str) -> Option<Picture> {
     let name = format!("{sha256}{VISION_KEY_SUFFIX}");
     if let Ok(Some(bytes)) = blobs.get_derived(DerivedKind::Vision, &name).await
-        && let Some(picture) = vision_from_jpeg(bytes)
+        && let Some(picture) = blocking_vision(move || vision_from_jpeg_header(bytes))
+            .await
+            .flatten()
     {
         return Some(picture);
     }
 
     let original = blobs.get(sha256).await.ok()?;
-    match encode_vision(&original) {
-        Ok(picture) => {
-            // The cache is a convenience: a write failure still lets the Run
-            // read the picture, and the next read tries to store it again.
-            let _ = blobs
-                .put_derived(
-                    DerivedKind::Vision,
-                    &name,
-                    Bytes::from(picture.bytes.clone()),
-                )
-                .await;
-            Some(picture)
-        }
-        Err(_) => fallback_picture(original),
+    let (picture, cache) = blocking_vision(move || match encode_vision(&original) {
+        Ok(picture) => (Some(picture), true),
+        Err(_) => (fallback_picture(original), false),
+    })
+    .await?;
+    let picture = picture?;
+    if cache {
+        // The cache is a convenience: a write failure still lets the Run
+        // read the picture, and the next read tries to store it again.
+        let _ = blobs
+            .put_derived(
+                DerivedKind::Vision,
+                &name,
+                Bytes::from(picture.bytes.clone()),
+            )
+            .await;
     }
+    Some(picture)
 }
 
-/// Returns the original JPEG when it is small enough to stand in for the
-/// standard picture; any other bytes yield `None`.
+/// Returns a small JPEG stand-in for the standard picture, applying orientation
+/// and re-encoding when needed; any other bytes yield `None`.
 fn fallback_picture(bytes: Vec<u8>) -> Option<Picture> {
     let is_small_jpeg = neha::computer::picture_format(&bytes) == Some(PictureFormat::Jpeg)
         && bytes.len() <= VISION_FALLBACK_MAX_BYTES;
@@ -85,6 +116,40 @@ mod tests {
         neha_computer::picture::encode_picture(&[200_u8; 4 * 4 * 3], 4, 4)
             .expect("a JPEG")
             .bytes
+    }
+
+    /// Prefixes a JPEG with one EXIF orientation entry.
+    fn with_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        let mut app1 = vec![0xff, 0xe1, 0x00, 0x22];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0]);
+        app1.extend_from_slice(&[1, 0]);
+        app1.extend_from_slice(&[0x12, 0x01, 3, 0]);
+        app1.extend_from_slice(&[1, 0, 0, 0]);
+        app1.extend_from_slice(&[orientation as u8, 0, 0, 0]);
+        app1.extend_from_slice(&[0, 0, 0, 0]);
+        let mut bytes = Vec::with_capacity(jpeg.len() + app1.len());
+        bytes.extend_from_slice(&jpeg[..2]);
+        bytes.extend_from_slice(&app1);
+        bytes.extend_from_slice(&jpeg[2..]);
+        bytes
+    }
+
+    /// Keeps the JPEG header and start-of-scan segment, without pixel data.
+    fn jpeg_header(jpeg: &[u8]) -> Vec<u8> {
+        let mut at = 2;
+        while at + 4 <= jpeg.len() {
+            if jpeg[at] != 0xff {
+                at += 1;
+                continue;
+            }
+            let segment = u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+            if jpeg[at + 1] == 0xda {
+                return jpeg[..at + 2 + segment].to_vec();
+            }
+            at += 2 + segment;
+        }
+        panic!("a JPEG start-of-scan header");
     }
 
     #[tokio::test]
@@ -146,6 +211,39 @@ mod tests {
             .await
             .expect("the cache alone answers");
         assert_eq!(picture.bytes, jpeg);
+    }
+
+    #[tokio::test]
+    async fn a_cached_vision_picture_reads_only_its_header_and_orientation() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let blobs = blobs(&dir);
+        let missing = neha::blob::digest(b"header only");
+        let mut rgb = vec![0u8; 64 * 32 * 3];
+        for (index, byte) in rgb.iter_mut().enumerate() {
+            *byte = (index * 37) as u8;
+        }
+        let jpeg = neha_computer::picture::encode_picture(&rgb, 64, 32)
+            .expect("a JPEG")
+            .bytes;
+        let header = jpeg_header(&with_exif_orientation(&jpeg, 6));
+        assert!(
+            header.len() < jpeg.len(),
+            "the fixture omits the pixel scan"
+        );
+        blobs
+            .put_derived(
+                DerivedKind::Vision,
+                &format!("{missing}.jpg"),
+                bytes::Bytes::from(header.clone()),
+            )
+            .await
+            .expect("the cache is written");
+
+        let picture = vision_picture(&blobs, &missing)
+            .await
+            .expect("the cache header answers without decoding pixels");
+        assert_eq!((picture.width, picture.height), (32, 64));
+        assert_eq!(picture.bytes, header);
     }
 
     #[tokio::test]

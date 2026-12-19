@@ -6,9 +6,9 @@
 //! fetches the Page's HTML with its own session cookie, renders it in a
 //! hidden sandboxed Electron window, and POSTs the PNG back here. Results
 //! then live twice: in memory, keyed by the Page, its current version, and the
-//! requester, bounded in count and bytes; and in the blob store under the
-//! version's content digest, where every requester of the same content shares
-//! one durable copy.
+//! requester, bounded in count and bytes; and in the blob store under that
+//! requester and the version's content digest. A durable preview is never
+//! shared between requesters.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -68,8 +68,8 @@ impl PagePreviews {
     /// result in memory belong to `requester`, and only that signed-in
     /// account can list, complete, or read them, so a reader who cannot
     /// deliver the Page cannot poison another member's preview. The durable
-    /// copy is keyed by content alone, so it is read only for a requester who
-    /// may read the Page; a store error counts as a miss.
+    /// copy is keyed by the same requester and content, so it is read only for
+    /// the requester who rendered it; a store error counts as a miss.
     pub(crate) async fn preview(
         &self,
         server: &crate::server::SpaceServer,
@@ -80,8 +80,8 @@ impl PagePreviews {
             Ok(Some(view)) => view,
             Ok(None) | Err(_) => return None,
         };
-        // The durable copy below is shared by every requester of the same
-        // content, so only a member who may read the Page gets a byte of it.
+        // Both cache layers belong to this requester, so only a member who may
+        // read the Page gets a byte of its preview.
         {
             let state = server.state.read().ok()?;
             if !state.can_read_page(&view.access, view.owner, view.chat, requester) {
@@ -92,7 +92,7 @@ impl PagePreviews {
         if let Some(bytes) = self.inner().cache.get(&key).cloned() {
             return Some(bytes);
         }
-        if let Some(bytes) = durable_preview(&server.blobs, &view.sha256).await {
+        if let Some(bytes) = durable_preview(&server.blobs, requester, &view.sha256).await {
             self.inner().cache_insert(key, bytes.clone());
             return Some(bytes);
         }
@@ -393,23 +393,26 @@ pub(crate) async fn upload(
             "no Page preview was requested for this Page",
         ));
     }
-    cache_durably(&server.blobs, &current.sha256, bytes).await;
+    cache_durably(&server.blobs, account.id, &current.sha256, bytes).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Returns the durable cache name of one Page version's preview.
-fn preview_cache_name(sha256: &str) -> String {
-    format!("{sha256}.png")
+/// Returns the requester-scoped durable cache name of one Page version.
+fn preview_cache_name(requester: Id, sha256: &str) -> String {
+    format!("{requester}-{sha256}.png")
 }
 
-/// Reads one Page version's preview from the durable cache.
+/// Reads one requester's Page version preview from the durable cache.
 ///
-/// The cache is content-addressed, so the bytes answer every requester of
-/// that version. An absent entry is a miss, and so is a store error: the
+/// The requester is part of the key, so another member's upload can never
+/// answer this read. An absent entry is a miss, and so is a store error: the
 /// preview is rendered again rather than the delivery failing.
-async fn durable_preview(blobs: &Blobs, sha256: &str) -> Option<Bytes> {
+async fn durable_preview(blobs: &Blobs, requester: Id, sha256: &str) -> Option<Bytes> {
     match blobs
-        .get_derived(DerivedKind::PagePreview, &preview_cache_name(sha256))
+        .get_derived(
+            DerivedKind::PagePreview,
+            &preview_cache_name(requester, sha256),
+        )
         .await
     {
         Ok(Some(bytes)) if !bytes.is_empty() => Some(Bytes::from(bytes)),
@@ -432,9 +435,13 @@ async fn durable_preview(blobs: &Blobs, sha256: &str) -> Option<Bytes> {
 /// that cannot keep them only costs the next requester a render, so the
 /// upload still succeeds. Only the error kind is logged: a store's message
 /// can quote a remote response body.
-async fn cache_durably(blobs: &Blobs, sha256: &str, bytes: Bytes) {
+async fn cache_durably(blobs: &Blobs, requester: Id, sha256: &str, bytes: Bytes) {
     if let Err(error) = blobs
-        .put_derived(DerivedKind::PagePreview, &preview_cache_name(sha256), bytes)
+        .put_derived_if_absent(
+            DerivedKind::PagePreview,
+            &preview_cache_name(requester, sha256),
+            bytes,
+        )
         .await
     {
         tracing::debug!(
@@ -709,33 +716,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_preview_is_kept_under_its_content_and_read_back_for_any_requester() {
+    async fn a_preview_is_kept_under_its_requester_and_content() {
         let (_dir, blobs) = local_blobs();
+        let requester = Id::new();
         let sha256 = neha::blob::digest(b"<html>report</html>");
         assert!(
-            durable_preview(&blobs, &sha256).await.is_none(),
+            durable_preview(&blobs, requester, &sha256).await.is_none(),
             "nothing is cached before a render"
         );
 
-        cache_durably(&blobs, &sha256, Bytes::from_static(PNG)).await;
+        cache_durably(&blobs, requester, &sha256, Bytes::from_static(PNG)).await;
 
+        assert_eq!(
+            blobs
+                .get_derived(
+                    DerivedKind::PagePreview,
+                    &preview_cache_name(requester, &sha256),
+                )
+                .await
+                .unwrap(),
+            Some(PNG.to_vec()),
+            "the preview lives under the requester and content digest"
+        );
+        assert_eq!(
+            durable_preview(&blobs, requester, &sha256).await,
+            Some(Bytes::from_static(PNG))
+        );
+        assert!(
+            durable_preview(
+                &blobs,
+                requester,
+                &neha::blob::digest(b"<html>edited</html>"),
+            )
+            .await
+            .is_none(),
+            "another version's content has no preview yet"
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_previews_never_cross_requesters_and_the_first_writer_wins() {
+        let (_dir, blobs) = local_blobs();
+        let first = Id::new();
+        let second = Id::new();
+        let sha256 = neha::blob::digest(b"<html>shared report</html>");
+
+        cache_durably(&blobs, first, &sha256, Bytes::from_static(PNG)).await;
+        assert_eq!(
+            durable_preview(&blobs, second, &sha256).await,
+            None,
+            "member B never reads member A's durable upload"
+        );
         assert_eq!(
             blobs
                 .get_derived(DerivedKind::PagePreview, &format!("{sha256}.png"))
                 .await
                 .unwrap(),
-            Some(PNG.to_vec()),
-            "the preview lives under the version's content digest"
+            None,
+            "the old shareable global key is never read or written"
+        );
+
+        cache_durably(
+            &blobs,
+            second,
+            &sha256,
+            Bytes::from_static(b"second preview"),
+        )
+        .await;
+        assert_eq!(
+            durable_preview(&blobs, second, &sha256).await,
+            Some(Bytes::from_static(b"second preview")),
+            "member B renders and keeps its own preview"
         );
         assert_eq!(
-            durable_preview(&blobs, &sha256).await,
-            Some(Bytes::from_static(PNG))
+            durable_preview(&blobs, first, &sha256).await,
+            Some(Bytes::from_static(PNG)),
+            "member B's upload never replaces member A's cache"
         );
-        assert!(
-            durable_preview(&blobs, &neha::blob::digest(b"<html>edited</html>"))
-                .await
-                .is_none(),
-            "another version's content has no preview yet"
+
+        cache_durably(&blobs, first, &sha256, Bytes::from_static(b"replacement")).await;
+        assert_eq!(
+            durable_preview(&blobs, first, &sha256).await,
+            Some(Bytes::from_static(PNG)),
+            "the first durable writer wins"
         );
     }
 
@@ -746,11 +809,12 @@ mod tests {
         // read of the cache fail the way a full disk would.
         std::fs::write(dir.path().join("blobs").join("derived"), b"not a directory").unwrap();
         let sha256 = neha::blob::digest(b"<html>report</html>");
+        let requester = Id::new();
 
-        cache_durably(&blobs, &sha256, Bytes::from_static(PNG)).await;
+        cache_durably(&blobs, requester, &sha256, Bytes::from_static(PNG)).await;
 
         assert_eq!(
-            durable_preview(&blobs, &sha256).await,
+            durable_preview(&blobs, requester, &sha256).await,
             None,
             "a store error is a cache miss, never a failed upload"
         );

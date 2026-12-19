@@ -592,11 +592,14 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
         };
     });
 
-    // A Local deployment never enables the feature even if configured.
-    {
-        let local = space.context_in_deployment(crate::config::DeploymentMode::Local);
+    // Local and Cluster deployments never enable the feature even if configured.
+    for deployment in [
+        crate::config::DeploymentMode::Local,
+        crate::config::DeploymentMode::Cluster,
+    ] {
+        let context = space.context_in_deployment(deployment);
         let error = match super::super::execute(
-            &local,
+            &context,
             &owner,
             &owner_session,
             Id::new(),
@@ -609,6 +612,28 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
         };
         assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
     }
+    space.update_config(|config| {
+        config.policy.address_mode = crate::config::AddressMode::Subdomain {
+            domain: "neha.example.com".to_owned(),
+        };
+    });
+    let subdomain = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    let error = match super::super::execute(
+        &subdomain,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    {
+        Ok(_) => panic!("a Subdomain deployment must not enable a public link"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+    space.update_config(|config| {
+        config.policy.address_mode = crate::config::AddressMode::default();
+    });
 
     let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
     let enable_command = Id::new();
@@ -1459,6 +1484,257 @@ async fn a_library_scope_keeps_at_most_fifty_pins_per_user() {
     assert_eq!(pins.len(), MAX_LIBRARY_PINS_PER_SCOPE);
     assert_eq!(pins[0]["item_id"], json!(f.page), "the newest pin leads");
     assert!(!pins.iter().any(|pin| pin["item_id"] == json!(extra[1])));
+}
+
+#[tokio::test]
+async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
+    use neha::surface::CommandCall;
+
+    let mut space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    let owner = account(fixture.owner, neha::role::Role::Owner);
+    space.update_config(|config| {
+        config.public_pages = crate::config::PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+    });
+    let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    super::super::execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let shown = super::super::execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let token = shown.result["public_link"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    let hash = token_digest(token);
+
+    // Two copies of one command pass the first replay check before either
+    // appends. The second wins; a later version then advances the snapshot
+    // before the paused copy reaches its idempotent append.
+    let command = Id::new();
+    let (reached, release) = super::super::pause_bot_page_save_for_test(command);
+    let store = space.plane.store.clone();
+    let state = space.plane.state.clone();
+    let runtime = space.plane.bot_runtime.clone();
+    let blobs = space.plane.blobs.clone();
+    let token = fixture.token.clone();
+    let paused = tokio::spawn(async move {
+        super::super::bot_page_save(
+            store.as_ref(),
+            &state,
+            &runtime,
+            &blobs,
+            &token,
+            super::super::PageSave {
+                page: Some(fixture.page),
+                title: None,
+                bytes: b"<h1>replayed v2</h1>".to_vec(),
+                command,
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the first save reached its append pause");
+    super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: b"<h1>replayed v2</h1>".to_vec(),
+            command,
+        },
+    )
+    .await
+    .unwrap();
+    let current = b"<h1>current v3</h1>";
+    super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: current.to_vec(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+    release.notify_one();
+    paused.await.unwrap().unwrap();
+
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .unwrap(),
+        current,
+        "an idempotent replay must not restore its older bytes"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .page_by_id(fixture.page)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_version,
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use neha::surface::CommandCall;
+
+    let mut space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    let owner = account(fixture.owner, neha::role::Role::Owner);
+    space.update_config(|config| {
+        config.public_pages = crate::config::PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+    });
+    let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    let command = Id::new();
+    let call = CommandCall::PagePublicLinkEnable { page: fixture.page };
+    let fingerprint = super::super::test_support::command_fingerprint(&call);
+    let owner_session = session();
+    let page_view = space
+        .plane
+        .store
+        .reader()
+        .page_by_id(fixture.page)
+        .await
+        .unwrap()
+        .unwrap();
+    let winner_result = serde_json::to_value(crate::commands::responses::PageWriteResult {
+        page: neha::surface::PageView {
+            public_link: None,
+            ..page_view
+        },
+        user: owner.id,
+    })
+    .unwrap();
+    let (reached, release) = super::super::page::pause_public_link_enable_for_test(command);
+    let candidate = super::super::execute(&context, &owner, &owner_session, command, call);
+    let winner = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+            .await
+            .expect("the candidate public-link enable paused before append");
+        let raw = [0x11_u8; 32];
+        let winner_token = URL_SAFE_NO_PAD.encode(raw);
+        let winner_hash = super::super::public_link_token_hash(&raw);
+        space
+            .plane
+            .blobs
+            .put_public_page(
+                &winner_hash,
+                bytes::Bytes::from_static(b"<h1>winning snapshot</h1>"),
+            )
+            .await
+            .unwrap();
+        let secret_name = format!("page-public-link:{}", fixture.page);
+        let ciphertext = space
+            .plane
+            .secrets
+            .seal_named_secret(&secret_name, winner_token.as_bytes())
+            .unwrap();
+        let secret = crate::store::SecretWrite::Upsert {
+            name: secret_name,
+            ciphertext,
+        };
+        let draft = EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(owner.id),
+            serde_json::to_value(neha::record::PagePublicLinkEnabled {
+                page: fixture.page,
+                token_hash: winner_hash.clone(),
+            })
+            .unwrap(),
+        );
+        super::super::append_with_secrets(
+            space.plane.store.as_ref(),
+            command,
+            fingerprint,
+            vec![draft],
+            Some(winner_result.clone()),
+            vec![secret],
+        )
+        .await
+        .unwrap();
+        release.notify_one();
+        (winner_token, winner_hash, winner_result)
+    };
+    let (replayed, (winner_token, winner_hash, winner_result)) = tokio::join!(candidate, winner);
+    assert_eq!(replayed.unwrap().result, winner_result);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&format!("page-public-link:{}", fixture.page))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(winner_token.as_str()),
+        "the losing append must not delete the committed token"
+    );
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&winner_hash)
+            .await
+            .unwrap()
+            .unwrap(),
+        b"<h1>winning snapshot</h1>"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .page_public_link(fixture.page)
+            .await
+            .unwrap()
+            .unwrap()
+            .token_hash,
+        winner_hash
+    );
 }
 
 #[tokio::test]

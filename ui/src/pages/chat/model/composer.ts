@@ -182,15 +182,31 @@ export function createComposer(deps: ComposerDeps): Composer {
     return reason instanceof ProtocolError && !reason.certain;
   }
 
-  // Uploads one File, or shows why that failed and resolves null.
+  // Uploads the batch in order, or shows why it failed and resolves null.
   async function uploadAll(
     chat: Conversation,
     files: File[],
     generation: number,
   ): Promise<FileSummary[] | null> {
+    if (!deps.isCurrentChat(chat, generation)) return null;
+    const tooLarge = (file: File) => ({
+      key: "error.fileTooLarge",
+      params: { name: file.name, limit: MAX_FILE_LABEL },
+    });
+    // Validate the whole batch before the first upload: a later oversized
+    // File must not leave earlier Files orphaned in the Space.
+    const oversized = files.find((file) => file.size > MAX_FILE_BYTES);
+    if (oversized) {
+      deps.updateShell({ error: tooLarge(oversized) });
+      return null;
+    }
     const uploaded: FileSummary[] = [];
     for (const file of files) {
+      if (!deps.isCurrentChat(chat, generation)) return null;
       const saved = await upload(chat, file, generation);
+      // A switch during the request makes both the File and the next upload
+      // belong to the Chat the reader left. Never write either into live state.
+      if (!deps.isCurrentChat(chat, generation)) return null;
       if (saved === null) return null;
       uploaded.push(saved);
       deps.setChatState((draft) => {
@@ -210,14 +226,8 @@ export function createComposer(deps: ComposerDeps): Composer {
       key: "error.fileTooLarge",
       params: { name: file.name, limit: MAX_FILE_LABEL },
     });
-    if (file.size > MAX_FILE_BYTES) {
-      deps.updateShell({ error: tooLarge() });
-      return null;
-    }
     try {
-      return (deps.commands.supportsFileStaging?.() ?? false)
-        ? await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file), true)
-        : await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
+      return await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
     } catch (reason) {
       if (!deps.isCurrentChat(chat, generation)) return null;
       deps.updateShell({

@@ -23,6 +23,7 @@ export interface PendingAttachment {
 }
 
 let pendingSerial = 0;
+const releasedAttachments = new WeakSet<PendingAttachment>();
 
 export function isImageFile(file: File): boolean {
   return file.type.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
@@ -49,8 +50,10 @@ export function releasePendingAttachment(attachment: PendingAttachment): void {
   if (
     attachment.previewUrl !== null &&
     typeof URL !== "undefined" &&
-    typeof URL.revokeObjectURL === "function"
+    typeof URL.revokeObjectURL === "function" &&
+    !releasedAttachments.has(attachment)
   ) {
+    releasedAttachments.add(attachment);
     URL.revokeObjectURL(attachment.previewUrl);
   }
 }
@@ -86,13 +89,21 @@ export interface ComposerContextAccepted {
   revision: number;
 }
 
+export interface ComposerContextPublishOptions {
+  /** A submit-time stash keeps its object URLs until the send settles. */
+  revoke?: boolean;
+}
+
 export interface ComposerContextKeep {
   current?: () => ComposerContextSlot | undefined;
   publish?: <K extends ComposerContextField>(
     field: K,
     value: ComposerContext[K],
     base: number,
+    options?: ComposerContextPublishOptions,
   ) => ComposerContextAccepted | null;
+  /** Releases URLs the slot is still holding for an in-flight submit. */
+  release?: (attachments: readonly PendingAttachment[]) => void;
 }
 
 // Whether this window's desktop shell resolves dropped folders into local
@@ -149,6 +160,10 @@ export function createComposer(
     reply: 0,
   };
   const initialAttachments = initialSlot?.context.attachments ?? [];
+  const releaseAttachments = (released: readonly PendingAttachment[]) => {
+    if (keep?.release) keep.release(released);
+    else releasePendingAttachments(released);
+  };
   const [attachments, setAttachmentsSignal] = createSignal<PendingAttachment[]>([
     ...initialAttachments,
   ]);
@@ -190,17 +205,22 @@ export function createComposer(
     left.length === right.length && left.every((id, index) => id === right[index]);
   const sameAttachments = (left: PendingAttachment[], right: PendingAttachment[]) =>
     left.length === right.length && left.every((item, index) => item.id === right[index]?.id);
-  const publishField = <K extends ComposerContextField>(field: K, value: ComposerContext[K]) => {
-    if (!keep?.publish) return;
-    const accepted = keep.publish(field, value, fieldRevisions[field]);
-    if (accepted === null) return;
+  const publishField = <K extends ComposerContextField>(
+    field: K,
+    value: ComposerContext[K],
+    options?: ComposerContextPublishOptions,
+  ) => {
+    if (!keep?.publish) return true;
+    const accepted = keep.publish(field, value, fieldRevisions[field], options);
+    if (accepted === null) return false;
     fieldRevisions = { ...fieldRevisions, [field]: accepted.revision };
     consumedGeneration = accepted.generation;
+    return true;
   };
   const setAttachments = (
     next: PendingAttachment[] | ((current: PendingAttachment[]) => PendingAttachment[]),
-    options: { revoke?: boolean } = {},
-  ) => {
+    options: ComposerContextPublishOptions = {},
+  ): boolean => {
     const value = typeof next === "function" ? next(contextState.attachments) : next;
     const previous = contextState.attachments;
     const changed = !sameAttachments(previous, value);
@@ -212,7 +232,8 @@ export function createComposer(
         if (!kept.has(attachment.id)) releasePendingAttachment(attachment);
       }
     }
-    if (changed) publishField("attachments", value);
+    if (changed) return publishField("attachments", value, options);
+    return true;
   };
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
@@ -263,7 +284,7 @@ export function createComposer(
       consumedGeneration = slot.generation;
       fieldRevisions = { ...slot.revisions };
       const incomingAttachments = slot.context.attachments ?? [];
-      releasePendingAttachments(
+      releaseAttachments(
         contextState.attachments.filter(
           (attachment) => !incomingAttachments.some((incoming) => incoming.id === attachment.id),
         ),
@@ -308,7 +329,7 @@ export function createComposer(
   // A Thread's slot outlives the view, so the Chat view releases those when
   // the slot is dropped or the Chat leaves.
   onCleanup(() => {
-    if (!keep) releasePendingAttachments(contextState.attachments);
+    if (!keep) releaseAttachments(contextState.attachments);
   });
 
   // Close the Group mention listbox on outside press, Escape, or iframe focus.
@@ -551,13 +572,12 @@ export function createComposer(
           visit() === started &&
           contextState.attachments.length === 0
         ) {
-          setAttachments(sentAttachments, { revoke: false });
-          restoredAttachments = true;
+          restoredAttachments = setAttachments(sentAttachments, { revoke: false });
         }
       }
-      if (!restoredAttachments) releasePendingAttachments(sentAttachments);
+      if (!restoredAttachments) releaseAttachments(sentAttachments);
     } else {
-      releasePendingAttachments(sentAttachments);
+      releaseAttachments(sentAttachments);
       // Mentions belong to the draft: clear them only while the composer holds
       // the Message this send took, never a new draft that still routes to
       // the same Bot or all Bots. A reply is independent, so clear it only if

@@ -1,4 +1,4 @@
-@layer pages {
+@layer primitives {
   /* A Message's Files: image grids, the inline audio player, and File cards
      share one column with the Message's text. */
   .message-files {
@@ -8,10 +8,6 @@
     gap: var(--gap-cluster);
     max-width: 100%;
     min-width: 0;
-  }
-
-  .chat__turn--user .message-files {
-    align-items: flex-end;
   }
 
   .message-files .file-card {

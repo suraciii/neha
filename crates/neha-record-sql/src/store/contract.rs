@@ -2520,6 +2520,165 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     );
 }
 
+/// Every `files_json` element participates in filename search, while the
+/// legacy `file_id` remains a fallback and File search keeps the oldest carrier.
+async fn history_and_file_search_resolve_every_attachment<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let group = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let carrier = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:multi-file:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "MultiFile"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+    for (file, name, at) in [(first, "first.txt", 10), (second, "second-needle.txt", 20)] {
+        fixture
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("history:multi-file:added:{file}"),
+                    vec![EventDraft::new(
+                        EventKind::FileAdded,
+                        Author::User(owner),
+                        json!({
+                            "file": file,
+                            "chat": group,
+                            "name": name,
+                            "media_type": "text/plain",
+                            "size": 7,
+                            "sha256": sha,
+                        }),
+                    )],
+                )
+                .with_at(history_at(at)),
+            )
+            .await
+            .unwrap();
+    }
+    let carrier_seq = append_history_message(
+        fixture.store.as_ref(),
+        "history:multi-file:message",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": carrier,
+                "chat": group,
+                "text": "attached",
+                "file": first,
+                "files": [first, second],
+            }),
+        )
+        .at_version(5),
+        history_at(30),
+    )
+    .await;
+    fixture.store.rebuild_projections().await.unwrap();
+    let max = fixture.store.last_seq().await.unwrap();
+
+    let matches = fixture
+        .store
+        .reader()
+        .search_conversation_history(history_search(group, max, &["needle"]))
+        .await
+        .unwrap();
+    assert_eq!(matches.len(), 1, "the second filename finds its carrier");
+    assert_eq!(matches[0].id, carrier);
+    assert_eq!(matches[0].seq, carrier_seq);
+    assert_eq!(matches[0].file_ids(), vec![first, second]);
+
+    let found = fixture
+        .store
+        .reader()
+        .search_files("needle", &[group], None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file.id, second);
+    assert_eq!(
+        found[0].carrier.as_ref().map(|message| message.id),
+        Some(carrier),
+        "File search resolves a carrier through files_json"
+    );
+    assert_eq!(
+        found[0]
+            .carrier
+            .as_ref()
+            .map(neha_record::state::MessageView::file_ids),
+        Some(vec![first, second])
+    );
+
+    let files_only_carrier = Id::new();
+    append_history_message(
+        fixture.store.as_ref(),
+        "history:multi-file:files-only",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": files_only_carrier,
+                "chat": group,
+                "text": "attached too",
+                "files": [second],
+            }),
+        )
+        .at_version(5),
+        history_at(40),
+    )
+    .await;
+    fixture.store.rebuild_projections().await.unwrap();
+
+    let found = fixture
+        .store
+        .reader()
+        .search_files("needle", &[group], None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        found[0].carrier.as_ref().map(|message| message.id),
+        Some(carrier),
+        "File search keeps the oldest carrier through files_json"
+    );
+
+    let message_hits = fixture
+        .store
+        .reader()
+        .search_messages("attached", &[group], true, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        message_hits
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>(),
+        vec![files_only_carrier, carrier],
+        "a files-only Message search accepts the additive files_json list"
+    );
+}
+
 async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
     let (fixture, history) = seed_history::<F>().await;
     let group = history.chat;
@@ -8406,6 +8565,8 @@ macro_rules! contract_tests {
             contract_case!(history_window_reads_around_after_before_and_the_cutoff);
 
             contract_case!(history_search_matches_a_file_name_on_its_carrier);
+
+            contract_case!(history_and_file_search_resolve_every_attachment);
 
             contract_case!(history_thread_activity_stops_at_the_cutoff);
 

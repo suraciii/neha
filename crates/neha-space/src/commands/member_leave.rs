@@ -1,7 +1,9 @@
 //! Trusted disposal of the local resources a delegated Member leaves behind.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, PageAccess, PageTransferred, UserRemoved};
+use neha::record::{
+    Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, UserRemoved,
+};
 use neha::time::Timestamp;
 use serde_json::json;
 
@@ -321,7 +323,29 @@ async fn remove_account_inner(
             if private {
                 continue;
             }
-            let draft = EventDraft::new(
+            let mut drafts = Vec::new();
+            if let Some(link) = context
+                .store
+                .reader()
+                .page_public_link(page)
+                .await
+                .map_err(store_error)?
+            {
+                // Close the anonymous assets before recording the transfer.
+                // The library lock is already held, so this helper performs
+                // no recursive command or lock acquisition.
+                super::page::delete_public_link_assets(&context, page, &link.token_hash).await?;
+                drafts.push(EventDraft::new(
+                    EventKind::PagePublicLinkRevoked,
+                    Author::User(account.id),
+                    serde_json::to_value(PagePublicLinkRevoked {
+                        page,
+                        token_hash: link.token_hash,
+                    })
+                    .map_err(super::json_error)?,
+                ));
+            }
+            drafts.push(EventDraft::new(
                 EventKind::PageTransferred,
                 Author::User(account.id),
                 serde_json::to_value(PageTransferred {
@@ -331,12 +355,12 @@ async fn remove_account_inner(
                     access,
                 })
                 .map_err(super::json_error)?,
-            );
+            ));
             append(
                 context.store,
                 command("page-transfer", account.id, page, generation),
                 fingerprint("page-transfer", account.id, page, generation),
-                vec![draft],
+                drafts,
                 Some(json!({"page": page, "from": account.id, "to": owner})),
                 None,
             )

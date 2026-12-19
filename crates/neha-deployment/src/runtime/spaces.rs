@@ -29,6 +29,29 @@ enum FencedStopError {
     Workers(String),
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static FAIL_NEXT_DATABASE_PURGE: std::sync::Mutex<Option<HashSet<Id>>> =
+    std::sync::Mutex::new(None);
+
+/// Forces one Space database purge to fail after public snapshots are removed.
+#[cfg(test)]
+pub(crate) fn fail_next_database_purge_for_test(space_id: Id) {
+    FAIL_NEXT_DATABASE_PURGE
+        .lock()
+        .expect("database purge failures")
+        .get_or_insert_with(HashSet::new)
+        .insert(space_id);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_database_purge_failure(space_id: Id) -> bool {
+    FAIL_NEXT_DATABASE_PURGE
+        .lock()
+        .expect("database purge failures")
+        .as_mut()
+        .is_some_and(|failures| failures.remove(&space_id))
+}
+
 impl DeploymentRuntime {
     /// Captures the pre-fence Owner on Cluster and bumps the fencing token
     /// with durable Worker cleanup.
@@ -779,6 +802,28 @@ impl DeploymentRuntime {
                 );
                 continue;
             }
+            if let Err(error) = self.purge_public_page_blobs(id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_public_pages_failed",
+                    space = %id,
+                    error_kind = error.kind(),
+                    "an expired Space's public Page snapshots could not be purged before its database"
+                );
+                continue;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            let database_purge_failed = take_database_purge_failure(id);
+            #[cfg(any(test, feature = "test-support"))]
+            if database_purge_failed {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.purge_database_failed",
+                    space = %id,
+                    "an injected failure retained the purged Space database"
+                );
+                continue;
+            }
             if let Err(error) = self.cp.space_backend.purge(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -833,9 +878,20 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Removes one cold Space directory without following a symlink outside the
-    /// Spaces root. A missing directory is already in the requested state.
-    pub(crate) async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
+    /// Removes anonymous Page snapshots before the Space Record can disappear.
+    async fn purge_public_page_blobs(&self, id: Id) -> Result<(), neha_space::blobs::BlobsError> {
+        let storage = self.cp.storage.for_space(id);
+        if matches!(storage, Storage::Local) {
+            self.validate_space_directory(id).await.map_err(|error| {
+                neha_space::blobs::BlobsError::Local(std::io::Error::other(error.to_string()))
+            })?;
+        }
+        let blobs = neha_space::blobs::Blobs::open(&self.space_path(id).join("blobs"), &storage)?;
+        blobs.delete_all_public_pages().await
+    }
+
+    /// Checks that one cold Space directory stays inside the Spaces root.
+    async fn validate_space_directory(&self, id: Id) -> Result<bool, HostingError> {
         let spaces_root = self.cp.config.root.join("spaces");
         let path = self.space_path(id);
         if path.parent() != Some(spaces_root.as_path()) {
@@ -845,7 +901,7 @@ impl DeploymentRuntime {
         }
         let metadata = match tokio::fs::symlink_metadata(&path).await {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
         };
         if metadata.file_type().is_symlink() {
@@ -863,7 +919,16 @@ impl DeploymentRuntime {
                 "the Space directory resolves outside the Spaces root".to_owned(),
             ));
         }
-        tokio::fs::remove_dir_all(&path).await?;
+        Ok(true)
+    }
+
+    /// Removes one cold Space directory without following a symlink outside the
+    /// Spaces root. A missing directory is already in the requested state.
+    pub(crate) async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
+        if !self.validate_space_directory(id).await? {
+            return Ok(());
+        }
+        tokio::fs::remove_dir_all(&self.space_path(id)).await?;
         Ok(())
     }
 

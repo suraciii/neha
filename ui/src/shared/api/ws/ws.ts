@@ -544,16 +544,10 @@ export class Commands {
    * Space would see every File after the first silently disappear.
    */
   supportsMessageFiles(): boolean {
-    return this.connected && this.serverCapabilities.has("message_files_v1");
-  }
-
-  /**
-   * Whether this Space can sign direct S3 uploads through its staging routes.
-   * Before the greeting the answer is false: a client keeps the streamed
-   * upload route, which works with every Space.
-   */
-  supportsFileStaging(): boolean {
-    return this.connected && this.serverCapabilities.has("file_staging_v1");
+    // The last hello remains authoritative through a transient disconnect.
+    // Reconnect replaces this set, so a different older Space still closes
+    // the multi-File path instead of inheriting the previous Space's answer.
+    return this.serverCapabilities.has("message_files_v1");
   }
 
   /**

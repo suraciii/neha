@@ -144,6 +144,27 @@ function message(
   };
 }
 
+function testGroup(): Group {
+  return {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+}
+
+function threadCommands() {
+  const command = vi.fn(async (name: string) => {
+    if (name === "conversation_read") return { messages: [], has_more: false };
+    if (name === "group_threads_list" || name === "task_list") return [];
+    return {};
+  });
+  return { command } as unknown as Commands;
+}
+
 // The first action of a Bot on the User's own Computer.
 const firstUse: Approval = {
   approval: "a1",
@@ -205,6 +226,7 @@ const modelChoices: Model[] = [chatModel("m1", "GPT-5", true), chatModel("m2", "
 interface Overrides {
   conversationId?: string;
   conversationLoaded?: boolean | Accessor<boolean>;
+  mobile?: boolean;
   focus?: string | null | Accessor<string | null>;
   onFocused?: () => void;
   account?: Account;
@@ -261,6 +283,7 @@ function view(overrides: Overrides = {}) {
   const base = {
     conversationId: overrides.conversationId ?? "h1",
     conversationLoaded: true,
+    mobile: overrides.mobile,
     account: overrides.account ?? account,
     users: overrides.users ?? [],
     models: overrides.models,
@@ -833,6 +856,127 @@ describe("ChatView", () => {
     fireEvent.click(element(screen.container, ".attachment__remove"));
     flush();
     expect(screen.container.querySelector(".attachment")).toBeNull();
+  });
+
+  it("keeps a Thread image's blob live through a failed send and revokes it after success", async () => {
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    const create = vi.fn(() => "blob:thread-image");
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+    const naturalWidth = vi
+      .spyOn(HTMLImageElement.prototype, "naturalWidth", "get")
+      .mockReturnValue(320);
+    try {
+      let outcome: "failed" | "sent" = "failed";
+      const onSend = vi.fn(async () => outcome);
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        bots: [bot],
+        messages: [message("reply to this", "bot", "2026-01-01T09:00:00.000Z", "m1")],
+        commands: threadCommands(),
+        onSend,
+      });
+      await waitFor(() => expect(screen.container.querySelector(".chat__reply")).toBeTruthy());
+      flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__reply")));
+      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      const picker = element<HTMLInputElement>(screen.container, ".thread-view input[type=file]");
+      flush(() =>
+        fireEvent.change(picker, {
+          target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+        }),
+      );
+      const preview = element<HTMLImageElement>(
+        screen.container,
+        ".thread-view .attachment__image",
+      );
+      expect(preview.src).toBe("blob:thread-image");
+      expect(preview.naturalWidth).toBe(320);
+
+      fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(revoke).not.toHaveBeenCalled();
+      expect(screen.container.querySelector(".thread-view .attachment__image")).toBeNull();
+
+      await waitFor(() =>
+        expect(screen.container.querySelector(".thread-view .attachment__image")).toBeTruthy(),
+      );
+      const restored = element<HTMLImageElement>(
+        screen.container,
+        ".thread-view .attachment__image",
+      );
+      expect(restored.src).toBe(preview.src);
+      expect(restored.naturalWidth).toBe(320);
+      expect(revoke).not.toHaveBeenCalled();
+
+      outcome = "sent";
+      fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
+      await waitFor(() => expect(revoke).toHaveBeenCalledTimes(1));
+      expect(revoke).toHaveBeenCalledWith("blob:thread-image");
+      expect(screen.container.querySelector(".thread-view .attachment__image")).toBeNull();
+      screen.unmount();
+      expect(revoke).toHaveBeenCalledTimes(1);
+    } finally {
+      naturalWidth.mockRestore();
+      if (originalCreate) Object.defineProperty(URL, "createObjectURL", originalCreate);
+      else Reflect.deleteProperty(URL, "createObjectURL");
+      if (originalRevoke) Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
+      else Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
+  });
+
+  it("revokes a stashed Thread image when the Group unmounts before its send settles", async () => {
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:pending-image"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+    let answer!: (outcome: "sent") => void;
+    try {
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        bots: [bot],
+        messages: [message("reply to this", "bot", "2026-01-01T09:00:00.000Z", "m1")],
+        commands: threadCommands(),
+        onSend: () =>
+          new Promise<"sent">((resolve) => {
+            answer = resolve;
+          }),
+      });
+      await waitFor(() => expect(screen.container.querySelector(".chat__reply")).toBeTruthy());
+      flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__reply")));
+      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      flush(() =>
+        fireEvent.change(
+          element<HTMLInputElement>(screen.container, ".thread-view input[type=file]"),
+          {
+            target: { files: [new File(["x"], "pending.png", { type: "image/png" })] },
+          },
+        ),
+      );
+      fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
+      await waitFor(() =>
+        expect(screen.container.querySelector(".thread-view .attachment__image")).toBeNull(),
+      );
+
+      screen.unmount();
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith("blob:pending-image");
+      answer("sent");
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      expect(revoke).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalCreate) Object.defineProperty(URL, "createObjectURL", originalCreate);
+      else Reflect.deleteProperty(URL, "createObjectURL");
+      if (originalRevoke) Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
+      else Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
   });
 
   it("quietly notes when a text-only model may not understand attached images", () => {
@@ -3378,6 +3522,73 @@ describe("a Page another surface asked for", () => {
     requestPageOpen("h1", "pg2");
     await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg2"));
     expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+  });
+
+  it("replaces the top docked Page overlay when Page A changes to Page B", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(min-width: 1080px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    requestPageOpen("h1", "pg1");
+    const screen = view({ commands: pageCommands() });
+    const viewer = () => screen.container.querySelector("[data-page-viewer]");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg1"));
+
+    requestPageOpen("h1", "pg2");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg2"));
+    await waitFor(() =>
+      expect(screen.container.querySelector(".page-viewer__head h1")?.textContent).toBe("Page pg2"),
+    );
+    expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+    expect(screen.container.querySelector(".chat__conversation")).toBeTruthy();
+
+    // The replacement kept one Page layer: Back closes B to the Chat rather
+    // than revealing the Page A that was replaced.
+    flush(() =>
+      fireEvent.click(
+        screen.container.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn")!,
+      ),
+    );
+    await waitFor(() => expect(viewer()).toBeNull());
+    requestPageOpen("h1", "pg3");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg3"));
+    expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+  });
+
+  it("replaces the compact Page overlay and history entry when Page A changes to Page B", async () => {
+    history.replaceState({ chat: "h1" }, "");
+    requestPageOpen("h1", "pg1");
+    const screen = view({ commands: pageCommands(), mobile: true });
+    const viewer = () => screen.container.querySelector("[data-page-viewer]");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg1"));
+    expect((history.state as { nehaOverlay?: { page?: string } } | null)?.nehaOverlay?.page).toBe(
+      "pg1",
+    );
+
+    requestPageOpen("h1", "pg2");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg2"));
+    expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+    expect((history.state as { nehaOverlay?: { page?: string } } | null)?.nehaOverlay?.page).toBe(
+      "pg2",
+    );
+
+    // Back closes B to the Chat; Forward returns to the replaced entry B,
+    // never to the Page A that B replaced.
+    history.back();
+    await waitFor(() => expect(viewer()).toBeNull());
+    history.forward();
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg2"));
+    expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.container.querySelector(".page-viewer__head h1")?.textContent).toBe("Page pg2"),
+    );
+    history.replaceState({}, "");
   });
 
   it("drops a request that waited too long for its conversation", async () => {

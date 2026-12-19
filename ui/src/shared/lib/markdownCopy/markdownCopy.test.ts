@@ -63,6 +63,17 @@ describe("markdownToClipboard", () => {
     expect(plain).toContain("safe (https://example.com/)");
   });
 
+  it("escapes inline HTML without nesting a paragraph inside its Message", () => {
+    const { html, plain } = markdownToClipboard(
+      'before <span data-kind="note">raw & text</span> after',
+    );
+
+    expect(html).toBe(
+      "<p>before &lt;span data-kind=&quot;note&quot;&gt;raw &amp; text&lt;/span&gt; after</p>",
+    );
+    expect(plain).toBe('before <span data-kind="note">raw & text</span> after');
+  });
+
   it("keeps a heading and nested list readable without source syntax", () => {
     const { html, plain } = markdownToClipboard(
       "## Next steps\n\n1. First\n2. Second\n   - nested",

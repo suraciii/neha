@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::{
     Authorization, BudgetExceeded, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall,
-    Recorder, Resume, RunOutcome, RunRequest, Runtime, VaultAnswer, Waiting, WaitingApproval,
-    WaitingCredential, Yield, call_id, run,
+    Recorder, Resume, RunOutcome, RunRequest, Runtime, Steer, VaultAnswer, Waiting,
+    WaitingApproval, WaitingCredential, Yield, call_id, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
@@ -47,6 +47,60 @@ async fn an_exhausted_run_budget_stops_before_the_model() {
         other => panic!("unexpected outcome: {other:?}"),
     }
     assert!(model.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pending_steers_pictures_reach_the_next_model_request() {
+    let picture = Picture {
+        media_type: "image/jpeg",
+        bytes: vec![1, 2, 3],
+        width: 2,
+        height: 2,
+        display_width: 2,
+        display_height: 2,
+    };
+    let steer = Steer {
+        message: Id::new(),
+        text: "look at this".to_owned(),
+        pictures: vec![picture],
+    };
+    let model = FakeModel::with(vec![calls_reply(shell_calls(1)), reply("done")]);
+    let mut recorder = TestRecorder {
+        steers: VecDeque::from([Vec::new(), vec![steer.clone()]]),
+        ..TestRecorder::default()
+    };
+    let request =
+        RunRequest::new("system", vec![Message::user("start")], 100).with_reads_images(true);
+
+    let outcome = run(&FakeRuntime::default(), &model, &mut recorder, request)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        outcome,
+        RunOutcome::Reply {
+            succeeded: true,
+            ..
+        }
+    ));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|message| message.content.as_deref() != Some("look at this"))
+    );
+    let attached = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.content.as_deref() == Some("look at this"))
+        .expect("the pending Steer joins the next request");
+    assert_eq!(attached.pictures, steer.pictures);
+    assert_eq!(
+        recorder.consumed_steers,
+        vec![Vec::new(), vec![steer.message]]
+    );
 }
 
 fn shell_calls(count: usize) -> Vec<ToolCall> {
@@ -599,6 +653,10 @@ struct TestRecorder {
     steps: Vec<(u32, Usage, u32)>,
     skipped: Vec<(u32, Vec<neha::record::SkippedCall>)>,
     replies: Vec<(u32, Option<String>, Vec<RecordedCall>, Usage)>,
+    /// The Steers each request consumed, in request order.
+    consumed_steers: Vec<Vec<Id>>,
+    /// The pending Steers each request reads, in request order.
+    steers: VecDeque<Vec<Steer>>,
     reasoning: Vec<(u32, Option<ReasoningCapture>)>,
     approvals: Vec<(u32, String, Id)>,
     /// The answers `approve` returns in order; Allow once it runs out.
@@ -675,6 +733,10 @@ impl TestRecorder {
 }
 
 impl Recorder for TestRecorder {
+    async fn steers(&mut self) -> Result<Vec<Steer>, LoopError> {
+        Ok(self.steers.pop_front().unwrap_or_default())
+    }
+
     async fn cancelled(&mut self) -> bool {
         self.stops.pop_front().unwrap_or(false)
     }
@@ -739,12 +801,13 @@ impl Recorder for TestRecorder {
         reasoning: Option<ReasoningCapture>,
         calls: Vec<RecordedCall>,
         usage: Usage,
-        _steers: Vec<Id>,
+        steers: Vec<Id>,
         _deliveries: Vec<Id>,
         _continuation: Option<Continuation>,
     ) -> Result<(), LoopError> {
         self.record("reply")?;
         self.replies.push((step, content, calls, usage));
+        self.consumed_steers.push(steers);
         self.reasoning.push((step, reasoning));
         Ok(())
     }

@@ -57,6 +57,13 @@ interface PageViewerProps {
 
 type ShareKind = PageAccess["kind"];
 
+// Rename and sharing answers are write results, so the Space leaves the
+// owner's public link out of them. Keep the address already on screen until a
+// later read says otherwise; revocation never takes this path.
+function retainingPublicLink(current: PageView, next: PageView): PageView {
+  return next.public_link === undefined ? { ...next, public_link: current.public_link } : next;
+}
+
 export default function PageViewer(props: PageViewerProps) {
   const [view, setView] = createSignal<PageView | null>(null);
   const [unavailable, setUnavailable] = createSignal(false);
@@ -64,6 +71,10 @@ export default function PageViewer(props: PageViewerProps) {
   // newer one, and an answer about a Page the reader lost access to closes the
   // viewer instead of showing the state before the change.
   let generation = 0;
+  // Writes are scoped to the Page, not to each refresh of its record. A save
+  // can emit an event that starts a newer read before its own answer arrives;
+  // that read must not make the valid write look stale.
+  let pageGeneration = 0;
   let shown = false;
 
   let root: HTMLDivElement | undefined;
@@ -118,6 +129,39 @@ export default function PageViewer(props: PageViewerProps) {
     },
   );
 
+  // Another Page takes over every piece of viewer state. In particular, a
+  // failed read of B must show B's unavailable state rather than A's document,
+  // editor, dialogs, or errors. The read effect below starts a new generation
+  // after this reset; late reads and writes from A cannot land on B.
+  createEffect(
+    () => props.page,
+    () => {
+      generation += 1;
+      pageGeneration += 1;
+      shown = false;
+      setView(null);
+      setUnavailable(false);
+      setRenaming(false);
+      setTitleDraft("");
+      setRenameError(null);
+      setSavingRename(false);
+      setSharing(false);
+      setShareKind("owner_only");
+      setShareUsers([]);
+      setShareError(null);
+      setSavingShare(false);
+      setConfirmingDelete(false);
+      setDeleteError(null);
+      setDeleting(false);
+      setDownloading(false);
+      setExportError(null);
+      setPrintJob(null);
+      setLinkBusy(false);
+      setLinkError(null);
+      setPresenting(false);
+    },
+  );
+
   createEffect(
     () => ({ page: props.page, events: props.pageEvents, commands: props.commands }),
     ({ page, commands }) => {
@@ -133,6 +177,7 @@ export default function PageViewer(props: PageViewerProps) {
               props.onClose();
               return;
             }
+            setView(null);
             setUnavailable(true);
             return;
           }
@@ -170,11 +215,12 @@ export default function PageViewer(props: PageViewerProps) {
     return openShortcutLayer({ id: "page-viewer", close: closeTop });
   });
   // Only a viewer that covers the Chat makes what it covers inert. A docked
-  // pane covers nothing: the Chat beside it stays usable.
+  // pane leaves the Chat usable until presentation turns it into a full-screen
+  // cover; leaving presentation restores the pane's non-inert geometry.
   createEffect(
-    () => props.docked === true,
-    (docked) => {
-      if (docked) return;
+    () => props.docked !== true || presenting(),
+    (covers) => {
+      if (!covers) return;
       return coverSiblingsOf(root);
     },
   );
@@ -240,7 +286,14 @@ export default function PageViewer(props: PageViewerProps) {
   const shareValid = () => shareKind() !== "people" || shareUsers().length > 0;
   // The public link a Page carries, read through the shape the Space answers.
   const publicLink = () => publicLinkOf(view());
-  const exportLabel = () => (props.soloLocal === true ? t("page.export") : t("page.shareExport"));
+  const exportLabel = () =>
+    owner()
+      ? props.soloLocal === true
+        ? t("page.export")
+        : t("page.shareExport")
+      : t("page.export");
+  const exportIcon = () =>
+    owner() ? (props.soloLocal === true ? "download" : "share") : "download";
 
   function closeTop() {
     if (renaming()) {
@@ -293,20 +346,24 @@ export default function PageViewer(props: PageViewerProps) {
       setRenaming(false);
       return;
     }
+    const gen = pageGeneration;
+    const id = current.id;
     setSavingRename(true);
     setRenameError(null);
     try {
       const next = await props.commands.command("page_rename", {
-        page: current.id,
+        page: id,
         title,
       });
+      if (gen !== pageGeneration || id !== props.page || next.id !== id) return;
       shown = true;
-      setView(next);
+      setView(retainingPublicLink(current, next));
       setRenaming(false);
     } catch {
+      if (gen !== pageGeneration || id !== props.page) return;
       setRenameError(t("page.rename.failed"));
     } finally {
-      setSavingRename(false);
+      if (gen === pageGeneration) setSavingRename(false);
     }
   }
 
@@ -345,20 +402,24 @@ export default function PageViewer(props: PageViewerProps) {
   async function saveSharing() {
     const current = view();
     if (current === null || !shareValid()) return;
+    const gen = pageGeneration;
+    const id = current.id;
     setSavingShare(true);
     setShareError(null);
     try {
       const next = await props.commands.command("page_sharing", {
-        page: current.id,
+        page: id,
         access: chosenAccess(),
       });
+      if (gen !== pageGeneration || id !== props.page || next.id !== id) return;
       shown = true;
-      setView(next);
+      setView(retainingPublicLink(current, next));
       closeShare();
     } catch {
+      if (gen !== pageGeneration || id !== props.page) return;
       setShareError(t("page.share.failed"));
     } finally {
-      setSavingShare(false);
+      if (gen === pageGeneration) setSavingShare(false);
     }
   }
 
@@ -375,12 +436,16 @@ export default function PageViewer(props: PageViewerProps) {
   async function deletePage() {
     const current = view();
     if (current === null) return;
+    const gen = pageGeneration;
+    const id = current.id;
     setDeleting(true);
     setDeleteError(null);
     try {
-      await props.commands.command("page_delete", { page: current.id });
+      await props.commands.command("page_delete", { page: id });
+      if (gen !== pageGeneration || id !== props.page) return;
       props.onClose();
     } catch {
+      if (gen !== pageGeneration || id !== props.page) return;
       setDeleteError(t("page.delete.failed"));
       setDeleting(false);
     }
@@ -392,14 +457,17 @@ export default function PageViewer(props: PageViewerProps) {
   async function download() {
     const current = view();
     if (current === null || downloading()) return;
+    const gen = pageGeneration;
+    const id = current.id;
     setDownloading(true);
     setExportError(null);
     try {
-      await downloadPageHtml(current.id, current.current_version, current.title);
+      await downloadPageHtml(id, current.current_version, current.title);
     } catch {
+      if (gen !== pageGeneration || id !== props.page) return;
       setExportError(t("page.export.download.failed"));
     } finally {
-      setDownloading(false);
+      if (gen === pageGeneration) setDownloading(false);
     }
   }
 
@@ -422,19 +490,22 @@ export default function PageViewer(props: PageViewerProps) {
   async function writePublicLink(name: "page_public_link_enable" | "page_public_link_revoke") {
     const current = view();
     if (current === null || linkBusy()) return;
+    const gen = pageGeneration;
+    const id = current.id;
     setLinkBusy(true);
     setLinkError(null);
     try {
-      const written = await publicLinkCommand(props.commands)(name, { page: current.id });
-      if (written.id !== current.id) return;
-      const next = await props.commands.command("page_show", { page: current.id });
-      if (next.id !== current.id) return;
+      const written = await publicLinkCommand(props.commands)(name, { page: id });
+      if (gen !== pageGeneration || id !== props.page || written.id !== id) return;
+      const next = await props.commands.command("page_show", { page: id });
+      if (gen !== pageGeneration || id !== props.page || next.id !== id) return;
       shown = true;
       setView(next);
     } catch {
+      if (gen !== pageGeneration || id !== props.page) return;
       setLinkError(t("page.link.failed"));
     } finally {
-      setLinkBusy(false);
+      if (gen === pageGeneration) setLinkBusy(false);
     }
   }
 
@@ -461,12 +532,13 @@ export default function PageViewer(props: PageViewerProps) {
         onBack={props.onClose}
         title={title()}
         actions={
-          <Show when={owner() && !renaming()}>
+          <Show when={view() && !renaming()}>
             <div class="page-viewer__actions">
               <PageExportMenu
                 label={exportLabel()}
-                icon={props.soloLocal === true ? "download" : "share"}
-                soloLocal={props.soloLocal === true}
+                icon={exportIcon()}
+                owner={owner()}
+                canShare={props.soloLocal !== true}
                 publicPagesEnabled={props.publicPagesEnabled === true}
                 accessLabel={accessLabel()}
                 link={publicLink()}
@@ -488,15 +560,17 @@ export default function PageViewer(props: PageViewerProps) {
                 class="page-viewer__action"
                 onClick={enterPresenting}
               />
-              <ActionMenu
-                label={t("page.more")}
-                actionSize="sm"
-                actionClass="page-viewer__action"
-                items={[
-                  { label: t("page.rename"), icon: "edit", onSelect: beginRename },
-                  { label: t("page.delete"), icon: "trash", danger: true, onSelect: beginDelete },
-                ]}
-              />
+              <Show when={owner()}>
+                <ActionMenu
+                  label={t("page.more")}
+                  actionSize="sm"
+                  actionClass="page-viewer__action"
+                  items={[
+                    { label: t("page.rename"), icon: "edit", onSelect: beginRename },
+                    { label: t("page.delete"), icon: "trash", danger: true, onSelect: beginDelete },
+                  ]}
+                />
+              </Show>
             </div>
           </Show>
         }

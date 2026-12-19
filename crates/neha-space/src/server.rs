@@ -77,8 +77,7 @@ pub(crate) use fanout::FanoutRouter;
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
     bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,
-    file_staging_promote, file_staging_start, file_upload, page_content, page_download, page_print,
-    run_action_image,
+    file_upload, page_content, page_download, page_print, run_action_image,
 };
 #[doc(hidden)]
 pub use guard::add_space_security_headers;
@@ -125,7 +124,10 @@ pub use startup::{
     start_with_ui_public,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use startup::{start_with_clock, start_with_external_origin, start_with_worker_config};
+pub use startup::{
+    start_with_clock, start_with_external_origin, start_with_options_for_test,
+    start_with_worker_config,
+};
 pub(crate) use viewer::{
     control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
     notify_control_moved,
@@ -1694,6 +1696,14 @@ pub mod test_support {
     }
 
     impl<'a> Fields<'a> {
+        /// Reads one named auxiliary secret for a lifecycle assertion.
+        pub async fn named_secret_for_test(
+            &self,
+            name: &str,
+        ) -> Result<Option<String>, crate::secrets::SecretsError> {
+            self.secrets.get_named_secret(name).await
+        }
+
         /// Holds the approvals lock so a test can keep a writer waiting.
         pub async fn lock_approvals_for_test(&self) -> tokio::sync::MutexGuard<'a, ()> {
             self.locks.hold_approvals_for_test().await

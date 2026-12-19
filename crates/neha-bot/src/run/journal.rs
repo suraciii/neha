@@ -2342,6 +2342,80 @@ impl RunRecorder<'_> {
             .unwrap_or_default();
         self.trusted_mcp.load(recorded);
     }
+
+    /// The pending Steers and every File row their Messages carry.
+    async fn steer_inputs(
+        &self,
+    ) -> Result<Vec<(neha_loop::Steer, Vec<neha_record::state::FileView>)>, LoopError> {
+        let (run_chat, steer_ids) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(chat) = state.runs.get(&self.log.run).map(|run| run.chat) else {
+                return Ok(Vec::new());
+            };
+            let ids = state.unconsumed_steers(self.log.run);
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            (chat, ids)
+        };
+        let projected = self
+            .log
+            .store()
+            .reader()
+            .steer_messages(run_chat, steer_ids.clone())
+            .await
+            .map_err(|error| LoopError::Record(format!("the steers cannot be read: {error}")))?;
+        let state = self
+            .log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let mut steers = Vec::with_capacity(steer_ids.len());
+        for message in steer_ids {
+            let text = if let Some(view) = projected.messages.get(&message) {
+                let mut text = projected.model_text(view);
+                if let Some((seq, entries)) = state.run_steer_contexts.get(&(self.log.run, view.id))
+                    && *seq == view.seq
+                {
+                    text.push_str(&neha_record::state::app_context_prompt(entries));
+                } else if let Some(hot) = state.message(view.id, view.chat)
+                    && hot.seq == view.seq
+                {
+                    text.push_str(&neha_record::state::app_context_prompt(&hot.app_context));
+                }
+                text
+            } else if let Some(hot) = state.message(message, run_chat) {
+                state.model_text(hot)
+            } else {
+                continue;
+            };
+            let files = match projected.messages.get(&message) {
+                Some(view) => projected.file_views(view).into_iter().cloned().collect(),
+                None => state
+                    .message(message, run_chat)
+                    .map(|view| {
+                        view.file_ids()
+                            .into_iter()
+                            .filter_map(|file| state.files.get_keyed(&(file, run_chat)).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            steers.push((
+                neha_loop::Steer {
+                    message,
+                    text,
+                    pictures: Vec::new(),
+                },
+                files,
+            ));
+        }
+        Ok(steers)
+    }
 }
 
 impl Recorder for RunRecorder<'_> {
@@ -2393,53 +2467,57 @@ impl Recorder for RunRecorder<'_> {
     }
 
     async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {
-        let (run_chat, steer_ids) = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let Some(chat) = state.runs.get(&self.log.run).map(|run| run.chat) else {
-                return Ok(Vec::new());
-            };
-            let ids = state.unconsumed_steers(self.log.run);
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
-            (chat, ids)
-        };
-        let projected = self
-            .log
-            .store()
-            .reader()
-            .steer_messages(run_chat, steer_ids.clone())
-            .await
-            .map_err(|error| LoopError::Record(format!("the steers cannot be read: {error}")))?;
-        let state = self
+        Ok(self
+            .steer_inputs()
+            .await?
+            .into_iter()
+            .map(|(steer, _)| steer)
+            .collect())
+    }
+
+    async fn steers_for_request(
+        &mut self,
+        messages: &[LoopMessage],
+        reads_images: bool,
+    ) -> Result<Vec<neha_loop::Steer>, LoopError> {
+        let inputs = self.steer_inputs().await?;
+        let subagent = self
             .log
             .state()
             .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let mut steers = Vec::with_capacity(steer_ids.len());
-        for message in steer_ids {
-            let text = if let Some(view) = projected.messages.get(&message) {
-                let mut text = projected.model_text(view);
-                if let Some((seq, entries)) = state.run_steer_contexts.get(&(self.log.run, view.id))
-                    && *seq == view.seq
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
+            .runs
+            .get(&self.log.run)
+            .and_then(|run| run.subagent);
+        if subagent.is_some() {
+            return Ok(inputs.into_iter().map(|(steer, _)| steer).collect());
+        }
+        let mut budget = super::prompt::TurnPictureBudget::from_history(messages);
+        let mut noted = messages.iter().any(|entry| {
+            entry.role == LoopRole::User
+                && entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains(neha::model::NON_VISION_PICTURE_NOTE))
+        });
+        let mut steers = Vec::with_capacity(inputs.len());
+        for (mut steer, files) in inputs {
+            if !reads_images {
+                if !noted
+                    && files
+                        .iter()
+                        .any(|file| super::prompt::is_vision_image(&file.media_type))
                 {
-                    text.push_str(&neha_record::state::app_context_prompt(entries));
-                } else if let Some(hot) = state.message(view.id, view.chat)
-                    && hot.seq == view.seq
-                {
-                    text.push_str(&neha_record::state::app_context_prompt(&hot.app_context));
+                    if !steer.text.is_empty() {
+                        steer.text.push('\n');
+                    }
+                    steer.text.push_str(neha::model::NON_VISION_PICTURE_NOTE);
+                    noted = true;
                 }
-                text
-            } else if let Some(hot) = state.message(message, run_chat) {
-                state.model_text(hot)
             } else {
-                continue;
-            };
-            steers.push(neha_loop::Steer { message, text });
+                steer.pictures = budget.load_files(&files, self.log.blobs()).await;
+            }
+            steers.push(steer);
         }
         Ok(steers)
     }

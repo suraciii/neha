@@ -231,10 +231,7 @@ use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_delete,
     group_leave, group_list, group_show, group_threads_list,
 };
-pub(crate) use chats::{
-    check_file_upload_fields, prepare_file, prepare_file_stream, prepare_staged_file,
-    record_prepared_file,
-};
+pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_execution_policy_set, computer_permission_request, computer_rename,
@@ -2192,6 +2189,9 @@ pub(crate) async fn bot_page_save(
     if let Some(outcome) = &replay {
         check_page_replay(&outcome.result, token)?;
     }
+    if let Some(outcome) = replay {
+        return Ok(outcome);
+    }
     // Refresh (or heal after a crash) the snapshot of an already-published
     // Page. A failed write removes the snapshot instead of leaving older HTML.
     if let Some(link) = store
@@ -2206,10 +2206,6 @@ pub(crate) async fn bot_page_save(
     {
         let _ = blobs.delete_public_page(&link.token_hash).await;
     }
-    if let Some(outcome) = replay {
-        return Ok(outcome);
-    }
-
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

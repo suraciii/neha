@@ -61,6 +61,7 @@ import {
   type ComposerContext,
   type ComposerContextAccepted,
   type ComposerContextField,
+  type ComposerContextPublishOptions,
   type ComposerContextRevisions,
   type ComposerContextSlot,
   createComposer,
@@ -170,6 +171,11 @@ export default function ChatView(props: ChatViewProps) {
   // without rolling back a replacement view's newer reply, mention, or File.
   const [threadComposerEpoch, setThreadComposerEpoch] = createSignal(0);
   const threadComposerSlots = new Map<string, ComposerContextSlot>();
+  // Attachments held by an in-flight submit are outside the visible slot until
+  // its outcome restores or releases them. The Group view still owns their
+  // object URLs, including when it unmounts before that outcome arrives.
+  const threadComposerStash = new Map<string, PendingAttachment>();
+  let threadComposerDisposed = false;
   let threadComposerGeneration = 0;
   let threadComposerFieldRevision = 0;
   function threadComposerSlot(thread: string): ComposerContextSlot | undefined {
@@ -181,7 +187,9 @@ export default function ChatView(props: ChatViewProps) {
     field: K,
     value: ComposerContext[K],
     base: number,
+    options: ComposerContextPublishOptions = {},
   ): ComposerContextAccepted | null {
+    if (threadComposerDisposed) return null;
     const current = threadComposerSlots.get(thread);
     if ((current?.revisions[field] ?? 0) !== base) return null;
     const generation = ++threadComposerGeneration;
@@ -198,11 +206,16 @@ export default function ChatView(props: ChatViewProps) {
     };
     if (field === "attachments") {
       const next = value as PendingAttachment[];
-      releasePendingAttachments(
-        previous.attachments.filter(
-          (attachment) => !next.some((incoming) => incoming.id === attachment.id),
-        ),
-      );
+      const nextIds = new Set(next.map((attachment) => attachment.id));
+      const removed = previous.attachments.filter((attachment) => !nextIds.has(attachment.id));
+      if (options.revoke === false) {
+        for (const attachment of removed) threadComposerStash.set(attachment.id, attachment);
+      } else {
+        releasePendingAttachments(removed);
+        for (const attachment of removed) threadComposerStash.delete(attachment.id);
+      }
+      // A restored attachment belongs to the slot again, not the send stash.
+      for (const attachment of next) threadComposerStash.delete(attachment.id);
     }
     const context = {
       ...previous,
@@ -221,10 +234,17 @@ export default function ChatView(props: ChatViewProps) {
     setThreadComposerEpoch((value) => value + 1);
     return { generation, revision };
   }
+  function releaseThreadComposerAttachments(attachments: readonly PendingAttachment[]): void {
+    for (const attachment of attachments) threadComposerStash.delete(attachment.id);
+    releasePendingAttachments(attachments);
+  }
   onCleanup(() => {
+    threadComposerDisposed = true;
     for (const slot of threadComposerSlots.values()) {
       releasePendingAttachments(slot.context.attachments);
     }
+    releasePendingAttachments([...threadComposerStash.values()]);
+    threadComposerStash.clear();
     threadComposerSlots.clear();
   });
   // Desktop-only Thread layout. false keeps the Group and Thread side by side;
@@ -573,7 +593,7 @@ export default function ChatView(props: ChatViewProps) {
       // A Page already open gives way to the asked one.
       if (currentOverlay?.kind === "page") {
         clearPageOpenRequest();
-        setOpenPage(asked.page);
+        untrack(() => showPage(asked.page));
         return;
       }
       // A sheet over the Chat closes first, the way its own Back would close
@@ -1000,10 +1020,22 @@ export default function ChatView(props: ChatViewProps) {
   // A Page Card opens the Page's current version. The Card itself names only the
   // version its Message showed, and never asks for content.
   function showPage(page: string) {
-    // Another Page chosen while a Page stands beside the Chat swaps the
-    // pane's Page: one viewer, one layer, and the same way back.
-    if (currentOverlay?.kind === "page" && pageDocked()) {
+    // Another Page chosen while a Page is open swaps it: one viewer, one
+    // layer, and the same way back (docked or over the Chat).
+    if (currentOverlay?.kind === "page") {
+      const next: ChatReader = {
+        kind: "page",
+        page,
+        ...(currentOverlay.thread ? { thread: currentOverlay.thread } : {}),
+      };
+      const at = overlayStack.length - 1;
+      if (overlayStack[at]?.kind === "page") overlayStack[at] = next;
+      else overlayStack.push(next);
+      currentOverlay = next;
       setOpenPage(page);
+      if (compactThread() && recordedOverlay(props.conversationId)?.kind === "page") {
+        history.replaceState({ ...(history.state ?? {}), nehaOverlay: next }, "");
+      }
       return;
     }
     pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1696,9 +1728,10 @@ export default function ChatView(props: ChatViewProps) {
                 onOpenPage={showPage}
                 focusRequest={threadFocusRequest()}
                 threadComposerState={() => threadComposerSlot(thread)}
-                onThreadComposerPublish={(field, value, base) =>
-                  publishThreadComposer(thread, field, value, base)
+                onThreadComposerPublish={(field, value, base, options) =>
+                  publishThreadComposer(thread, field, value, base, options)
                 }
+                onThreadComposerRelease={releaseThreadComposerAttachments}
                 mobile={compactThread()}
                 wide={threadWide() && !compactThread()}
                 onToggleWide={toggleThreadWide}

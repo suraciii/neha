@@ -657,13 +657,17 @@ impl PublicPagesConfig {
         Ok(origin.to_string().trim_end_matches('/').to_owned())
     }
 
-    /// Whether public Pages are served in `mode`.
+    /// Whether public Pages can be served in this deployment.
     ///
-    /// A Local deployment serves nothing publicly, whatever the configuration
-    /// says; a hosted one needs both an origin and the link switch.
+    /// Public routing currently exists only for a Standalone SingleOrigin
+    /// deployment. Local, Cluster, and multi-Space/Subdomain deployments must
+    /// fail closed even when an operator names an origin and enables links.
     #[must_use]
-    pub fn enabled(&self, mode: DeploymentMode) -> bool {
-        mode != DeploymentMode::Local && self.origin.is_some() && self.allow_public_page_links
+    pub fn enabled(&self, mode: DeploymentMode, address_mode: &AddressMode) -> bool {
+        mode == DeploymentMode::Standalone
+            && matches!(address_mode, AddressMode::SingleOrigin { .. })
+            && self.origin.is_some()
+            && self.allow_public_page_links
     }
 }
 
@@ -1019,7 +1023,7 @@ fn ipv6_in_cidr(ip: Ipv6Addr, network: Ipv6Addr, prefix_len: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeploymentMode, PublicPagesConfig};
+    use super::{AddressMode, DeploymentMode, PublicPagesConfig};
 
     #[test]
     fn a_public_pages_origin_is_one_host_and_nothing_else() {
@@ -1061,32 +1065,40 @@ mod tests {
     }
 
     #[test]
-    fn public_pages_need_a_hosted_deployment_an_origin_and_the_link_switch() {
+    fn public_pages_need_standalone_single_origin_an_origin_and_the_link_switch() {
         let off = PublicPagesConfig::default();
         assert_eq!(off.origin, None);
         assert!(!off.allow_public_page_links);
+        let single = AddressMode::default();
+        let subdomain = AddressMode::Subdomain {
+            domain: "neha.example.com".to_owned(),
+        };
         for mode in [
             DeploymentMode::Local,
             DeploymentMode::Standalone,
             DeploymentMode::Cluster,
         ] {
-            assert!(!off.enabled(mode));
+            assert!(!off.enabled(mode, &single));
+            assert!(!off.enabled(mode, &subdomain));
         }
 
         let on = PublicPagesConfig {
             origin: Some("https://pages.example.com".to_owned()),
             allow_public_page_links: true,
         };
-        assert!(!on.enabled(DeploymentMode::Local));
-        assert!(on.enabled(DeploymentMode::Standalone));
-        assert!(on.enabled(DeploymentMode::Cluster));
+        assert!(!on.enabled(DeploymentMode::Local, &single));
+        assert!(on.enabled(DeploymentMode::Standalone, &single));
+        assert!(!on.enabled(DeploymentMode::Cluster, &single));
+        assert!(!on.enabled(DeploymentMode::Standalone, &subdomain));
         assert!(
             !PublicPagesConfig {
                 allow_public_page_links: false,
                 ..on.clone()
             }
-            .enabled(DeploymentMode::Cluster)
+            .enabled(DeploymentMode::Standalone, &single)
         );
-        assert!(!PublicPagesConfig { origin: None, ..on }.enabled(DeploymentMode::Cluster));
+        assert!(
+            !PublicPagesConfig { origin: None, ..on }.enabled(DeploymentMode::Standalone, &single)
+        );
     }
 }

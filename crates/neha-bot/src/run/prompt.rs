@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::RwLockReadGuard;
 
+use neha::computer::Picture;
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::memory::MemoryKind;
@@ -20,7 +21,7 @@ use super::execute::UnavailableMcp;
 use crate::error::BotError;
 use crate::memory::memory_applies;
 use crate::ports::{BotBlobPort, BotLinksPort};
-use neha_record::state::{ComputerView, State, StateCollections as _};
+use neha_record::state::{ComputerView, FileView, State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
 
@@ -424,10 +425,7 @@ pub async fn load_prerequisite_evidence(
             evidence.insert(thread, entry);
             continue;
         };
-        let file_ids = messages
-            .iter()
-            .filter_map(|message| message.file)
-            .collect::<Vec<_>>();
+        let file_ids = prerequisite_file_ids(&messages);
         if !file_ids.is_empty() {
             let files = reader
                 .files_in_scope(group, file_ids.clone())
@@ -477,6 +475,20 @@ pub async fn load_prerequisite_evidence(
         evidence.insert(thread, entry);
     }
     evidence
+}
+
+/// The distinct Files one prerequisite Thread recorded, in Message and
+/// attachment order. The evidence pointer list is capped at five entries.
+fn prerequisite_file_ids<'a>(
+    messages: impl IntoIterator<Item = &'a neha_record::state::MessageView>,
+) -> Vec<Id> {
+    let mut seen = std::collections::BTreeSet::new();
+    messages
+        .into_iter()
+        .flat_map(neha_record::state::MessageView::file_ids)
+        .filter(|file| seen.insert(*file))
+        .take(PREREQUISITE_EVIDENCE_ITEMS)
+        .collect()
 }
 
 fn needs_prompt(
@@ -1611,7 +1623,7 @@ pub const MAX_TURN_PICTURE_BYTES: usize = 3 * 1024 * 1024;
 ///
 /// The bytes are checked again by the vision cache; this keeps SVG and types
 /// no encoder supports out of the injection path.
-fn is_vision_image(media_type: &str) -> bool {
+pub(crate) fn is_vision_image(media_type: &str) -> bool {
     let media_type = media_type
         .split(';')
         .next()
@@ -1639,23 +1651,13 @@ pub fn history_has_file_pointer(history: &[LoopMessage]) -> bool {
     })
 }
 
-/// The history entries the current User turn owns.
-///
-/// The turn is the Run's trigger Message when a person wrote it plus the steer
-/// Messages this Run consumed, oldest first. A Message outside the built
-/// history (for example one a summary already replaced) has no entry.
-fn current_turn_user_indices(snapshot: &HistorySnapshot, run_message: Id) -> Vec<(Id, usize)> {
-    let thread = snapshot
-        .message(run_message)
-        .and_then(|message| message.thread_id);
-    let (summary, messages) = history_parts(snapshot, thread);
-    let offset = usize::from(summary.is_some());
-    let indices: HashMap<Id, usize> = messages
-        .iter()
-        .enumerate()
-        .map(|(position, message)| (message.id, position + offset))
-        .collect();
-
+/// The current User turn's Messages, including consumed Steers newer than the
+/// history cutoff. Pending Steers are not in the snapshot yet; the request
+/// boundary appends and attaches those.
+fn current_turn_user_messages(
+    snapshot: &HistorySnapshot,
+    run_message: Id,
+) -> Vec<&neha_record::state::MessageView> {
     let mut messages: Vec<&neha_record::state::MessageView> = Vec::new();
     if let Some(message) = snapshot.message(run_message)
         && matches!(message.author, Author::User(_))
@@ -1672,8 +1674,85 @@ fn current_turn_user_indices(snapshot: &HistorySnapshot, run_message: Id) -> Vec
     messages.sort_by_key(|message| message.seq);
     messages.dedup_by_key(|message| message.id);
     messages
+}
+
+/// The actual history entries the current User turn owns.
+///
+/// The trigger and any consumed Messages inside the cutoff map directly to the
+/// projected history. Recovery appends consumed Steers after that history, at
+/// their real replay positions beside the assistant/tool turns that read them;
+/// those positions are found in record order rather than by their sequence
+/// cutoff. A pending Steer has no history entry until the request boundary.
+pub(crate) fn current_turn_user_indices(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    run_message: Id,
+    history: &[LoopMessage],
+) -> Vec<(Id, usize)> {
+    let thread = snapshot
+        .message(run_message)
+        .and_then(|message| message.thread_id);
+    let (summary, messages) = history_parts(snapshot, thread);
+    let offset = usize::from(summary.is_some());
+    let indices: HashMap<Id, usize> = messages
+        .iter()
+        .enumerate()
+        .map(|(position, message)| (message.id, position + offset))
+        .collect();
+
+    let turn = current_turn_user_messages(snapshot, run_message);
+    let mut found: HashMap<Id, usize> = turn
         .into_iter()
         .filter_map(|message| indices.get(&message.id).map(|index| (message.id, *index)))
+        .collect();
+
+    // Recovery keeps the Chat prefix byte-identical, then appends each reply's
+    // consumed Steers and deliveries before its assistant/tool turns. Include
+    // deliveries in the match queue so identical User text cannot make a Steer
+    // borrow a delivery's position.
+    let base_len =
+        history_messages_from_snapshot(snapshot, state, Some(run_message), &HashMap::new()).len();
+    let mut expected: Vec<(Option<Id>, String)> = Vec::new();
+    let mut replies: Vec<_> = state.run_replies(snapshot.run).iter().collect();
+    replies.sort_by_key(|reply| reply.step);
+    for reply in replies {
+        for id in &reply.consumed_steers {
+            if indices.contains_key(id) {
+                continue;
+            }
+            if let Some(message) = snapshot.message(*id) {
+                expected.push((Some(*id), snapshot_message_text(snapshot, state, message)));
+            }
+        }
+        for id in &reply.consumed_deliveries {
+            if let Some(run) = snapshot.run(*id) {
+                expected.push((None, delivery_text(run)));
+            }
+        }
+    }
+    let mut cursor = base_len;
+    for (id, text) in expected {
+        let Some(replay) = history.get(cursor..) else {
+            break;
+        };
+        let Some(relative) = replay.iter().position(|entry| {
+            entry.role == LoopRole::User
+                && entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content == text)
+        }) else {
+            break;
+        };
+        cursor += relative + 1;
+        if let Some(id) = id {
+            found.insert(id, cursor - 1);
+        }
+    }
+
+    current_turn_user_messages(snapshot, run_message)
+        .into_iter()
+        .filter_map(|message| found.get(&message.id).map(|index| (message.id, *index)))
         .collect()
 }
 
@@ -1687,15 +1766,24 @@ fn current_turn_user_indices(snapshot: &HistorySnapshot, run_message: Id) -> Vec
 pub async fn attach_current_turn_pictures(
     history: &mut [LoopMessage],
     snapshot: &HistorySnapshot,
-    run_message: Id,
+    turn: &[(Id, usize)],
     reads_images: bool,
     blobs: &dyn BotBlobPort,
 ) {
-    let turn = current_turn_user_indices(snapshot, run_message);
     if !reads_images {
         // A non-vision Model gets one note for the current turn instead of
         // pixels. No blob is read and earlier turns keep their pointers only.
-        for (id, index) in &turn {
+        let noted = history.iter().any(|entry| {
+            entry.role == LoopRole::User
+                && entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains(NON_VISION_PICTURE_NOTE))
+        });
+        for (id, index) in turn {
+            if noted {
+                break;
+            }
             let Some(message) = snapshot.message(*id) else {
                 continue;
             };
@@ -1719,12 +1807,8 @@ pub async fn attach_current_turn_pictures(
         }
         return;
     }
-    let mut total_bytes = 0usize;
-    let mut attached = 0usize;
-    for (id, index) in &turn {
-        if attached >= MAX_TURN_PICTURES {
-            break;
-        }
+    let mut budget = TurnPictureBudget::from_history(history);
+    for (id, index) in turn {
         let Some(message) = snapshot.message(*id) else {
             continue;
         };
@@ -1734,8 +1818,48 @@ pub async fn attach_current_turn_pictures(
         if entry.role != LoopRole::User {
             continue;
         }
-        for file in snapshot.file_views(message) {
-            if attached >= MAX_TURN_PICTURES {
+        if !entry.pictures.is_empty() {
+            continue;
+        }
+        entry.pictures = budget.load_files(snapshot.file_views(message), blobs).await;
+    }
+}
+
+/// The one picture allowance shared by a trigger and every Steer in its turn.
+///
+/// The request history is the authoritative record of what this turn already
+/// attached: rebuilding a continuation derives the same remaining allowance,
+/// while a live request carries its earlier Steers in `messages`.
+#[derive(Debug, Default)]
+pub(crate) struct TurnPictureBudget {
+    pictures: usize,
+    bytes: usize,
+}
+
+impl TurnPictureBudget {
+    pub(crate) fn from_history(history: &[LoopMessage]) -> Self {
+        let pictures = history
+            .iter()
+            .filter(|entry| entry.role == LoopRole::User)
+            .map(|entry| entry.pictures.len())
+            .sum();
+        let bytes = history
+            .iter()
+            .filter(|entry| entry.role == LoopRole::User)
+            .flat_map(|entry| &entry.pictures)
+            .map(|picture| picture.bytes.len())
+            .sum();
+        Self { pictures, bytes }
+    }
+
+    pub(crate) async fn load_files<'a>(
+        &mut self,
+        files: impl IntoIterator<Item = &'a FileView>,
+        blobs: &dyn BotBlobPort,
+    ) -> Vec<Picture> {
+        let mut attached = Vec::new();
+        for file in files {
+            if self.pictures >= MAX_TURN_PICTURES {
                 break;
             }
             if !is_vision_image(&file.media_type) {
@@ -1744,13 +1868,14 @@ pub async fn attach_current_turn_pictures(
             let Some(picture) = blobs.vision_picture(&file.sha256).await else {
                 continue;
             };
-            if total_bytes.saturating_add(picture.bytes.len()) > MAX_TURN_PICTURE_BYTES {
+            if self.bytes.saturating_add(picture.bytes.len()) > MAX_TURN_PICTURE_BYTES {
                 continue;
             }
-            total_bytes += picture.bytes.len();
-            attached += 1;
-            entry.pictures.push(picture);
+            self.bytes += picture.bytes.len();
+            self.pictures += 1;
+            attached.push(picture);
         }
+        attached
     }
 }
 
@@ -3515,7 +3640,8 @@ mod tests {
             .collect();
         let blobs = FakeVisionBlobs::new(&entries);
 
-        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, true, &blobs).await;
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
 
         // The earlier turn keeps only its text pointer.
         let old_entry = history
@@ -3583,7 +3709,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_steer_shares_the_turn_cap_and_the_three_mib_budget() {
+    async fn a_recovered_steer_after_the_cutoff_shares_the_turn_cap_and_byte_budget() {
         let mut fixture = fixture(false, false);
         let sha_a = test_sha("a");
         let sha_b = test_sha("b");
@@ -3600,6 +3726,19 @@ mod tests {
         let steer_file = add_file(&mut fixture, "steer.png", "image/png", &sha_steer, 13);
         let steer = add_user_message(&mut fixture, "and this one", &[steer_file], 14);
         fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+        fixture.state.replies.insert(
+            fixture.run,
+            vec![neha::record::RunReply {
+                run: fixture.run,
+                step: 1,
+                consumed_steers: vec![steer],
+                content: Some("first answer".to_owned()),
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+            }],
+        );
 
         let size = 1024 * 1024;
         let blobs = FakeVisionBlobs::new(&[
@@ -3609,15 +3748,32 @@ mod tests {
             (&sha_d, picture_of_len(size, 4)),
             (&sha_steer, picture_of_len(100 * 1024, 5)),
         ]);
-        let snapshot = snapshot_of(&fixture, trigger, 20, vec![steer]);
+        // The Run started at the trigger. The consumed Steer is newer than
+        // the history cutoff and recovery appends it after the first answer.
+        let snapshot = snapshot_of(&fixture, trigger, 12, vec![steer]);
         let mut history = history_messages_from_snapshot(
             &snapshot,
             &fixture.state,
             Some(trigger),
             &HashMap::new(),
         );
+        history.push(LoopMessage::assistant("first answer"));
+        let steer_text = snapshot_message_text(
+            &snapshot,
+            &fixture.state,
+            snapshot
+                .message(steer)
+                .expect("the consumed Steer is in the snapshot"),
+        );
+        history.push(LoopMessage::user(steer_text));
 
-        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, true, &blobs).await;
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+        assert_eq!(
+            turn,
+            vec![(trigger, 0), (steer, 2)],
+            "a Steer beyond the cutoff maps to its real replay position"
+        );
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
 
         let trigger_entry = history
             .iter()
@@ -3662,6 +3818,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attaching_a_recovered_turn_twice_never_duplicates_its_pictures() {
+        let mut fixture = fixture(false, false);
+        let sha = test_sha("once");
+        let file = add_file(&mut fixture, "once.png", "image/png", &sha, 8);
+        let trigger = add_user_message(&mut fixture, "look", &[file], 9);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+        let snapshot = snapshot_of(&fixture, trigger, 20, Vec::new());
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(trigger),
+            &HashMap::new(),
+        );
+        let blobs = FakeVisionBlobs::new(&[(&sha, picture_of_len(8, 1))]);
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
+
+        assert_eq!(history[0].pictures.len(), 1);
+        assert_eq!(blobs.calls(), vec![sha], "the second attach is a no-op");
+    }
+
+    #[tokio::test]
+    async fn a_pending_steer_uses_only_the_pictures_left_in_the_turn_budget() {
+        let mut fixture = fixture(false, false);
+        let trigger = add_user_message(&mut fixture, "first", &[], 8);
+        let sha = test_sha("pending");
+        let file = add_file(&mut fixture, "pending.png", "image/png", &sha, 9);
+        let steer = add_user_message(&mut fixture, "another", &[file], 10);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+        let snapshot = snapshot_of(&fixture, trigger, 8, vec![steer]);
+        let history = vec![
+            LoopMessage::user("first").with_pictures(
+                (0..super::MAX_TURN_PICTURES)
+                    .map(|index| picture_of_len(1, index as u8))
+                    .collect(),
+            ),
+        ];
+        let blobs = FakeVisionBlobs::new(&[(&sha, picture_of_len(1, 1))]);
+        let mut budget = super::TurnPictureBudget::from_history(&history);
+
+        let attached = budget
+            .load_files(
+                snapshot.file_views(snapshot.message(steer).unwrap()),
+                &blobs,
+            )
+            .await;
+
+        assert!(
+            attached.is_empty(),
+            "six trigger pictures spend the turn cap"
+        );
+        assert!(
+            blobs.calls().is_empty(),
+            "a full budget reads no Steer blob"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_vision_recovered_steer_keeps_its_pointer_and_gets_one_note() {
+        let mut fixture = fixture(false, false);
+        let trigger = add_user_message(&mut fixture, "first", &[], 8);
+        let sha = test_sha("steer");
+        let file = add_file(&mut fixture, "steer.png", "image/png", &sha, 9);
+        let steer = add_user_message(&mut fixture, "also look", &[file], 10);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+        fixture.state.replies.insert(
+            fixture.run,
+            vec![neha::record::RunReply {
+                run: fixture.run,
+                step: 1,
+                consumed_steers: vec![steer],
+                content: Some("first answer".to_owned()),
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+            }],
+        );
+        let snapshot = snapshot_of(&fixture, trigger, 8, vec![steer]);
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(trigger),
+            &HashMap::new(),
+        );
+        history.push(LoopMessage::assistant("first answer"));
+        history.push(LoopMessage::user(snapshot_message_text(
+            &snapshot,
+            &fixture.state,
+            snapshot.message(steer).unwrap(),
+        )));
+        let blobs = FakeVisionBlobs::new(&[(&sha, picture_of_len(8, 1))]);
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, false, &blobs).await;
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, false, &blobs).await;
+
+        assert!(history.iter().all(|entry| entry.pictures.is_empty()));
+        assert!(blobs.calls().is_empty());
+        let text = history[2].content.as_deref().unwrap();
+        assert!(text.contains("name=\"steer.png\""));
+        assert_eq!(text.matches(NON_VISION_PICTURE_NOTE).count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_non_vision_model_loads_no_pictures() {
         let mut fixture = fixture(false, false);
         let sha_one = test_sha("one");
@@ -3677,7 +3940,8 @@ mod tests {
             &HashMap::new(),
         );
 
-        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, false, &blobs).await;
+        let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+        super::attach_current_turn_pictures(&mut history, &snapshot, &turn, false, &blobs).await;
 
         assert!(history.iter().all(|entry| entry.pictures.is_empty()));
         assert!(
@@ -4609,6 +4873,26 @@ mod tests {
                 "a {kind} Computer gets no Local managed Python note: {prompt}"
             );
         }
+    }
+
+    #[test]
+    fn prerequisite_evidence_collects_every_attachment_on_one_message() {
+        let mut fixture = fixture(true, false);
+        let first = add_file(&mut fixture, "first.csv", "text/csv", &test_sha("first"), 8);
+        let second = add_file(
+            &mut fixture,
+            "second.csv",
+            "text/csv",
+            &test_sha("second"),
+            9,
+        );
+        add_user_message(&mut fixture, "both inputs", &[first, second], 10);
+
+        assert_eq!(
+            super::prerequisite_file_ids(&fixture.state.messages),
+            vec![first, second],
+            "the second attachment is evidence too"
+        );
     }
 
     #[test]

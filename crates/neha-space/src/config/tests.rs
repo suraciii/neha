@@ -2784,8 +2784,8 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
-    // An origin alone turns linking on, the environment names it, and only a
-    // hosted deployment serves it.
+    // An origin alone turns linking on, but only Standalone SingleOrigin has
+    // a public Page route that can reach the Space.
     let config = load_with_public_pages(
         &home,
         &[("NEHA_PUBLIC_PAGES_ORIGIN", " https://pages.example.com/ ")],
@@ -2805,7 +2805,22 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
         "a Local deployment serves nothing publicly"
     );
     assert!(runtime.public_pages_enabled(DeploymentMode::Standalone));
-    assert!(runtime.public_pages_enabled(DeploymentMode::Cluster));
+    assert!(!runtime.public_pages_enabled(DeploymentMode::Cluster));
+    let subdomain = config.runtime(
+        DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            true,
+            Some("neha.example.com"),
+            false,
+            false,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!(
+        !subdomain.public_pages_enabled(DeploymentMode::Standalone),
+        "a Hosted multi-Space/Subdomain deployment has no public-origin mapping"
+    );
 
     // The link switch turns linking off, and the file's origin still loads.
     let config = load_with_public_pages(
@@ -2848,6 +2863,20 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
         config
             .runtime(DeploymentPolicy::default())
             .public_pages_enabled(DeploymentMode::Standalone)
+    );
+}
+
+#[test]
+fn reading_a_cold_spaces_public_pages_config_does_not_create_its_home() {
+    let directory = tempfile::tempdir().unwrap();
+    let cold = directory.path().join("spaces/cold");
+    let config =
+        Config::load_with_storage_at_lookup(&cold, Some(Storage::Local), || Ok(None), |_| None)
+            .unwrap();
+    assert_eq!(config.public_pages, PublicPagesConfig::default());
+    assert!(
+        !cold.exists(),
+        "a cold Host check must not prepare the Space"
     );
 }
 

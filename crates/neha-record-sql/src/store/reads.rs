@@ -4596,7 +4596,10 @@ async fn search_messages(
                         .push(") > 0");
                 }
                 if search.files_only {
-                    q.push(" AND file_id IS NOT NULL");
+                    q.push(
+                        " AND (file_id IS NOT NULL OR EXISTS \
+                         (SELECT 1 FROM json_each(files_json)))",
+                    );
                 }
                 if let Some(since) = search.since {
                     q.push(" AND at >= ").bind(since);
@@ -4625,7 +4628,10 @@ async fn search_messages(
                 .bind(pattern.as_str())
                 .push(" ESCAPE '\\'");
             if search.files_only {
-                q.push(" AND file_id IS NOT NULL");
+                q.push(
+                    " AND (file_id IS NOT NULL OR EXISTS \
+                     (SELECT 1 FROM jsonb_array_elements_text(files_json::jsonb)))",
+                );
             }
             if let Some(since) = search.since {
                 q.push(" AND at >= ").bind(since);
@@ -4647,16 +4653,24 @@ async fn search_messages(
         .map_err(StoreError::from)
 }
 
-fn push_search_files_select(q: &mut Sql<'_>) {
+fn push_search_files_select(q: &mut Sql<'_>, dialect: Dialect) {
     q.push("SELECT ")
         .push(FILE_COLUMNS)
         .push(", (SELECT message_id FROM messages WHERE ")
         .join_space("messages", "files")
-        .push(
-            "chat_id = files.chat_id AND file_id = files.file_id \
-             ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
-             FROM files WHERE ",
-        )
+        .push("chat_id = files.chat_id AND (file_id = files.file_id OR EXISTS ");
+    match dialect {
+        Dialect::Sqlite => q.push(
+            "(SELECT 1 FROM json_each(messages.files_json) AS attachment \
+             WHERE attachment.value = files.file_id)",
+        ),
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => q.push(
+            "(SELECT 1 FROM jsonb_array_elements_text(messages.files_json::jsonb) \
+             AS attachment(file_id) WHERE attachment.file_id = files.file_id)",
+        ),
+    };
+    q.push(") ORDER BY seq ASC LIMIT 1) AS carrier_message_id FROM files WHERE ")
         .where_space();
 }
 
@@ -4694,7 +4708,7 @@ async fn search_files(
         Dialect::Sqlite => {
             for chat in &chats {
                 let mut q = exec.sql();
-                push_search_files_select(&mut q);
+                push_search_files_select(&mut q, exec.dialect());
                 q.push("chat_id = ").bind(*chat);
                 push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
                 for candidate in exec.fetch_all(q).await? {
@@ -4707,7 +4721,7 @@ async fn search_files(
         Dialect::Postgres => {
             let chat_ids = id_strings(&chats);
             let mut q = exec.sql();
-            push_search_files_select(&mut q);
+            push_search_files_select(&mut q, exec.dialect());
             q.push("chat_id ").in_strings(&chat_ids);
             push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
             for candidate in exec.fetch_all(q).await? {
@@ -4749,7 +4763,7 @@ async fn search_files(
 
 /// Searches one Conversation's projection rows for every folded word.
 ///
-/// A Message matches when its own text holds every word, or when the File it
+/// A Message matches when its own text holds every word, or when any File it
 /// carried does. The File branch joins the carrier's row, so one ORDER BY and
 /// one LIMIT cover both and a page never skips a carrier.
 async fn search_conversation_history(
@@ -4797,17 +4811,18 @@ async fn search_conversation_history(
                         .push(") > 0");
                 }
                 q.push(
-                    ") OR (messages.file_id IS NOT NULL \
-                     AND EXISTS (SELECT 1 FROM file_scopes f \
+                    ") OR EXISTS (SELECT 1 FROM file_scopes f \
                      WHERE f.chat_id = messages.chat_id \
-                     AND f.file_id = messages.file_id",
+                     AND (f.file_id = messages.file_id OR EXISTS \
+                     (SELECT 1 FROM json_each(messages.files_json) AS attachment \
+                     WHERE attachment.value = f.file_id))",
                 );
                 for term in &request.terms {
                     q.push(" AND instr(f.name_folded, ")
                         .bind(term.as_str())
                         .push(") > 0");
                 }
-                q.push(")))");
+                q.push("))");
             }
             #[cfg(feature = "postgres")]
             Dialect::Postgres => {
@@ -4819,18 +4834,19 @@ async fn search_conversation_history(
                         .bind(search_like_pattern(term))
                         .push(" ESCAPE '\\'");
                 }
-                q.push(
-                    ") OR (messages.file_id IS NOT NULL \
-                     AND EXISTS (SELECT 1 FROM file_scopes f WHERE ",
-                )
-                .join_space("f", "messages")
-                .push("f.chat_id = messages.chat_id AND f.file_id = messages.file_id");
+                q.push(") OR EXISTS (SELECT 1 FROM file_scopes f WHERE ")
+                    .join_space("f", "messages")
+                    .push(
+                        "f.chat_id = messages.chat_id AND (f.file_id = messages.file_id OR EXISTS \
+                     (SELECT 1 FROM jsonb_array_elements_text(messages.files_json::jsonb) \
+                     AS attachment(file_id) WHERE attachment.file_id = f.file_id))",
+                    );
                 for term in &request.terms {
                     q.push(" AND f.name_folded LIKE ")
                         .bind(search_like_pattern(term))
                         .push(" ESCAPE '\\'");
                 }
-                q.push(")))");
+                q.push("))");
             }
         }
     }

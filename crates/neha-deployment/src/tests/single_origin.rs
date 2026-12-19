@@ -707,6 +707,83 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     restarted.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let _cookie = fixture.set_up(true).await;
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_by_address("default")
+        .await
+        .unwrap()
+        .unwrap();
+    let raw = [0x42_u8; 32];
+    let token = URL_SAFE_NO_PAD.encode(raw);
+    let hash = neha_space::blobs::digest(&raw);
+    let blobs = neha_space::blobs::Blobs::open(
+        &fixture._running.hosting.space_path(space.id).join("blobs"),
+        &neha_space::config::Storage::Local,
+    )
+    .unwrap();
+    blobs
+        .put_public_page(
+            &hash,
+            bytes::Bytes::from_static(b"<h1>cold public Page</h1>"),
+        )
+        .await
+        .unwrap();
+    std::fs::write(
+        fixture
+            ._running
+            .hosting
+            .space_path(space.id)
+            .join("config.toml"),
+        "[public_pages]\norigin = \"https://pages.example.com\"\nallow_public_page_links = true\n",
+    )
+    .unwrap();
+    fixture._running.hosting.stop_space_runtime(space.id).await;
+    assert!(fixture._running.hosting.spaces.lock().await.is_empty());
+
+    let unknown = fixture
+        .client
+        .get(format!("{}/p/{token}", fixture.base))
+        .header(reqwest::header::HOST, "unknown.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert!(
+        fixture._running.hosting.spaces.lock().await.is_empty(),
+        "an unknown public Host must not wake or populate the cold Space"
+    );
+
+    let known = fixture
+        .client
+        .get(format!("{}/p/{token}", fixture.base))
+        .header(reqwest::header::HOST, "pages.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(known.status(), StatusCode::OK);
+    assert_eq!(known.text().await.unwrap(), "<h1>cold public Page</h1>");
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .contains_key(&space.id)
+    );
+    fixture.shutdown().await;
+}
+
 impl SingleFixture {
     async fn space_id(&self) -> Id {
         let config = self
