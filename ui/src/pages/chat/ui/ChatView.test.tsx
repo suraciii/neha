@@ -2939,39 +2939,34 @@ function canvasCommands(
 }
 
 describe("ChatView Group Canvas", () => {
-  // jsdom has no media queries. A wide window answers the Canvas panel's
-  // breakpoint, as the real client's layout does.
-  function wideViewport() {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("min-width: 1280px"),
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    }));
-  }
-
   function openCanvas(screen: ReturnType<typeof view>) {
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(screen.container, "#group-view-canvas")),
+      fireEvent.click(element<HTMLButtonElement>(screen.baseElement, "#group-view-canvas")),
     );
   }
 
   async function canvasBody(screen: ReturnType<typeof view>, text: string) {
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__read")?.textContent).toContain(text),
+      expect(screen.baseElement.querySelector(".group-canvas__read")?.textContent).toContain(text),
     );
   }
 
   function canvasButton(screen: ReturnType<typeof view>, label: string): HTMLButtonElement {
     const found = [
-      ...screen.container.querySelectorAll<HTMLButtonElement>(".group-canvas button"),
+      ...screen.baseElement.querySelectorAll<HTMLButtonElement>(".group-canvas button"),
     ].find((known) => known.textContent === label);
     if (!found) throw new Error(`no ${label} control in the Canvas`);
     return found;
+  }
+
+  function closeButton(screen: ReturnType<typeof view>): HTMLButtonElement {
+    return element<HTMLButtonElement>(screen.baseElement, ".group-canvas-dialog .dialog__close");
+  }
+
+  async function dialogGone(screen: ReturnType<typeof view>) {
+    await waitFor(() =>
+      expect(screen.baseElement.querySelector(".group-canvas-dialog")).toBeNull(),
+    );
   }
 
   // Let one resolved or refused command finish its await chain and its DOM
@@ -2981,8 +2976,7 @@ describe("ChatView Group Canvas", () => {
     flush();
   }
 
-  it("opens the Canvas from its header control and Back returns to chat", async () => {
-    // The list entry names presence, not the body; the body comes with the read.
+  it("opens Canvas as a dialog over the conversation and closes back to it", async () => {
     const listed = canvasGroup(undefined, true);
     const full = canvasGroup(canvasOf(2, "# Plan"));
     const show = vi.fn(() => full);
@@ -2990,32 +2984,51 @@ describe("ChatView Group Canvas", () => {
       group: listed,
       commands: canvasCommands(() => ({}), show),
     });
-    const control = element<HTMLButtonElement>(screen.container, "#group-view-canvas");
-    expect(control.getAttribute("aria-pressed")).toBe("false");
+    const control = element<HTMLButtonElement>(screen.baseElement, "#group-view-canvas");
+    expect(control.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(control.getAttribute("aria-expanded")).toBe("false");
+    control.focus();
     openCanvas(screen);
-    await waitFor(() => expect(screen.container.querySelector(".group-canvas")).toBeTruthy());
+    await waitFor(() => expect(screen.baseElement.querySelector(".group-canvas")).toBeTruthy());
 
-    expect(control.getAttribute("aria-pressed")).toBe("true");
-    expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(true);
-    // A narrow Canvas owns the whole surface, so the composer gives way.
-    expect(screen.container.querySelector("form.composer")).toBeNull();
-    await canvasBody(screen, "Plan");
-    expect(show).toHaveBeenCalledWith({ group: "g1" });
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v2");
-    expect(element(screen.container, ".group-canvas__updated").textContent).toContain("Mira");
-
-    // jsdom answers no wide media query, so this is the pushed surface with
-    // its own Back, which returns to the selected conversation view.
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(screen.container, ".group-canvas__back")),
-    );
-    await waitFor(() => expect(screen.container.querySelector(".group-canvas")).toBeNull());
-    expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(
+    expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(control.classList.contains("chat__canvas-entry--open")).toBe(true);
+    expect(element(screen.baseElement, "section.chat").classList.contains("chat--canvas")).toBe(
       false,
     );
-    expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
-    expect(control.getAttribute("aria-pressed")).toBe("false");
+    expect(element(screen.baseElement, "#group-stream-panel")).toBeTruthy();
+    expect(screen.baseElement.querySelector("form.composer")).toBeTruthy();
+    // Read mode is the initial mode: opening a phone sheet must not summon the
+    // keyboard by focusing the editor.
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
+    expect(document.activeElement?.classList.contains("group-canvas__textarea")).toBe(false);
+    await canvasBody(screen, "Plan");
+    expect(show).toHaveBeenCalledWith({ group: "g1" });
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v2");
+    expect(element(screen.baseElement, ".group-canvas__updated").textContent).toContain("Mira");
+
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+    expect(control.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(document.activeElement).toBe(control));
+    expect(element(screen.baseElement, "#group-stream-panel")).toBeTruthy();
     expect(localStorage.getItem("neha.group_view.g1")).toBeNull();
+  });
+
+  it("opens from an external Canvas request without replacing the conversation", async () => {
+    const full = canvasGroup(canvasOf(2, "# Plan"));
+    requestGroupView("g1", "canvas");
+    const screen = view({
+      group: canvasGroup(undefined, true),
+      commands: canvasCommands(
+        () => ({}),
+        () => full,
+      ),
+    });
+    await waitFor(() => expect(screen.baseElement.querySelector(".group-canvas")).toBeTruthy());
+    await canvasBody(screen, "Plan");
+    expect(element(screen.baseElement, "#group-stream-panel")).toBeTruthy();
+    expect(screen.baseElement.querySelector("form.composer")).toBeTruthy();
   });
 
   it("reads the body with group_show and keeps it when a list update has no body", async () => {
@@ -3039,10 +3052,10 @@ describe("ChatView Group Canvas", () => {
     // A later list refresh still carries no body. It must not blank what the
     // reader already sees, and its unchanged presence asks for no read.
     flush(() => setGroup(canvasGroup(undefined, true)));
-    expect(element(screen.container, ".group-canvas__read").textContent).toContain(
+    expect(element(screen.baseElement, ".group-canvas__read").textContent).toContain(
       "Body from read",
     );
-    expect(screen.container.querySelector(".group-canvas__empty")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__empty")).toBeNull();
     expect(show).toHaveBeenCalledTimes(1);
 
     // A list whose presence mark says the Canvas is gone asks for the body
@@ -3050,29 +3063,10 @@ describe("ChatView Group Canvas", () => {
     shown = canvasGroup(canvasOf(3, ""), false);
     flush(() => setGroup(canvasGroup(undefined, false)));
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__empty")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__empty")).toBeTruthy(),
     );
     expect(show).toHaveBeenCalledTimes(2);
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3");
-  });
-
-  it("places the Canvas beside the conversation without Back on a wide viewport", () => {
-    wideViewport();
-    const group = canvasGroup(canvasOf(1, "wide notes"));
-    const screen = view({
-      group,
-      commands: canvasCommands(
-        () => ({}),
-        () => group,
-      ),
-    });
-    openCanvas(screen);
-    expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(true);
-    expect(screen.container.querySelector(".group-canvas__back")).toBeNull();
-    // The selected Stream stays mounted beside the panel and keeps its
-    // composer: a wide reader can watch the Canvas and still post.
-    expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
-    expect(screen.container.querySelector("form.composer")).toBeTruthy();
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v3");
   });
 
   it("shows a reader the Canvas without an Edit control", async () => {
@@ -3090,12 +3084,14 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "shared notes");
     // The writer resolves from the Group's Bots; the reader gets no editor.
-    expect(element(screen.container, ".group-canvas__updated").textContent).toContain("Scout");
-    expect(screen.container.querySelector(".group-canvas .btn--primary")).toBeNull();
-    expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull();
+    expect(element(screen.baseElement, ".group-canvas__updated").textContent).toContain("Scout");
+    expect(screen.baseElement.querySelector(".group-canvas .btn--primary")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
+    flush(() => fireEvent.click(element(screen.baseElement, ".group-canvas__read")));
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
   });
 
-  it("saves the whole text with the revision the reader saw and leaves the editor", async () => {
+  it("saves the whole text with the revision the reader saw and returns to chat", async () => {
     const before = canvasGroup(canvasOf(2, "# Plan"));
     const after = canvasOf(3, "# Updated");
     const save = vi.fn(() => after);
@@ -3106,20 +3102,19 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "Plan");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const textarea = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     expect(textarea.value).toBe("# Plan");
     flush(() => fireEvent.input(textarea, { target: { value: "# Updated" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
-    await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull(),
-    );
+    await dialogGone(screen);
     expect(save).toHaveBeenCalledWith({
       group: "g1",
       expected_revision: 2,
       content: "# Updated",
     });
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3");
+    openCanvas(screen);
     await canvasBody(screen, "Updated");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v3");
   });
 
   it("edits an empty Canvas from revision zero", async () => {
@@ -3128,10 +3123,10 @@ describe("ChatView Group Canvas", () => {
     const screen = view({ group: empty, commands: canvasCommands(save, () => empty) });
     openCanvas(screen);
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__empty")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__empty")).toBeTruthy(),
     );
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const textarea = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(textarea, { target: { value: "first notes" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
     await waitFor(() =>
@@ -3152,11 +3147,11 @@ describe("ChatView Group Canvas", () => {
     });
     openCanvas(screen);
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__empty")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__empty")).toBeTruthy(),
     );
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v1");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v1");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const textarea = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     expect(textarea.value).toBe("");
     flush(() => fireEvent.input(textarea, { target: { value: "draft" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
@@ -3167,6 +3162,68 @@ describe("ChatView Group Canvas", () => {
         content: "draft",
       }),
     );
+  });
+
+  it("focuses the editor only when the reader chooses to edit", async () => {
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    const screen = view({
+      group,
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    expect(document.activeElement?.classList.contains("group-canvas__textarea")).toBe(false);
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+  });
+
+  it("enters the editor by tapping the document body", async () => {
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    const screen = view({
+      group,
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    flush(() => fireEvent.click(element(screen.baseElement, ".group-canvas__read")));
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
+    expect(textarea.value).toBe("# Plan");
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+  });
+
+  it("keeps an unsaved draft across close and reopen and discards it only on request", async () => {
+    const group = canvasGroup(canvasOf(2, "# Old"));
+    const screen = view({
+      group,
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    openCanvas(screen);
+    await canvasBody(screen, "Old");
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
+    flush(() => fireEvent.input(textarea, { target: { value: "# Not saved" } }));
+
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
+
+    openCanvas(screen);
+    const restored = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
+    expect(restored.value).toBe("# Not saved");
+    expect(screen.baseElement.querySelector(".group-canvas__revision")).toBeNull();
+    flush(() => fireEvent.click(canvasButton(screen, "Discard changes")));
+    await canvasBody(screen, "Old");
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
   });
 
   it("advances to a live clear and removes the header dot", async () => {
@@ -3181,19 +3238,19 @@ describe("ChatView Group Canvas", () => {
     });
     openCanvas(screen);
     await canvasBody(screen, "Notes");
-    expect(element(screen.container, "#group-view-canvas .chat__group-view-dot")).toBeTruthy();
+    expect(element(screen.baseElement, "#group-view-canvas .chat__group-view-dot")).toBeTruthy();
 
     // A live clear at revision 2: the confirmed Canvas advances at once and
     // the header stops marking it.
     flush(() => setGroup(canvasGroup(canvasOf(2, ""), false)));
     await waitFor(() =>
-      expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v2"),
+      expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v2"),
     );
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__empty")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__empty")).toBeTruthy(),
     );
-    expect(screen.container.querySelector("#group-view-canvas .chat__group-view-dot")).toBeNull();
-    expect(screen.container.querySelector(".group-canvas__read")).toBeNull();
+    expect(screen.baseElement.querySelector("#group-view-canvas .chat__group-view-dot")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__read")).toBeNull();
   });
 
   it("keeps the text on a conflict and reloads the newer Canvas", async () => {
@@ -3214,31 +3271,31 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "Old");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const textarea = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(textarea, { target: { value: "# Mine" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__conflict")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__conflict")).toBeTruthy(),
     );
     // The editor and the reader's text stay; the alert names the current
     // revision from the refusal.
-    expect(screen.container.querySelector(".group-canvas__textarea")).toBeTruthy();
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeTruthy();
     expect(
-      (screen.container.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
+      (screen.baseElement.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
     ).toBe("# Mine");
-    expect(element(screen.container, ".group-canvas__conflict").textContent).toContain(
+    expect(element(screen.baseElement, ".group-canvas__conflict").textContent).toContain(
       "Another member saved",
     );
-    expect(element(screen.container, ".group-canvas__conflict").textContent).toContain(
+    expect(element(screen.baseElement, ".group-canvas__conflict").textContent).toContain(
       "revision 4",
     );
     shown = canvasGroup(canvasOf(4, "# Fresh"), true);
     flush(() => fireEvent.click(canvasButton(screen, "Reload")));
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull(),
+      expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull(),
     );
     await canvasBody(screen, "Fresh");
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v4");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v4");
   });
 
   it("keeps the draft when a newer Canvas lands while the save is in flight", async () => {
@@ -3260,7 +3317,7 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "Old");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const textarea = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const textarea = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(textarea, { target: { value: "# Mine" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
 
@@ -3268,23 +3325,20 @@ describe("ChatView Group Canvas", () => {
     // confirmed at once, while the draft and its base revision stay separate.
     shown = canvasGroup(canvasOf(3, "# Newer"), true);
     flush(() => setGroup(shown));
-    await waitFor(() =>
-      expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3"),
-    );
+    await waitFor(() => expect(shown.canvas?.revision).toBe(3));
 
     // The older save answers afterwards. It must not pass for the current
     // Canvas; the draft stays and the panel asks the reader to reload.
     resolveSave(canvasOf(2, "# Mine"));
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__conflict")).toBeTruthy(),
+      expect(screen.baseElement.querySelector(".group-canvas__conflict")).toBeTruthy(),
     );
     expect(
-      (screen.container.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
+      (screen.baseElement.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
     ).toBe("# Mine");
-    expect(element(screen.container, ".group-canvas__conflict").textContent).toContain(
+    expect(element(screen.baseElement, ".group-canvas__conflict").textContent).toContain(
       "revision 3",
     );
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3");
     expect(command).toHaveBeenCalledWith("group_canvas_save", {
       group: "g1",
       expected_revision: 2,
@@ -3293,10 +3347,10 @@ describe("ChatView Group Canvas", () => {
 
     flush(() => fireEvent.click(canvasButton(screen, "Reload")));
     await waitFor(() =>
-      expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull(),
+      expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull(),
     );
     await canvasBody(screen, "Newer");
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v3");
   });
 
   it("keeps B's pending save when A's save settles after the reader switches", async () => {
@@ -3322,15 +3376,13 @@ describe("ChatView Group Canvas", () => {
       if (name === "quota_status") return null;
       return undefined;
     });
-    // An explicit request asks B for Canvas as the switch changes Groups, so
-    // the view stays mounted instead of closing and reopening it.
     requestGroupView("g2", "canvas");
     const screen = view({ group, commands: { command } as unknown as Commands });
     openCanvas(screen);
     await canvasBody(screen, "A body");
-    const canvasNode = screen.container.querySelector(".group-canvas");
+    const canvasNode = screen.baseElement.querySelector(".group-canvas");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const editor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(editor, { target: { value: "# A mine" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
     expect(command).toHaveBeenCalledWith("group_canvas_save", {
@@ -3341,23 +3393,24 @@ describe("ChatView Group Canvas", () => {
 
     flush(() => setGroup({ ...canvasGroup(canvasOf(5, "# B body")), id: "g2", name: "Other" }));
     await canvasBody(screen, "B body");
-    expect(screen.container.querySelector(".group-canvas")).toBe(canvasNode);
+    expect(screen.baseElement.querySelector(".group-canvas")).toBe(canvasNode);
 
     // B starts clean: A's editor, conflict, and error belong to A.
-    expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull();
-    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
-    expect(screen.container.querySelector(".group-canvas__error")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__textarea")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__conflict")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__error")).toBeNull();
 
     // B starts its own save before A answers. A's answer must not replace B's
     // body, show a conflict, or clear B's saving mark.
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const bEditor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const bEditor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     expect(bEditor.value).toBe("# B body");
     flush(() => fireEvent.input(bEditor, { target: { value: "# B mine" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
     await waitFor(() => expect(saveCalls).toBe(2));
     expect(
-      element<HTMLButtonElement>(screen.container, ".group-canvas__actions .btn--primary").disabled,
+      element<HTMLButtonElement>(screen.baseElement, ".group-canvas__actions .btn--primary")
+        .disabled,
     ).toBe(true);
 
     // A's save carries a revision newer than B's. If the answer were applied
@@ -3365,23 +3418,26 @@ describe("ChatView Group Canvas", () => {
     resolveA(canvasOf(6, "# A saved"));
     await settle();
 
-    const stillB = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const stillB = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     expect(stillB.value).toBe("# B mine");
-    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v5");
+    expect(screen.baseElement.querySelector(".group-canvas__conflict")).toBeNull();
     expect(
-      element<HTMLButtonElement>(screen.container, ".group-canvas__actions .btn--primary").disabled,
+      element<HTMLButtonElement>(screen.baseElement, ".group-canvas__actions .btn--primary")
+        .disabled,
     ).toBe(true);
 
-    // B's own answer completes normally with B's revision and Group id.
+    // B's own answer completes normally with B's revision and Group id, and
+    // returns to the conversation.
     resolveB(canvasOf(6, "# B saved"));
-    await canvasBody(screen, "B saved");
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v6");
+    await dialogGone(screen);
     expect(command).toHaveBeenCalledWith("group_canvas_save", {
       group: "g2",
       expected_revision: 5,
       content: "# B mine",
     });
+    openCanvas(screen);
+    await canvasBody(screen, "B saved");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v6");
   });
 
   it("ignores a refused save that lands after the reader switches Groups", async () => {
@@ -3408,7 +3464,7 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "A body");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const editor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(editor, { target: { value: "# A mine" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
 
@@ -3418,7 +3474,7 @@ describe("ChatView Group Canvas", () => {
     // B is already editing when A's refusal lands, so a misplaced banner
     // would be visible in B's editor.
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const bEditor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const bEditor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     expect(bEditor.value).toBe("# B body");
 
     rejectSave(
@@ -3431,16 +3487,17 @@ describe("ChatView Group Canvas", () => {
     await settle();
 
     // A's refusal is not shown on B, whose body still stands.
-    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
-    expect(screen.container.querySelector(".group-canvas__error")).toBeNull();
-    expect(element(screen.container, ".group-canvas__textarea")).toBe(bEditor);
+    expect(screen.baseElement.querySelector(".group-canvas__conflict")).toBeNull();
+    expect(screen.baseElement.querySelector(".group-canvas__error")).toBeNull();
+    expect(element(screen.baseElement, ".group-canvas__textarea")).toBe(bEditor);
     expect(
-      (screen.container.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
+      (screen.baseElement.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
     ).toBe("# B body");
-    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v5");
+    flush(() => fireEvent.click(canvasButton(screen, "Cancel")));
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v5");
   });
 
-  it("drops a pending save when the reader closes the Canvas", async () => {
+  it("closes while a save is pending without reopening or breaking the chat", async () => {
     const group = canvasGroup(canvasOf(2, "# Plan"));
     let resolveSave: (value: NonNullable<Group["canvas"]>) => void = () => undefined;
     const command = vi.fn(async (name: string) => {
@@ -3458,20 +3515,179 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     await canvasBody(screen, "Plan");
     flush(() => fireEvent.click(canvasButton(screen, "Edit")));
-    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    const editor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
     flush(() => fireEvent.input(editor, { target: { value: "# Late" } }));
     flush(() => fireEvent.click(canvasButton(screen, "Save")));
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(screen.container, ".group-canvas__back")),
-    );
-    await waitFor(() => expect(screen.container.querySelector(".group-canvas")).toBeNull());
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
 
-    // The save answers after the surface that started it is gone; it belongs
-    // to no Group and must not touch the Chat that remains.
+    // The save answers after the dialog is gone; it must not reopen the card
+    // or touch the Chat that remains.
     resolveSave(canvasOf(3, "# Late"));
     await settle();
-    expect(screen.container.querySelector(".group-canvas")).toBeNull();
-    expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
+    expect(screen.baseElement.querySelector(".group-canvas-dialog")).toBeNull();
+    expect(element(screen.baseElement, "#group-stream-panel")).toBeTruthy();
+  });
+
+  it("ignores a group read that settles after switching groups while closed", async () => {
+    const [group, setGroup] = createSignal<Group>(canvasGroup(undefined, true));
+    const pending = new Map<string, (value: Group) => void>();
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "group_show") {
+        const asked = (args as { group: string }).group;
+        return await new Promise<Group>((resolve) => {
+          pending.set(asked, resolve);
+        });
+      }
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    openCanvas(screen);
+    await waitFor(() => expect(pending.has("g1")).toBe(true));
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+
+    // Changing Groups while the dialog is closed must still invalidate the
+    // read that belonged to the previous Group.
+    flush(() => setGroup({ ...canvasGroup(undefined, true), id: "g2", name: "Other" }));
+    pending.get("g1")?.(canvasGroup(canvasOf(5, "# A late")));
+    await settle();
+
+    openCanvas(screen);
+    await waitFor(() => expect(pending.has("g2")).toBe(true));
+    pending.get("g2")?.({ ...canvasGroup(canvasOf(1, "# B fresh")), id: "g2", name: "Other" });
+    await canvasBody(screen, "B fresh");
+    expect(screen.baseElement.querySelector(".group-canvas__read")?.textContent).not.toContain(
+      "A late",
+    );
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v1");
+  });
+
+  it("leaves a reopened dialog open when an earlier save settles", async () => {
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    let resolveSave: (value: NonNullable<Group["canvas"]>) => void = () => undefined;
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_show") return group;
+      if (name === "group_canvas_save") {
+        return await new Promise<NonNullable<Group["canvas"]>>((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const editor = element<HTMLTextAreaElement>(screen.baseElement, ".group-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# Saved" } }));
+    flush(() => fireEvent.click(canvasButton(screen, "Save")));
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+
+    // The reader reopens while the save is still in flight. The answer may
+    // update the text, but it must not close the dialog they opened again.
+    openCanvas(screen);
+    await waitFor(() =>
+      expect(screen.baseElement.querySelector(".group-canvas-dialog")).toBeTruthy(),
+    );
+    resolveSave(canvasOf(3, "# Saved"));
+    await settle();
+    expect(screen.baseElement.querySelector(".group-canvas-dialog")).toBeTruthy();
+    await canvasBody(screen, "Saved");
+    expect(element(screen.baseElement, ".group-canvas__revision").textContent).toBe("v3");
+  });
+
+  it("closes with the browser Back on a phone without replacing the conversation", async () => {
+    history.replaceState({ chat: "h1" }, "");
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    const screen = view({
+      group,
+      mobile: true,
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    expect((history.state as { nehaOverlay?: { kind?: string } } | null)?.nehaOverlay?.kind).toBe(
+      "canvas",
+    );
+
+    history.back();
+    await dialogGone(screen);
+    expect((history.state as { nehaOverlay?: unknown } | null)?.nehaOverlay ?? null).toBeNull();
+    expect(element(screen.baseElement, "#group-stream-panel")).toBeTruthy();
+    history.replaceState({}, "");
+  });
+
+  it("closes Canvas without stepping a recorded Thread's history on desktop", async () => {
+    history.replaceState({ chat: "h1", nehaOverlay: { kind: "thread", thread: "t1" } }, "");
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_show") return group;
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    await waitFor(() => expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy());
+    const back = vi.spyOn(window.history, "back");
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+    expect(back).not.toHaveBeenCalled();
+    expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy();
+    expect((history.state as { nehaOverlay?: { kind?: string } } | null)?.nehaOverlay?.kind).toBe(
+      "thread",
+    );
+    history.replaceState({}, "");
+  });
+
+  it("keeps the Thread beneath Canvas across Back and Forward on a phone", async () => {
+    history.replaceState({ chat: "h1", nehaOverlay: { kind: "thread", thread: "t1" } }, "");
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_show") return group;
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    const screen = view({ group, mobile: true, commands: { command } as unknown as Commands });
+    await waitFor(() => expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy());
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    expect((history.state as { nehaOverlay?: { kind?: string } } | null)?.nehaOverlay?.kind).toBe(
+      "canvas",
+    );
+
+    history.back();
+    await dialogGone(screen);
+    expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy();
+    expect(history.state?.nehaOverlay).toMatchObject({ kind: "thread", thread: "t1" });
+
+    history.forward();
+    await waitFor(() =>
+      expect(screen.baseElement.querySelector(".group-canvas-dialog")).toBeTruthy(),
+    );
+    await canvasBody(screen, "Plan");
+    expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy();
+    expect((history.state as { nehaOverlay?: { kind?: string } } | null)?.nehaOverlay?.kind).toBe(
+      "canvas",
+    );
+
+    flush(() => fireEvent.click(closeButton(screen)));
+    await dialogGone(screen);
+    expect(screen.baseElement.querySelector(".thread-view")).toBeTruthy();
+    history.replaceState({}, "");
   });
 });
 

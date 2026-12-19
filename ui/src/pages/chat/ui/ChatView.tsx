@@ -43,7 +43,6 @@ import {
 import { createNotificationMuteToggle } from "../model/notifications";
 import { clearPageOpenRequest, PAGE_OPEN_REQUEST_TTL_MS, pageOpenRequest } from "../model/pageOpen";
 import type { ModelPickerHandle } from "./BotModelPicker";
-import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
 import ChatScreen from "./chat/ChatScreen";
@@ -78,7 +77,8 @@ type ChatOverlay =
   | ChatReader
   | { kind: "members" }
   | { kind: "thread"; thread: string }
-  | { kind: "group-action"; action: GroupAction };
+  | { kind: "group-action"; action: GroupAction }
+  | { kind: "canvas" };
 
 type TaskForm = { mode: "promote"; root: Message } | { mode: "edit"; task: TaskView };
 
@@ -100,6 +100,7 @@ function recordedOverlay(conversationId: string): ChatOverlay | null {
     return { kind: "page", page: candidate.page, ...scope };
   }
   if (candidate.kind === "members") return { kind: "members" };
+  if (candidate.kind === "canvas") return { kind: "canvas" };
   if (
     candidate.kind === "thread" &&
     typeof candidate.thread === "string" &&
@@ -156,10 +157,8 @@ function linkPhase(value: unknown): string | null {
 export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
-  const [groupView, setGroupView] = createSignal<GroupView>("stream");
-  // The view the Canvas opened beside on a wide viewport, or the view Back
-  // returns to on a narrow one. Canvas itself never replaces this choice.
-  const [mainGroupView, setMainGroupView] = createSignal<GroupMainView>("stream");
+  const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
+  const [canvasOpen, setCanvasOpen] = createSignal(false);
   const [threadId, setThreadId] = createSignal<string | null>(null);
   // Closing or switching a Thread disposes its view; keep the reply parts that
   // belong to that Thread for this visit of the Group. Each field has its own
@@ -266,7 +265,6 @@ export default function ChatView(props: ChatViewProps) {
   const [quotaStatus, setQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
-  const canvasWide = createMediaQuery(COMPUTER_PANEL_MEDIA);
   let quotaGeneration = 0;
   let summaryGeneration = 0;
   // The Group the held Threads belong to, so another Group never inherits them.
@@ -302,15 +300,15 @@ export default function ChatView(props: ChatViewProps) {
   let overlayClosing = false;
   let currentOverlay: ChatOverlay | null = null;
   // Whether the open Page stands beside the Chat: the viewport is wide, and
-  // the workspace left for this Chat has room for two panes. A Thread or a
-  // Canvas already takes that place, so a Page opened over either covers it.
+  // the workspace left for this Chat has room for two panes. A Thread or the
+  // Canvas dialog already takes that place, so a Page covers it instead.
   const pageDockWide = createMediaQuery(PAGE_DOCK_MEDIA);
   const pageDocked = () =>
     openPage() !== null &&
     pageDockWide() &&
     !compactThread() &&
     threadId() === null &&
-    groupView() !== "canvas";
+    !canvasOpen();
 
   function showOverlay(overlay: ChatOverlay) {
     currentOverlay = overlay;
@@ -324,6 +322,9 @@ export default function ChatView(props: ChatViewProps) {
     } else if (overlay.kind === "thread") {
       overlayClosers.push(closeThreadLayer);
       setThreadId(overlay.thread);
+    } else if (overlay.kind === "canvas") {
+      overlayClosers.push(closeCanvasLayer);
+      setCanvasOpen(true);
     } else {
       overlayClosers.push(closeGroupActionLayer);
       setGroupAction(overlay.action);
@@ -332,7 +333,13 @@ export default function ChatView(props: ChatViewProps) {
 
   function openOverlay(overlay: ChatOverlay) {
     // A reader opened from the Thread returns to that same Thread.
-    if (currentOverlay && !(isReader(overlay) && currentOverlay.kind === "thread")) {
+    // The Canvas is a modal document over whichever conversation or panel is
+    // open, so it is the one layer that may stack on top of the current one.
+    if (
+      currentOverlay &&
+      !(isReader(overlay) && currentOverlay.kind === "thread") &&
+      overlay.kind !== "canvas"
+    ) {
       // A Page beside the Chat leaves the Chat usable, so a sheet may open
       // over it; a Thread takes the pane's place instead.
       if (!(currentOverlay.kind === "page" && pageDocked())) return;
@@ -370,8 +377,10 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const closeGroupActionLayer = () => setGroupAction(null);
+  const closeCanvasLayer = () => setCanvasOpen(false);
 
   function visibleOverlay(): ChatOverlay | null {
+    if (canvasOpen()) return { kind: "canvas" };
     const page = openPage();
     if (page !== null) return { kind: "page", page };
     const thread = threadId();
@@ -390,7 +399,12 @@ export default function ChatView(props: ChatViewProps) {
       currentOverlay = visibleOverlay();
       return;
     }
-    if (recordedOverlay(props.conversationId) !== null) {
+    const recorded = recordedOverlay(props.conversationId);
+    if (
+      at === overlayStack.length - 1 &&
+      recorded !== null &&
+      sameOverlay(recorded, currentOverlay)
+    ) {
       // popstate owns the close: removing the closer before stepping history
       // would leave the overlay on screen with nothing left to close it.
       overlayClosing = true;
@@ -485,15 +499,13 @@ export default function ChatView(props: ChatViewProps) {
         const matching = asked !== null && group !== undefined && asked.group === group;
         const requested = matching ? asked.view : "stream";
         if (matching) clearGroupViewRequest();
-        // Canvas is a view of its own, but a wide window still needs one of
-        // the conversation views beside it; an explicit Canvas request opens
-        // over the message stream until the reader picks another.
+        // Canvas is a modal document now: a request opens it over the group
+        // without replacing the selected conversation view.
         if (requested === "canvas") {
-          setMainGroupView("stream");
-          setGroupView("canvas");
+          setGroupView("stream");
+          if (group !== undefined) untrack(openCanvas);
         } else {
-          setMainGroupView(requested === "threads" ? "stream" : requested);
-          setGroupView(requested);
+          setGroupView(requested === "threads" ? "threads" : "stream");
         }
         setThreadWide(false);
         setThreadFocusRequest(0);
@@ -553,14 +565,13 @@ export default function ChatView(props: ChatViewProps) {
     (asked) => {
       if (asked.asked === null || asked.group === null || asked.asked.group !== asked.group) return;
       clearGroupViewRequest();
-      if (asked.thread !== null) closeThread();
       if (asked.asked.view === "canvas") {
-        // Keep the conversation view the reader already has beside the Canvas.
-        setGroupView("canvas");
+        // Keep the conversation and Thread behind the Canvas, exactly as open.
+        untrack(openCanvas);
         return;
       }
-      setMainGroupView(asked.asked.view === "threads" ? "stream" : asked.asked.view);
-      setGroupView(asked.asked.view);
+      if (asked.thread !== null) closeThread();
+      setGroupView(asked.asked.view === "threads" ? "threads" : "stream");
     },
   );
   // A search result or another surface asks for one Page of this conversation
@@ -579,6 +590,7 @@ export default function ChatView(props: ChatViewProps) {
         threadId(),
         membersOpen(),
         groupAction(),
+        canvasOpen(),
       ] as const,
     ([conversationId, retiring, asked]) => {
       if (asked === null || asked.conversation !== conversationId || retiring) return;
@@ -1065,9 +1077,6 @@ export default function ChatView(props: ChatViewProps) {
     ) {
       return;
     }
-    // A Canvas occupies the wide right panel and the narrow whole surface; a
-    // Thread opened from the conversation takes that place instead.
-    if (groupView() === "canvas") chooseGroupView(mainGroupView());
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
     if (currentOverlay?.kind === "thread") {
@@ -1092,18 +1101,26 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeThreadLayer);
   }
 
-  function chooseGroupView(view: GroupView) {
-    if (!props.group || view === groupView()) return;
-    if (view !== "canvas") setMainGroupView(view);
-    setGroupView(view);
-    if (threadId() !== null) closeThread();
+  function openCanvas() {
+    if (!props.group || props.retiring || canvasOpen()) return;
+    openOverlay({ kind: "canvas" });
   }
 
-  // The conversation panel beside the Canvas on a wide viewport.
-  const shownGroupView = (): GroupMainView => {
-    const view = groupView();
-    return view === "canvas" ? mainGroupView() : view;
-  };
+  function closeCanvas() {
+    closeOverlay(closeCanvasLayer);
+  }
+
+  function chooseGroupView(view: GroupView) {
+    if (!props.group) return;
+    if (view === "canvas") {
+      openCanvas();
+      return;
+    }
+    const next: GroupMainView = view === "threads" ? "threads" : "stream";
+    if (next === groupView()) return;
+    setGroupView(next);
+    if (threadId() !== null) closeThread();
+  }
 
   function openGroupAction(action: GroupAction) {
     openOverlay({ kind: "group-action", action });
@@ -1266,6 +1283,23 @@ export default function ChatView(props: ChatViewProps) {
       const next = recordedOverlay(props.conversationId);
       if (sameOverlay(next, currentOverlay)) return;
       const previous = currentOverlay;
+      // A Canvas may sit over any conversation view, Thread, or reader. Back
+      // closes only the Canvas and leaves the surface beneath it untouched;
+      // Forward opens it again without rebuilding that surface.
+      if (previous?.kind === "canvas") {
+        overlayClosers.pop()?.();
+        overlayStack.pop();
+        currentOverlay = next;
+        const beneath = overlayStack.at(-1) ?? null;
+        if (next !== null && (beneath === null || !sameOverlay(beneath, next))) {
+          showOverlay(next);
+        }
+        return;
+      }
+      if (next?.kind === "canvas") {
+        showOverlay(next);
+        return;
+      }
       // Keep the Thread mounted beneath its reader on Back and Forward.
       if (isReader(next) && previous?.kind === "thread") {
         showOverlay(next);
@@ -1472,9 +1506,7 @@ export default function ChatView(props: ChatViewProps) {
         threadId() !== null && compactThread() ? " chat--thread-compact" : ""
       }${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
-      }${props.group && groupView() === "canvas" ? " chat--canvas" : ""}${
-        pageDocked() ? " chat--page" : ""
-      }`}
+      }${pageDocked() ? " chat--page" : ""}`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
@@ -1492,6 +1524,8 @@ export default function ChatView(props: ChatViewProps) {
           groupNotifications={groupNotifications}
           groupView={groupView()}
           onGroupView={chooseGroupView}
+          canvasOpen={canvasOpen()}
+          onCanvasToggle={openCanvas}
           onJumpToWait={timeline.jumpToWait}
           canJumpToWait={timeline.hasWaitTarget}
           onOpenMembers={openMembers}
@@ -1569,7 +1603,7 @@ export default function ChatView(props: ChatViewProps) {
         </Show>
 
         <Show
-          when={props.group && shownGroupView() === "threads" ? props.group : null}
+          when={props.group && groupView() === "threads" ? props.group : null}
           fallback={
             <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
               <section
@@ -1606,10 +1640,9 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
-        {/* The composer follows the conversation view beside the Canvas: a
-            wide window keeps Stream or Threads usable while the Canvas is
-            open, while a narrow Canvas hides the whole conversation column. */}
-        <Show when={shownGroupView() !== "threads" && (groupView() !== "canvas" || canvasWide())}>
+        {/* The composer stays with Stream; the Canvas is a modal document and
+            never replaces this conversation column. */}
+        <Show when={groupView() !== "threads"}>
           <Show
             when={unavailable()}
             fallback={
@@ -1666,30 +1699,6 @@ export default function ChatView(props: ChatViewProps) {
           </Show>
         </Show>
       </div>
-
-      {/* The Canvas is the fourth Group view: a right panel beside the chosen
-          conversation view on a wide viewport, and the one surface below its
-          breakpoint, where its own head carries Back. */}
-      <Show when={props.group && groupView() === "canvas" ? props.group : null}>
-        {(group) => (
-          <div
-            class="chat__canvas-panel"
-            id={props.retiring ? undefined : "group-canvas-panel"}
-            role="tabpanel"
-            aria-labelledby={props.retiring ? undefined : "group-view-canvas"}
-          >
-            <GroupCanvas
-              group={group()}
-              account={props.account}
-              users={props.users}
-              bots={props.bots ?? []}
-              commands={props.commands}
-              wide={canvasWide()}
-              onClose={() => chooseGroupView(mainGroupView())}
-            />
-          </div>
-        )}
-      </Show>
 
       <Show when={openedThread() !== null && !compactThread() && threadWide()}>
         <button
@@ -1794,6 +1803,22 @@ export default function ChatView(props: ChatViewProps) {
             pageEvents={props.pageEvents}
             docked={pageDocked()}
             onClose={closePage}
+          />
+        )}
+      </Show>
+
+      {/* The Canvas stays mounted per Group so an accidental close keeps the
+          unsaved draft; while closed it mounts no modal and reads nothing. */}
+      <Show when={props.group}>
+        {(group) => (
+          <GroupCanvas
+            group={group()}
+            account={props.account}
+            users={props.users}
+            bots={props.bots ?? []}
+            commands={props.commands}
+            open={canvasOpen()}
+            onClose={closeCanvas}
           />
         )}
       </Show>

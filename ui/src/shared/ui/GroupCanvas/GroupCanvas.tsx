@@ -5,7 +5,8 @@ import { canPostGroup } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import Button from "@/shared/ui/Button";
-import IconButton from "@/shared/ui/IconButton";
+import DialogShell from "@/shared/ui/DialogShell";
+import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import "./GroupCanvas.css";
 
@@ -20,9 +21,7 @@ interface GroupCanvasProps {
   users: User[];
   bots: Bot[];
   commands: Commands;
-  // Wide windows place the Canvas beside the selected Group view; below its
-  // breakpoint the Canvas is the one surface and owns Back.
-  wide: boolean;
+  open: boolean;
   onClose: () => void;
 }
 
@@ -66,10 +65,13 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   let generation = 0;
+  let editor: HTMLTextAreaElement | undefined;
+  let editButton: HTMLButtonElement | undefined;
   // Saves name the Group they started for. A switch invalidates the in-flight
   // answer so the Group the reader moved to never shows the old Group's state.
   let saveGeneration = 0;
   onCleanup(() => {
+    generation += 1;
     saveGeneration += 1;
   });
 
@@ -78,6 +80,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   // view; a list entry carries no Canvas object at all.
   const headCanvas = () => confirmed() ?? props.group.canvas ?? null;
   const content = () => confirmed()?.content.trim() ?? "";
+  const dirty = () => draft() !== (confirmed()?.content ?? "");
 
   // A read response only replaces a newer confirmed Canvas when it is at least
   // as new. The body of an older answer says nothing about the newer revision.
@@ -118,24 +121,54 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   }
 
   // A different Group starts its own read: the editor, draft, and conflict
-  // belong to the Group the reader left. Both the first mount and a switch
-  // read the body, because a list entry never carries it.
+  // belong to the Group the reader left. Both the first open and a switch read
+  // the body, because a list entry never carries it. The component stays
+  // mounted while the dialog is closed, so an abandoned draft survives a
+  // backdrop click, Escape, or the close button until the reader discards it.
   let shownGroup: string | null = null;
+  let loadedGroup: string | null = null;
+  let openSession = 0;
+  let dialogOpen = false;
   createEffect(
-    () => props.group.id,
-    (id) => {
-      if (id === shownGroup) return;
-      shownGroup = id;
-      saveGeneration += 1;
-      setSaving(false);
-      setConfirmed(null);
-      setEditing(false);
-      setDraft("");
-      setSaveError(null);
-      setConflict(null);
+    () => [props.group.id, props.open] as const,
+    ([id, open]) => {
+      if (id !== shownGroup) {
+        shownGroup = id;
+        loadedGroup = null;
+        // A read from the group the reader left must not settle into this
+        // group's confirmed Canvas while the dialog is closed.
+        generation += 1;
+        saveGeneration += 1;
+        setSaving(false);
+        setConfirmed(null);
+        setEditing(false);
+        setDraft("");
+        setSaveError(null);
+        setConflict(null);
+        setLoadError(null);
+        setLoading(true);
+      }
+      if (open && !dialogOpen) openSession += 1;
+      dialogOpen = open;
+      if (!open) {
+        // Closing without touching the text is not an edit: reopen in read
+        // mode. A dirty draft stays in the editor so nothing is thrown away.
+        const clean = untrack(() => editing() && draft() === (confirmed()?.content ?? ""));
+        if (clean) {
+          setEditing(false);
+          setDraft("");
+          setSaveError(null);
+          setConflict(null);
+        }
+        return;
+      }
+      if (loadedGroup === id && untrack(loadError) === null) return;
+      loadedGroup = id;
       setLoadError(null);
       setLoading(true);
-      void read(id, { loading: true, keepEditor: true });
+      untrack(() => {
+        void read(id, { loading: true, keepEditor: true });
+      });
     },
   );
 
@@ -164,6 +197,11 @@ export default function GroupCanvas(props: GroupCanvasProps) {
       if (latest === null || typeof present !== "boolean") return;
       const knownPresent = latest.content.trim() !== "";
       if (present !== knownPresent) {
+        if (!untrack(() => props.open)) {
+          loadedGroup = null;
+          return;
+        }
+        loadedGroup = untrack(() => props.group.id);
         void read(
           untrack(() => props.group.id),
           { loading: false, keepEditor: true },
@@ -193,6 +231,11 @@ export default function GroupCanvas(props: GroupCanvasProps) {
     setSaveError(null);
     setConflict(null);
     setEditing(true);
+    queueMicrotask(() => {
+      if (!editor) return;
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    });
   }
 
   function cancelEdit() {
@@ -200,6 +243,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
     setDraft("");
     setSaveError(null);
     setConflict(null);
+    queueMicrotask(() => editButton?.focus({ preventScroll: true }));
   }
 
   // A reload replaces the view: it reads the Group again, drops the editor, and
@@ -209,8 +253,9 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   }
 
   async function save() {
-    if (saving()) return;
+    if (saving() || !dirty()) return;
     const targetGroup = props.group.id;
+    const session = openSession;
     const currentSave = ++saveGeneration;
     const settled = () => currentSave === saveGeneration && shownGroup === targetGroup;
     setSaving(true);
@@ -230,9 +275,11 @@ export default function GroupCanvas(props: GroupCanvasProps) {
         setConflict({ revision: latest.revision });
         return;
       }
+      const closeAfterSave = untrack(() => props.open) && session === openSession;
       setConfirmed(saved);
       setEditing(false);
       setDraft("");
+      if (closeAfterSave) props.onClose();
     } catch (reason) {
       if (!settled()) return;
       if (isConflict(reason)) {
@@ -257,103 +304,157 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   }
 
   return (
-    <section class="group-canvas" aria-label={t("canvas.title")}>
-      <header class="group-canvas__head">
-        <Show when={!props.wide}>
-          <IconButton
-            icon="chevron-left"
-            label={t("canvas.back")}
-            class="page__back group-canvas__back"
-            shape="square"
-            onClick={props.onClose}
-          />
-        </Show>
-        <div class="group-canvas__titles">
-          <h2 class="group-canvas__title">{t("canvas.title")}</h2>
-          <Show when={headCanvas()}>
-            {(current) => (
-              <p class="group-canvas__meta">
-                <span class="group-canvas__revision">
-                  {t("canvas.version", { revision: current().revision })}
-                </span>
-                <span class="group-canvas__updated">{updatedLabel(current())}</span>
+    <Show when={props.open}>
+      <DialogShell
+        title={t("canvas.title")}
+        ariaLabel={t("canvas.title")}
+        closeLabel={t("common.close")}
+        size="md"
+        class={`group-canvas-dialog${editing() ? " group-canvas-dialog--editing" : ""}`}
+        rawBody
+        expandable
+        onClose={props.onClose}
+        headerContent={() => (
+          <div class="group-canvas__heading">
+            <Icon name="book" size="sm" />
+            <h2 class="group-canvas__title">{t("canvas.title")}</h2>
+            <span class="group-canvas__group" title={props.group.name}>
+              {props.group.name}
+            </span>
+          </div>
+        )}
+      >
+        <section class="group-canvas">
+          <div class="group-canvas__body">
+            <Show when={loadError()}>
+              {(said) => (
+                <div class="group-canvas__state">
+                  <p role="alert">{t("canvas.loadFailed")}</p>
+                  <p class="group-canvas__detail">{said()}</p>
+                  <Button onClick={() => void reload()}>{t("canvas.retry")}</Button>
+                </div>
+              )}
+            </Show>
+            <Show when={!loadError() && loading()}>
+              <p class="group-canvas__state" role="status">
+                {t("common.loading")}
               </p>
-            )}
-          </Show>
-        </div>
-        <Show when={canEdit() && !editing() && !loading() && !loadError()}>
-          <Button onClick={startEdit}>{t("canvas.edit")}</Button>
-        </Show>
-      </header>
-      <div class="group-canvas__body">
-        <Show when={loadError()}>
-          {(said) => (
-            <div class="group-canvas__state">
-              <p role="alert">{t("canvas.loadFailed")}</p>
-              <p class="group-canvas__detail">{said()}</p>
-              <Button onClick={() => void reload()}>{t("canvas.retry")}</Button>
-            </div>
-          )}
-        </Show>
-        <Show when={!loadError() && loading()}>
-          <p class="group-canvas__state" role="status">
-            {t("common.loading")}
-          </p>
-        </Show>
-        <Show when={!loadError() && !loading()}>
-          <Show
-            when={editing()}
-            fallback={
-              <Show when={content() !== ""} fallback={emptyState()}>
-                <div class="group-canvas__read">
-                  <Markdown text={confirmed()?.content ?? ""} />
+            </Show>
+            <Show when={!loadError() && !loading()}>
+              <Show
+                when={editing()}
+                fallback={
+                  <Show when={content() !== ""} fallback={emptyState()}>
+                    <Show
+                      when={canEdit()}
+                      fallback={
+                        <div class="group-canvas__read">
+                          <Markdown text={confirmed()?.content ?? ""} />
+                        </div>
+                      }
+                    >
+                      {/* biome-ignore lint/a11y/noStaticElementInteractions: The document body is a pointer shortcut; the Edit button stays the keyboard control. */}
+                      {/* biome-ignore lint/a11y/useKeyWithClickEvents: The footer Edit button provides the keyboard action without nesting it inside Markdown. */}
+                      <div
+                        class="group-canvas__read group-canvas__read--editable"
+                        onClick={(event) => {
+                          if ((event.target as HTMLElement).closest("a, button")) return;
+                          startEdit();
+                        }}
+                      >
+                        <Markdown text={confirmed()?.content ?? ""} />
+                      </div>
+                    </Show>
+                  </Show>
+                }
+              >
+                <div class="group-canvas__editor">
+                  <textarea
+                    ref={(element) => {
+                      editor = element;
+                    }}
+                    class="group-canvas__textarea"
+                    aria-label={t("canvas.editor")}
+                    value={draft()}
+                    disabled={saving()}
+                    onInput={(event) => setDraft(event.currentTarget.value)}
+                  />
+                  <Show when={conflict()}>
+                    {(current) => (
+                      <div class="group-canvas__conflict" role="alert">
+                        <p>{t("canvas.conflict")}</p>
+                        <Show when={current().revision !== null}>
+                          <p class="group-canvas__detail">
+                            {t("canvas.conflict.revision", {
+                              revision: current().revision ?? 0,
+                            })}
+                          </p>
+                        </Show>
+                        <Button onClick={() => void reload()}>{t("canvas.reload")}</Button>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={saveError()}>
+                    {(said) => (
+                      <div class="group-canvas__error" role="alert">
+                        <p>{t("canvas.saveFailed")}</p>
+                        <p class="group-canvas__detail">{said()}</p>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               </Show>
-            }
-          >
-            <div class="group-canvas__editor">
-              <textarea
-                class="input group-canvas__textarea"
-                aria-label={t("canvas.editor")}
-                value={draft()}
-                disabled={saving()}
-                onInput={(event) => setDraft(event.currentTarget.value)}
-              />
-              <Show when={conflict()}>
-                {(current) => (
-                  <div class="group-canvas__conflict" role="alert">
-                    <p>{t("canvas.conflict")}</p>
-                    <Show when={current().revision !== null}>
-                      <p class="group-canvas__detail">
-                        {t("canvas.conflict.revision", {
-                          revision: current().revision ?? 0,
-                        })}
-                      </p>
-                    </Show>
-                    <Button onClick={() => void reload()}>{t("canvas.reload")}</Button>
-                  </div>
-                )}
+            </Show>
+          </div>
+          <footer class="group-canvas__foot">
+            <div class="group-canvas__meta">
+              <Show when={!editing()}>
+                <Show when={headCanvas()}>
+                  {(current) => (
+                    <>
+                      <span class="group-canvas__updated">{updatedLabel(current())}</span>
+                      <span class="group-canvas__revision">
+                        {t("canvas.version", { revision: current().revision })}
+                      </span>
+                    </>
+                  )}
+                </Show>
               </Show>
-              <Show when={saveError()}>
-                {(said) => (
-                  <div class="group-canvas__error" role="alert">
-                    <p>{t("canvas.saveFailed")}</p>
-                    <p class="group-canvas__detail">{said()}</p>
-                  </div>
-                )}
+              <Show when={editing() && (saving() || dirty())}>
+                <span role="status">{saving() ? t("canvas.saving") : t("canvas.unsaved")}</span>
               </Show>
-              <div class="group-canvas__actions">
+            </div>
+            <div class="group-canvas__actions">
+              <Show when={editing()}>
                 <Button disabled={saving()} onClick={cancelEdit}>
-                  {t("canvas.cancel")}
+                  {dirty() ? t("canvas.discard") : t("canvas.cancel")}
                 </Button>
-                <Button variant="primary" disabled={saving()} onClick={() => void save()}>
+                <Button
+                  variant="primary"
+                  disabled={saving() || !dirty()}
+                  onClick={() => void save()}
+                >
                   {saving() ? t("canvas.saving") : t("canvas.save")}
                 </Button>
-              </div>
+              </Show>
+              <Show when={!editing()}>
+                <Show when={canEdit() && !loading() && !loadError()}>
+                  <Button
+                    ref={(element) => {
+                      editButton = element;
+                    }}
+                    variant="primary"
+                    icon="edit"
+                    onClick={startEdit}
+                  >
+                    {t("canvas.edit")}
+                  </Button>
+                </Show>
+              </Show>
             </div>
-          </Show>
-        </Show>
-      </div>
-    </section>
+          </footer>
+        </section>
+      </DialogShell>
+    </Show>
   );
 }

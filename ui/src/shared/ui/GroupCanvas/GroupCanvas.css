@@ -1,4 +1,56 @@
 @layer primitives {
+  /* The Canvas is a modal document rather than the Group's fourth view. A wide
+     window centres the card over the conversation and Thread; a phone turns
+     the same surface into a bottom sheet that opens in read mode so no
+     keyboard covers the document until the reader chooses to edit. */
+  .dialog.group-canvas-dialog {
+    width: min(620px, calc(100vw - 80px));
+    height: auto;
+    max-height: min(760px, calc(var(--viewport-height, 100dvh) - 80px));
+  }
+
+  .dialog.group-canvas-dialog.dialog--expanded {
+    width: min(1080px, calc(100vw - 80px));
+    height: min(760px, calc(var(--viewport-height, 100dvh) - 80px));
+  }
+
+  .group-canvas__heading {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .group-canvas__heading .icon {
+    flex: none;
+    color: var(--ink-2);
+  }
+
+  .group-canvas__title {
+    flex: none;
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .group-canvas__group {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-canvas__group::before {
+    content: "·";
+    margin-inline-end: var(--sp-1);
+  }
+
   .group-canvas {
     display: flex;
     flex: 1;
@@ -7,59 +59,27 @@
     flex-direction: column;
   }
 
-  .group-canvas__head {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: 52px;
-    padding: 7px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .group-canvas__titles {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .group-canvas__title {
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    font-size: var(--text-md);
-    font-weight: 600;
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .group-canvas__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.35;
-  }
-
   .group-canvas__body {
+    display: flex;
     flex: 1;
     min-height: 0;
+    flex-direction: column;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-4) var(--sp-4) var(--sp-5);
+    padding: var(--sp-4) var(--sp-6) var(--sp-5);
   }
 
   .group-canvas__read {
     width: min(100%, var(--measure-read));
     margin: 0 auto;
     color: var(--ink);
-    font-size: var(--text-base);
-    line-height: 1.55;
+    font-size: var(--text-lg);
+    line-height: 1.75;
+  }
+
+  .group-canvas__read--editable {
+    border-radius: var(--r-sm);
+    cursor: text;
   }
 
   .group-canvas__empty,
@@ -98,15 +118,33 @@
 
   .group-canvas__textarea {
     flex: 1;
+    width: 100%;
     min-height: 220px;
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-lg);
+    line-height: 1.75;
     resize: none;
-    line-height: 1.5;
+    transition: border-color var(--dur-fast) var(--ease-soft);
   }
 
-  .group-canvas__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
+  .group-canvas__textarea::placeholder {
+    color: var(--ink-4);
+  }
+
+  .group-canvas__textarea:hover:not(:disabled) {
+    border-color: var(--control-line);
+  }
+
+  .group-canvas__textarea:focus-visible {
+    border-color: var(--ink);
+  }
+
+  .group-canvas__textarea:disabled {
+    opacity: 0.7;
   }
 
   .group-canvas__conflict,
@@ -128,9 +166,88 @@
     overflow-wrap: anywhere;
   }
 
+  .group-canvas__foot {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-6) calc(var(--sp-4) + var(--safe-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .group-canvas__meta {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .group-canvas__meta:empty {
+    display: none;
+  }
+
+  .group-canvas__updated {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-canvas__revision {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .group-canvas__actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .group-canvas__actions:empty {
+    display: none;
+  }
+
   @media (max-width: 900px) {
+    .dialog.group-canvas-dialog {
+      width: 100%;
+      height: auto;
+      max-height: min(78dvh, 100%);
+    }
+
+    /* If the window narrows while the desktop card was expanded, the phone
+       sheet fills its available area instead of keeping the desktop width. */
+    .dialog.group-canvas-dialog.dialog--expanded {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+    }
+
+    .dialog.group-canvas-dialog.group-canvas-dialog--editing {
+      height: 100%;
+      max-height: 100%;
+    }
+
+    .group-canvas-dialog .dialog__expand {
+      display: none;
+    }
+
     .group-canvas__body {
       padding: var(--sp-3) var(--sp-4) var(--sp-5);
+    }
+
+    .group-canvas__foot {
+      padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) + var(--safe-bottom));
     }
 
     .group-canvas__textarea {
