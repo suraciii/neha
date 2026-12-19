@@ -462,11 +462,7 @@ fn prerequisite_file_ids<'a>(
         .collect()
 }
 
-fn needs_prompt(
-    state: &State,
-    run: Id,
-    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
-) -> Option<String> {
+fn needs_prompt(prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>) -> Option<String> {
     let mut preloaded: Vec<(usize, Id, Id, &PrerequisiteEvidence)> = prerequisite_evidence
         .iter()
         .filter_map(|(thread, evidence)| {
@@ -475,56 +471,23 @@ fn needs_prompt(
                 .map(|(order, task_id)| (order, task_id, *thread, evidence))
         })
         .collect();
-    if !preloaded.is_empty() {
-        preloaded.sort_by_key(|(order, _, _, _)| *order);
-        let mut section = String::from(
-            "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):",
-        );
-        for (_, task_id, thread, evidence) in preloaded {
-            section.push_str(&format!("\n- Task {task_id} (thread {thread})"));
-            for (page, title) in &evidence.pages {
-                section.push_str(&format!("\n  page:{page} \"{title}\""));
-            }
-            for (file, name) in &evidence.files {
-                section.push_str(&format!("\n  file:{file} \"{name}\""));
-            }
-        }
-        return Some(section);
+    if preloaded.is_empty() {
+        return None;
     }
-    let task = state
-        .tasks
-        .values()
-        .find(|task| task.active_run == Some(run))?;
+    preloaded.sort_by_key(|(order, _, _, _)| *order);
     let mut section = String::from(
         "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):",
     );
-    let mut listed = 0;
-    // The Task's own needs order decides the lines: the Board recorded the
-    // prerequisites in the order the Run should read them.
-    for need in &task.needs {
-        let Some(completed) = state.tasks.get(need) else {
-            continue;
-        };
-        if completed.state != TaskState::Completed {
-            continue;
+    for (_, task_id, thread, evidence) in preloaded {
+        section.push_str(&format!("\n- Task {task_id} (thread {thread})"));
+        for (page, title) in &evidence.pages {
+            section.push_str(&format!("\n  page:{page} \"{title}\""));
         }
-        // A Thread identifier is its Root Message identifier.
-        section.push_str(&format!(
-            "\n- Task {} (thread {})",
-            completed.task, completed.thread
-        ));
-        if let Some(evidence) = prerequisite_evidence.get(&completed.thread) {
-            for (page, title) in &evidence.pages {
-                section.push_str(&format!("\n  page:{page} \"{title}\""));
-            }
-            for (file, name) in &evidence.files {
-                section.push_str(&format!("\n  file:{file} \"{name}\""));
-            }
+        for (file, name) in &evidence.files {
+            section.push_str(&format!("\n  file:{file} \"{name}\""));
         }
-        listed += 1;
     }
-
-    (listed > 0).then_some(section)
+    Some(section)
 }
 
 /// The handoff hop at which a Run starts seeing the loop notice.
@@ -554,7 +517,7 @@ pub fn run_trigger_prompt(
     if let Some(instruction) = state.standing_instruction(run) {
         sections.push(instruction.to_owned());
     }
-    if let Some(needs) = needs_prompt(state, run, prerequisite_evidence) {
+    if let Some(needs) = needs_prompt(prerequisite_evidence) {
         sections.push(needs);
     }
     if let Some(handoff) = source_handoff
@@ -2450,7 +2413,6 @@ mod tests {
     use neha::record::{Event, EventKind, Handoff};
     use neha::seq::Seq;
     use neha::time::Timestamp;
-    use neha_record::state::TaskView;
     use serde_json::json;
 
     use super::*;
@@ -3397,32 +3359,6 @@ mod tests {
         root
     }
 
-    fn task(
-        fixture: &Fixture,
-        task: Id,
-        root: Id,
-        state: TaskState,
-        needs: Vec<Id>,
-        active_run: Option<Id>,
-    ) -> TaskView {
-        serde_json::from_value(json!({
-            "task": task,
-            "group": fixture.chat,
-            "root_message": root,
-            "thread": root,
-            "owner": fixture.owner,
-            "assignee": null,
-            "tags": [],
-            "needs": needs,
-            "state": state,
-            "active_run": active_run,
-            "claimed_by": null,
-            "created": Timestamp::from_microseconds(1).unwrap(),
-            "changed_seq": Seq::from_i64(1).unwrap(),
-        }))
-        .unwrap()
-    }
-
     fn prompt(fixture: &Fixture) -> String {
         prompt_for(
             &neha_record::state::SharedState::from_state(fixture.state.hot().clone()),
@@ -3451,7 +3387,11 @@ mod tests {
     }
 
     /// Builds the history one Run reads, anchored at its trigger Message.
-    fn history_for_run(fixture: &Fixture, run_message: Id) -> Vec<LoopMessage> {
+    fn history_for_run(
+        fixture: &Fixture,
+        run_message: Id,
+        prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
+    ) -> Vec<LoopMessage> {
         let thread = fixture
             .state
             .message(run_message, fixture.chat)
@@ -3477,7 +3417,7 @@ mod tests {
             &snapshot,
             &fixture.state,
             Some(run_message),
-            &HashMap::new(),
+            prerequisite_evidence,
         )
     }
 
@@ -4082,46 +4022,19 @@ mod tests {
     fn a_board_run_names_only_its_completed_prerequisites() {
         let mut fixture = fixture(true, false);
         let completed_root = thread(&mut fixture, "Build the parser", 8);
-        let waiting_root = thread(&mut fixture, "Write the report", 9);
         let completed = Id::new();
         let waiting = Id::new();
-        let board = Id::new();
-        let completed_task = task(
-            &fixture,
-            completed,
+        let mut evidence = HashMap::new();
+        evidence.insert(
             completed_root,
-            TaskState::Completed,
-            Vec::new(),
-            None,
+            PrerequisiteEvidence {
+                task: Some((0, completed)),
+                ..PrerequisiteEvidence::default()
+            },
         );
-        let waiting_task = task(
-            &fixture,
-            waiting,
-            waiting_root,
-            TaskState::Waiting,
-            Vec::new(),
-            None,
-        );
-        let board_task = task(
-            &fixture,
-            board,
-            Id::new(),
-            TaskState::Claimed,
-            vec![completed, waiting],
-            Some(fixture.run),
-        );
-        fixture.state.tasks.insert(completed, completed_task);
-        fixture.state.tasks.insert(waiting, waiting_task);
-        fixture.state.tasks.insert(board, board_task);
 
-        let found = run_trigger_prompt(
-            &fixture.state,
-            fixture.run,
-            &HashMap::new(),
-            None,
-            fixture.bot,
-        )
-        .expect("the Board Task's prerequisites are trigger input");
+        let found = run_trigger_prompt(&fixture.state, fixture.run, &evidence, None, fixture.bot)
+            .expect("the Board Task's prerequisites are trigger input");
 
         let heading = "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):";
         assert!(
@@ -5152,32 +5065,13 @@ mod tests {
         let mut fixture = fixture(true, false);
         let root = thread(&mut fixture, "Build the parser", 8);
         let completed = Id::new();
-        let board = Id::new();
-        let completed_task = task(
-            &fixture,
-            completed,
-            root,
-            TaskState::Completed,
-            Vec::new(),
-            None,
-        );
-        let board_task = task(
-            &fixture,
-            board,
-            Id::new(),
-            TaskState::Claimed,
-            vec![completed],
-            Some(fixture.run),
-        );
-        fixture.state.tasks.insert(completed, completed_task);
-        fixture.state.tasks.insert(board, board_task);
 
         let page = Id::new();
         let file = Id::new();
         let evidence = HashMap::from([(
             root,
             PrerequisiteEvidence {
-                task: None,
+                task: Some((0, completed)),
                 pages: vec![(page, "Parser spec".to_owned())],
                 files: vec![(file, "parser.rs".to_owned())],
             },
@@ -5518,27 +5412,15 @@ mod tests {
             .unwrap()
             .standing_instruction = Some("Standing Work parser-check was triggered.".to_owned());
         let completed = Id::new();
-        let board = Id::new();
-        let completed_task = task(
-            &fixture,
-            completed,
+        let evidence = HashMap::from([(
             root,
-            TaskState::Completed,
-            Vec::new(),
-            None,
-        );
-        let board_task = task(
-            &fixture,
-            board,
-            root,
-            TaskState::Claimed,
-            vec![completed],
-            Some(fixture.run),
-        );
-        fixture.state.tasks.insert(completed, completed_task);
-        fixture.state.tasks.insert(board, board_task);
+            PrerequisiteEvidence {
+                task: Some((0, completed)),
+                ..PrerequisiteEvidence::default()
+            },
+        )]);
 
-        let history = history_for_run(&fixture, root);
+        let history = history_for_run(&fixture, root, &evidence);
 
         let trigger = history
             .iter()

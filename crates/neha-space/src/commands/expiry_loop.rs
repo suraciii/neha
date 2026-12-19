@@ -628,10 +628,7 @@ mod tests {
                     .await
                     .unwrap()
                     .is_some_and(|view| view.state == neha::record::TaskState::Failed);
-                let hot_done = {
-                    let state = running.server.state.read().unwrap();
-                    !state.runs.contains_key(&run) && state.tasks.is_empty()
-                };
+                let hot_done = !running.server.state.read().unwrap().runs.contains_key(&run);
                 if sql_done && hot_done {
                     break;
                 }
@@ -667,11 +664,7 @@ mod tests {
             "fail_stale_runs commits TaskStateChanged(Failed) atomically with RunFinished"
         );
         assert!(task_failed.seq < finished.seq);
-        {
-            let state = running.server.state.read().unwrap();
-            assert!(!state.runs.contains_key(&run));
-            assert!(state.tasks.is_empty());
-        }
+        assert!(!running.server.state.read().unwrap().runs.contains_key(&run));
         let stored_task = running
             .server
             .store

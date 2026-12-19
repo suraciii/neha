@@ -255,8 +255,6 @@ fn fixture() -> Fixture {
         "versions": {},
     }))
     .unwrap();
-    state.pages.insert(page, page_record);
-    state.rebuild_page_acls();
     let task_view: TaskView = serde_json::from_value(json!({
         "task": task,
         "group": group,
@@ -273,7 +271,6 @@ fn fixture() -> Fixture {
         "changed_seq": Seq::from_i64(6).unwrap(),
     }))
     .unwrap();
-    state.tasks.insert(task, task_view);
     let board_view: BoardView = serde_json::from_value(json!({
         "board": board,
         "owner": admin,
@@ -336,6 +333,20 @@ fn fixture() -> Fixture {
         last_activity_seq: Seq::from_i64(1).unwrap(),
     };
     let mut cold = ColdSnapshot {
+        pages: HashMap::from([(page, page_record)]),
+        page_acls: HashMap::from([(
+            page,
+            PageAcl {
+                owner,
+                access: PageAccess::People {
+                    users: vec![member],
+                },
+                source_chat: chat,
+                bot,
+                read_only: false,
+            },
+        )]),
+        tasks: std::collections::BTreeMap::from([(task, task_view)]),
         messages: MessageLog::from_complete([message_view]),
         files: FileLog::from_complete([file_view]),
         ..ColdSnapshot::default()
@@ -450,12 +461,12 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
             },
         );
     }
-    for (task, view) in &state.tasks {
+    for (task, view) in &cold.tasks {
         routing
             .tasks
             .insert(*task, TaskRouting { group: view.group });
     }
-    for (page, record) in &state.pages {
+    for (page, record) in &cold.pages {
         routing.pages.insert(
             *page,
             PageRouting {
@@ -526,11 +537,11 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
             },
         );
     }
-    for (task, view) in &state.tasks {
+    for (task, view) in &cold.tasks {
         meta.tasks
             .insert(*task, crate::commit::TaskRoutingMeta { group: view.group });
     }
-    for (page, acl) in &state.page_acls {
+    for (page, acl) in &cold.page_acls {
         meta.pages.insert(
             *page,
             crate::commit::PageRoutingMeta {
@@ -834,7 +845,6 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
     let routing = catch_up_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
     let mut hot = fixture.state.hot().clone();
     hot.evict_cold_history();
-    assert!(hot.pages.is_empty(), "page content is evicted for the test");
     let authority = RoutingAuthority {
         routing,
         hot: HotPresence::default(),
@@ -922,9 +932,6 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
 
     // The control rows and every historical collection the cold path drops.
     assert!(!hot.runs.contains_key(&fixture.group_run));
-    assert!(hot.pages.is_empty());
-    assert!(hot.page_acls.is_empty());
-    assert!(hot.tasks.is_empty());
 
     let authority = RoutingAuthority {
         routing,
@@ -2006,7 +2013,7 @@ fn a_page_event_follows_page_access_not_the_chat() {
 
 #[test]
 fn a_page_access_change_reaches_the_source_board_reader() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     let reader = Id::new();
     let board = Id::new();
@@ -2023,7 +2030,7 @@ fn a_page_access_change_reaches_the_source_board_reader() {
     }))
     .unwrap();
     state.boards.insert(board, board_view);
-    state.page_acls.insert(
+    state.cold_mut().insert_page_acl(
         page,
         PageAcl {
             owner,
@@ -2072,11 +2079,11 @@ fn a_page_access_change_reaches_the_source_board_reader() {
 
 #[test]
 fn a_public_link_event_reaches_only_the_page_owner() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     let reader = Id::new();
     let page = Id::new();
-    state.page_acls.insert(
+    state.cold_mut().insert_page_acl(
         page,
         PageAcl {
             owner,

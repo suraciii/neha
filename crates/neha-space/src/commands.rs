@@ -2077,7 +2077,6 @@ pub(crate) async fn bot_page_save(
             Some(page) => {
                 let view = projected_page
                     .as_ref()
-                    .or_else(|| current.pages.get(&page).map(|record| &record.view))
                     .filter(|view| view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
                     .filter(|view| view.owner == token.acting)

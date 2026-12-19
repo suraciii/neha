@@ -244,13 +244,8 @@ impl ClaimSpace {
         .acting(self.owner)
     }
 
-    /// The Task as the SQL projection and a replay of the record hold it,
-    /// while verifying Hot `state.tasks` stays evicted.
+    /// The Task as the SQL projection and a replay of the record hold it.
     async fn task_everywhere(&self) -> (TaskView, TaskView, TaskView) {
-        assert!(
-            self.space.plane.state.read().unwrap().tasks.is_empty(),
-            "Hot state.tasks stays evicted under schema 50"
-        );
         let sql = self
             .space
             .plane
@@ -273,7 +268,7 @@ impl ClaimSpace {
         {
             replayed.apply(&event).unwrap();
         }
-        let replayed = replayed.tasks[&self.task].clone();
+        let replayed = replayed.task(self.task).unwrap().clone();
         (hot, sql, replayed)
     }
 
@@ -727,7 +722,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
 
     // The claim is one Run longer than the budget: the binding and the 64
     // Runs it continues are all read, so the last one still owns the Task.
-    let task = state.tasks[&task_id].clone();
+    let task = state.task(task_id).unwrap().clone();
     let chain = state.task_chain(&task);
     assert!(
         chain.is_complete(),
@@ -771,7 +766,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
     finished!(&mut state, binding);
     // The continuation decision reads the whole 65-Run chain and settles the
     // Task without touching the record.
-    let task = state.tasks[&task_id].clone();
+    let task = state.task(task_id).unwrap().clone();
     let chain = state.task_chain(&task);
     let snapshot = crate::board::Snapshot {
         chain,
@@ -802,10 +797,10 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
         );
     }
     assert_eq!(
-        state.tasks[&task_id].state,
+        state.task(task_id).unwrap().state,
         neha::record::TaskState::Completed
     );
-    assert_eq!(state.tasks[&task_id].active_run, None);
+    assert_eq!(state.task(task_id).unwrap().active_run, None);
 }
 
 /// Removes one Run's projection row, as a record that lost it would read.
@@ -1283,7 +1278,14 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
     .await
     .unwrap();
     assert!(
-        !space.state.read().unwrap().tasks.contains_key(&task),
+        space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .is_none(),
         "deleting the Board cascade-removes its Tasks"
     );
     assert_eq!(

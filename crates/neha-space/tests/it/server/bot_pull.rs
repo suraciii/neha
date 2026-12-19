@@ -634,9 +634,8 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
         .unwrap();
     assert_eq!(listed["total"], json!(2));
 
-    // Under schema 50, Hot `state.tasks` is always empty and `/api/bot/tasks`
-    // serves directly from authoritative SQL `tasks`.
-    assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
+    // Tasks are authoritative in SQL, so `/api/bot/tasks` serves directly
+    // from the projection.
     let listed: Value = pull(&running, &bot_token, "/api/bot/tasks")
         .await
         .json()

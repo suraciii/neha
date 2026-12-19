@@ -372,7 +372,7 @@ where
         .data
         .get("subagents_pending")
         .and_then(|value| value.as_bool());
-    super::board::apply_run_finished(state, data.run, data.status, subagents_pending);
+    super::board::apply_run_finished(state, cold, data.run, data.status, subagents_pending);
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);
     state.remove_handoff_observed(&data.run);
@@ -752,9 +752,15 @@ where
 }
 
 /// Projects one `RunWaiting` event into its Run and Conversation state.
-pub(super) fn apply_waiting<S>(state: &mut S, event: &Event, data: RunWaiting) -> Result<(), String>
+pub(super) fn apply_waiting<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunWaiting,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let (author, acting) = (event.author, event.acting);
     let run = required(
@@ -802,16 +808,22 @@ where
     if data.reason == RunWaitReason::Takeover || data.answer.is_some() {
         let waiting =
             optional(state.run(&data.run))?.is_some_and(|run| run.status == RunStatus::Waiting);
-        super::board::apply_run_waiting(state, data.run, waiting);
+        super::board::apply_run_waiting(state, cold, data.run, waiting);
     }
     state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Projects one `RunResumed` event into its Run and Conversation state.
-pub(super) fn apply_resumed<S>(state: &mut S, event: &Event, data: RunResumed) -> Result<(), String>
+pub(super) fn apply_resumed<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: RunResumed,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let run = required(
         state.run_mut(&data.run),
@@ -843,7 +855,7 @@ where
         // control notice. The worker and the Space therefore judge
         // every action against the same number.
     }
-    super::board::apply_run_waiting(state, data.run, false);
+    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -1147,9 +1159,6 @@ impl State {
     /// with a full replay without changing the snapshot format. Active Runs
     /// keep their recovery inputs, and repeated calls are harmless.
     pub fn prune_finished_replay_state(&mut self) {
-        // Snapshot decode omits derived indexes. Cold snapshot restore and
-        // rebuild paths finalize the Page ACLs alongside replay-only Run state.
-        self.rebuild_page_acls();
         let finished = self
             .runs
             .iter()

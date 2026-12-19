@@ -3711,8 +3711,9 @@ fn delivery_needed(
     active_runs: &[Id],
     resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
 ) -> bool {
-    let task = state.task_for_thread(child.chat, state.run_thread(child));
-    delivery_needed_with_task(state, bot, child, active_runs, task, resolved_chain)
+    // These tests exercise a Thread without a Board Task; the production path
+    // resolves the Task from the record before calling the same decision.
+    delivery_needed_with_task(state, bot, child, active_runs, None, resolved_chain)
 }
 
 fn delivery_needed_with_task(

@@ -1482,7 +1482,7 @@ fn projections_from_state(state: &crate::state::ReplayState) -> PushNotification
     for bot in state.bots.values() {
         projections.bot_names.insert(bot.id, bot.name.clone());
     }
-    for task in state.tasks.values() {
+    for task in state.tasks() {
         projections.tasks.insert(task.task, task.clone());
         projections
             .task_threads

@@ -11,7 +11,7 @@ fn a_page_projects_versions_and_its_own_access() {
     let computer = Id::new();
     let page = Id::new();
     let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     for (id, name, is_admin, seq) in [(owner, "Ada", true, 0), (member, "Eve", false, 1)] {
         state
             .apply(&event(

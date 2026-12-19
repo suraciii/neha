@@ -10,20 +10,21 @@ use neha::record::{
 use std::collections::HashSet;
 
 use super::{
-    BoardView, CanvasView, GroupMemberView, HasGrants, State, StateAccess, TaskView, required,
+    BoardView, CanvasView, ColdAccess, GroupMemberView, HasGrants, Lookup, StateAccess, TaskView,
+    required,
 };
 
 /// Whether every dependency of one Task is complete.
-fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
+fn ready<C: ColdAccess>(cold: &C, task: &TaskView) -> bool {
     task.needs.iter().all(|need| {
-        state
-            .task(need)
+        cold.task(need)
+            .loaded()
             .is_some_and(|task| task.state == TaskState::Completed)
     })
 }
 
-fn depends_on<S: StateAccess>(
-    state: &S,
+fn depends_on<C: ColdAccess>(
+    cold: &C,
     from: Id,
     target: Id,
     seen: &mut std::collections::HashSet<Id>,
@@ -31,17 +32,17 @@ fn depends_on<S: StateAccess>(
     if !seen.insert(from) {
         return false;
     }
-    let Some(task) = state.task(&from) else {
+    let Lookup::Loaded(task) = cold.task(&from) else {
         return false;
     };
     task.needs
         .iter()
-        .any(|need| *need == target || depends_on(state, *need, target, seen))
+        .any(|need| *need == target || depends_on(cold, *need, target, seen))
 }
 
 /// Whether replacing one Task's needs would make a cycle.
-pub fn forms_cycle(state: &State, task: Id, needs: &[Id]) -> bool {
-    forms_cycle_access(state, task, needs)
+pub fn forms_cycle<C: ColdAccess>(cold: &C, task: Id, needs: &[Id]) -> bool {
+    forms_cycle_access(cold, task, needs)
 }
 
 /// Whether replacing one Task's needs would make a cycle within a SQL-fetched
@@ -72,25 +73,25 @@ pub fn forms_cycle_in_map(
         .any(|need| depends_on_map(tasks, *need, task, &mut std::collections::HashSet::new()))
 }
 
-fn forms_cycle_access<S: StateAccess>(state: &S, task: Id, needs: &[Id]) -> bool {
+fn forms_cycle_access<C: ColdAccess>(cold: &C, task: Id, needs: &[Id]) -> bool {
     needs
         .iter()
-        .any(|need| depends_on(state, *need, task, &mut std::collections::HashSet::new()))
+        .any(|need| depends_on(cold, *need, task, &mut std::collections::HashSet::new()))
 }
 
 /// Recomputes the waiting/ready state of downstream Tasks.
-fn unlock<S: StateAccess>(state: &mut S) {
+fn unlock<C: ColdAccess>(cold: &mut C) {
     loop {
-        let unlocked = state
+        let unlocked = cold
             .tasks()
-            .filter(|task| task.state == TaskState::Waiting && ready(state, task))
+            .filter(|task| task.state == TaskState::Waiting && ready(cold, task))
             .map(|task| task.task)
             .collect::<Vec<_>>();
         if unlocked.is_empty() {
             break;
         }
         for task in unlocked {
-            if let Some(task) = state.task_mut(&task) {
+            if let Lookup::Loaded(task) = cold.task_mut(&task) {
                 task.state = TaskState::Ready;
             }
         }
@@ -111,7 +112,7 @@ where
     if !state.is_threaded_container(data.group) {
         return Err("a Task belongs to a known Group".to_owned());
     }
-    if state.task(&data.task).is_some() {
+    if matches!(cold.task(&data.task), Lookup::Loaded(_)) {
         return Err("a Task is created once".to_owned());
     }
     let message = required(
@@ -137,46 +138,46 @@ where
         created: event.at,
         changed_seq: event.seq,
     };
-    state.insert_task(data.task, task);
-    unlock(state);
+    cold.insert_task(data.task, task);
+    unlock(cold);
     Ok(())
 }
 
 /// Applies one `neha.task.updated` event.
-pub(super) fn apply_updated<S>(
-    state: &mut S,
+pub(super) fn apply_updated<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: TaskUpdated,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let view = state
-        .task(&data.task)
-        .cloned()
-        .ok_or("an updated Task must exist")?;
+    let view = required(cold.task(&data.task), "an updated Task must exist")?.clone();
     if let Some(needs) = &data.needs {
         if needs.contains(&data.task) {
             return Err("a Task cannot need itself".to_owned());
         }
         for need in needs {
-            if state.task(need).is_none_or(|need| need.group != view.group) {
+            if !matches!(
+                cold.task(need),
+                Lookup::Loaded(need) if need.group == view.group
+            ) {
                 return Err("a Task depends on a Task in its Group".to_owned());
             }
         }
-        if forms_cycle_access(state, data.task, needs) {
+        if forms_cycle_access(cold, data.task, needs) {
             return Err("a Task's dependencies cannot form a cycle".to_owned());
         }
     }
     let needs_now = data.needs.clone().unwrap_or_else(|| view.needs.clone());
     let needs_complete = needs_now.iter().all(|need| {
-        state
-            .task(need)
+        cold.task(need)
+            .loaded()
             .is_some_and(|need| need.state == TaskState::Completed)
     });
-    let task = state
-        .task_mut(&data.task)
-        .ok_or("an updated Task must exist")?;
+    let task = required(cold.task_mut(&data.task), "an updated Task must exist")?;
     if data.clear_assignee.unwrap_or(false) {
         task.assignee = None;
     } else if let Some(assignee) = data.assignee {
@@ -196,29 +197,30 @@ where
         };
     }
     task.changed_seq = event.seq;
-    unlock(state);
+    unlock(cold);
     Ok(())
 }
 
 /// Applies one `neha.task.state_changed` event.
-pub(super) fn apply_state_changed<S>(
-    state: &mut S,
+pub(super) fn apply_state_changed<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: TaskStateChanged,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let needs_complete = state.task(&data.task).is_some_and(|task| {
+    let needs_complete = matches!(cold.task(&data.task), Lookup::Loaded(task) if {
         task.needs.iter().all(|need| {
-            state
+            cold
                 .task(need)
+                .loaded()
                 .is_some_and(|need| need.state == TaskState::Completed)
         })
     });
-    let task = state
-        .task_mut(&data.task)
-        .ok_or("a changed Task must exist")?;
+    let task = required(cold.task_mut(&data.task), "a changed Task must exist")?;
     if task.state == data.state {
         // A Task keeps one binding at a time, and a new binding is a state
         // change even when the state stays `claimed`: a Subagent delivery
@@ -282,7 +284,7 @@ where
             task.claimed_by = None;
         }
     }
-    unlock(state);
+    unlock(cold);
     Ok(())
 }
 
@@ -598,7 +600,7 @@ where
         cold.remove_files_in_chats(&chats, event.seq);
         cold.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
-        state.retain_tasks(|_, task| task.group != data.board);
+        cold.retain_tasks(|_, task| task.group != data.board);
         cold.retain_approvals(|_, approval| approval.chat != data.board);
         state.retain_questions(|_, question| question.chat != data.board);
         cold.retain_vault_requests(|_, request| request.chat != data.board);
@@ -643,13 +645,18 @@ where
 /// whole claim for every record this version commits and writes the explicit
 /// `TaskStateChanged`, including the explicit `blocked` record that follows a
 /// release which leaves another participant waiting.
-pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
+pub(super) fn apply_run_waiting<S: StateAccess, C: ColdAccess>(
+    _state: &mut S,
+    cold: &mut C,
+    run: Id,
+    waiting: bool,
+) {
     let expected = if waiting {
         TaskState::Claimed
     } else {
         TaskState::Blocked
     };
-    let Some(task) = state
+    let Some(task) = cold
         .tasks()
         .find(|task| task.active_run == Some(run))
         .filter(|task| task.state == expected)
@@ -657,7 +664,7 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
     else {
         return;
     };
-    let Some(task) = state.task_mut(&task) else {
+    let Lookup::Loaded(task) = cold.task_mut(&task) else {
         return;
     };
     task.state = if waiting {
@@ -676,14 +683,15 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
 /// only serves records from before that rule: settling a Task the reactor
 /// already settled would overwrite its decision, and reading a missing field as
 /// `false` would settle a Task that still owns Subagents.
-pub(super) fn apply_run_finished<S: StateAccess>(
+pub(super) fn apply_run_finished<S: StateAccess, C: ColdAccess>(
     state: &mut S,
+    cold: &mut C,
     run: neha::id::Id,
     status: neha::record::RunStatus,
     subagents_pending: Option<bool>,
 ) {
     let Some(subagents_pending) = subagents_pending else {
-        settle_historical_run_finished(state, run, status);
+        settle_historical_run_finished(state, cold, run, status);
         return;
     };
     // The field is present: this version wrote the record, and the reactor
@@ -693,19 +701,20 @@ pub(super) fn apply_run_finished<S: StateAccess>(
 }
 
 /// Settles the Task one pre-reactor `RunFinished` was working.
-fn settle_historical_run_finished<S: StateAccess>(
-    state: &mut S,
+fn settle_historical_run_finished<S: StateAccess, C: ColdAccess>(
+    _state: &mut S,
+    cold: &mut C,
     run: neha::id::Id,
     status: neha::record::RunStatus,
 ) {
-    let Some(task) = state
+    let Some(task) = cold
         .tasks()
         .find(|task| task.active_run == Some(run))
         .map(|task| task.task)
     else {
         return;
     };
-    let Some(task) = state.task_mut(&task) else {
+    let Lookup::Loaded(task) = cold.task_mut(&task) else {
         return;
     };
     match status {
@@ -718,7 +727,7 @@ fn settle_historical_run_finished<S: StateAccess>(
     }
     task.active_run = None;
     task.claimed_by = None;
-    unlock(state);
+    unlock(cold);
 }
 
 #[cfg(test)]
@@ -1013,9 +1022,9 @@ mod tests {
         assert_eq!(state.boards[&board], before);
     }
 
-    fn claimed_task(state: &mut State, run: Id) {
+    fn claimed_task(state: &mut ReplayState, run: Id) -> Id {
         let task = Id::new();
-        state.tasks.insert(
+        state.cold_mut().insert_task(
             task,
             TaskView {
                 task,
@@ -1033,6 +1042,7 @@ mod tests {
                 changed_seq: neha::seq::Seq::ZERO,
             },
         );
+        task
     }
 
     #[test]
@@ -1044,17 +1054,19 @@ mod tests {
         // already settled it (or will, in this batch).
         let run = Id::new();
         let mut state = ReplayState::default();
-        claimed_task(&mut state, run);
-        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, Some(true));
-        let task = state.tasks.values().next().expect("the Task");
+        let task_id = claimed_task(&mut state, run);
+        let (hot, cold) = state.parts_mut();
+        apply_run_finished(hot, cold, run, RunStatus::Succeeded, Some(true));
+        let task = state.task(task_id).expect("the Task");
         assert_eq!(task.state, TaskState::Claimed);
         assert_eq!(task.active_run, Some(run));
 
         let run = Id::new();
         let mut state = ReplayState::default();
-        claimed_task(&mut state, run);
-        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, Some(false));
-        let task = state.tasks.values().next().expect("the Task");
+        let task_id = claimed_task(&mut state, run);
+        let (hot, cold) = state.parts_mut();
+        apply_run_finished(hot, cold, run, RunStatus::Succeeded, Some(false));
+        let task = state.task(task_id).expect("the Task");
         assert_eq!(
             task.state,
             TaskState::Claimed,
@@ -1064,9 +1076,10 @@ mod tests {
         // A record written before the field existed still settles here.
         let run = Id::new();
         let mut state = ReplayState::default();
-        claimed_task(&mut state, run);
-        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, None);
-        let task = state.tasks.values().next().expect("the Task");
+        let task_id = claimed_task(&mut state, run);
+        let (hot, cold) = state.parts_mut();
+        apply_run_finished(hot, cold, run, RunStatus::Succeeded, None);
+        let task = state.task(task_id).expect("the Task");
         assert_eq!(task.state, TaskState::Completed);
         assert_eq!(task.active_run, None);
     }

@@ -20,6 +20,12 @@
 //! writers apply (#657), and the reducer deletes those typed ids instead of
 //! retaining the Run map.
 //!
+//! Pages travel with the event that names one, and `UserRemoved` loads every
+//! Page its owner holds; `BotDeleted` loads its Pages as one snapshot
+//! (`sql_pages_by_bot`) so the cascade removes writable Pages while read-only
+//! archives survive. Task events load the Task, its dependency closure, and
+//! (when a completion may unlock dependents) the waiting Tasks of its Group.
+//!
 //! A batch that point-reads another historical collection needs that
 //! collection's own preload entries.
 
@@ -27,16 +33,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageAccess, PageCardReference,
-    StandingOutcome,
+    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageCardReference, StandingOutcome,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    ColdSnapshot, FileLog, FileView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView,
-    ReadSet, RunView, State, StateAccess, TaskView,
+    ColdSnapshot, FileLog, FileView, MessageLog, MessageView, QuestionView, ReadSet, RunView,
+    State, StateAccess,
 };
 
 use super::StoreError;
@@ -93,6 +98,8 @@ pub struct PreloadRequest {
     pub sql_messages: BTreeSet<(Id, Id)>,
     /// Page IDs to fetch from `pages` + `page_versions`.
     pub sql_pages: BTreeSet<Id>,
+    /// Bots whose Pages must be loaded from `pages` on `BotDeleted`.
+    pub sql_pages_by_bot: BTreeSet<Id>,
     /// Owner IDs whose Pages must be loaded from `pages` on `UserRemoved`.
     pub page_owner_scopes: BTreeSet<Id>,
     /// Task IDs to fetch from `tasks`.
@@ -159,6 +166,7 @@ impl Default for PreloadRequest {
             message_cursors: BTreeSet::new(),
             sql_messages: BTreeSet::new(),
             sql_pages: BTreeSet::new(),
+            sql_pages_by_bot: BTreeSet::new(),
             page_owner_scopes: BTreeSet::new(),
             sql_tasks: BTreeSet::new(),
             chase_task_needs_direct: BTreeSet::new(),
@@ -198,6 +206,7 @@ impl PreloadRequest {
             || !self.message_cursors.is_empty()
             || !self.sql_messages.is_empty()
             || !self.sql_pages.is_empty()
+            || !self.sql_pages_by_bot.is_empty()
             || !self.page_owner_scopes.is_empty()
             || !self.sql_tasks.is_empty()
             || !self.chase_task_needs_direct.is_empty()
@@ -356,15 +365,15 @@ impl PreloadRequest {
                 }
                 EventData::TaskCreated(created) => {
                     request.message(created.group, created.root_message, &batch_messages);
-                    request.task(base, &batch_tasks, created.task);
+                    request.task(&batch_tasks, created.task);
                     for need in &created.needs {
-                        request.task(base, &batch_tasks, *need);
+                        request.task(&batch_tasks, *need);
                     }
                     batch_tasks.insert(created.task);
                     batch_task_needs.insert(created.task, created.needs);
                 }
                 EventData::TaskUpdated(updated) => {
-                    request.task(base, &batch_tasks, updated.task);
+                    request.task(&batch_tasks, updated.task);
                     if let Some(needs) = &updated.needs {
                         let mut queue: Vec<Id> = needs.clone();
                         let mut visited: HashSet<Id> = HashSet::new();
@@ -372,27 +381,23 @@ impl PreloadRequest {
                             if !visited.insert(need) {
                                 continue;
                             }
-                            request.task(base, &batch_tasks, need);
+                            request.task(&batch_tasks, need);
                             if batch_tasks.contains(&need) {
                                 if let Some(children) = batch_task_needs.get(&need) {
                                     queue.extend(children.iter().copied());
                                 }
-                            } else if !base.tasks.contains_key(&need) {
+                            } else {
                                 request.chase_task_needs_transitive.insert(need);
                             }
                         }
                         batch_task_needs.insert(updated.task, needs.clone());
-                    } else if !base.tasks.contains_key(&updated.task)
-                        && !batch_tasks.contains(&updated.task)
-                    {
+                    } else if !batch_tasks.contains(&updated.task) {
                         request.chase_task_needs_direct.insert(updated.task);
                     }
                 }
                 EventData::TaskStateChanged(changed) => {
-                    request.task(base, &batch_tasks, changed.task);
-                    if !base.tasks.contains_key(&changed.task)
-                        && !batch_tasks.contains(&changed.task)
-                    {
+                    request.task(&batch_tasks, changed.task);
+                    if !batch_tasks.contains(&changed.task) {
                         request.chase_task_needs_direct.insert(changed.task);
                     }
                     if changed.state == neha::record::TaskState::Completed {
@@ -616,11 +621,6 @@ impl PreloadRequest {
                     file_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Chats(chats));
                     request.page_owner_scopes.insert(removed.user);
-                    for (page, acl) in &base.page_acls {
-                        if acl.owner == removed.user && acl.access != PageAccess::OwnerOnly {
-                            request.page(*page, true);
-                        }
-                    }
                 }
                 EventData::BotDeleted(deleted) => {
                     let chats = take_chats(&mut chats, |(_, bot)| *bot == deleted.bot);
@@ -629,6 +629,7 @@ impl PreloadRequest {
                         bot: deleted.bot,
                         chats,
                     });
+                    request.sql_pages_by_bot.insert(deleted.bot);
                 }
                 _ => {}
             }
@@ -702,8 +703,8 @@ impl PreloadRequest {
         self.sql_group_threads.insert((group, thread));
     }
 
-    fn task(&mut self, base: &State, batch_tasks: &HashSet<Id>, task: Id) {
-        if !base.tasks.contains_key(&task) && !batch_tasks.contains(&task) {
+    fn task(&mut self, batch_tasks: &HashSet<Id>, task: Id) {
+        if !batch_tasks.contains(&task) {
             self.sql_tasks.insert(task);
         }
     }
@@ -786,12 +787,6 @@ pub struct PreloadBatch {
     pub watermark: Seq,
     /// Whether the reader observed a different cursor than the request named.
     pub stale: bool,
-    /// The projected Pages and their immutable versions.
-    pub pages: HashMap<Id, PageRecord>,
-    /// The projected Page ACLs (for `UserRemoved` ACL sync & `PageCreated` checks).
-    pub page_acls: HashMap<Id, PageAcl>,
-    /// The projected Tasks not resident in Hot `State::tasks`.
-    pub tasks: BTreeMap<Id, TaskView>,
     /// The projected cold collections loaded for this batch.
     pub cold: ColdSnapshot,
     /// The projected terminal Runs not resident in Hot `State::runs`.
@@ -812,9 +807,6 @@ impl PreloadBatch {
         Self {
             watermark,
             stale: false,
-            pages: HashMap::new(),
-            page_acls: HashMap::new(),
-            tasks: BTreeMap::new(),
             cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
@@ -846,9 +838,6 @@ impl PreloadBatch {
         Self {
             watermark,
             stale: false,
-            pages: HashMap::new(),
-            page_acls: HashMap::new(),
-            tasks: BTreeMap::new(),
             cold,
             runs: HashMap::new(),
             questions: HashMap::new(),
@@ -879,39 +868,6 @@ impl PreloadBatch {
         for (scope, ids) in active_run_ids {
             self.active_run_ids.entry(scope).or_default().extend(ids);
         }
-        self
-    }
-
-    /// Attaches preloaded Pages (and populates their `page_acls` entries).
-    #[must_use]
-    pub fn with_pages(mut self, pages: HashMap<Id, PageRecord>) -> Self {
-        for (id, record) in &pages {
-            self.page_acls.insert(
-                *id,
-                PageAcl {
-                    owner: record.view.owner,
-                    access: record.view.access.clone(),
-                    source_chat: record.view.chat,
-                    bot: record.view.bot,
-                    read_only: record.view.read_only,
-                },
-            );
-        }
-        self.pages = pages;
-        self
-    }
-
-    /// Attaches preloaded Page ACLs.
-    #[must_use]
-    pub fn with_page_acls(mut self, page_acls: HashMap<Id, PageAcl>) -> Self {
-        self.page_acls.extend(page_acls);
-        self
-    }
-
-    /// Attaches preloaded Tasks.
-    #[must_use]
-    pub fn with_tasks(mut self, tasks: BTreeMap<Id, TaskView>) -> Self {
-        self.tasks = tasks;
         self
     }
 
@@ -1445,6 +1401,105 @@ mod tests {
                 .contains(&(run, 1, "c2".to_owned())),
             "VaultAnswered for in-batch call c2 needs no SQL preload"
         );
+    }
+
+    #[test]
+    fn bot_deletion_preloads_its_pages_and_user_removal_its_owned_pages() {
+        let state = State::default();
+        let bot = Id::new();
+        let user = Id::new();
+        let page = Id::new();
+        let chat = Id::new();
+        let owner = Id::new();
+        let drafts = vec![
+            draft(
+                EventKind::BotDeleted,
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            ),
+            draft(
+                EventKind::UserRemoved,
+                json!({"user": user, "owner": owner}),
+            ),
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({
+                    "page": page,
+                    "owner": user,
+                    "bot": bot,
+                    "source_chat": chat,
+                    "title": "Report",
+                }),
+            ),
+        ];
+        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        assert!(request.sql_pages_by_bot.contains(&bot));
+        assert!(request.page_owner_scopes.contains(&user));
+        assert!(request.sql_pages.contains(&page));
+        assert!(request.read_set.contains::<crate::state::Pages>(&page));
+        assert!(request.needs_projection_read());
+    }
+
+    #[test]
+    fn task_events_chase_their_needs_and_unlock_dependents_from_sql() {
+        let state = State::default();
+        let group = Id::new();
+        let root = Id::new();
+        let owner = Id::new();
+        let bot = Id::new();
+        let created = Id::new();
+        let need_a = Id::new();
+        let need_b = Id::new();
+        let updated = Id::new();
+        let completed = Id::new();
+        let task = |id: Id, needs: Vec<Id>, state: &str| {
+            json!({
+                "task": id,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": state,
+                "tags": [],
+                "needs": needs,
+            })
+        };
+        let drafts = vec![
+            draft(EventKind::TaskCreated, task(created, Vec::new(), "ready")),
+            draft(
+                EventKind::TaskUpdated,
+                json!({"task": created, "needs": [need_a, need_b]}),
+            ),
+            draft(
+                EventKind::TaskUpdated,
+                json!({"task": updated, "tags": ["ops"]}),
+            ),
+            draft(
+                EventKind::TaskStateChanged,
+                json!({
+                    "task": completed,
+                    "state": "completed",
+                    "run": null,
+                    "bot": null,
+                    "by": owner,
+                }),
+            ),
+        ];
+        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        for id in [created, need_a, need_b, updated, completed] {
+            assert!(
+                request.sql_tasks.contains(&id),
+                "the SQL Task preload names {id}"
+            );
+        }
+        assert!(request.chase_task_needs_transitive.contains(&need_a));
+        assert!(request.chase_task_needs_transitive.contains(&need_b));
+        assert!(request.chase_task_needs_direct.contains(&updated));
+        assert!(request.chase_task_needs_direct.contains(&completed));
+        assert!(request.chase_task_unlocks.contains(&completed));
+        assert!(!request.chase_task_needs_direct.contains(&created));
+        // Batch-created tasks are known without another lookup.
+        assert!(!request.sql_tasks.contains(&Id::new()));
+        let _ = (group, root, owner, bot);
     }
 
     #[test]

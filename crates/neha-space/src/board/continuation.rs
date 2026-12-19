@@ -665,7 +665,6 @@ mod tests {
         let binding_id = binding.id;
         state.runs.insert(binding_id, binding);
         state.runs.insert(child.id, child);
-        state.tasks.insert(task.task, task.clone());
         (state, task)
     }
 

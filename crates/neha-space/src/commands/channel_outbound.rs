@@ -1647,25 +1647,14 @@ async fn finished_run_cards(
     let Some((_, reference)) = scan.page else {
         return (None, action, invitation);
     };
-    let title = {
-        let from_state = server.state.read().ok().and_then(|state| {
-            state
-                .pages
-                .get(&reference.page)
-                .map(|record| record.view.title.clone())
-        });
-        match from_state {
-            Some(title) => Some(title),
-            None => server
-                .store
-                .reader()
-                .page_by_id(reference.page)
-                .await
-                .ok()
-                .flatten()
-                .map(|view| view.title),
-        }
-    };
+    let title = server
+        .store
+        .reader()
+        .page_by_id(reference.page)
+        .await
+        .ok()
+        .flatten()
+        .map(|view| view.title);
     let page = FinishedRunPage {
         page: reference.page,
         title: title
@@ -1973,27 +1962,14 @@ async fn page_summary(server: &SpaceServer, page: Id, acting: Id) -> Option<Stri
     if !page_readable(server, page, acting).await {
         return None;
     }
-    let sha256 = {
-        let from_state = server.state.read().ok().and_then(|state| {
-            state
-                .pages
-                .get(&page)
-                .map(|record| record.view.sha256.clone())
-        });
-        match from_state {
-            Some(sha256) => sha256,
-            None => {
-                server
-                    .store
-                    .reader()
-                    .page_by_id(page)
-                    .await
-                    .ok()
-                    .flatten()?
-                    .sha256
-            }
-        }
-    };
+    let sha256 = server
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .ok()
+        .flatten()?
+        .sha256;
     let bytes = server.blobs.get(&sha256).await.ok()?;
     // Access can be revoked while the blob read is in flight; never derive or
     // return a summary for a Page the acting User no longer reads.
@@ -3790,15 +3766,14 @@ async fn send_terminal_text(server: &Arc<SpaceServer>, connection: &ChannelConne
 /// and desktop viewing: a Board being viewed suppresses all of its entries.
 #[cfg(test)]
 fn live_terminal_entries(
-    state: &State,
+    state: &crate::state::ReplayState,
     presence: &crate::presence::Presence,
     owner: Id,
     entries: Vec<TerminalEntry>,
 ) -> Vec<TerminalEntry> {
     let tasks: HashMap<Id, crate::state::TaskView> = state
-        .tasks
-        .iter()
-        .map(|(id, task)| (*id, task.clone()))
+        .tasks()
+        .map(|task| (task.task, task.clone()))
         .collect();
     live_terminal_entries_with(state, presence, owner, entries, &tasks)
 }
@@ -5817,7 +5792,7 @@ mod tests {
         let transition = 7_i64;
         let mut state = fixture.state;
         for (task, group) in [(board_task, fixture.board), (group_task, fixture.group)] {
-            state.tasks.insert(
+            state.cold_mut().insert_task(
                 task,
                 crate::state::TaskView {
                     task,
@@ -5886,7 +5861,7 @@ mod tests {
         let fixture = permission_fixture();
         let mut state = fixture.state;
         let task = Id::new();
-        state.tasks.insert(
+        state.cold_mut().insert_task(
             task,
             crate::state::TaskView {
                 task,
@@ -5932,7 +5907,7 @@ mod tests {
             vec![10]
         );
         // A reopened Task suppresses both stale terminal transitions.
-        state.tasks.get_mut(&task).unwrap().state = TaskState::Claimed;
+        state.cold_mut().task_mut(&task).loaded().unwrap().state = TaskState::Claimed;
         assert!(
             live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7), entry(10)],)
                 .is_empty()

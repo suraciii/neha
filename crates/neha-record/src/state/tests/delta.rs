@@ -12,7 +12,7 @@ use crate::commit::CommitPlan;
 use crate::state::overlay::{Change, GroupChange, probes};
 use crate::state::{
     ColdAccess, ColdSnapshot, FileLog, FileView, HistoryChange, MessageLog, ReadSet, StateAccess,
-    StateCollections, TaskView, WakeupState,
+    StateCollections, TaskView, WakeupState, required,
 };
 
 fn seq(value: i64) -> Seq {
@@ -970,9 +970,9 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     let mut base = State::default();
     base.user_order.push(old);
     base.handoff_runs.insert(old);
-    base.tasks.insert(old_task, task(old_task));
     let base_cold = ColdSnapshot {
         group_threads: HashMap::from([(group, HashMap::from([(old_thread, thread(old_thread))]))]),
+        tasks: std::collections::BTreeMap::from([(old_task, task(old_task))]),
         ..ColdSnapshot::default()
     };
 
@@ -984,12 +984,11 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     overlay.push_user_order(new);
     overlay.remove_handoff_run(&old);
     overlay.insert_handoff_run(new);
-    overlay
-        .task_mut(&old_task)
+    required(cold.task_mut(&old_task), "the Task")
         .unwrap()
         .tags
         .push("updated".to_owned());
-    overlay.insert_task(new_task, task(new_task));
+    cold.insert_task(new_task, task(new_task));
     cold.remove_group_threads(group);
     cold.create_group_threads(group);
     cold.insert_group_thread(group, new_thread, thread(new_thread));
@@ -1002,12 +1001,11 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
     assert_state_eq_ignoring_ephemeral(&applied, &delta.materialize(&base));
     assert_eq!(applied.user_order, vec![new]);
     assert_eq!(applied.handoff_runs, HashSet::from([new]));
-    assert!(applied.tasks.contains_key(&new_task));
-    assert_eq!(applied.tasks[&old_task].tags, vec!["updated"]);
-
     let cold_delta = cold.into_delta();
     let mut applied_cold = base_cold.clone();
     cold_delta.apply_to(&mut applied_cold);
+    assert!(applied_cold.tasks.contains_key(&new_task));
+    assert_eq!(applied_cold.tasks[&old_task].tags, vec!["updated"]);
     assert_eq!(
         applied_cold
             .group_threads
@@ -1164,8 +1162,10 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
                 seq,
             ))
             .unwrap();
-        direct.pages.get_mut(&page).unwrap().view.access =
-            PageAccess::People { users: vec![owner] };
+        required(direct.cold_mut().page_mut(&page), "the Page")
+            .unwrap()
+            .view
+            .access = PageAccess::People { users: vec![owner] };
     }
     let run = Id::new();
     direct
@@ -1177,13 +1177,10 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
             16,
         ))
         .unwrap();
-    let base = ReplayState::from_snapshot(
-        direct.hot().clone(),
-        ColdSnapshot::new(Seq::from_i64(16).unwrap()),
-    );
+    let base = direct.clone();
     let mut direct = base.clone();
     let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
-    let mut cold = ColdStore::complete();
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     let mut next_seq = 17;
     let computer = base.bots[&bot].computer;
     let mut push = |kind, author, data| {
@@ -1938,6 +1935,9 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         "messages",
         "files",
         "group_threads",
+        "pages",
+        "page_acls",
+        "tasks",
     ] {
         assert!(
             !state_fields.contains(cold),

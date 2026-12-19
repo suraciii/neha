@@ -293,7 +293,7 @@ fn deleting_a_bot_removes_its_standing_work() {
 
 #[test]
 fn an_old_bot_deletion_still_removes_pages_without_an_archive_event() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     let reader = Id::new();
     a_user(&mut state, owner, 1);
@@ -355,7 +355,7 @@ fn an_old_bot_deletion_still_removes_pages_without_an_archive_event() {
             8,
         ))
         .unwrap();
-    assert!(!state.pages.contains_key(&page));
+    assert!(state.page(page).is_none());
 }
 
 #[test]

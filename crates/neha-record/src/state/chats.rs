@@ -258,7 +258,7 @@ where
         let reference: PageCardReference = serde_json::from_value(input.clone())
             .map_err(|_| "a Page Card must name its Page and version".to_owned())?;
         let page = required(
-            state.page(&reference.page),
+            cold.page(&reference.page),
             "a Page Card must name an existing Page",
         )?;
         if reference.version == 0 || reference.version > page.view.current_version {

@@ -58,7 +58,7 @@ where
         "a Question must belong to an existing run",
     )?;
     waits::transition(run, WaitTransition::EnterQuestion(data.question))?;
-    super::board::apply_run_waiting(state, data.run, true);
+    super::board::apply_run_waiting(state, cold, data.run, true);
     state.insert_question(
         data.question,
         QuestionView {
@@ -163,19 +163,21 @@ where
     )?;
     question.decision = Some(data.decision);
     question.answer = data.message;
-    super::board::apply_run_waiting(state, data.run, false);
+    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }
 
 /// Expires one unattended Question and resumes the Run.
-pub(super) fn apply_expired<S>(
+pub(super) fn apply_expired<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: QuestionExpired,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let question = required(
         state.question(&data.question),
@@ -203,7 +205,7 @@ where
         "an expired Question must have been requested",
     )?
     .expired = true;
-    super::board::apply_run_waiting(state, data.run, false);
+    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }

@@ -107,7 +107,7 @@ impl ProjectionPlanner {
         let mut event_rows = EventRows::from_events(events)?;
         collect_messages(cold_delta, &mut output)?;
         collect_files(cold_delta, &mut output)?;
-        collect_pages(delta, events, &mut output)?;
+        collect_pages(cold_delta, events, &mut output)?;
         collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
         for scope in scopes {
             output.delete(ProjectionMutation::RunScopeDelete {
@@ -122,7 +122,7 @@ impl ProjectionPlanner {
             if let RunScope::Bot { bot, .. } = scope {
                 output.delete(ProjectionMutation::ApprovalBotDelete { bot_id: *bot });
                 output.delete(ProjectionMutation::CompactionBotDelete { bot_id: *bot });
-                let keep_page_ids: Vec<Id> = delta
+                let keep_page_ids: Vec<Id> = cold_delta
                     .pages
                     .changes
                     .iter()
@@ -179,7 +179,7 @@ impl ProjectionPlanner {
         }
         collect_approvals_and_questions(base, delta, cold_delta, &mut output)?;
         collect_compactions(cold_base, cold_delta, &mut event_rows, &mut output)?;
-        collect_tasks(delta, &mut output)?;
+        collect_tasks(cold_delta, &mut output)?;
         collect_threads(cold_base, cold_delta, &mut output)?;
         collect_standing_firings(cold_delta, &mut event_rows, &mut output)?;
         collect_group_bot_activity(base, delta, cold_delta, &event_rows, &mut output)?;
@@ -831,7 +831,7 @@ enum PublicLinkChange {
 }
 
 fn collect_pages(
-    delta: &StateDelta,
+    cold_delta: &ColdDelta,
     events: &[neha::record::Event],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
@@ -897,13 +897,13 @@ fn collect_pages(
             _ => {}
         }
     }
-    for (id, change) in &delta.pages.changes {
+    for (id, change) in &cold_delta.pages.changes {
         match change {
             Change::Upsert(touch) => output.upsert(&page_row(&touch.value)?, false)?,
             Change::Delete { .. } => output.delete_page(*id),
         }
     }
-    let final_pages = delta
+    let final_pages = cold_delta
         .pages
         .changes
         .iter()
@@ -919,7 +919,7 @@ fn collect_pages(
     // A Page the batch deleted has no link to write; its `PageDelete` removes
     // the row the cascade takes.
     for (page, change) in links {
-        let deleted = delta
+        let deleted = cold_delta
             .pages
             .changes
             .iter()
@@ -1026,10 +1026,10 @@ fn task_row(task: &TaskView) -> Result<TaskRow, ProjectionMaterializeError> {
 }
 
 fn collect_tasks(
-    delta: &StateDelta,
+    cold_delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (id, change) in &delta.tasks.changes {
+    for (id, change) in &cold_delta.tasks.changes {
         match change {
             Change::Upsert(touch) => output.upsert(&task_row(&touch.value)?, false)?,
             Change::Delete { .. } => output.delete(ProjectionMutation::TaskDelete(*id)),

@@ -1572,7 +1572,6 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         }),
         "a RunFinished during the library/admit wait records no Page"
     );
-    assert!(running.test_fields().state.read().unwrap().pages.is_empty());
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
