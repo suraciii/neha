@@ -157,10 +157,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     event.kind === "neha.provider.added" ||
     event.kind === "neha.provider.removed"
   ) {
-    // The first Bot arrives after setup connects a Provider. A wide window
-    // opens the default Chat once that event brings the first conversation;
-    // a phone keeps its roster until the User chooses one. A burst starts one
-    // read and queues one reread, so the last event still asks for the open.
+    // The first Bot arrives with the workspace or after a Provider connects.
+    // A wide window opens the default Chat once that event brings the first
+    // conversation; a phone keeps its roster until the User chooses one. A
+    // burst starts one read and queues one reread, so the last event still
+    // asks for the open.
     const firstOpen =
       !host.isMobile() && host.chat.chats.length === 0 && host.chat.groups.length === 0;
     void host.record().loadWorkspace(firstOpen);

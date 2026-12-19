@@ -234,66 +234,38 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("sets the Primary Bot from the roster row menu and offers no Clear", async () => {
+  it("protects the Primary Bot in its row menu and offers no Primary switch", async () => {
     space.chats = [space.chat, space.otherChat];
+    space.primaryBot = space.bot.id;
     const view = await openChat();
-    space.primaryBot = space.otherBot.id;
-    record("neha.user.primary_bot_set", { user: "u1", bot: space.otherBot.id });
-    await waitFor(() =>
-      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
-    );
+    const labels = () =>
+      Array.from(view.baseElement.querySelectorAll('[role="menuitem"]')).map(
+        (item) => item.textContent?.trim() ?? "",
+      );
 
+    // The Primary Bot has no Delete action and no Bot switches the Primary seat.
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.bot.id}"]`);
-    expect(set.textContent).toContain("Set as Primary Bot");
-    flush(() => fireEvent.click(set));
     await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set").at(-1)).toEqual({
-        name: "user_primary_bot_set",
-        args: { bot: space.bot.id },
-      }),
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
+    expect(labels()).toContain("Bot settings");
+    expect(labels()).not.toContain("Set as Primary Bot");
+    expect(labels().some((label) => label.startsWith("Delete"))).toBe(false);
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
+
+    // An ordinary Bot keeps its Delete action and offers no Primary switch.
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
+    );
+    expect(labels()).toContain("Delete Quill");
+    expect(labels()).not.toContain("Set as Primary Bot");
     await waitFor(() =>
       expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
-    // Saving the slot closes the menu over the row it changed.
-    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
-
-    flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    expect(view.baseElement.querySelector(`[data-primary-action="${space.bot.id}"]`)).toBeNull();
-    expect(view.baseElement.textContent).not.toContain("Clear Primary Bot");
-    expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(1);
+    expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(0);
     await drain();
-  });
-
-  it("sets the Primary Bot from its row while another Bot's page is open", async () => {
-    space.primaryBot = space.bot.id;
-    space.chats = [space.chat, space.otherChat];
-    space.extraBots = [space.sharedBot];
-    const view = await openChat();
-    // A Bot shared with this User is open when the owner changes the slot; its
-    // read carries no Models, and the shell must keep the Space's list.
-    flush(() => fireEvent.click(rosterRow(view, "Aria")));
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
-    await openBotPanel(view);
-    expect(element(view, ".roster__new")).toBeTruthy();
-
-    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
-    const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`);
-    expect(set.textContent).toContain("Set as Primary Bot");
-    flush(() => fireEvent.click(set));
-    await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set").at(-1)).toEqual({
-        name: "user_primary_bot_set",
-        args: { bot: space.otherBot.id },
-      }),
-    );
-    await waitFor(() =>
-      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
-    );
-    await drain();
-    // The shared page's empty Model list never reached the shell.
-    expect(element(view, ".roster__new")).toBeTruthy();
   });
 
   it("opens a linked Chat before the Primary Bot default", async () => {
@@ -304,52 +276,6 @@ describe("App roster", () => {
 
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     expect(rowNames(view)).toEqual(["Quill", "Scout"]);
-    await drain();
-  });
-
-  it("keeps the row menu open on a refused Primary Bot and clears it when the Chat changes", async () => {
-    space.chats = [space.chat, space.otherChat];
-    const view = await openChat();
-
-    // The Space refuses the change: the menu stays open and says so.
-    space.refuse.user_primary_bot_set = new ProtocolError("unavailable", "the Space is busy");
-    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
-    const set = element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`);
-    flush(() => fireEvent.click(set));
-    await waitFor(() =>
-      expect(
-        view.baseElement.querySelector("[data-bot-menu-panel] .field__error")?.textContent,
-      ).toBe("The Primary Bot could not be changed."),
-    );
-    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy();
-    const panel = view.baseElement.querySelector<HTMLElement>("[data-bot-menu-panel]");
-    if (!panel) throw new Error("no Bot menu panel");
-    // The refusal leaves the keyboard inside the still-open menu: the next
-    // arrow keeps walking its items instead of starting from the row.
-    expect(panel.contains(document.activeElement)).toBe(true);
-    const beforeArrow = document.activeElement;
-    flush(() => fireEvent.keyDown(beforeArrow as Element, { key: "ArrowDown" }));
-    expect(panel.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBe(beforeArrow);
-
-    // Choosing another Chat clears the refusal: the next menu never shows the
-    // previous Chat's error.
-    space.refuse.user_primary_bot_set = undefined;
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
-    expect(view.baseElement.querySelector("[data-bot-menu-panel] .field__error")).toBeNull();
-
-    // The retry saves, and the menu closes over the row it changed.
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`),
-      ),
-    );
-    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
-    await waitFor(() =>
-      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
-    );
     await drain();
   });
 

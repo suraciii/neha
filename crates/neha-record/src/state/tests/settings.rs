@@ -20,6 +20,9 @@ fn a_space_setting_takes_an_admins_word() {
 
     // A record that never wrote the setting reads as on.
     assert!(state.welcome_bot());
+
+    // A historical First Bot switch-off still replays: the stored setting is
+    // kept for projection parity, while joining always receives a Primary Bot.
     state
         .apply(&event(
             EventKind::SpaceUpdated,
@@ -28,7 +31,8 @@ fn a_space_setting_takes_an_admins_word() {
             2,
         ))
         .unwrap();
-    assert!(!state.welcome_bot());
+    assert_eq!(state.welcome_bot_setting, Some(false));
+    assert!(state.welcome_bot());
 
     // A Member's event cannot change it, and the projection keeps the
     // value the Admin's event wrote.
@@ -42,7 +46,52 @@ fn a_space_setting_takes_an_admins_word() {
             ))
             .is_err()
     );
-    assert!(!state.welcome_bot());
+    assert_eq!(state.welcome_bot_setting, Some(false));
+    assert!(state.welcome_bot());
+}
+
+#[test]
+fn a_space_updated_record_missing_welcome_bot_still_replays() {
+    let owner = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+
+    // A record written before the field existed replays with it on.
+    state
+        .apply(&event(
+            EventKind::SpaceUpdated,
+            Author::User(owner),
+            serde_json::json!({"standing_work_paused": true}),
+            1,
+        ))
+        .unwrap();
+    assert!(state.welcome_bot());
+    assert!(state.standing_work_paused);
+
+    // An old payload that names every boolean still replays.
+    state
+        .apply(&event(
+            EventKind::SpaceUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "welcome_bot": false,
+                "standing_work_paused": false,
+                "allow_personal_providers": false,
+            }),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(state.welcome_bot_setting, Some(false));
+    assert!(state.welcome_bot());
+    assert!(!state.standing_work_paused);
+    assert!(!state.allow_personal_providers());
 }
 
 #[test]

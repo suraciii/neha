@@ -56,6 +56,13 @@ function sharedChat(): Chat {
   } as Chat;
 }
 
+// Keeps the built-in Primary Bot beside Scout so Scout stays an ordinary Bot
+// whose owner edits sharing and access.
+function ordinaryBot(): void {
+  space.extraBots = [space.otherBot];
+  space.primaryBot = space.otherBot.id;
+}
+
 // Presses a button by what it says.
 function press(view: View, text: string) {
   flush(() => fireEvent.click(button(view, text)));
@@ -207,6 +214,7 @@ describe("who may use a Bot", () => {
   useView();
 
   it("states the same machine risk for an SSH Home Computer", async () => {
+    ordinaryBot();
     const previous = {
       kind: space.computer.kind,
       ssh: space.computer.ssh,
@@ -241,6 +249,7 @@ describe("who may use a Bot", () => {
   });
 
   it("lets the owner name Users, and states the machine risk of a Local Computer", async () => {
+    ordinaryBot();
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "share");
@@ -289,6 +298,24 @@ describe("who may use a Bot", () => {
     expect(element<HTMLInputElement>(view, 'input[name="access_user_u2"]').checked).toBe(true);
   });
 
+  it("lets the owner take back an earlier share on the Primary Bot in one press", async () => {
+    space.primaryBot = space.bot.id;
+    space.bot.access = { kind: "named", users: ["u2"] };
+    const view = await openChat();
+    await openBotPanel(view);
+
+    // The Primary Bot exposes no share page, only the gentle reclaim prompt.
+    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
+    expect(view.container.querySelector("[data-bot-primary-shared]")).toBeTruthy();
+    press(view, "Make it private");
+    await waitFor(() =>
+      expect(space.sharings).toEqual([{ bot: "b1", access: { kind: "owner_only" } }]),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-primary-shared]")).toBeNull(),
+    );
+  });
+
   it("reads a Bot shared with a Member as read-only and sends no owner command", async () => {
     memberSpace();
     space.sharedBot.instructions = "Answer in short paragraphs.";
@@ -304,7 +331,6 @@ describe("who may use a Bot", () => {
     // The name is text, not a form, and the access is the owner's answer.
     expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
     expect(element(view, ".bot-settings__name-text").textContent).toBe("Aria");
-    expect(view.container.querySelector("[data-primary-action]")).toBeNull();
     expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
     expect(element(view, ".bot-settings").textContent).not.toContain("Primary Bot");
     expect(element(view, ".bot-settings").textContent).not.toContain("Manage Bots & Groups");

@@ -3044,8 +3044,8 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
     let frame = serde_json::to_string(&ClientFrame::Command {
         id: command_id,
         command: CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: false,
+            welcome_bot: Some(false),
+            standing_work_paused: Some(false),
             allow_personal_providers: None,
         },
     })

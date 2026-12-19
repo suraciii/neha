@@ -2544,6 +2544,52 @@ async fn deleting_a_bot_removes_the_public_snapshot_of_its_removed_pages() {
         .unwrap()
         .unwrap()
         .bot;
+    // Give the owner a separate Primary Bot so the page's Bot is an ordinary
+    // Bot whose deletion still cascades the Page out of the projection.
+    let primary = Id::new();
+    let primary_chat = Id::new();
+    let primary_computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "page-test-primary-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(fixture.owner),
+                    json!({
+                        "computer": primary_computer,
+                        "owner": fixture.owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace-primary",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(fixture.owner),
+                    json!({
+                        "bot": primary,
+                        "owner": fixture.owner,
+                        "name": "Neha",
+                        "computer": primary_computer,
+                        "chat": primary_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(fixture.owner),
+                    json!({"chat": primary_chat, "owner": fixture.owner, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::UserPrimaryBotSet,
+                    Author::User(fixture.owner),
+                    json!({"user": fixture.owner, "bot": primary}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
     super::super::execute(
         &context,
         &owner,

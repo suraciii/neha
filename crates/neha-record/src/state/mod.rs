@@ -38,6 +38,12 @@ pub fn primary_bot_offer_command(user: Id) -> Id {
     Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
 }
 
+/// The deterministic command that restores a User's built-in Primary Bot after
+/// a historical record removed every Bot the User owned.
+pub fn primary_bot_restore_command(user: Id) -> Id {
+    Id::from_deterministic(0, &[b"primary-bot-restore", user.as_uuid().as_bytes()])
+}
+
 /// A projection of the record, rebuilt by replaying events in order.
 pub trait Projection: Send {
     /// Applies one event, or reports why it does not fit.

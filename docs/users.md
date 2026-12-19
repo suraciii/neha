@@ -65,6 +65,8 @@ target/debug/neha invitation decline <invitation-id>
 
 The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`); a single-Space Hosted Deployment has no link form there, and the link opens at the root origin. A used or revoked Space invitation admits no one.
 
+Joining creates Neha, the new Member's built-in Primary Bot, on the Member's own Default Computer, whatever Providers or default Model the Space has. The browser opens Neha's Chat. [Let your Primary Bot manage your Space](#let-your-primary-bot-manage-your-space) covers it.
+
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 
 ## Make someone an Admin
@@ -92,7 +94,7 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 ## Share a Bot
 
-Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Your Primary Bot is never shared one-to-one: its settings have no **Who can use it**, and the Space refuses to share it. Put the Bot's id from `neha bot list` in `BOT_ID` first.
 
 In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
 
@@ -109,11 +111,9 @@ A Bot on a Local Computer is no exception: when you share one, the settings page
 
 ## Let your Primary Bot manage your Space
 
-Your Primary Bot can help manage the Bots, Computers, Groups, and Boards you own. The capability belongs to the Primary Bot alone: it moves to whichever Bot you set as Primary, and sharing a Bot with another User never shares it. In the browser, open a Bot's settings, open **More actions**, and choose **Set as Primary Bot**. From the CLI:
+Every Member has one built-in Primary Bot, named `Neha` when they join the Space. The Space creates it whatever Providers or default Model it has, and it opens when you enter the Space. Your Primary Bot can help manage the Bots, Computers, Groups, and Boards you own, and the capability belongs to it alone: it never moves to another Bot, and sharing a Bot with another User never shares it.
 
-```bash
-target/debug/neha bot primary set "$BOT_ID"
-```
+Your Primary Bot stays with you while you are in the Space. You cannot delete it, switch it to another Bot, or share it one-to-one. It still joins Groups and Boards, and you customize it like any Bot you own: its name, picture, working instructions, Model, Home Computer, Memory, Skills, credentials, and Automations. `neha bot primary` prints which Bot is your Primary Bot. `neha bot primary set` is refused, because the Primary Bot is built in and cannot change.
 
 The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards, to manage your Groups, and to connect and grant your Computers. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing an existing Bot's instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a new Bot's first instructions and a Model or thinking change may run unasked in a clean attended private Chat, and when they ask their answers never become lasting rules. The tools never read private Chat Messages or private Memory.
 

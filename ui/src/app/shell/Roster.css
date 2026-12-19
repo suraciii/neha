@@ -972,7 +972,6 @@
       min-height: var(--h-ctl-lg);
     }
     .app--detail .roster,
-    .app--setup .roster,
     .app--library .roster {
       display: none;
     }

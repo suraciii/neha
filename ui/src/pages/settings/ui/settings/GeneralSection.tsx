@@ -7,18 +7,15 @@ import { Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import StandingWorkPauseRow from "./StandingWorkPauseRow";
-import type { createMembersSectionState } from "./sectionState";
 import "./SettingsGroup.css";
 import "./GeneralSection.css";
 
 export default function GeneralSection(props: {
-  state: ReturnType<typeof createMembersSectionState>;
   shown: boolean;
   account?: Account;
   deployment?: DeploymentConfig | null;
   spaceName?: string | null;
   multiMember?: boolean;
-  welcomeBot: boolean;
   standingWorkPaused: boolean;
   allowPersonalProviders?: boolean;
   loaded: boolean;
@@ -27,13 +24,10 @@ export default function GeneralSection(props: {
   busy: boolean;
   onRefresh: () => Promise<void>;
   onRenameSpace?: (name: string) => Promise<boolean>;
-  onWelcomeBot: (value: boolean) => Promise<boolean>;
   onStandingWorkPaused: (value: boolean) => Promise<boolean>;
   onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
   onNote?: (note: MessageKey | null) => void;
 }) {
-  const { welcomeWanted, setWelcomeWanted } = props.state;
-  const welcomeOn = () => welcomeWanted() ?? props.welcomeBot;
   const personalAllowed = () => props.allowPersonalProviders ?? true;
   const localDeployment = () => isLocalDeployment(props.deployment);
   const showMultiMemberPolicies = () => !localDeployment() || props.multiMember === true;
@@ -78,12 +72,6 @@ export default function GeneralSection(props: {
       finishRename();
       props.onNote?.("settings.general.spaceName.saved");
     }
-  }
-
-  async function chooseWelcomeBot(value: boolean) {
-    setWelcomeWanted(value);
-    await props.onWelcomeBot(value);
-    setWelcomeWanted(null);
   }
 
   // Do not let the native thumb report a Space-wide change before confirmation.
@@ -161,28 +149,6 @@ export default function GeneralSection(props: {
             <h3 class="settings-group__title">{t("settings.general.members.title")}</h3>
           </Show>
           <div class="rows">
-            <Show when={showMultiMemberPolicies()}>
-              <CheckRow
-                label={t("settings.people.firstBot")}
-                name="welcome_bot"
-                checked={welcomeOn()}
-                status={
-                  props.loaded
-                    ? welcomeOn()
-                      ? t("settings.general.state.on")
-                      : t("settings.general.state.off")
-                    : props.status === "error"
-                      ? ""
-                      : t("common.loading")
-                }
-                disabled={props.busy}
-                onChange={
-                  props.loaded && props.status === "ready" && props.canManage
-                    ? chooseWelcomeBot
-                    : undefined
-                }
-              />
-            </Show>
             <StandingWorkPauseRow
               standingWorkPaused={props.standingWorkPaused}
               loaded={props.loaded}

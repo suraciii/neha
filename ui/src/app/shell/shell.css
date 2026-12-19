@@ -190,8 +190,7 @@
     .main {
       display: none;
     }
-    .app--detail .main,
-    .app--setup .main {
+    .app--detail .main {
       display: flex;
     }
     .app--library .main {

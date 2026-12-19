@@ -114,8 +114,7 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(element(view, ".roster__new")));
     flush(() => fireEvent.click(button(view, "New Bot")));
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
-    // The setup page names its own form the same way, so the sheet is read
-    // through its own root.
+    // The form is read through its own dialog root, which the sheet shares.
     const sheet = () => document.querySelector<HTMLElement>(".roster-create");
     const name = () => sheet()?.querySelector<HTMLInputElement>('[name="bot_name"]');
     const create = () => sheet()?.querySelector<HTMLButtonElement>(".btn--primary");
@@ -871,10 +870,9 @@ describe("the mobile client", () => {
     expect(history.state?.chat).toBe(space.chat.id);
   });
 
-  it("shows the Provider step alone during a narrow first run", async () => {
-    // A Space with no Provider and no default Model shows the one Provider
-    // step; on a phone it fills the viewport, and the roster appears once it
-    // is done.
+  it("keeps the narrow first-run roster with the pairing card instead of setup", async () => {
+    // Without a Bot or a Chat the phone's home is the roster; the main area
+    // holds the pairing card rather than a full-screen setup page.
     space.providers = [];
     space.models = [];
     space.chats = [];
@@ -882,10 +880,18 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(element(view, ".app").className).toContain("app--setup"));
-    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
-    expect(element(view, ".app").className).not.toContain("app--detail");
-    await waitFor(() => expect(view.baseElement.querySelector(".app--setup")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
+    expect(element(view, ".app").className).toBe("app");
+    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(view.baseElement.querySelector("[data-chat-pairing]")).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain("Select a Chat to open it.");
+
+    // The phone's own roster home carries the same pairing action. Tapping it
+    // opens Settings → Computers in the pairing-add flow.
+    const open = element<HTMLButtonElement>(view, "[data-open-computers]");
+    expect(open.textContent).toBe("Add a computer");
+    flush(() => fireEvent.click(open));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-add")).toBeTruthy());
   });
 
   it("offers the home-screen hint once after a browser connect", async () => {

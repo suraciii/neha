@@ -30,7 +30,7 @@ use crate::state::{ChatStatus, ContainerKind, State, StateAccess};
 const MAX_FILES: usize = 4;
 
 /// The guidance when the bound account has no target Bot.
-const NO_TARGET_BOT: &str = "还没有可用的 Bot。创建或启用 Bot 后，这里会自动跟随你的主助手。";
+const NO_TARGET_BOT: &str = "还没有可用的 Bot。创建或启用 Bot 后，这里会自动跟随你的主 Bot。";
 /// The guidance when the chosen Bot can no longer be used by this User.
 const TARGET_BOT_UNAVAILABLE: &str = "当前目标 Bot 暂时不可用，请确认 Bot 已创建并启用。";
 

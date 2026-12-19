@@ -128,8 +128,8 @@ pub(crate) use chats::{
 };
 pub(crate) use computers::{
     computer_grant_add, computer_grant_remove, computer_reset, computer_users,
-    discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_computer_available,
-    hosted_workspace, local_computer, offer_computer, viewed_computer, viewed_computer_for,
+    discard_hosted_workspace, fresh_hosted, hosted_computer_available, hosted_workspace,
+    local_computer, offer_computer, viewed_computer, viewed_computer_for,
 };
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.

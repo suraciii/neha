@@ -4,6 +4,7 @@
 // primary replacement, management error, creation eligibility, Plugins).
 import { createSignal } from "solid-js";
 import type { BotPanelEntry, ChatState, createChatRuntime } from "@/pages/chat";
+import { canCreateBotWith, personalBotModel } from "@/pages/chat";
 import { requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd } from "@/pages/settings";
@@ -155,19 +156,16 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     return computerDisplayName(known, chatState.computers);
   }
 
-  function nextPrimaryAfter(bot: Bot): Bot | null {
-    const owner = shellState.account;
-    if (!owner) return null;
-    return chatState.bots.find((known) => known.owner === owner.id && known.id !== bot.id) ?? null;
-  }
-
   // What a failed management command says, in the User's words.
   const manageErrorText = () =>
     settingsState.manageError ? messageFor(settingsState.manageError) : null;
-  // A Space with no Provider or no default Model has nothing a new Bot can run
-  // with, and the client creates no Bot before one exists.
+  // A Space creates a Bot when its default Model can run it, or when a Member
+  // may use a usable Personal Model. A Bot created without a Space default
+  // binds to that Personal Model so it runs at once.
   const canCreateBot = () =>
-    shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
+    canCreateBotWith(shellState.models, shellState.providers, settingsState.allowPersonalProviders);
+  const newBotModel = () =>
+    personalBotModel(shellState.models, shellState.providers, settingsState.allowPersonalProviders);
   // A Task opened from anywhere: a Group Task opens its Group and Thread; a
   // standalone Board Task opens its Board and then the Task's Thread.
   async function openTaskTarget(
@@ -408,9 +406,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     requestDelete,
     closeMainSurface,
     deleteComputerName,
-    nextPrimaryAfter,
     manageErrorText,
     canCreateBot,
+    newBotModel,
     openTaskTarget,
     openTask,
     openBoardTarget,

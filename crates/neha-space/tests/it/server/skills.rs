@@ -1111,12 +1111,20 @@ async fn a_primary_bot_reads_the_primary_bot_reference() {
     ])
     .await;
     let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await;
+    // A historical record pointed the Primary slot at the test Bot.
+    let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            format!("legacy-primary:{bot}"),
+            vec![EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                Author::User(owner),
+                json!({"user": owner, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
     let queued = submit(&mut socket, chat, "read the guide", None).await;
     finish(&mut socket, chat, queued).await;
     {

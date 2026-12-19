@@ -2,6 +2,8 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
 import type { FrozenChat } from "../model/panes";
@@ -123,12 +125,12 @@ export default function ChatPage(props: ChatPageProps) {
     models,
     providers,
   } = props.shell.workspace;
-  const { chatView, showChat, chatSurface, needsSetup } = props.shell.frame;
+  const { chatView, showChat, chatSurface } = props.shell.frame;
   const { isMobile, isWide } = props.shell.viewport;
   const pane = props.shell.pane;
   const paneLayout = () => pane.layout();
   const { open: overview, onOpen: onOpenOverview, onClose: onCloseOverview } = props.shell.overview;
-  const { setup, failure, resizer } = props.shell.surfaces;
+  const { failure, resizer } = props.shell.surfaces;
   const {
     openBotPanel,
     onCreatedBot,
@@ -138,6 +140,7 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenPlugins,
     onOpenModelsSettings,
     onOpenApprovalsSettings,
+    onOpenComputers,
     peopleEvents,
     onOpenAction,
     groupMembersRequest,
@@ -382,6 +385,12 @@ export default function ChatPage(props: ChatPageProps) {
   // later failed reread keeps the last successful status. Partial lists another
   // read published do not make the main area's data trustworthy.
   const workspaceFailed = () => workspace() === "failed";
+  // The one legal Space without a Bot: a Member joined a Local Space whose
+  // Owner has no Hosted Computer and has not paired this machine yet. The
+  // pairing step creates the built-in Primary Bot, so the main area asks for
+  // that one action instead of naming a Chat that does not exist.
+  const pairingNeeded = () =>
+    workspace() === "ready" && chat.bots.length === 0 && chat.chats.length === 0;
 
   return (
     <Show when={chatView()}>
@@ -848,14 +857,25 @@ export default function ChatPage(props: ChatPageProps) {
           when={workspaceFailed()}
           fallback={
             <Show
-              when={needsSetup()}
+              when={pairingNeeded()}
               fallback={
                 <div class="select-chat">
                   <h2>{t("select.title")}</h2>
                 </div>
               }
             >
-              {setup}
+              <div class="chat-pairing" data-chat-pairing>
+                <EmptyState
+                  icon="monitor"
+                  title={t("chat.pairing.title")}
+                  description={t("chat.pairing.note")}
+                  action={
+                    <Button variant="primary" onClick={() => onOpenComputers()}>
+                      {t("chat.pairing.action")}
+                    </Button>
+                  }
+                />
+              </div>
             </Show>
           }
         >

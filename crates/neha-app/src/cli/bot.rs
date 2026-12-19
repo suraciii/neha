@@ -11,7 +11,7 @@ use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, 
 use neha_space::commands::responses::{
     BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
     BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
-    MemorySaveResult, UserPrimaryBotSetResult,
+    MemorySaveResult,
 };
 use neha_space::state::BotView;
 
@@ -58,8 +58,8 @@ pub(super) enum BotCommand {
     },
     /// Change your Bot's Model, thinking level, instructions, or description.
     ///
-    /// Space management belongs to your Primary Bot; choose it with
-    /// `neha bot primary set`.
+    /// Space management belongs to your built-in Primary Bot, which cannot
+    /// be changed.
     Set {
         /// The Bot identifier.
         bot: Id,
@@ -88,7 +88,7 @@ pub(super) enum BotCommand {
         #[arg(long)]
         clear_description: bool,
     },
-    /// Show or set the Bot you open first.
+    /// Show your built-in Primary Bot.
     Primary {
         #[command(subcommand)]
         command: Option<BotPrimaryCommand>,
@@ -238,10 +238,10 @@ pub(super) enum BotSkillCommand {
     },
 }
 
-/// What to change about the caller's Primary Bot.
+/// The retired Primary Bot change, kept so its refusal states the rule.
 #[derive(Subcommand)]
 pub(super) enum BotPrimaryCommand {
-    /// Make one of your Bots your Primary Bot.
+    /// Retired: the Primary Bot is built in and cannot be changed.
     Set {
         /// The Bot identifier.
         bot: Id,
@@ -605,19 +605,17 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     Ok(())
 }
 
-/// Sets or shows the Primary Bot.
+/// Shows the Primary Bot, or refuses to change it.
+///
+/// The Primary Bot is built in: every User keeps exactly one, so a change
+/// is refused here and nothing is sent to the Space.
 async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) -> Result<()> {
     match command {
         Some(BotPrimaryCommand::Set { bot }) => {
-            let result: UserPrimaryBotSetResult = client::command_typed(
-                credential,
-                CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-            )
-            .await?;
-            let bot = result
-                .primary_bot
-                .context("the answer names no Primary Bot")?;
-            println!("Primary Bot set: {bot}.");
+            bail!(
+                "the Primary Bot is built in and cannot be changed, so Bot {bot} cannot take \
+                 its place; run `neha bot primary` to see it"
+            );
         }
         None => {
             let bots: Vec<BotListEntry> =

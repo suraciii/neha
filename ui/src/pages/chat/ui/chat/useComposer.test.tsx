@@ -249,7 +249,7 @@ describe("the composer's dropped folders", () => {
     const { controller } = mountComposer({ bot: namedBot("b1", "p9", "Sage") });
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() =>
-      expect(controller.dropNotice()).toBe("当前助手无法访问这台电脑上的文件夹。"),
+      expect(controller.dropNotice()).toBe("当前 Bot 无法访问这台电脑上的文件夹。"),
     );
   });
 

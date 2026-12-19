@@ -30,7 +30,7 @@ A card from a Board starts with `[看板名 · 任务标题]` (Board name · tas
 | Account | A signed-in User with a Bot the User can use |
 | Network | Outbound HTTPS only; no public address, open port, or Webhook |
 
-A User connects only their own WeChat account. The connection belongs to that User and talks to the User's Primary Bot. The User may name another Bot as the target from the CLI; until then, and after the User restores following, the connection follows the Primary Bot slot.
+A User connects only their own WeChat account. The connection belongs to that User and talks to the User's Primary Bot. Every Member has one built-in Primary Bot that cannot be deleted or switched to another Bot, so the default target is stable. The User may name another Bot as the target from the CLI; until then, and after the User restores following, the connection follows the Primary Bot.
 
 ## Connect your WeChat account
 
@@ -148,19 +148,19 @@ A browser client on a desktop can report an Active lease for the Chat, Group, or
 | --- | --- | --- |
 | Read the connection | The section shows its state, addressee, sync mode, and window | `neha channel list`, `neha channel status wechat` |
 | Read every connection | The section shows the signed-in User's connection | `neha channel status` prints every connected channel |
-| Change the target Bot | Not offered; the section shows the addressee read-only and offers **恢复跟随主助手** only when you named another Bot | `neha channel target wechat <bot>`, naming a Bot by name before its id; `neha channel target wechat --follow` follows the Primary Bot again |
+| Change the target Bot | Not offered; the section shows the addressee read-only and offers **恢复跟随主 Bot** only when you named another Bot | `neha channel target wechat <bot>`, naming a Bot by name before its id; `neha channel target wechat --follow` follows the Primary Bot again |
 | Change the sync mode | Choose **智能同步** or **仅微信对话** | `neha channel set wechat --sync smart` or `--sync wechat-only` |
 | Disconnect | Choose the disconnect action twice | `neha channel disconnect wechat`, then confirm; `--yes` skips the prompt |
 
-When the connection follows your Primary Bot, Settings reads **当前对话对象：主助手 · <名称>** (Talking to: Primary Bot · <name>). When you named another Bot, it reads **当前对话对象：<名称>** with **恢复跟随主助手** (Follow the Primary Bot again). With no usable Bot, it reads **当前对话对象：尚未创建 Bot** and says that a new Bot becomes the Primary Bot that WeChat follows. Settings has no target chooser.
+When the connection follows your Primary Bot, Settings reads **当前对话对象：主 Bot · <名称>** (Talking to: Primary Bot · <name>). When you named another Bot, it reads **当前对话对象：<名称>** with **恢复跟随主 Bot** (Follow the Primary Bot again). Settings has no target chooser.
 
-The CLI shows a following target as `主助手（<名称>）`, or `主助手（当前无可用 Bot）` when no Primary Bot is usable, and an explicit target as that Bot's name.
+The CLI shows a following target as `主 Bot（<名称>）`, or `主 Bot（当前无可用 Bot）` while you have no usable Bot, and an explicit target as that Bot's name.
 
 Each sync mode states what it sends under the control: smart sync answers what you ask in WeChat and pushes scheduled work, long Runs, and waiting requests after you leave the desk, while WeChat only answers what you ask in WeChat. A paused connection shows **暂时中断**, which is a delivery interruption rather than a closed 24-hour window.
 
-Naming the current Primary Bot as the target stores following, not an override. A connection created by an earlier version may have the Primary Bot of that time stored as its target; on the next Space start a target that still names the current Primary Bot is cleared to following. If you changed your Primary Bot before upgrading, the old target can remain as an explicit choice; choose **恢复跟随主助手** or run `neha channel target wechat --follow` to follow it again.
+Naming the current Primary Bot as the target stores following, not an override. A connection created by an earlier version may have the Primary Bot of that time stored as its target; on the next Space start a target that still names the current Primary Bot is cleared to following. A target that names another Bot stays an explicit choice; choose **恢复跟随主 Bot** or run `neha channel target wechat --follow` to follow your Primary Bot again.
 
-Switching the Primary Bot, deleting the Primary Bot, and choosing or clearing an explicit target need no new scan. Deleting a Bot never disconnects WeChat: if the deleted Bot was your explicit target, the target clears and the connection follows your Primary Bot; if it was your Primary Bot, the connection follows the next Primary Bot. If you can no longer use an explicit target, the connection falls back to your Primary Bot. A disconnect removes the connection and its credentials.
+Choosing or clearing an explicit target needs no new scan. Your Primary Bot cannot be deleted or changed, so the connection keeps following it. Deleting a Bot never disconnects WeChat: if the deleted Bot was your explicit target, the target clears and the connection follows your Primary Bot. If you can no longer use an explicit target, the connection falls back to your Primary Bot. A disconnect removes the connection and its credentials.
 
 ## Security and privacy
 
@@ -188,8 +188,8 @@ A disconnect removes the connection, its sealed token, and the record of which R
 | The connection says 暂时中断 | Delivery paused temporarily; the Space retries and a new WeChat message resumes it. Scan again if it persists. |
 | The section shows the 主动推送已暂时休眠 line, and results stop arriving | The 24-hour window is closed. Send any message in WeChat to open a new one; the connection stays **已连接**. |
 | The section says the channel is unavailable | An Operator turned off `NEHA_CHANNEL_WEIXIN_ENABLED` for the Deployment. Settings keeps the 消息通道 entry and states that the channel is unavailable; ask the Operator to enable it. |
-| A message in WeChat starts no Run | The connection has no usable Bot. Create a Bot, or restore a usable Primary Bot; an explicit target that is deleted or unusable falls back to your Primary Bot. |
-| The target Bot is not the one I expected | The connection follows your Primary Bot. Change the Primary Bot, set a target with `neha channel target wechat <bot>`, or restore following with `--follow`. |
+| A message in WeChat starts no Run | The connection has no usable Bot. Every Member has a built-in Primary Bot; only a Member of a Local Space without a Hosted sandbox has none before pairing a computer, so pair one and Neha is created. An explicit target that is deleted or unusable falls back to your Primary Bot. |
+| The target Bot is not the one I expected | The connection follows your Primary Bot, which cannot be changed. Set a target with `neha channel target wechat <bot>`, or restore following with `--follow`. |
 | A Board or Group card did not reach WeChat | Only a waiting Approval or Question from a Board or Group is sent. The window, a mute, a fresh desktop view of that Board or Group, or 仅微信对话 also suppresses it. |
 | A Board Task result did not reach WeChat | The window is closed, 智能同步 is off, a mute covers the Bot or Board, or a desktop client is viewing that Board. A canceled Task sends nothing. |
 | A reply is read as a normal message instead of an answer | No single item can take it. Include the card's `#A<n>` or `#Q<tag>`; with one item in your Chat, a bare reply settles only that item. |

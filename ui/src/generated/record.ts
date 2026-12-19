@@ -3689,6 +3689,9 @@ model: string | null, };
 export type SpaceUpdated = {
 /**
  * Whether a User who joins receives their first Bot.
+ *
+ * Retired: a joining User always receives their Primary Bot. Historical
+ * records that omitted the field default to on.
  */
 welcome_bot: boolean,
 /**

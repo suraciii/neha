@@ -135,6 +135,13 @@ function vendorCard(view: View, name: string): HTMLButtonElement {
   return card;
 }
 
+// Scout stays an ordinary Bot whose owner edits its access and deletes it;
+// Quill holds the built-in Primary Bot seat.
+function ordinaryBot(): void {
+  space.extraBots = [space.otherBot];
+  space.primaryBot = space.otherBot.id;
+}
+
 // The default Model's chooser is a portaled popover too.
 function defaultPicker(): HTMLElement | null {
   return document.querySelector<HTMLElement>(".combobox__popover");
@@ -142,6 +149,7 @@ function defaultPicker(): HTMLElement | null {
 
 describe("App management", () => {
   it("lets the Bot owner set the Group response mode", async () => {
+    ordinaryBot();
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "share");
@@ -154,9 +162,8 @@ describe("App management", () => {
     await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("confirms before the owner deletes a Bot and promotes the next owned Bot", async () => {
-    space.chats = [space.chat, space.otherChat];
-    space.primaryBot = space.bot.id;
+  it("confirms before the owner deletes a Bot", async () => {
+    ordinaryBot();
     const view = await openChat();
     await openBotPanel(view);
     openBotMenu(view);
@@ -1941,7 +1948,7 @@ describe("App management", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
 
-    // A Space with no Bot shows the roster's empty state and the setup steps.
+    // A Space with no Bot shows the roster's empty state.
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
 
@@ -1964,23 +1971,7 @@ describe("App management", () => {
     space.models = [];
     const view = await openChat();
 
-    expect(view.baseElement.querySelector(".setup")).toBeNull();
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
-  });
-
-  it("asks for a Provider before a Bot when the Space has no default Model", async () => {
-    // A Bot made on the setup page would follow the default; with no default,
-    // the page keeps asking for the Provider that brings one.
-    space.models = [];
-    space.chats = [];
-    const view = renderApp();
-
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".setup h1")?.textContent).toBe(
-        "Hi, I'm Neha. I don't have a model yet. Pick a provider to get started.",
-      ),
-    );
-    expect(view.baseElement.textContent).not.toContain("Create your first Bot");
   });
 
   it("shows a rename another client made", async () => {
@@ -2448,341 +2439,6 @@ describe("App management", () => {
         { level: "high", api: "high" },
       ]),
     );
-  });
-
-  it("onboards a manual Provider and sets its thinking values in the browser", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.vendors = [openaiVendor];
-    const view = renderApp();
-
-    // The quick provider choices win by default, and the Admin can choose the
-    // custom endpoint from the same row.
-    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
-    expect(vendorCard(view, "OpenAI")).toBeTruthy();
-    press(view, "Custom endpoint");
-    await waitFor(() => expect(view.baseElement.querySelector(".provider-quick")).toBeNull());
-    expect(maybeButton(view, "Cancel")).toBeNull();
-
-    // The custom form says what it needs before it sends a Provider.
-    const emptyForm = view.baseElement.querySelector("form.provider-connect");
-    if (!emptyForm) throw new Error("no custom Provider form");
-    fireEvent.submit(emptyForm);
-    await waitFor(() =>
-      expect(element(view, ".field__error").textContent).toBe(
-        "Enter an address, an API key, and a Model name.",
-      ),
-    );
-    expect(space.frames.some((frame) => frame.name === "provider_add")).toBe(false);
-    press(view, "Back");
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.baseElement.querySelector('[role="alert"]')).toBeNull();
-    press(view, "Custom endpoint");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-
-    // The manual Provider keeps its address, key, and Model name; its Model
-    // arrives with no thinking mapping.
-    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("chat_completions");
-    type(view, "base_url", "http://127.0.0.1:8000/v1");
-    type(view, "api_key", "sk-test");
-    choose(view, "protocol", "openai_responses");
-    press(view, "Enter Model IDs manually");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
-    type(view, "model", "manual-model");
-
-    // Advanced starts with the same limits the custom form has always sent.
-    expect(view.baseElement.querySelector('[name="context_limit"]')).toBeNull();
-    press(view, "Advanced");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "context_limit")).toBeTruthy());
-    expect(field<HTMLInputElement>(view, "context_limit").value).toBe("128000");
-    expect(field<HTMLInputElement>(view, "max_output").value).toBe("8192");
-    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
-    press(view, "Connect Provider");
-    await waitFor(() => expect(space.models).toHaveLength(1));
-    expect(space.models[0]?.thinking).toBeNull();
-    const added = space.frames.find((frame) => frame.name === "provider_add");
-    if (!added) throw new Error("no provider_add frame");
-    expect(added.args).toMatchObject({
-      protocol: "openai_responses",
-      base_url: "http://127.0.0.1:8000/v1",
-      models: [],
-      declarations: [{ name: "manual-model" }],
-    });
-
-    // The same page opens Settings > Models and the Model offers its editor.
-    await openSettingsSection(view, "Models");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    openProvider(view, "127.0.0.1");
-    await waitFor(() => expect(element(view, ".model-row__name")).toBeTruthy());
-    openModelConfig(view, "manual-model");
-    flush(() => fireEvent.click(configButton("Custom levels")));
-    await waitFor(() =>
-      expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),
-    );
-
-    // The empty draft offers nothing, and Save waits for a level that thinks.
-    expect(configField<HTMLInputElement>("thinking_offered_high").checked).toBe(false);
-    expect(configButton("Save changes").disabled).toBe(true);
-    flush(() => fireEvent.click(configField<HTMLInputElement>("thinking_offered_high")));
-    configType("thinking_api_high", "xhigh");
-    await waitFor(() => expect(configButton("Save changes").disabled).toBe(false));
-    configSave();
-
-    await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
-    );
-    const call = space.frames.find((frame) => frame.name === "model_set");
-    if (!call) throw new Error("no model_set frame");
-    expect(call.args).toEqual({
-      model: "m1",
-      overrides: {
-        thinking: { mode: "mapping", levels: [{ level: "high", api: "xhigh" }] },
-      },
-    });
-    await waitFor(() =>
-      expect(space.models[0]?.thinking?.levels).toEqual([{ level: "high", api: "xhigh" }]),
-    );
-  });
-
-  it("keeps the form the Admin is typing into when the catalog answers late", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.vendors = [openaiVendor];
-    // The catalog read is in flight while the Admin already types the manual
-    // Provider: its answer must not replace the form or drop the key.
-    const releaseCatalog = space.holdCommand("catalog_list");
-    const view = renderApp();
-
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    type(view, "base_url", "http://127.0.0.1:8000/v1");
-    choose(view, "protocol", "openai_responses");
-    type(view, "api_key", "sk-typed");
-    releaseCatalog();
-
-    await waitFor(() => expect(space.asked).toContain("catalog_list"));
-    await waitFor(() => expect(button(view, "Back")).toBeTruthy());
-    expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
-    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("openai_responses");
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
-  });
-
-  it("keeps a retryable Space-side Provider failure", async () => {
-    space.providers = [];
-    space.vendors = [openaiVendor];
-    space.refuse.provider_connect = new ProtocolError(
-      "unavailable",
-      "the Deployment's hosted Models could not be read; try again",
-    );
-    const view = await openSettings();
-    press(view, "Add Provider");
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".provider-catalog__card")).toBeTruthy(),
-    );
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    type(view, "api_key", "sk-keep");
-    press(view, "Connect Provider");
-    await waitFor(() =>
-      expect(element(view, ".dialog__error").textContent).toContain(
-        "the Deployment's hosted Models could not be read; try again",
-      ),
-    );
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-keep");
-  });
-
-  it("names a Provider value the Space refused", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.vendors = [openaiVendor];
-    space.refuse.provider_connect = new ProtocolError(
-      "invalid_argument",
-      "the Space refused this Provider",
-    );
-    const view = renderApp();
-
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    type(view, "api_key", "sk-bad");
-    press(view, "Connect Provider");
-
-    await waitFor(() =>
-      expect(element(view, '.banner[role="alert"]').textContent).toContain(
-        "the Space refused this Provider",
-      ),
-    );
-    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
-  });
-
-  it("onboards a Provider from the built-in catalog", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.welcomeBot = false;
-    space.vendors = [openaiVendor];
-    const view = renderApp();
-
-    // A connectable catalog wins by default, so no endpoint fields compete
-    // with the vendor chooser.
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.baseElement.querySelector('[name="base_url"]')).toBeNull();
-
-    // A key typed for the catalog never crosses to the other way of connecting.
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    type(view, "api_key", "sk-catalog");
-    press(view, "Change Provider");
-    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
-    press(view, "Custom endpoint");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    press(view, "Back");
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.baseElement.querySelector(".provider-catalog__picked")).toBeNull();
-    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
-
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    type(view, "api_key", "sk-catalog");
-    press(view, "Connect Provider");
-    await waitFor(() => expect(space.connects).toHaveLength(1));
-    expect(space.connects[0]).toEqual({
-      vendor: "openai",
-      api_key: "sk-catalog",
-      discover: true,
-    });
-
-    // The shell reads the whole workspace back, and first run moves on without
-    // keeping the spent key in the form. First Bot is off in this fixture, so
-    // the Space shows its empty state instead of asking for a Bot name.
-    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
-    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
-    const asked = space.frames.map((frame) => frame.name);
-    const connectedAt = asked.indexOf("provider_connect");
-    expect(connectedAt).toBeGreaterThanOrEqual(0);
-    expect(asked.slice(connectedAt + 1)).toEqual(
-      expect.arrayContaining(["provider_list", "model_list", "bot_list", "chat_list"]),
-    );
-    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
-  });
-
-  it("loads the catalog in setup when a Provider exists but no default Model", async () => {
-    space.models = [];
-    space.chats = [];
-    space.vendors = [openaiVendor];
-    const view = renderApp();
-
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
-  });
-
-  it("keeps the Provider form busy until the coalesced read answers", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.welcomeBot = false;
-    space.vendors = [openaiVendor];
-    const view = renderApp();
-
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    type(view, "api_key", "sk-test");
-
-    const release = space.holdCommand("provider_list");
-    press(view, "Connect Provider");
-    await waitFor(() => expect(space.asked).toContain("provider_connect"));
-    const submit = view.baseElement.querySelector<HTMLButtonElement>(
-      'form.provider-connect button[type="submit"]',
-    );
-    expect(submit?.disabled).toBe(true);
-
-    release();
-    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
-    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
-  });
-
-  it("offers a read-only try again after a Provider write whose reread fails", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.welcomeBot = false;
-    space.vendors = [openaiVendor];
-    const view = renderApp();
-
-    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    type(view, "api_key", "sk-test");
-    space.refuse.provider_list = new ProtocolError("internal", "unavailable");
-
-    press(view, "Connect Provider");
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
-    );
-    const form = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
-    expect(form).toBeTruthy();
-    expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
-    expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-    expect(button(view, "Try again")).toBeTruthy();
-
-    space.refuse.provider_list = undefined;
-    press(view, "Try again");
-    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
-    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
-  });
-
-  it("keeps an unsent Provider draft across an unrelated read failure", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.vendors = [];
-    const view = renderApp();
-
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    type(view, "base_url", "http://127.0.0.1:8000/v1");
-    type(view, "api_key", "sk-draft");
-    press(view, "Enter Model IDs manually");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
-    type(view, "model", "draft-model");
-    space.refuse.provider_list = new ProtocolError("internal", "unavailable");
-    record("neha.computer.created", {
-      computer: "remote",
-      owner: "u3",
-      kind: "hosted",
-      name: "Remote Box",
-    });
-
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
-    );
-    const form = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
-    expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
-    expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-
-    space.refuse.provider_list = undefined;
-    press(view, "Try again");
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".setup__flow:not([hidden])")).toBeTruthy(),
-    );
-    expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-draft");
-    expect(field<HTMLInputElement>(view, "model").value).toBe("draft-model");
-    await waitFor(() => expect(button(view, "Connect Provider")).toBeTruthy());
-    expect(button(view, "Connect Provider").disabled).toBe(false);
-  });
-
-  it("keeps custom setup available when the catalog cannot be read", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.refuse.catalog_list = new Error("catalog unavailable");
-    const view = renderApp();
-
-    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    await waitFor(() =>
-      expect(space.frames.some((frame) => frame.name === "catalog_list")).toBe(true),
-    );
-    expect(view.baseElement.textContent).not.toContain("Built-in catalog");
-    expect(field<HTMLSelectElement>(view, "protocol").value).toBe("chat_completions");
   });
 
   it("opens an empty editor for a Model with an explicit null mapping", async () => {

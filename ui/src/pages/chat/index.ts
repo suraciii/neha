@@ -1,6 +1,7 @@
 // The chat page's public API: what the shell and the other surfaces read.
 
 export { attentionId } from "./model/attention";
+export { canCreateBotWith, personalBotModel } from "./model/botActions";
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
 export { computerIsOwnMachine, computerLabel } from "./model/computer";
 export { type GroupMembersRequest, requestGroupView } from "./model/groupView";

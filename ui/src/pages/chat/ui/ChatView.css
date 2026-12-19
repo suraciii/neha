@@ -67,6 +67,14 @@
     margin-top: var(--sp-5);
   }
 
+  /* The one Space without a Bot asks its Member to pair a Computer before
+     Neha's Chat can open; the shared empty state carries the words and action. */
+  .chat-pairing {
+    margin: auto;
+    padding: var(--sp-4);
+    max-width: 42ch;
+  }
+
   @media (max-width: 900px) {
     .composer__input {
       font-size: 16px;

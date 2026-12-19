@@ -14,8 +14,7 @@
   }
 
   html[lang="zh-CN"] .chat__text,
-  html[lang="zh-CN"] .chat-onboarding__greeting,
-  html[lang="zh-CN"] .setup__greeting {
+  html[lang="zh-CN"] .chat-onboarding__greeting {
     line-height: 1.52;
   }
 }

@@ -84,10 +84,6 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
                 "user": owner,
             }))
         }
-        CommandCall::UserPrimaryBotSet { bot } if bot == Some(scout) => Ok(json!({
-            "user": owner,
-            "primary_bot": scout,
-        })),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -115,15 +111,20 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
         run(&home, &credential, &["bot", "primary"]).trim(),
         format!("Primary Bot: {neha} (Neha)")
     );
-    assert_eq!(
-        run(
-            &home,
-            &credential,
-            &["bot", "primary", "set", &scout.to_string()]
-        )
-        .trim(),
-        format!("Primary Bot set: {scout}.")
+    // The Primary Bot is built in: a change is refused here, before the
+    // Space is asked, and the refusal says why.
+    let refused = cli(
+        &home,
+        &credential,
+        &["bot", "primary", "set", &scout.to_string()],
     );
+    assert!(!refused.status.success(), "a Primary Bot change is refused");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("the Primary Bot is built in and cannot be changed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("`neha bot primary`"), "{stderr}");
 
     // A rename sends the raw name and prints the recorded one.
     let renamed = run(
@@ -182,11 +183,10 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
         "only the two rename commands reached the Space: {commands:?}"
     );
     assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            CommandCall::UserPrimaryBotSet { bot: Some(asked) } if *asked == scout
-        )),
-        "the primary choice is sent: {commands:?}"
+        !commands
+            .iter()
+            .any(|command| matches!(command, CommandCall::UserPrimaryBotSet { .. })),
+        "the refused Primary Bot change never reached the Space: {commands:?}"
     );
     assert_eq!(
         commands
@@ -195,6 +195,67 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
             .count(),
         2,
         "no refused flag reached the Space: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
+}
+
+/// The Space names a Primary Bot refusal; the CLI sends the command as
+/// asked and prints that sentence unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_delete_and_share_pass_the_space_refusal_through() {
+    use neha::surface::CommandCall;
+
+    let neha = Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotDelete { .. } => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            "Primary Bot cannot be deleted".to_owned(),
+        )),
+        CommandCall::BotSharing(sharing) if sharing.bot == neha => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            "Primary Bot cannot be shared".to_owned(),
+        )),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let bot = neha.to_string();
+
+    for (arguments, sentence) in [
+        (
+            vec!["bot", "delete", bot.as_str(), "--yes"],
+            "Primary Bot cannot be deleted",
+        ),
+        (
+            vec!["bot", "share", bot.as_str(), "--everyone"],
+            "Primary Bot cannot be shared",
+        ),
+    ] {
+        let output = cli(&home, &credential, &arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("the Space refused (invalid_argument): {sentence}")),
+            "{arguments:?}: {stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("Deleted Bot"),
+            "{arguments:?} reports no deletion"
+        );
+    }
+
+    let commands = commands.lock().unwrap();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [CommandCall::BotDelete { .. }, CommandCall::BotSharing(_)]
+        ),
+        "each command reached the Space once: {commands:?}"
     );
     drop(commands);
     space.abort();

@@ -271,13 +271,6 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     .expect("the Bot");
     let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
     let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
-    execute_test_command(
-        &server,
-        &owner,
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await
-    .expect("the Primary Bot");
 
     // 3. Start the QR login through the browser API, then confirm it.
     let started = fixture
@@ -572,13 +565,6 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
         bots.push(bot);
     }
     let (primary, other, third) = (bots[0], bots[1], bots[2]);
-    execute_test_command(
-        &server,
-        &owner,
-        CommandCall::UserPrimaryBotSet { bot: Some(primary) },
-    )
-    .await
-    .expect("the Primary Bot");
 
     let listed = fixture.get("/api/channels", Some(&cookie)).await;
     assert_eq!(listed.status(), StatusCode::OK);
@@ -760,11 +746,13 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
         "the sealed token survives its target's deletion"
     );
 
-    // 8. Deleting the Primary Bot leaves the same connection following the
-    // next Primary Bot, with its credential intact.
-    execute_test_command(&server, &owner, CommandCall::BotDelete { bot: primary })
+    // 8. The Primary Bot cannot be deleted, so the connection keeps following
+    // it with its credential intact.
+    let refused = execute_test_command(&server, &owner, CommandCall::BotDelete { bot: primary })
         .await
-        .expect("the Primary Bot is deleted");
+        .expect_err("the Primary Bot cannot be deleted");
+    assert_eq!(refused.test_code(), neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(refused.test_message(), "Primary Bot cannot be deleted");
     let listed = fixture.get("/api/channels", Some(&cookie)).await;
     assert_eq!(listed.status(), StatusCode::OK);
     let listed: Value = listed.json().await.expect("the channel list");
@@ -774,11 +762,11 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
     assert_eq!(
         channels.len(),
         1,
-        "deleting the Primary Bot keeps the connection"
+        "a refused Primary Bot delete keeps the connection"
     );
     assert_eq!(channels[0]["target_follows_primary"], true);
-    assert_eq!(channels[0]["target_bot_id"], third.to_string());
-    assert_eq!(channels[0]["target_bot_name"], "Third Bot");
+    assert_eq!(channels[0]["target_bot_id"], primary.to_string());
+    assert_eq!(channels[0]["target_bot_name"], "WeChat Bot");
     assert_eq!(
         server
             .channels
@@ -787,7 +775,7 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
             .token
             .as_deref(),
         Some("mock-bot-token"),
-        "the sealed token survives the Primary Bot's deletion"
+        "the sealed token survives the refused deletion"
     );
 
     fixture.shutdown().await;
@@ -903,8 +891,25 @@ async fn a_wechat_question_card_is_answered_in_place() {
         .expect("the Owner identity")
         .expect("the Owner joined the default Space");
 
-    // A scripted Provider is the Space default so a WeChat message makes the
-    // Bot ask one Question through the real tool path.
+    // Create the Bot first so it is the Owner's first owned Bot and therefore
+    // the built-in Primary Bot; the scripted Provider then becomes the Space
+    // default so a WeChat message makes the Bot ask one Question through the
+    // real tool path.
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Question Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
     execute_test_command(
         &server,
         &owner,
@@ -930,30 +935,6 @@ async fn a_wechat_question_card_is_answered_in_place() {
     )
     .await
     .expect("the scripted Provider");
-
-    let created = execute_test_command(
-        &server,
-        &owner,
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Question Bot".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: None,
-            instructions: None,
-        }),
-    )
-    .await
-    .expect("the Bot");
-    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
-    execute_test_command(
-        &server,
-        &owner,
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await
-    .expect("the Primary Bot");
 
     let started = fixture
         .post("/api/channels/weixin/auth/start", Some(&cookie), json!({}))
@@ -1074,6 +1055,25 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
         .expect("the Owner identity")
         .expect("the Owner joined the default Space");
 
+    // Create the Bot first so it is the Owner's first owned Bot and therefore
+    // the built-in Primary Bot; the Provider then makes it the Space default.
+    let created = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Group Question Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+    let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
     execute_test_command(
         &server,
         &owner,
@@ -1099,30 +1099,6 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
     )
     .await
     .expect("the scripted Provider");
-    let created = execute_test_command(
-        &server,
-        &owner,
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Group Question Bot".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: None,
-            instructions: None,
-        }),
-    )
-    .await
-    .expect("the Bot");
-    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
-    let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
-    execute_test_command(
-        &server,
-        &owner,
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await
-    .expect("the Primary Bot");
     let connection = bind_confirmed_connection(&fixture, &cookie, &server).await;
 
     // An inbound /help opens the 24-hour window, so a shared Group card can
@@ -1444,14 +1420,7 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     )
     .await
     .expect("the Bot");
-    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
-    execute_test_command(
-        &server,
-        &owner,
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await
-    .expect("the Primary Bot");
+    let _bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
     let connection = bind_confirmed_connection(&fixture, &cookie, &server).await;
     drop(server);
 

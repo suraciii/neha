@@ -58,13 +58,6 @@ function userRow(view: View, name: string): HTMLElement {
   return row;
 }
 
-// The First Bot checkbox the General section shows an Admin.
-function firstBot(view: View): HTMLInputElement {
-  const input = view.baseElement.querySelector<HTMLInputElement>('input[name="welcome_bot"]');
-  if (!input) throw new Error("no First Bot checkbox in the view");
-  return input;
-}
-
 function standingWorkPaused(view: View): HTMLInputElement {
   const input = view.baseElement.querySelector<HTMLInputElement>(
     'input[name="automations_running"]',
@@ -118,22 +111,14 @@ describe("Settings Members and Invitations", () => {
     expect(space.asked).toContain("user_list");
   });
 
-  it("turns the first Bot off for joining Users", async () => {
+  it("offers no switch that turns off a new Member's Primary Bot", async () => {
     const view = await openSettings("General");
 
-    // Every Admin reads the setting with the Space's answer, and it starts on.
+    // Every Member keeps a built-in Primary Bot, so the Space's General
+    // section lists no such policy for an Admin to turn off.
     expect(space.asked).toContain("space_settings");
-    expect(firstBot(view).checked).toBe(true);
-    expect(panelText(view, "General")).toContain("Create a Bot for new Members");
-
-    fireEvent.click(firstBot(view));
-    await waitFor(() =>
-      expect(space.frames).toContainEqual({
-        name: "space_update",
-        args: { welcome_bot: false, standing_work_paused: false },
-      }),
-    );
-    await waitFor(() => expect(firstBot(view).checked).toBe(false));
+    expect(panelText(view, "General")).not.toContain("Create a Bot for new Members");
+    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
   });
 
   it("keeps Automations running by default and pauses them on the positive switch", async () => {
@@ -147,21 +132,10 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() =>
       expect(space.frames).toContainEqual({
         name: "space_update",
-        args: { welcome_bot: true, standing_work_paused: true },
+        args: { standing_work_paused: true },
       }),
     );
     await waitFor(() => expect(standingWorkPaused(view).checked).toBe(false));
-    expect(firstBot(view).checked).toBe(true);
-  });
-
-  it("reads the First Bot setting again when another Admin changes it", async () => {
-    const view = await openSettings("General");
-    expect(firstBot(view).checked).toBe(true);
-
-    space.welcomeBot = false;
-    record("neha.space.updated", { welcome_bot: false });
-
-    await waitFor(() => expect(firstBot(view).checked).toBe(false));
   });
 
   it("shows a loading state until the Space policies arrive", async () => {
@@ -173,9 +147,9 @@ describe("Settings Members and Invitations", () => {
     await openSettingsSection(view, "General");
 
     expect(panelText(view, "General")).toContain("Loading");
-    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="automations_running"]')).toBeNull();
     release();
-    await waitFor(() => expect(firstBot(view).checked).toBe(true));
+    await waitFor(() => expect(standingWorkPaused(view).checked).toBe(true));
   });
 
   it("shows a local read error instead of unconfirmed defaults when policies fail", async () => {
@@ -185,8 +159,7 @@ describe("Settings Members and Invitations", () => {
     const view = await openSettings("General");
 
     await waitFor(() => expect(panelText(view, "General")).toContain("This could not be read."));
-    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.baseElement.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="automations_running"]')).toBeNull();
   });
 
   it("lists only pending links under readable names and creates a labelled link", async () => {
@@ -557,14 +530,12 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
     expect(space.asked).toContain("user_list");
-    // A Member reads the setting but is offered no control for it.
+    // A Member reads the policies but is offered no control for them.
     expect(space.asked).toContain("space_settings");
     flush(() => fireEvent.click(settingsSection(view, "General")));
-    await waitFor(() =>
-      expect(panelText(view, "General")).toContain("Create a Bot for new Members"),
-    );
+    await waitFor(() => expect(panelText(view, "General")).toContain("Automations"));
     expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.baseElement.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="automations_running"]')).toBeNull();
     expect(space.invitationReads).toBe(0);
     expect(space.invitationCreates).toHaveLength(0);
   });

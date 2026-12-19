@@ -1,5 +1,5 @@
-// The shell's state: the signed-in account and the Space's configuration
-// the setup and settings surfaces read.
+// The shell's state: the signed-in account and the Space's configuration the
+// Chat and settings surfaces read.
 
 import type { Account, Model, Provider } from "@/shared/api";
 

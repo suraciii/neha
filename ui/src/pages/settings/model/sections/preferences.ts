@@ -1,4 +1,4 @@
-import type { ApprovalMode, Commands, InFlightMode, SpaceSettings } from "@/shared/api";
+import type { ApprovalMode, Commands, InFlightMode } from "@/shared/api";
 import type { SettingsState } from "../store";
 
 export interface PreferencesSectionDeps {
@@ -75,12 +75,13 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   async function setStandingWorkPaused(value: boolean): Promise<boolean> {
     const fail = deps.beginWrite();
     try {
+      // Only the changed field goes on the wire: the Space keeps every other
+      // policy, so two admins editing different switches never overwrite
+      // each other.
       const answer = await commands.command("space_update", {
-        welcome_bot: state.welcomeBot,
         standing_work_paused: value,
       });
       patch({
-        welcomeBot: answer.welcome_bot,
         standingWorkPaused: answer.standing_work_paused,
         allowPersonalProviders: answer.allow_personal_providers ?? state.allowPersonalProviders,
         managing: false,
@@ -96,12 +97,9 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     const fail = deps.beginWrite();
     try {
       const answer = await commands.command("space_update", {
-        welcome_bot: state.welcomeBot,
-        standing_work_paused: state.standingWorkPaused,
         allow_personal_providers: value,
       });
       patch({
-        welcomeBot: answer.welcome_bot,
         standingWorkPaused: answer.standing_work_paused,
         allowPersonalProviders: answer.allow_personal_providers ?? value,
         managing: false,

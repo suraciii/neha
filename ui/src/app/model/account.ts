@@ -4,7 +4,7 @@
 // and leaving this browser's membership.
 import { untrack } from "solid-js";
 import type { ChatState } from "@/pages/chat";
-import type { SettingsSection } from "@/pages/settings";
+import { requestComputerAdd, type SettingsSection } from "@/pages/settings";
 import {
   ApiError,
   api,
@@ -186,6 +186,13 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     chooseSettingsSection("approvals");
   }
 
+  function openComputerPairing() {
+    runDetails.close();
+    openSettings();
+    chooseSettingsSection("computers");
+    requestComputerAdd();
+  }
+
   async function openDeviceSessions(): Promise<void> {
     const config = deployment();
     if (config && !isLocalDeployment(config)) {
@@ -284,6 +291,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     testProviderDraft,
     openModelsSettings,
     openApprovalsSettings,
+    openComputerPairing,
     openDeviceSessions,
     openDeviceEntry,
     signOutEverywhere,

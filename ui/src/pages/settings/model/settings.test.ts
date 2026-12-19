@@ -613,6 +613,33 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.space_name).toBe("Work");
   });
 
+  it("sends only the changed policy field so concurrent edits never overwrite each other", async () => {
+    // The Space keeps every absent field, so the model must not re-send a
+    // policy another admin may have changed in the meantime.
+    const stored = {
+      welcome_bot: true,
+      standing_work_paused: false,
+      allow_personal_providers: true,
+    };
+    const { settings, state, command } = harness(account, config, (name, args) => {
+      if (name !== "space_update") return undefined;
+      const changed = args as Partial<typeof stored>;
+      for (const key of ["standing_work_paused", "allow_personal_providers"] as const) {
+        if (changed[key] !== undefined) stored[key] = changed[key];
+      }
+      return { ...stored, user: "u1" };
+    });
+    await settings.refreshSpacePolicies();
+
+    expect(await settings.setStandingWorkPaused(true)).toBe(true);
+    expect(command).toHaveBeenCalledWith("space_update", { standing_work_paused: true });
+
+    expect(await settings.setAllowPersonalProviders(false)).toBe(true);
+    expect(command).toHaveBeenCalledWith("space_update", { allow_personal_providers: false });
+    expect(state.standingWorkPaused).toBe(true);
+    expect(state.allowPersonalProviders).toBe(false);
+  });
+
   it("falls back to Control Plane config when /api/space/bootstrap returns 404", async () => {
     const deployment = {
       ...config,

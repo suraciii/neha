@@ -25,8 +25,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The roster's New Bot form is a dialog in the document at every viewport. The
-// setup page names its own Bot form the same way, so tests use the dialog root.
+// The roster's New Bot form is a dialog in the document at every viewport, so
+// tests read it through the dialog root.
 function formRoot(): ParentNode {
   return document.querySelector(".dialog.roster-create") ?? document;
 }
@@ -164,20 +164,62 @@ describe("App bots", () => {
     expect(pressed(view, "Create Bot").disabled).toBe(false);
   });
 
-  it("makes no Bot where the Space has no Provider", async () => {
-    // A Bot needs a Model to work with, and a Model comes from a Provider: the
-    // client makes no Bot before one exists.
-    space.providers = [];
+  it("creates a Bot bound to a usable Personal Model when the Space has no default", async () => {
+    // A Member may run a private Bot on a Personal Model even when the Space
+    // has no shared default, so the new Bot binds to that Model at once.
+    space.providers = [
+      {
+        id: "v-personal",
+        protocol: "chat_completions",
+        base_url: "https://personal.example/v1",
+        vendor: "openai",
+        enabled: true,
+        scope: "personal",
+      },
+    ];
+    space.models = [
+      {
+        id: "m-plain",
+        provider: "v-personal",
+        name: "plain",
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: false,
+        thinks: false,
+        tools: false,
+        thinking: null,
+        thinking_levels: [],
+        is_default: false,
+        scope: "personal",
+      },
+      {
+        id: "m-personal",
+        provider: "v-personal",
+        name: "atlas",
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        is_default: false,
+        scope: "personal",
+      },
+    ];
     space.chats = [];
     const view = await openBotsList();
 
-    // The roster says what a Bot is for, and the New menu holds no way to make one.
-    expect(element(view, ".side-empty__title")).toBeTruthy();
     openNewMenu(view);
-    expect(newItem(view, "New Bot")).toBeNull();
-    // No create is asked for either: the Space is not asked to make one.
-    await drain();
-    expect(frames("bot_create")).toHaveLength(0);
+    expect(newItem(view, "New Bot")).toBeTruthy();
+    await openNewBot(view);
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      model: "m-personal",
+      picture: { engine: "gummy", material: "raspberry" },
+    });
   });
 
   it("makes no Bot where the Space has no default Model", async () => {

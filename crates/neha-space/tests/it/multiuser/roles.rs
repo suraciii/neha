@@ -15,8 +15,8 @@ use super::{
 
 fn space_update() -> CommandCall {
     CommandCall::SpaceUpdate {
-        welcome_bot: true,
-        standing_work_paused: false,
+        welcome_bot: Some(true),
+        standing_work_paused: Some(false),
         allow_personal_providers: None,
     }
 }

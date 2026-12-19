@@ -1,8 +1,8 @@
 # Primary Bot
 
-This reference is only for the acting User's Primary Bot. Only that Bot gets
-the Space management tools: a shared Bot, a Subagent, and a non-Primary Bot
-never do. These tools never expose private Chats or Memory.
+This reference is only for the acting User's built-in Primary Bot. Only that
+Bot gets the Space management tools: a shared Bot, a Subagent, and a
+non-Primary Bot never do. These tools never expose private Chats or Memory.
 
 ## Load the tools first
 
@@ -24,7 +24,7 @@ load the `neha` group.
 - Bots: `space_create_bot` creates a Bot with its name, description,
   instructions, and optional Computer, Model, and thinking level; name the
   Computer there. `space_update_bot` changes them; `space_delete_bot`
-  deletes it, but a Bot cannot delete itself.
+  deletes another Bot, never the Primary Bot or itself.
 - Groups: `space_create_group`, `space_update_group`,
   `space_add_group_member`, `space_remove_group_member`,
   `space_set_group_grant`, `space_revoke_group_grant`, and
@@ -45,8 +45,7 @@ load the `neha` group.
   WeChat approval makes the Space send it to that Admin once.
 
 Read before you write; choose a destination from descriptions and counts,
-not a name. Give what you create a short, honest description; a
-stale one misleads.
+not a name. Give what you create a short, honest description.
 
 When the User asks about progress or what waits, call `space_attention_summary` first, then summarize plainly.
 
@@ -67,12 +66,12 @@ in one reply. Never invent one.
 ## Local personal edition
 
 `space_info` reports `deployment_mode` and `solo_local`. `space_create_invite`
-works in a Hosted Space only; in a Local Space point the User to
-`neha space invite [--board|--group <id>]`. When `solo_local` is true, create
-Groups and Boards without `public`, never add human members, and never call the
-`remote_access`, `settings:general`, `settings:members`, or `board:share`
-targets. If the User asks to collaborate, explain that this edition has no
-multi-person collaboration, and suggest a self-hosted or Hosted Space.
+works in a Hosted Space only; a Local Space with other Members takes `neha
+space invite [--board|--group <id>]` instead. The personal local edition
+(`solo_local`) has no multi-person collaboration: never offer an invite,
+create Groups and Boards without `public`, never add human members, never
+call the `settings:general`, `settings:members`, or `board:share` targets,
+and suggest a self-hosted or Hosted Space if asked to collaborate.
 
 ## Approval boundary
 
@@ -97,11 +96,12 @@ thinking change cannot be covered by a lasting rule.
 For an SSH Computer, call `request_credential(template="ssh",
 ephemeral_only=true)`; never put secret material in Chat or arguments.
 
-These tools cannot change Space roles, `manage_bots` (retired), Bot sharing or
-folder grants, full access, Skills, or MCP servers. Deleting the Space,
-transferring ownership, making an Admin, changing another User's password or
-Authenticator, and reading another User's Chat or Vault stay with the User:
-explain the rule or hand the step back with `present_action`.
+These tools cannot change Space roles, Bot sharing (the Primary Bot is never
+shared directly) or folder grants, full access, Skills, or MCP servers.
+Deleting the Space, transferring ownership, making an Admin, changing
+another User's password or Authenticator, and reading another User's Chat or
+Vault stay with the User: explain the rule or hand the step back with
+`present_action`.
 
 ## Replicate in natural language
 

@@ -1315,7 +1315,7 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
-    command(&mut socket, Id::new(), user_primary_bot_set(bot)).await;
+    make_primary_historically(&running, bot).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
 
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "create a bot").await;
@@ -1363,7 +1363,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
-    command(&mut socket, Id::new(), user_primary_bot_set(bot)).await;
+    make_primary_historically(&running, bot).await;
     // An Allow rule the User wrote by hand must not answer a Run the Board
     // started: an unattended management write always asks.
     command(
@@ -4403,6 +4403,24 @@ async fn account_of(running: &Running, token: &str) -> neha_space::identity::Acc
     neha_space::test_support::server::authenticated(running, token)
         .await
         .account
+}
+
+/// Points a User's Primary slot at `bot` through a historical record event,
+/// as records written before the slot was fixed did.
+async fn make_primary_historically(running: &Running, bot: Id) {
+    let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
+    running
+        .append_for_test(neha_space::store::AppendRequest::new(
+            Id::new(),
+            format!("legacy-primary:{bot}"),
+            vec![neha::record::EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                neha::record::Author::User(owner),
+                json!({"user": owner, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
 }
 
 /// Reads a Task until the Board bound a Run to it.

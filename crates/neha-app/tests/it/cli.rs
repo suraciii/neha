@@ -2006,9 +2006,20 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("workspace"), "{shown}");
 
-    // The Bot the test made is the one `chat send` uses without an identifier.
-    run(&home, &credential, &["bot", "primary", "set", &bot]);
-    let sent = run(&home, &credential, &["chat", "send", "hello"]);
+    // The built-in Primary Bot cannot be switched; addressing the created
+    // Bot's own Chat reaches the Bot this test made.
+    let refused = cli(&home, &credential, &["bot", "primary", "set", &bot]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("built in and cannot be changed"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let sent = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat, "hello"],
+    );
     assert!(sent.contains("Hello from fake"), "{sent}");
 
     let read = run(&home, &credential, &["chat", "read", &chat]);

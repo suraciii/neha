@@ -1,5 +1,6 @@
-// The Chat shell through the real App entry: setup, a Group-only conversation,
-// and the surfaces that replace the Chat's main-area layout.
+// The Chat shell through the real App entry: the 0-Bot pairing card, a
+// Group-only conversation, and the surfaces that replace the Chat's main-area
+// layout.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -40,30 +41,31 @@ function usersOnlyGroup(): Group {
 }
 
 describe("the Chat shell", () => {
-  it("shows setup when the Space has no conversation", async () => {
-    // Setup is the Provider step. A default Model would already make the
-    // Space runnable, so this fixture has neither a Provider nor a Model.
+  it("shows the pairing card when the Space has no Bot and no conversation", async () => {
+    // The one legal Space without a Bot: a Member joins a Local Space without
+    // a Hosted Computer and has not paired their own yet.
     space.providers = [];
     space.models = [];
     space.chats = [];
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".setup")).toBeTruthy());
-    expect(shellClass(view)).toBe("app app--setup");
-    expect(view.container.querySelector(".select-chat")).toBeNull();
-    expect(view.container.querySelector(".chat-pane")).toBeNull();
-  });
-
-  it("shows the empty Space instead of setup when a default Model exists", async () => {
-    // A Space that can already run a Bot never asks for a Provider or a
-    // first Bot. The roster and its empty state own the main area until a
-    // Conversation opens.
-    space.chats = [];
-    const view = renderApp();
-
-    await waitFor(() => expect(view.container.querySelector(".select-chat")).toBeTruthy());
-    expect(view.container.querySelector(".setup")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector("[data-chat-pairing]")).toBeTruthy());
+    expect(element(view, "[data-chat-pairing]").textContent).toContain(
+      "Pair your computer to start talking to Neha",
+    );
+    expect(element(view, "[data-chat-pairing]").textContent).toContain(
+      "Neha is your built-in Primary Bot. After you add this computer, Neha is created for you and opens here.",
+    );
+    expect(element(view, "[data-chat-pairing] button").textContent).toBe("Add a computer");
     expect(shellClass(view)).toBe("app");
+    expect(view.container.querySelector(".select-chat")).toBeNull();
+    expect(view.container.textContent).not.toContain("Select a Chat to open it.");
+    expect(view.container.querySelector(".chat-pane")).toBeNull();
+
+    // The one action opens Settings → Computers in its pairing-add flow.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, "[data-chat-pairing] button")));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-add")).toBeTruthy());
+    expect(view.baseElement.textContent).toContain("Add a computer");
   });
 
   it("keeps an existing Chat when the Space has no Provider", async () => {
@@ -72,7 +74,6 @@ describe("the Chat shell", () => {
 
     await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
     expect(shellClass(view)).toBe("app app--detail app--chat");
-    expect(view.container.querySelector(".setup")).toBeNull();
   });
 
   it("opens a Users-only Group as a Chat surface even when the Space lists no Bots", async () => {
@@ -82,7 +83,7 @@ describe("the Chat shell", () => {
 
     await waitFor(() => expect(rosterRow(view, "People")).toBeTruthy());
     expect(shellClass(view)).toBe("app");
-    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+    expect(view.container.querySelector("[data-chat-pairing]")).toBeTruthy();
 
     flush(() => fireEvent.click(rosterRow(view, "People")));
     await waitFor(() =>

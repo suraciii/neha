@@ -187,7 +187,6 @@ export function createMembersSectionState() {
   const [removeImpact, setRemoveImpact] = createSignal<DepartureImpact | null>(null);
   const [armedLeave, setArmedLeave] = createSignal(false);
   const [leaveImpact, setLeaveImpact] = createSignal<DepartureImpact | null>(null);
-  const [welcomeWanted, setWelcomeWanted] = createSignal<boolean | null>(null);
   return {
     armedTransfer,
     setArmedTransfer,
@@ -203,8 +202,6 @@ export function createMembersSectionState() {
     setArmedLeave,
     leaveImpact,
     setLeaveImpact,
-    welcomeWanted,
-    setWelcomeWanted,
   };
 }
 

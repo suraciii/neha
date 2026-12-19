@@ -301,6 +301,9 @@ const app = {
   "bot.access.namedUsers": "Named Users: {names}",
   "bot.access.note": "Members open their own Chats with this Bot, which you can't read.",
   "bot.access.ownerOnly": "Only the owner",
+  "bot.access.primary.reclaim": "Make it private",
+  "bot.access.primary.shared.note":
+    "This Primary Bot keeps an earlier share setting. Take it back so only you can use it.",
   "bot.access.risk":
     "This Bot runs on {owner}'s computer. People you share it with can make it act there, approved by them.",
   "bot.access.personalModelWarning":
@@ -361,8 +364,6 @@ const app = {
   "bot.delete.files": "Files it left on {computer} stay there.",
   "bot.delete.note":
     "Deleting this Bot removes its private Chats, memory, details, and Pages. Its Group Messages stay and show its name as deleted.",
-  "bot.delete.primary.next": "{name} becomes your Primary Bot.",
-  "bot.delete.primary.none": "You will have no Primary Bot.",
   "bot.delete.section": "Danger",
   "bot.delete.shared.everyone":
     "Every User of this Space can use this Bot; they lose it and their Chats",
@@ -529,11 +530,8 @@ const app = {
   "bot.sidebar.schedule": "Scheduled tasks",
   "bot.sidebar.schedule.create": "New scheduled task",
   "bot.sidebar.schedule.error": "Could not update scheduled tasks.",
-  "bot.primary.error": "The Primary Bot could not be changed.",
-  "bot.primary.label": "Primary Bot",
   "bot.primary.note":
     "Keep this Bot first in the roster, open its Chat first, and let it manage your Bots, Groups, and Boards, plus Computers.",
-  "bot.primary.set": "Set as Primary Bot",
   "bot.response.all": "All Messages",
   "bot.response.group": "Group response mode",
   "bot.response.mentions": "Mentions only",
@@ -914,6 +912,10 @@ const app = {
     "My configured model isn't available right now, so I can't reply yet.",
   "chat.openBot": "Open details for {name}",
   "chat.opening": "Opening the Chat…",
+  "chat.pairing.action": "Add a computer",
+  "chat.pairing.note":
+    "Neha is your built-in Primary Bot. After you add this computer, Neha is created for you and opens here.",
+  "chat.pairing.title": "Pair your computer to start talking to Neha",
   "chat.placeholder": "Message {name}…",
   "chat.placeholder.ask": "Ask {name}",
   "chat.placeholder.ask.empty": "Ask the Bot",
@@ -1690,9 +1692,6 @@ const app = {
   "roster.expand": "Expand Bot list",
   "roster.plugins": "Plugins",
   "roster.primary": "Primary",
-  "roster.primary.error": "The Primary Bot could not be changed.",
-  "roster.primary.set": "Set as Primary Bot",
-  "roster.primary.setFor": "Set {name} as Primary Bot",
   "roster.readFailed": "This refresh did not finish.",
   "roster.role.admin": "Admin",
   "roster.role.member": "Member",
@@ -2032,10 +2031,13 @@ const app = {
   "settings.channels.target.chosen": "Talking to: {name}",
   "settings.channels.target.follow": "Follow the Primary Bot again",
   "settings.channels.target.following": "Talking to: Primary Bot · {name}",
+  "settings.channels.target.gone": "Talking to: a Bot that is gone",
+  "settings.channels.target.gone.note":
+    "Follow the Primary Bot again so WeChat has a Bot to answer.",
   "settings.channels.target.label": "Target Bot",
-  "settings.channels.target.missing": "Talking to: no Bot yet",
+  "settings.channels.target.missing": "Talking to: your Primary Bot",
   "settings.channels.target.missing.note":
-    "Once you create a Bot, WeChat follows your Primary Bot automatically.",
+    "WeChat follows your built-in Primary Bot as soon as it is ready.",
   "settings.channels.target.note": "Messages from WeChat go to this Bot.",
   "settings.channels.target.none": "No Bot selected",
   "settings.channels.weixin.intro":
@@ -2449,7 +2451,6 @@ const app = {
   "settings.people.empty": "No members yet.",
   "settings.people.error.invitation": "Only the Space Owner or an Admin can manage invitations.",
   "settings.people.error.role": "Only the Space Owner can change roles.",
-  "settings.people.firstBot": "Create a Bot for new Members",
   "settings.people.invite": "Create invitation",
   "settings.people.invite.action": "Invite member",
   "settings.people.invite.again":

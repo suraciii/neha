@@ -1282,8 +1282,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // After a Provider write, refresh the workspace lists. When the reader is
   // already inside a Chat (in-chat onboarding), update lists and activeBot in
-  // place without reloading or flashing the mounted Conversation. Only select
-  // a first Chat when no Conversation is open yet (fallback SetupPage).
+  // place without reloading or flashing the mounted Conversation. Select the
+  // Primary Bot's Chat when the reader had no Conversation open yet.
   async function refreshWorkspaceAfterProviderWrite(): Promise<void> {
     const alreadyOpen = chatState.activeChat !== null || chatState.activeGroup !== null;
     await record().loadWorkspace(!alreadyOpen && !isMobile());
@@ -1885,7 +1885,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setFocusMessage,
     setFullAccess,
     setPageBotId: botPage.setPageBotId,
-    setPrimaryBot: botPage.setPrimaryBot,
     setResponseMode,
     setStandingPaused: standingWork.setPaused,
     setScreenOpen,
