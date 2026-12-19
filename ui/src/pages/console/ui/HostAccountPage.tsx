@@ -1,6 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { AccountSection, createAccountSectionState, type SessionsStatus } from "@/shared/account";
 import {
+  ApiError,
   type AuthenticatorSetup,
   api,
   type DeploymentConfig,
@@ -94,10 +95,18 @@ export default function HostAccountPage(props: {
     }
   }
 
+  // A Session that is already gone is signed out: end the Console session
+  // locally instead of leaving the reader on an Account page that cannot act.
+  async function endSession(all: boolean): Promise<void> {
+    try {
+      await api.logout(all);
+    } catch (reason) {
+      if (!(reason instanceof ApiError) || reason.status !== 401) throw reason;
+    }
+  }
+
   async function signOutEverywhere(): Promise<boolean> {
-    return write(async () => {
-      await api.logout(true);
-    }, props.onSignedOut);
+    return write(() => endSession(true), props.onSignedOut);
   }
 
   async function startAuthenticator(): Promise<AuthenticatorSetup | null> {
@@ -114,9 +123,7 @@ export default function HostAccountPage(props: {
   }
 
   function signOut() {
-    void write(async () => {
-      await api.logout(false);
-    }, props.onSignedOut);
+    void write(() => endSession(false), props.onSignedOut);
   }
 
   onSettled(() => {

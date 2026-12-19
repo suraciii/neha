@@ -149,6 +149,23 @@ describe("the API transport", () => {
     ]);
   });
 
+  it("posts an empty JSON body when signing out of a Space", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ signed_out: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    await api.logoutSpace();
+
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe("/api/logout/space");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+    expect(init?.body).toBe("{}");
+  });
+
   it("sends an invitation in the start request body and never in its URL", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify({ url: "https://accounts.google.test/o/oauth2/auth" }), {

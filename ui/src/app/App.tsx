@@ -106,6 +106,7 @@ import {
 } from "@/shared/lib/pwa";
 import { failureLooksLikeOfflineComputer } from "@/shared/lib/runFailure";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
+import Banner from "@/shared/ui/Banner";
 import PageViewer from "@/shared/ui/PageViewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
@@ -299,6 +300,16 @@ export default function App() {
   // The one home-screen hint a successful browser connect leaves behind. It is
   // consumed on the first workspace render.
   const [homeConnectHint, setHomeConnectHint] = createSignal(false);
+  // A sign-out refusal the roster keeps in sight. The account menu closes on
+  // selection, so a failure written only to Settings would leave no feedback.
+  const [signOutError, setSignOutError] = createSignal<unknown | null>(null);
+  // A failed sign-out belongs to the session that saw it; leaving clears it.
+  createEffect(
+    () => shellState.account,
+    () => {
+      setSignOutError(null);
+    },
+  );
   // The shell's "Connect phone…" request: either the Local Space URL's
   // `#connect-phone` fragment or the menu event on an already-open page. Both
   // open Settings at Account and ask that pane to open its Connect phone
@@ -1092,19 +1103,28 @@ export default function App() {
     // The approved view replaces the page with the workspace.
   }
 
-  // The one home-screen hint, above the roster list. It stays there on every
+  // The roster's own notices, above its list. They stay there on every
   // viewport: a wide window that auto-opens the Primary Bot has no empty home
-  // surface left to hold it.
-  function homeConnectBanner() {
+  // surface left to hold them.
+  function homeBanner() {
     return (
-      <Show when={homeConnectHint()}>
-        <ConnectHintBanner
-          onDismiss={() => {
-            dismissBrowserConnectHint();
-            setHomeConnectHint(false);
-          }}
-        />
-      </Show>
+      <>
+        <Show when={signOutError()} keyed>
+          {(reason) => (
+            <Banner tone="error" onDismiss={() => setSignOutError(null)}>
+              {t("roster.signOut.failed", { reason: messageFor(reason) })}
+            </Banner>
+          )}
+        </Show>
+        <Show when={homeConnectHint()}>
+          <ConnectHintBanner
+            onDismiss={() => {
+              dismissBrowserConnectHint();
+              setHomeConnectHint(false);
+            }}
+          />
+        </Show>
+      </>
     );
   }
 
@@ -1570,31 +1590,30 @@ export default function App() {
   // Leaves this client signed out, keeping the account's other sessions.
   function signOut(): void {
     if (shellState.account === null) return;
-    if (deployment()?.address_mode === "subdomain") {
-      updateSettings({ managing: true, manageError: null });
-      void api
-        .logoutSpace()
-        .then(() => {
-          leaveSession();
-          browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/spaces`);
-        })
-        .catch((reason: unknown) => {
-          updateSettings({ managing: false, manageError: reason });
-        });
-      return;
-    }
+    const subdomain = deployment()?.address_mode === "subdomain";
+    const root = deployment()?.root_origin.replace(/\/$/, "") ?? "";
     updateSettings({ managing: true, manageError: null });
-    void (async () => {
-      try {
-        await api.logout(false);
-      } catch (reason) {
-        if (!(reason instanceof ApiError) || reason.status !== 401) {
-          updateSettings({ manageError: reason, managing: false });
+    setSignOutError(null);
+    const request = subdomain ? api.logoutSpace() : api.logout(false);
+    void request
+      .then(() => {
+        leaveSession();
+        if (subdomain) browserLocation.assign(`${root}/console/spaces`);
+      })
+      .catch((reason: unknown) => {
+        // A Session that is already gone is signed out: finish the local
+        // sign-out instead of reporting a refusal the reader cannot act on.
+        if (reason instanceof ApiError && reason.status === 401) {
+          leaveSession();
+          if (subdomain) browserLocation.assign(`${root}/console/spaces`);
           return;
         }
-      }
-      leaveSession();
-    })();
+        updateSettings({
+          managing: false,
+          ...(settingsOpen() ? { manageError: reason } : {}),
+        });
+        setSignOutError(reason);
+      });
   }
 
   // Leaving the Space ends this browser's membership. The root deployment
@@ -2098,7 +2117,7 @@ export default function App() {
                           account={account()}
                           soloLocal={soloLocal()}
                           lockedOutIfSignedOut={lockedOutIfSignedOut()}
-                          homeBanner={homeConnectBanner()}
+                          homeBanner={homeBanner()}
                           bots={chatState.bots}
                           users={chatState.users}
                           chats={chatState.chats}
