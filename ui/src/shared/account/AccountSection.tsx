@@ -14,9 +14,9 @@ import {
 import { createResendCooldown } from "@/shared/authentication";
 import { saveSpaceExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { passkeySupported } from "@/shared/lib/browser";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import { passkeySupported } from "@/shared/lib/webauthn";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";

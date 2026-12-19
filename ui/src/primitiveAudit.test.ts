@@ -7,7 +7,7 @@ import { readdirSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { dataAttrs } from "@/shared/lib/dataAttrs";
+import { dataAttrs } from "@/shared/lib/interaction";
 import { readAllSheets } from "@/test/cssAudit";
 import {
   type AstNode,
@@ -153,12 +153,12 @@ function isSpread(attribute: JsxAttribute | JsxSpread): attribute is JsxSpread {
 const dataAttrsBindings = new WeakMap<TsxFile, Set<string>>();
 
 function isDataAttrsModule(file: TsxFile, specifier: string): boolean {
-  if (specifier === "@/shared/lib/dataAttrs") return true;
+  if (specifier === "@/shared/lib/interaction") return true;
   if (!specifier.startsWith(".")) return false;
   return (
     relative(srcRoot, resolve(srcRoot, file.path, "..", specifier))
       .split(sep)
-      .join("/") === "shared/lib/dataAttrs"
+      .join("/") === "shared/lib/interaction/dataAttrs"
   );
 }
 
@@ -898,7 +898,7 @@ const a = <>
     const audit = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs } from "@/shared/lib/dataAttrs";
+      import { dataAttrs } from "@/shared/lib/interaction";
       const attrs = { type: "text" };
       const a = <>
         <input type="text" {...unknownAttrs} />
@@ -932,7 +932,7 @@ const a = <>
     const nestedShadow = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs } from "@/shared/lib/dataAttrs";
+      import { dataAttrs } from "@/shared/lib/interaction";
       function Component(props: Record<string, unknown>) {
         const dataAttrs = (input: Record<string, unknown>) => input;
         return <input type="text" {...dataAttrs(props)} />;
@@ -943,7 +943,7 @@ const a = <>
     const destructuredShadow = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs } from "@/shared/lib/dataAttrs";
+      import { dataAttrs } from "@/shared/lib/interaction";
       function Component(props: { dataAttrs: (input: Record<string, unknown>) => Record<string, unknown> }) {
         const { dataAttrs } = props;
         return <input type="text" {...dataAttrs(props)} />;
@@ -954,7 +954,7 @@ const a = <>
     const otherModule = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs } from "@/shared/lib/other";
+      import { dataAttrs } from "@/shared/lib/interaction/other";
       const a = <input type="text" {...dataAttrs(props)} />;
     `,
     );
@@ -962,7 +962,7 @@ const a = <>
     const imported = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs } from "@/shared/lib/dataAttrs";
+      import { dataAttrs } from "@/shared/lib/interaction";
       const a = <input type="text" {...dataAttrs(props)} />;
     `,
     );
@@ -970,7 +970,7 @@ const a = <>
     const alias = fixtureAudit(
       "fixture.tsx",
       `
-      import { dataAttrs as forwardData } from "@/shared/lib/dataAttrs";
+      import { dataAttrs as forwardData } from "@/shared/lib/interaction";
       const a = <input type="text" {...forwardData(props)} />;
     `,
     );
@@ -978,7 +978,7 @@ const a = <>
     const relative = fixtureAudit(
       "shared/ui/Button/Fixture.tsx",
       `
-      import { dataAttrs } from "../../lib/dataAttrs";
+      import { dataAttrs } from "../../lib/interaction/dataAttrs";
       const a = <input type="text" {...dataAttrs(props)} />;
     `,
     );
@@ -1313,7 +1313,7 @@ const a = <>
     for (const [source, specifier] of flagged) {
       expect(fixture(source)).toEqual([`${at}${specifier}`]);
     }
-    expect(fixture('import { local } from "@/shared/lib/theme";')).toEqual([]);
+    expect(fixture('import { local } from "@/shared/lib/interaction";')).toEqual([]);
     expect(fixture('import { sibling } from "./sibling";')).toEqual([]);
   });
 

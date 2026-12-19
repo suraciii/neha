@@ -3,7 +3,7 @@
 // here performs or submits a write.
 
 import type { Card } from "@/shared/api";
-import { type ActionTarget, parseActionTarget } from "@/shared/lib/actionTarget";
+import { type ActionTarget, parseActionTarget } from "@/shared/lib/navigation";
 
 export const ACTION_CARD_KIND = "action";
 

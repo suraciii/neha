@@ -2,7 +2,7 @@
 // is a read failure with a retry, never first-run setup.
 import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { reloadToCurrentShell } from "@/shared/lib/pwa";
+import { reloadToCurrentShell } from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 
 export default function WorkspaceFailure(props: { busy: boolean; onRetry: () => void }) {

@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { selectElementText } from "@/shared/lib/copyFeedback";
+import { selectElementText } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input } from "@/shared/ui/Field";

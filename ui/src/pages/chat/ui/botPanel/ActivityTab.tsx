@@ -2,7 +2,7 @@ import { type Accessor, createEffect, createSignal, For, onCleanup, Show } from 
 import type { Bot, ChatStatus, Commands, Computer, RunActivity, RunListItem } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
-import { toolDisplayName } from "@/shared/lib/toolNames";
+import { toolDisplayName } from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";

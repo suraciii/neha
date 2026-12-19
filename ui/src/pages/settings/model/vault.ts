@@ -1,7 +1,7 @@
 // The Vault's small rules the page keeps for itself. The Space owns the entry
 // and its value; these compare what a read says with what the page shows.
 import type { VaultEntry } from "@/shared/api";
-import { sameJson } from "@/shared/lib/same-json";
+import { sameJson } from "@/shared/lib/primitives";
 import { sameVaultBots } from "@/shared/lib/vault";
 
 // The entries a Vault read keeps: the ones the page already shows, as long as

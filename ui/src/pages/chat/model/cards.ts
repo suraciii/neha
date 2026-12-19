@@ -1,7 +1,7 @@
 import type { Card, FileSummary } from "@/shared/api";
 import { MAX_FILE_BYTES } from "@/shared/api";
-import type { ResolvedTheme } from "@/shared/lib/theme";
-import { resolvedTheme } from "@/shared/lib/theme";
+import type { ResolvedTheme } from "@/shared/lib/interaction";
+import { resolvedTheme } from "@/shared/lib/interaction";
 import { normalizeAppContextText, sanitizeAppContextJson } from "./appContext";
 
 export { externalLink as cardLink } from "@/shared/lib/domain";

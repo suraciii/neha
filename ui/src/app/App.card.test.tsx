@@ -12,7 +12,7 @@ import { hostStyles } from "@/pages/chat/model/hostStyles";
 import type { Card, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { setTheme } from "@/shared/lib/theme";
+import { setTheme } from "@/shared/lib/interaction";
 import { appCard, appFile, appHtml, serveFiles, space } from "@/test/fakeSpace";
 import {
   drain,

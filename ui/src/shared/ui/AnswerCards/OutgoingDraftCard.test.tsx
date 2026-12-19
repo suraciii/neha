@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Approval, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { validateOutgoingDraft } from "@/shared/lib/approvals";
+import { validateOutgoingDraft } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 import OutgoingDraftCard from "./OutgoingDraftCard";
 

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import Combobox, { type ComboboxOption } from "./Combobox";
 
 afterEach(() => {

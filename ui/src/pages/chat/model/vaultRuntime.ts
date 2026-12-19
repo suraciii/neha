@@ -10,7 +10,7 @@ import type {
   VaultSubmission,
   VaultSubmitResult,
 } from "@/shared/api";
-import { isOlderSeq } from "@/shared/lib/seq";
+import { isOlderSeq } from "@/shared/lib/primitives";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import { isRequestAnswered } from "./credentials";
 import type { RuntimeEpochs } from "./runtimeEpochs";

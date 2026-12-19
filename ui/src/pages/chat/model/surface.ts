@@ -28,7 +28,7 @@ import type {
   User,
   VaultEntry,
 } from "@/shared/api";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
+import type { ActionTarget } from "@/shared/lib/navigation";
 import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";

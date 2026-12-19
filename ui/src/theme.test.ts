@@ -14,7 +14,7 @@ import {
   resolveTheme,
   THEME_MEDIA_QUERY,
   THEME_STORAGE_KEY,
-} from "@/shared/lib/theme";
+} from "@/shared/lib/interaction";
 import { customProps, declValue, findRules, readAllSheets } from "@/test/cssAudit";
 import {
   type AstNode,

@@ -10,7 +10,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botHomeIsLocal } from "@/shared/lib/computerIdentity";
+import { botHomeIsLocal } from "@/shared/lib/computers";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";

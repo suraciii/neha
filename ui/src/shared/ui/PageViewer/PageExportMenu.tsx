@@ -7,7 +7,7 @@
 
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { moveFocusFrom } from "@/shared/lib/focusTrap";
+import { moveFocusFrom } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import type { IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";

@@ -7,7 +7,7 @@ import {
   systemTimeZone,
   timeZoneOffsetLabel,
   timeZonePreference,
-} from "@/shared/lib/timeZone";
+} from "@/shared/lib/format";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 import "./TimeZonePicker.css";
 

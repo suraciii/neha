@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setTheme } from "@/shared/lib/theme";
+import { setTheme } from "@/shared/lib/interaction";
 import {
   cardAllowsClipboardWrite,
   cardCsp,

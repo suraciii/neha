@@ -14,13 +14,9 @@ import type {
   User,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { computerDisplayName } from "@/shared/lib/computerIdentity";
-import { modelUsable } from "@/shared/lib/modelPresentation";
-import {
-  type DisplayedRuleItem,
-  groupRulesForDisplay,
-  presentRuleItem,
-} from "@/shared/lib/rulePresentation";
+import { computerDisplayName } from "@/shared/lib/computers";
+import { modelUsable } from "@/shared/lib/models";
+import { type DisplayedRuleItem, groupRulesForDisplay, presentRuleItem } from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Select } from "@/shared/ui/Field";

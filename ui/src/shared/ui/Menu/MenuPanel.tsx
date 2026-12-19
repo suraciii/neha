@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createEffect, createSignal, untrack, useContext } from "solid-js";
 
-import { moveFocusFrom } from "@/shared/lib/focusTrap";
+import { moveFocusFrom } from "@/shared/lib/interaction";
 import Popover from "@/shared/ui/Popover";
 import "./Menu.css";
 

@@ -3,7 +3,7 @@ import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { declValue, findFlatRules } from "@/test/cssAudit";
 import { fileOf } from "@/test/fakeSpace";
 import FileCard from "./FileCard";

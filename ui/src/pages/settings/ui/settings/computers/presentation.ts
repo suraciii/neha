@@ -1,0 +1,160 @@
+export type AddStage = "choose" | "pair" | "ssh" | "hosted";
+
+// User-facing wording and predicates for one Computer in Settings: the
+// label each kind, address, sharing, and MCP state shows. Pure helpers shared
+// by the section and its extracted detail views.
+import {
+  type Computer,
+  type ComputerSshProbe,
+  computerOffersScreen,
+  type LocalExecutionPolicy,
+  type SshProbeResult,
+} from "@/shared/api";
+import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
+import { hostedWorkerState, hostedWorkerStateLabel, sshStatusText } from "@/shared/lib/computers";
+import type { IconName } from "@/shared/ui/Icon";
+
+// Where a browser User downloads the desktop app that adds this machine in
+// one click. The shell's updater points at the same releases page.
+export const DESKTOP_RELEASES_URL = "https://github.com/suraciii/neha/releases";
+
+// A Local Computer's execution policy, in the order a reader decides: run,
+// confirm once, confirm every time. One row per choice, with the consequence
+// beside it and the current value checked.
+export const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every"];
+export const POLICY_CHOICES: Record<
+  LocalExecutionPolicy,
+  { label: MessageKey; hint: MessageKey; icon: IconName }
+> = {
+  allow: {
+    label: "settings.computers.policy.allow",
+    hint: "settings.computers.policy.allow.hint",
+    icon: "play",
+  },
+  ask_first: {
+    label: "settings.computers.policy.askFirst",
+    hint: "settings.computers.policy.askFirst.hint",
+    icon: "shield",
+  },
+  ask_every: {
+    label: "settings.computers.policy.askEvery",
+    hint: "settings.computers.policy.askEvery.hint",
+    icon: "clock",
+  },
+};
+
+// What a Computer is called in the User's words.
+export function kindOf(computer: Computer): string {
+  if (computer.kind === "local") return t("chat.localComputer");
+  if (computer.kind === "ssh") return t("chat.sshComputer");
+  return t("chat.hostedComputer");
+}
+
+// Who may use a Computer, in the User's words. "Shared" alone reads like the
+// team shares it, so the card names the Bots the owner chose instead.
+export function sharingOf(computer: Computer): string {
+  return computer.sharing === "exclusive"
+    ? t("settings.computers.sharing.exclusive")
+    : t("settings.computers.sharing.shared");
+}
+
+// An SSH Computer is reached by the Space itself, so its state is what its last
+// connection attempt left. `sshStatusText` is the one formatter Settings and
+// Chat share, so the two cannot disagree about the same machine.
+export function sshStateOf(computer: Computer): string {
+  return sshStatusText(computer.ssh_status);
+}
+
+// What a Computer is doing now: a Desktop has a worker phase, and a Computer
+// without a screen keeps the online/offline word.
+export function stateOf(computer: Computer): string {
+  if (computer.kind === "ssh") return sshStateOf(computer);
+  const hosted = hostedWorkerState(computer, computerOffersScreen(computer));
+  if (hosted !== null) return hostedWorkerStateLabel(hosted);
+  return computer.online ? t("chat.online") : t("chat.offline");
+}
+
+// An SSH Computer names its default remote directory; an empty one uses the
+// remote login directory, and the row says so rather than showing blank.
+export function workspaceOf(computer: Computer): string {
+  if (computer.kind !== "ssh") return computer.workspace;
+  return computer.workspace.trim() === "" ? "—" : computer.workspace;
+}
+
+// The account, host, and port an SSH Computer signs in to. The settings are
+// the owner's alone; the row that shows them is already owner-only.
+export function sshAddress(computer: Computer): string {
+  const ssh = computer.ssh;
+  return ssh == null ? "" : `${ssh.username}@${ssh.host}:${ssh.port}`;
+}
+
+export function sshAccess(computer: Computer): string {
+  return t(
+    computer.ssh?.read_only === true
+      ? "settings.computers.ssh.readOnly"
+      : "settings.computers.ssh.readWrite",
+  );
+}
+
+// A Computer MCP server's state, in the User's words. Settings only reads
+// what the daemon's greeting reported: the owner edits the server itself on
+// the machine, never here.
+export function mcpStateKey(state: "idle" | "running" | "failed"): MessageKey {
+  if (state === "running") return "settings.computers.mcp.state.running";
+  if (state === "failed") return "settings.computers.mcp.state.failed";
+  return "settings.computers.mcp.state.idle";
+}
+
+// Hosted and SSH Computers share the action; only the confirmation's wording
+// differs, because an SSH delete also removes the sealed key.
+export async function testSshConnection(
+  props: {
+    onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
+    onNote: (note: MessageKey | null) => void;
+  },
+  computer: Computer,
+): Promise<void> {
+  const ssh = computer.ssh;
+  if (ssh == null) return;
+  props.onNote(null);
+  const result = await props.onProbeSsh({
+    computer: computer.id,
+    host: ssh.host,
+    port: ssh.port,
+    username: ssh.username,
+  });
+  if (result === null) return;
+  props.onNote(
+    result.reachable && result.auth_ok && result.sftp_ok
+      ? "settings.computers.ssh.test.ok"
+      : "settings.computers.ssh.test.failed",
+  );
+}
+
+// A row repeats the same action for several Computers. The visible words stay
+// on the control, while its accessible name also says which Computer it acts on.
+export function rowActionLabel(action: string, name: string): string {
+  return t("settings.rowAction", { action, name });
+}
+
+// Device permissions are a summary first: the card says whether the machine
+// answered, whether any permission was refused, and who the Bot's shell runs
+// as. The full list and the fence it implies sit behind the row.
+export function deviceSummary(computer: Computer): string {
+  if (computer.sandboxed === false) return t("settings.computers.device.machine");
+  if (computer.sandboxed == null) return t("settings.computers.access.unknown");
+  const permissions = computer.permissions ?? [];
+  if (permissions.length === 0) return t("settings.computers.device.none");
+  if (permissions.length === 1) {
+    const permission = permissions[0];
+    if (!permission) return t("settings.computers.device.none");
+    return `${permissionKind(permission.kind)} · ${permissionState(permission.state)}`;
+  }
+  if (permissions.some((permission) => permission.state === "denied")) {
+    return t("settings.computers.device.denied");
+  }
+  if (permissions.some((permission) => permission.state !== "granted")) {
+    return t("settings.computers.device.unknown");
+  }
+  return t("settings.computers.device.count", { count: permissions.length });
+}

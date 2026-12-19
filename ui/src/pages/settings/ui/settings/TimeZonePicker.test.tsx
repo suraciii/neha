@@ -3,13 +3,13 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
 import {
   applyDesktopTimeZone,
   refreshSystemTimeZone,
   setTimeZonePreference,
   timeZonePreference,
-} from "@/shared/lib/timeZone";
+} from "@/shared/lib/format";
+import { closeShortcutLayer, shortcutFor } from "@/shared/lib/interaction";
 import TimeZonePicker from "./TimeZonePicker";
 
 function popover(): HTMLElement {

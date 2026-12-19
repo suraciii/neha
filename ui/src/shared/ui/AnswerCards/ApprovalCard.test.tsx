@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Approval, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/approvals";
+import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.

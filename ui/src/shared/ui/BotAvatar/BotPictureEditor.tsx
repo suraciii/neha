@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 
 import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { sameJson } from "@/shared/lib/same-json";
+import { sameJson } from "@/shared/lib/primitives";
 import DialogShell from "@/shared/ui/DialogShell";
 import BotAvatar from "./BotAvatar";
 import type { AnyAvatarEngine, AvatarChangeMeta } from "./engine";

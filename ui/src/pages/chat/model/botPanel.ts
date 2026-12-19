@@ -10,7 +10,7 @@ import type {
   Rule,
   ThinkingLevel,
 } from "@/shared/api";
-import { isCurrentComputer } from "@/shared/lib/computerIdentity";
+import { isCurrentComputer } from "@/shared/lib/computers";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];

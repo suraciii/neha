@@ -15,10 +15,10 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
 import type { BoardFocusRequest } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
+import type { ActionTarget } from "@/shared/lib/navigation";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

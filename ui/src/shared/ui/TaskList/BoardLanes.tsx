@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Bot, BotPicture, TaskView } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import {
   BOARD_TASK_LANES,
   type BoardTaskLane,
@@ -16,7 +16,7 @@ import {
   tasksById,
   unknownNeeds,
 } from "@/shared/lib/domain";
-import { createNarrowViewport } from "@/shared/lib/viewport";
+import { createNarrowViewport } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";

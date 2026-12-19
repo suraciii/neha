@@ -11,7 +11,7 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isWaitingApproval } from "@/shared/lib/approvals";
+import { isWaitingApproval } from "@/shared/lib/chat";
 import { orderBots } from "@/shared/lib/domain";
 import { invalidArgumentReason, isInvalidArgument, messageFor } from "@/shared/lib/errors";
 import type { ChatRouteScreen, ChatView } from "./runtime";

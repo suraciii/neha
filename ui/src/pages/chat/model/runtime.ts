@@ -28,10 +28,9 @@ import type {
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { approvalConversation } from "@/shared/lib/approvals";
-import { attentionId, compareBotIds, orderBots } from "@/shared/lib/domain";
+import { approvalConversation } from "@/shared/lib/chat";
+import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
 import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
 import { createAttentionRuntime } from "./attentionRuntime";

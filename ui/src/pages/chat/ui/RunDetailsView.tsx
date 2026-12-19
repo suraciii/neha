@@ -25,14 +25,12 @@ import type {
   TraceStep,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerNameOf } from "@/shared/lib/computerIdentity";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { computerNameOf } from "@/shared/lib/computers";
+import { failureLooksLikeModel } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
-import { failureLooksLikeModel } from "@/shared/lib/runFailure";
-import { openCoveredLayer } from "@/shared/lib/shortcuts";
-import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
+import { createNarrowViewport, holdFocusIn, openCoveredLayer } from "@/shared/lib/interaction";
+import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
-import { createNarrowViewport } from "@/shared/lib/viewport";
 import Button from "@/shared/ui/Button";
 import CodeBlock from "@/shared/ui/CodeBlock";
 import FileLightbox from "@/shared/ui/FileLightbox";

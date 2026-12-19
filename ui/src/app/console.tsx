@@ -4,7 +4,7 @@ import { render } from "@solidjs/web";
 
 import ConsoleApp from "@/pages/console";
 import { useCatalogs } from "@/shared/i18n";
-import { installPreloadReload } from "@/shared/lib/pwa";
+import { installPreloadReload } from "@/shared/lib/browser";
 
 installPreloadReload();
 const root = document.getElementById("root");

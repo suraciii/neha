@@ -10,7 +10,7 @@ import type {
   SkillUpdateInput,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";

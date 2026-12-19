@@ -20,18 +20,14 @@ import type {
 import { computerComputeSupported } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { messageFor } from "@/shared/lib/errors";
-import {
-  type BotModelReadiness,
-  botModelReadiness,
-  modelUsable,
-} from "@/shared/lib/modelPresentation";
 import {
   failureLooksLikeOfflineComputer,
+  messageFor,
   offlineFailureBelongsToComputer,
-} from "@/shared/lib/runFailure";
+} from "@/shared/lib/errors";
+import { createMediaQuery } from "@/shared/lib/interaction";
+import { type BotModelReadiness, botModelReadiness, modelUsable } from "@/shared/lib/models";
 import { formatMicroUsd } from "@/shared/lib/usage";
-import { createMediaQuery } from "@/shared/lib/viewport";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import GroupCanvas from "@/shared/ui/GroupCanvas";

@@ -1,7 +1,7 @@
 import { createEffect, Show, untrack } from "solid-js";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
+import { createCopyFeedback, selectElementText } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import "./CommandSnippet.css";
 

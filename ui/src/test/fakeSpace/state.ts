@@ -1,0 +1,492 @@
+// The fake Space's shared state: fixtures, every domain state slice, the
+// reset that puts a test back on known defaults, and the helper methods tests
+// call to hold or release the Space's answers.
+import type {
+  Card,
+  EventKind,
+  Message,
+  PageCardReference,
+  PageView,
+  RecordEvent,
+  SubscriptionHandlers,
+} from "@/shared/api";
+import { boardState, resetBoardTask } from "./boards";
+import { botsState, resetBots } from "./bots";
+import { chatsState, resetChats } from "./chats";
+import { computersState, resetComputers } from "./computers";
+import {
+  account,
+  appCard,
+  appFile,
+  appHtml,
+  bot,
+  chat,
+  computer,
+  hostedComputer,
+  otherBot,
+  otherChat,
+  otherComputer,
+  pageOf,
+  sharedBot,
+  thirdBot,
+  thirdChat,
+} from "./fixtures";
+import { groupState, resetGroups } from "./groups";
+import { currentCommands, gates, resetBotRegistry, resetGates } from "./harness";
+import { botFor, copyPage } from "./helpers";
+import { messagesState, resetMessages } from "./messages";
+import { pagesState, resetPages } from "./pages";
+import { pluginsState, resetPlugins } from "./plugins";
+import { preferencesState, resetPreferences } from "./preferences";
+import { refuseCommand } from "./protocol";
+import { providerState, resetProviders } from "./providers";
+import { resetRules, rulesState } from "./rules";
+import { resetRuns, runsState } from "./runs";
+import { resetStandingWork, standingWorkState } from "./standingWork";
+import { createVaultDomain, emptyVaultState, resetVault } from "./vault";
+import { resetWorkspace, workspaceState } from "./workspace";
+
+export const space = {
+  ...groupState(),
+  ...boardState(),
+  ...providerState(),
+  ...standingWorkState(),
+  ...emptyVaultState(),
+  ...computersState(),
+  ...botsState(),
+  ...chatsState(),
+  ...pagesState(),
+  ...messagesState(),
+  ...runsState(),
+  ...rulesState(),
+  ...pluginsState(),
+  ...workspaceState(),
+  ...preferencesState(),
+  account,
+  bot,
+  otherBot,
+  thirdBot,
+  sharedBot,
+  computer,
+  otherComputer,
+  hostedComputer,
+  chat,
+  otherChat,
+  thirdChat,
+  asked: [] as string[],
+  // Every command the client sent, with its arguments as they arrived: a test
+  // reads the boundary rather than what a case chose to keep, so an argument
+  // the client should not have sent shows up.
+  frames: [] as { name: string; args?: unknown }[],
+  sent: [] as unknown[],
+  // The timeout each command reached the fake Space with, so a test can see a
+  // command that names its own wait.
+  timeouts: {} as Record<string, number | undefined>,
+  handlers: null as SubscriptionHandlers | null,
+  // The gates a test holds one command behind, by name, until it releases them.
+  holds: {} as Record<string, Promise<void>[]>,
+  // A command the Space refuses, with the error it answers. A test sets one to
+  // see what the page does when the Space says no.
+  refuse: {} as Record<string, unknown>,
+  // The client build the Space serves in its hello; null answers no release.
+  helloRelease: null as string | null,
+  // When set, the page's protocol is refused and every command fails with it.
+  outdatedRelease: null as string | null,
+  // Whether the Space advertises the multi-File Message capability.
+  messageFilesSupported: true,
+  // Whether the Space accepts edited outgoing draft values (protocol 43).
+  outgoingDraftEditsSupported: true,
+  // The seq of the last event the client read.
+  seq: 100,
+  reset() {
+    resetPreferences(space);
+    space.helloRelease = null;
+    space.outdatedRelease = null;
+    space.messageFilesSupported = true;
+    space.outgoingDraftEditsSupported = true;
+    space.releaseSends();
+    space.releaseCreates();
+    space.releaseDecide();
+    vault.reset();
+    space.releaseApprovals();
+    space.releaseQuestions();
+    space.releaseLists();
+    space.releaseDetails();
+    space.releasePreview();
+    space.releaseBrowse();
+    space.releaseMemories();
+    resetComputers(space);
+    resetBots(space);
+    space.asked = [];
+    space.frames = [];
+    space.sent = [];
+    space.timeouts = {};
+    resetPages(space);
+    resetChats(space);
+    resetBoardTask(space);
+    resetGroups(space);
+    resetPlugins(space);
+    space.handlers = null;
+    resetRuns(space);
+    resetMessages(space);
+    resetVault(space);
+    resetProviders(space);
+    resetRules(space);
+    resetStandingWork(space);
+    resetBotRegistry();
+    resetWorkspace(space);
+    space.refuse = {};
+    space.seq = 100;
+    currentCommands.current = null;
+    resetGates();
+  },
+  // Holds a recorded Message's acknowledgement open, after its Run exists.
+  holdSendAck() {
+    gates.sendAckGate = new Promise<void>((resolve) => {
+      gates.openSendAck = resolve;
+    });
+  },
+  releaseSendAck() {
+    gates.openSendAck?.();
+    gates.openSendAck = null;
+    gates.sendAckGate = null;
+  },
+  holdSends() {
+    gates.sendGate = new Promise<void>((resolve) => {
+      gates.openSend = resolve;
+    });
+  },
+  releaseSends() {
+    gates.openSend?.();
+    gates.openSend = null;
+    gates.sendGate = null;
+  },
+  // Holds the end event of a stopped Run, so the Stop answer can be read before
+  // the record's event lands.
+  holdStopEvents() {
+    gates.holdStopEvent = true;
+  },
+  // Emits the end events the held Stop answers deferred.
+  releaseStopEvents() {
+    gates.holdStopEvent = false;
+    for (const event of gates.heldStopEnds.splice(0)) emit(event.kind, event.data);
+  },
+  // Makes the next `message_send` record its Message and lose the answer given,
+  // as a Space that took the Message and never answered does.
+  loseSendAnswer(error: unknown) {
+    gates.sendAckLost = error;
+  },
+  // Holds one Bot's details read open, so a test can see the panel before the
+  // Space has answered it.
+  holdBotShow(snapshot = false) {
+    gates.botShowSnapshot = snapshot;
+    gates.botShowGate = new Promise<void>((resolve) => {
+      gates.openBotShow = resolve;
+    });
+  },
+  releaseBotShow() {
+    gates.openBotShow?.();
+    gates.openBotShow = null;
+    gates.botShowGate = null;
+    gates.botShowSnapshot = false;
+  },
+  // Holds a create open, so a test can act while the Space has not answered it.
+  holdCreates() {
+    gates.createGate = new Promise<void>((resolve) => {
+      gates.openCreate = resolve;
+    });
+  },
+  releaseCreates() {
+    gates.openCreate?.();
+    gates.openCreate = null;
+    gates.createGate = null;
+  },
+  // Holds one Bot's rule reads open, so a test can act while that Bot's page
+  // is still waiting on the rules its own write asked to read again.
+  holdRules(bot: string) {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    gates.ruleGate = { bot, gate, open };
+  },
+  // Lets the held rule reads answer.
+  releaseRules() {
+    gates.ruleGate?.open();
+    gates.ruleGate = null;
+  },
+  // Holds every memory read open, so a test can answer the reads in the order it
+  // chooses rather than the order the page asked for them.
+  holdMemories() {
+    gates.holdingMemories = true;
+    space.memoryHolds = [];
+  },
+  // Lets the held memory read at `which` answer, counted from the oldest.
+  // Holds the next answer of one command until the test calls the returned
+  // release, so a slow read can land after the User has already acted.
+  holdCommand(name: string): () => void {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    space.holds[name] = [...(space.holds[name] ?? []), gate];
+    return release;
+  },
+  releaseMemoryRead(which = 0) {
+    const [held] = space.memoryHolds.splice(which, 1);
+    held?.release();
+  },
+  // Lets every held memory read answer, oldest first.
+  releaseMemories() {
+    gates.holdingMemories = false;
+    const held = space.memoryHolds.splice(0);
+    for (const hold of held) hold.release();
+  },
+  // An approval read can be held open, so a test can answer while the Space's
+  // word about the record is still in flight.
+  holdApprovals() {
+    gates.approvalGate = new Promise<void>((resolve) => {
+      gates.openApproval = resolve;
+    });
+  },
+  releaseApprovals() {
+    gates.openApproval?.();
+    gates.openApproval = null;
+    gates.approvalGate = null;
+  },
+  holdQuestions() {
+    gates.questionGate = new Promise<void>((resolve) => {
+      gates.openQuestion = resolve;
+    });
+  },
+  releaseQuestions() {
+    gates.openQuestion?.();
+    gates.openQuestion = null;
+    gates.questionGate = null;
+  },
+  holdDecide() {
+    gates.decideGate = new Promise<void>((resolve) => {
+      gates.openDecide = resolve;
+    });
+  },
+  releaseDecide() {
+    gates.openDecide?.();
+    gates.openDecide = null;
+    gates.decideGate = null;
+  },
+  holdVaultList() {
+    vault.holdVaultList();
+  },
+  releaseVaultList() {
+    vault.releaseVaultList();
+  },
+  useVault(entry: string, bot: string, at = "2026-01-01T00:00:00.000Z") {
+    vault.useVault(entry, bot, at);
+  },
+  holdVault() {
+    vault.holdVault();
+  },
+  releaseVault() {
+    vault.releaseVault();
+  },
+  // A library read can be held open, so a test can see the view while its
+  // first list is still in flight.
+  holdLists() {
+    gates.listGate = new Promise<void>((resolve) => {
+      gates.openList = resolve;
+    });
+  },
+  releaseLists() {
+    gates.openList?.();
+    gates.openList = null;
+    gates.listGate = null;
+  },
+  // A package's own page can be held open, so a test can leave the view while
+  // the answer its read asked for is still in flight.
+  holdDetails() {
+    gates.detailGate = new Promise<void>((resolve) => {
+      gates.openDetail = resolve;
+    });
+  },
+  releaseDetails() {
+    gates.openDetail?.();
+    gates.openDetail = null;
+    gates.detailGate = null;
+  },
+  // The browse read can be held open, so a test can switch tabs while the
+  // indexes are still being read.
+  holdBrowse() {
+    gates.browseGate = new Promise<void>((resolve) => {
+      gates.openBrowse = resolve;
+    });
+  },
+  releaseBrowse() {
+    gates.openBrowse?.();
+    gates.openBrowse = null;
+    gates.browseGate = null;
+  },
+  // A browse entry's preview can be held open, so a test can leave the tab or
+  // the view while the answer its read asked for is still in flight.
+  holdPreview() {
+    gates.previewGate = new Promise<void>((resolve) => {
+      gates.openPreview = resolve;
+    });
+  },
+  releasePreview() {
+    gates.openPreview?.();
+    gates.openPreview = null;
+    gates.previewGate = null;
+  },
+  holdRunShow(run: string) {
+    let release!: () => void;
+    let fail!: () => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = () => reject(new Error("the run_show answer was lost"));
+    });
+    space.runHolds[run] = { gate, release, fail };
+  },
+  // Lets every read held about one Run answer, after the page moved on.
+  releaseRunShow(run: string) {
+    space.runHolds[run]?.release();
+    space.runHolds[run] = undefined;
+  },
+  // A page that reconnects reads a snapshot of the events it missed, and the
+  // Space says the cursor it now holds. This is what a real reconnect delivers.
+  resume(events: RecordEvent[]) {
+    space.seq += 1;
+    space.handlers?.onSnapshot?.(events, `s${space.seq}`, true);
+  },
+  // The Space removed one installed package: its servers and its skills leave
+  // the lists, and the record tells every signed-in account with only the
+  // package's id. A member sees the rows leave the lists it holds, without
+  // ever reading the package list the Admin alone may see.
+  removePackage(plugin: string) {
+    const removed = space.packages.find((pkg) => pkg.plugin === plugin);
+    space.packages = space.packages.filter((pkg) => pkg.plugin !== plugin);
+    space.servers = space.servers.filter((server) => server.plugin !== plugin);
+    space.skills = space.skills.filter((skill) => skill.plugin !== plugin);
+    for (const known of [space.bot, space.otherBot, space.thirdBot, space.sharedBot]) {
+      known.mcps = (known.mcps ?? []).filter(
+        (server) => !removed?.servers.some((entry) => entry.server === server),
+      );
+      known.skills = (known.skills ?? []).filter(
+        (skill) => !removed?.skills.some((entry) => entry.skill === skill),
+      );
+    }
+    emit("neha.plugin.removed", { plugin });
+  },
+  // A Bot Message that carries an app Card, as the Space records a tool's
+  // result. The Card's HTML becomes the File's bytes, and the Message joins the
+  // Chat's record, so chat_read answers with the Card.
+  showAppCard(card: Card = appCard, html = appHtml): Message {
+    const file = card.file ?? null;
+    if (file !== null) {
+      space.files = [
+        ...space.files.filter((known) => known.id !== file),
+        { ...appFile, id: file, size: html.length },
+      ];
+      space.fileContents = { ...space.fileContents, [file]: html };
+    }
+    const message: Message = {
+      id: `card${space.messages.length + 1}`,
+      chat: space.chat.id,
+      author: { kind: "bot", id: bot.id },
+      acting: "u1",
+      text: "Here is the result.",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: String(space.messages.length + 2),
+      run: null,
+      file: null,
+      card,
+    };
+    space.messages = [...space.messages, message];
+    return message;
+  },
+  // A Bot Message that carries a Page Card, as the Space records a Bot's first
+  // Page save. The Page joins the Space's own state, so `page_show` answers the
+  // metadata the Card asks for; the Message joins the Chat's record, so
+  // `chat_read` answers with the Card.
+  showPageCard(reference: PageCardReference, page: PageView | null = null): Message {
+    const shown = page ?? pageOf({ id: reference.page, current_version: reference.version });
+    if (!space.pages.some((known) => known.id === shown.id)) {
+      space.pages = [...space.pages, copyPage(shown)];
+    }
+    const message: Message = {
+      id: `page${space.messages.length + 1}`,
+      chat: space.chat.id,
+      author: { kind: "bot", id: bot.id },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: String(space.messages.length + 2),
+      run: null,
+      file: null,
+      card: { kind: "page", input: { page: reference.page, version: reference.version } },
+    };
+    space.messages = [...space.messages, message];
+    return message;
+  },
+  // The record compacts a Chat: the Message whose cursor is `upToSeq` carries
+  // the boundary mark a read answers with, and the summary stays the Model's,
+  // never the stream's. The record keeps every Message.
+  compact(upToSeq: string, summary = "Earlier Messages were summarized.") {
+    // One Chat has at most one boundary: the mark and its summary move to the
+    // new Message, and every earlier Message stops carrying both.
+    space.messages = space.messages.map((message) => {
+      const next: Message = { ...message, compacted: false };
+      delete next.compacted_summary;
+      if (message.seq === upToSeq) {
+        next.compacted = true;
+        next.compacted_summary = summary;
+      }
+      return next;
+    });
+    emit("neha.chat.compacted", {
+      chat: space.chat.id,
+      bot: bot.id,
+      up_to_seq: upToSeq,
+      summary,
+    });
+  },
+  // Tells the page that the record added a Message, with the Card it carries.
+  announceCard(message: Message) {
+    emit("neha.message.added", {
+      chat: message.chat,
+      message: message.id,
+      text: message.text,
+      file: message.file,
+      run: message.run,
+      ...(message.card ? { card: message.card } : {}),
+    });
+  },
+};
+
+export type FakeSpace = typeof space;
+
+// One event the Space writes to the record, delivered live to the page that
+// follows it. The commands that change the record write their event, so a page
+// hears about its own answer the same way it hears about everyone else's.
+export function emit(
+  kind: EventKind,
+  data: Record<string, unknown>,
+  at = "2026-01-01T00:00:00.000Z",
+): void {
+  space.seq += 1;
+  space.handlers?.onEvent?.({
+    seq: String(space.seq),
+    kind,
+    version: 1,
+    at,
+    author: { kind: "user", id: "u1" },
+    acting: "u1",
+    data,
+  } as unknown as RecordEvent);
+}
+
+export const vault = createVaultDomain({
+  space,
+  botName: (id) => botFor(space, id).name,
+  emit,
+  refuseCommand,
+});

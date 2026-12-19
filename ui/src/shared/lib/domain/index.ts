@@ -34,6 +34,7 @@ export {
   modelFieldSource,
   sourceOf,
 } from "./modelMetadata";
+export { isSoloOwnerBoard, isSoloOwnerContainer, isSoloOwnerGroup } from "./soloContainer";
 export {
   assignableBots,
   BOARD_TASK_LANES,

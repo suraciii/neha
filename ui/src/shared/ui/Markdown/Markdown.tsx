@@ -22,8 +22,8 @@ import {
   useContext,
 } from "solid-js";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { externalLink } from "@/shared/lib/domain";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import IconButton from "../IconButton";
 import { parseMarkdown } from "./parse";
 import "./Markdown.css";

@@ -1,1 +1,1 @@
-export * from "@/shared/lib/markdown/parse";
+export * from "@/shared/lib/format/markdown/parse";

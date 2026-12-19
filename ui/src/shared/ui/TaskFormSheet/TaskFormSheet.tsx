@@ -11,7 +11,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import {
   assignableBoardBots,
   assignableBots,

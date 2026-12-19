@@ -22,7 +22,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf, pageOf } from "@/test/fakeSpace";
 import { requestGroupView } from "../model/groupView";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";

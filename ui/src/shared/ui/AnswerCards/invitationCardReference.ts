@@ -3,7 +3,7 @@
 // from the Space's HTTP endpoints, so no token or URL ever rides the Record.
 
 import type { Card } from "@/shared/api";
-import { isEntityId } from "@/shared/lib/uuid/uuid";
+import { isEntityId } from "@/shared/lib/primitives/uuid/uuid";
 
 export const INVITATION_CARD_KIND = "invitation";
 

@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import { canManageTask, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import Badge from "@/shared/ui/Badge";

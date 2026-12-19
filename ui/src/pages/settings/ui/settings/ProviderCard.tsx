@@ -17,9 +17,9 @@ import {
   providerEnabled,
   providerHost,
   providerSourceName,
+  providerTestMessage,
   safeProviderName,
-} from "@/shared/lib/modelPresentation";
-import { providerTestMessage } from "@/shared/lib/providerTest";
+} from "@/shared/lib/models";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";

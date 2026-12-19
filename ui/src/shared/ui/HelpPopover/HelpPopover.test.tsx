@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
 import HelpPopover, { type HelpEntry } from "./HelpPopover";
 
 const entries: HelpEntry[] = [

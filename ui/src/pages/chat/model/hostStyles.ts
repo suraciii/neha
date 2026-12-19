@@ -13,7 +13,7 @@
 // opaque-origin frame that cannot load the Space's bundled `/fonts/*.woff2`
 // files, and font bytes have no place in a JSON-RPC context. The two family
 // variables are clean system stacks that name none of the bundled faces.
-import type { ResolvedTheme } from "@/shared/lib/theme";
+import type { ResolvedTheme } from "@/shared/lib/interaction";
 import rawTokens from "@/shared/styles/tokens.css?raw";
 
 // Every CSS variable key the MCP Apps specification standardizes, in the

@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 
-import { dataAttrs } from "@/shared/lib/dataAttrs";
+import { dataAttrs } from "@/shared/lib/interaction";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { useMenu } from "./MenuPanel";
 

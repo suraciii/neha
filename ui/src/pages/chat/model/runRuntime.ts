@@ -19,7 +19,7 @@ import type {
   VaultList,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
+import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { hasUsage } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { mergeRefreshedMessages, previewOf, unpackMessagePage } from "./messages";

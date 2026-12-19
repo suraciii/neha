@@ -1,0 +1,128 @@
+// The props and section-state contract for the Computers settings pane.
+import type { Accessor, Setter } from "solid-js";
+import type {
+  Account,
+  Bot,
+  Computer,
+  ComputerSshCreate,
+  ComputerSshProbe,
+  ComputerSshUpdate,
+  LocalExecutionPolicy,
+  ScreenGeometry,
+  SshProbeResult,
+} from "@/shared/api";
+import type { WriteOutcome } from "@/shared/lib/errors";
+import type { DesktopCapability, SettingsReadStatus } from "../../../model/store";
+import type { SettingsSectionHead } from "../../SettingsDialog";
+import type { SectionProps } from "../SectionProps";
+import type { createComputersSectionState } from "../sectionState";
+
+export type ComputersSectionState = ReturnType<typeof createComputersSectionState>;
+
+// Transient edit drafts and feedback owned by the section, keyed by Computer
+// id. Keeping them here lets a list refresh that returns a new object for the
+// same Computer preserve what the reader was editing.
+export interface WorkspaceDraft {
+  computer: string;
+  value: string;
+}
+
+export interface PolicyDraft {
+  computer: string;
+  policy: LocalExecutionPolicy;
+}
+
+export interface ScreenGeometryDraft {
+  computer: string;
+  geometry: ScreenGeometry;
+}
+
+export interface WorkspaceDetailState {
+  workspaceDraft: Accessor<WorkspaceDraft | null>;
+  setWorkspaceDraft: Setter<WorkspaceDraft | null>;
+  workspaceError: Accessor<string | null>;
+  setWorkspaceError: Setter<string | null>;
+  workspaceSaving: Accessor<boolean>;
+  setWorkspaceSaving: Setter<boolean>;
+  workspaceOpening: Accessor<boolean>;
+  setWorkspaceOpening: Setter<boolean>;
+  workspaceOpenError: Accessor<string | null>;
+  setWorkspaceOpenError: Setter<string | null>;
+}
+
+export interface PermissionDetailState {
+  permissionBusy: Accessor<string | null>;
+  setPermissionBusy: Setter<string | null>;
+  permissionFeedback: Accessor<string | null>;
+  setPermissionFeedback: Setter<string | null>;
+}
+
+export interface RuntimeDetailState {
+  policyDraft: Accessor<PolicyDraft | null>;
+  setPolicyDraft: Setter<PolicyDraft | null>;
+  screenGeometryDraft: Accessor<ScreenGeometryDraft | null>;
+  setScreenGeometryDraft: Setter<ScreenGeometryDraft | null>;
+}
+
+export interface ComputersDetailState {
+  workspace: WorkspaceDetailState;
+  permission: PermissionDetailState;
+  runtime: RuntimeDetailState;
+}
+
+export interface ComputersSectionProps extends SectionProps {
+  state: ComputersSectionState;
+  /** A personal Local Space names its own machine simply Computers. */
+  soloLocal?: boolean;
+  /** A narrow viewport draws the page head in the dialog, not in the pane. */
+  mobile?: boolean;
+  /** A section page that is not its list names the phone's head. */
+  onHead?: (head: SettingsSectionHead | null) => void;
+  /** The name of the Space this page shows, when the Space has one. */
+  spaceName?: string | null;
+  computers: Computer[];
+  bots: Bot[];
+  /** The signed-in Account, which owns the Local Computers it paired. */
+  account: Account;
+  computersCapability: DesktopCapability;
+  /** A Local Deployment hides the priced Hosted Compute surfaces. */
+  isLocalDeployment?: boolean;
+  /** The Space's effective policy reaches only public SSH endpoints. */
+  publicHostsOnly?: boolean;
+  status: SettingsReadStatus;
+  onRefresh: () => Promise<void>;
+  busy: boolean;
+  onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
+  onRename: (computer: string, name: string) => Promise<boolean>;
+  onOpenDesktop: (bot: string) => void;
+  onWake: (computer: string) => Promise<boolean>;
+  onStop: (computer: string) => Promise<boolean>;
+  onDelete: (computer: string) => Promise<boolean>;
+  onShare: (computer: string) => Promise<boolean>;
+  onReset: (computer: string) => Promise<boolean>;
+  /** Writes a Local Computer's execution policy for every Bot of its owner. */
+  onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** Writes a Local Computer's working directory for its Bots. */
+  onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
+  onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
+  /** Requests the native permission guide or settings pane on a Local Computer. */
+  onRequestPermission?: (
+    computer: Computer,
+    permission: string,
+    openSettings: boolean,
+  ) => Promise<string>;
+  /** How many background processes one Computer is running right now. */
+  onRunningProcesses: (computer: string) => Promise<number | null>;
+  /** Follows the live process wakes while a stop or reset confirmation waits. */
+  onWatchProcessChanges: (listener: (computer: string) => void) => () => void;
+  /** Pairs a one-use code and answers the new Computer's id, or null. */
+  onAdd: (code: string) => Promise<string | null>;
+  onRevoke: (computer: string) => Promise<boolean>;
+  onGrantBot: (computer: string, bot: string) => Promise<boolean>;
+  onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
+  /** Reads an SSH host key, then tests the credential the User names. */
+  onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
+  onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
+  onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
+}

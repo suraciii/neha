@@ -2,8 +2,8 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import type { ApiError, PasskeyView } from "@/shared/api";
 import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

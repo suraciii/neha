@@ -12,8 +12,12 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
-import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import {
+  computerDisplayName,
+  hostedWorkerState,
+  hostedWorkerStateLabel,
+  isCurrentComputer,
+} from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
 import Row from "@/shared/ui/DetailRow";

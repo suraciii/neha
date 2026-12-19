@@ -7,13 +7,13 @@ import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } f
 import { t } from "@/shared/i18n";
 import {
   computerCanControl,
+  computerDisplayName,
+  computerKind,
   localComputerCanControl,
   localComputerCanWatch,
-} from "@/shared/lib/computerControl";
-import { computerDisplayName } from "@/shared/lib/computerIdentity";
-import { computerKind } from "@/shared/lib/computerKind";
-import { isComputerTool } from "@/shared/lib/computerTool";
-import { sshStatusText } from "@/shared/lib/sshStatus";
+  sshStatusText,
+} from "@/shared/lib/computers";
+import { isComputerTool } from "@/shared/lib/tools";
 
 export {
   computerCanControl,

@@ -16,8 +16,8 @@ import type {
   Provider,
   User,
 } from "@/shared/api";
+import { watchProcessChanges } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
-import { watchProcessChanges } from "@/shared/lib/processes";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
 import SettingsDialog, {

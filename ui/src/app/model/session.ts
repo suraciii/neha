@@ -12,8 +12,8 @@ import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
-import { refusedSession } from "@/shared/lib/session";
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { refusedSession } from "@/shared/lib/browser";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 
 // How the signed-in frame reads before it knows which face to show.
 export type AuthStep = "login" | "setup" | "reset" | "space-invite" | "register";
