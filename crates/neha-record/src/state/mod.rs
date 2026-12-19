@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
 pub use container::{ContainerKind, HasGrants};
+use history::ClearAndShrink;
 pub use history::HistoryChange;
 pub use history::HistoryKey;
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
@@ -878,6 +879,9 @@ pub struct State {
     /// The Boards, by identifier.
     pub boards: BTreeMap<Id, BoardView>,
     /// Recorded notification mutes, by User and scope.
+    ///
+    /// Only muted scopes are present: unmuting removes the key instead of
+    /// storing a `false` tombstone.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// How each User's Messages behave while a Run is in flight, when the
     /// User changed the default. A User with no entry steers.
@@ -1513,20 +1517,25 @@ impl State {
     }
 
     /// Evicts historical and large SQL-authoritative collections, keeping
-    /// resident Hot State identical to a cold open.
+    /// resident Hot State identical to a cold open. A collection that grew
+    /// past the small resident budget releases its allocation too, so a burst
+    /// never pins peak heap memory for the rest of the Space's life.
     pub fn evict_cold_history(&mut self) {
-        self.messages.clear();
-        self.files.clear();
-        self.pages.clear();
-        self.page_acls.clear();
-        self.tasks.clear();
-        self.approvals.clear();
-        self.memories.clear();
-        self.vault_requests.clear();
-        self.vault_uses.clear();
-        self.group_threads.clear();
-        self.compactions.clear();
-        self.standing_firings.clear();
+        const COLD_CAPACITY_THRESHOLD: usize = 64;
+        self.messages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.files.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.pages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.page_acls.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.tasks.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.approvals.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.memories.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.vault_requests
+            .clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.vault_uses.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.group_threads.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.compactions.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
+        self.standing_firings
+            .clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.runs.retain(|_, run| run.status.is_active());
         let active_runs = &self.runs;
         self.run_usage
@@ -1776,7 +1785,11 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
                 // Replay records the preference, not today's access. A later
                 // membership or access change can make the scope harmless;
                 // it must never make an already committed event unappliable.
-                state.insert_notification_mute((data.user, data.scope), data.muted);
+                if data.muted {
+                    state.insert_notification_mute((data.user, data.scope), true);
+                } else {
+                    state.remove_notification_mute(&(data.user, data.scope));
+                }
             }
             EventData::UserInFlightMode(data) => {
                 let Author::User(author) = event.author else {
@@ -1959,4 +1972,383 @@ pub fn may_consume_with_chain(run: &RunView, task: &TaskView, chain: &TaskChain)
 #[doc(hidden)]
 pub fn push_resume_note_for_test(state: &mut State, run: Id, note: String) {
     state.resume_notes.insert(run, note);
+}
+
+#[cfg(test)]
+mod cold_state_tests {
+    use super::*;
+    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use neha::record::{
+        ApprovalReason, EventKind, KIND_VERSION, NotificationScope, StandingOutcome, TaskState,
+    };
+    use neha::vault::VaultKind;
+
+    fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
+        Event {
+            seq: Seq::from_i64(seq).expect("a test sequence fits"),
+            kind,
+            version: KIND_VERSION,
+            at: Timestamp::UNIX_EPOCH,
+            author,
+            acting: None,
+            command: Some(Id::new()),
+            data,
+        }
+    }
+
+    fn mute_event(owner: Id, scope: NotificationScope, muted: bool, seq: i64) -> Event {
+        event(
+            EventKind::NotificationMuted,
+            Author::User(owner),
+            serde_json::json!({"user": owner, "scope": scope, "muted": muted}),
+            seq,
+        )
+    }
+
+    #[test]
+    fn unmuting_removes_the_key_and_records_a_delete_delta() {
+        let owner = Id::new();
+        let scope = NotificationScope::Space;
+        let joined = event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": false}),
+            1,
+        );
+        let muted = mute_event(owner, scope, true, 2);
+        let unmuted = mute_event(owner, scope, false, 3);
+
+        let mut base = State::default();
+        apply_event::<State>(&mut base, &joined).unwrap();
+        let mut direct = base.clone();
+        apply_event::<State>(&mut direct, &muted).unwrap();
+        apply_event::<State>(&mut direct, &unmuted).unwrap();
+        assert!(!direct.notification_mutes.contains_key(&(owner, scope)));
+        assert!(!direct.muted(owner, scope));
+
+        let mut committed = base.clone();
+        apply_event::<State>(&mut committed, &muted).unwrap();
+        assert!(committed.muted(owner, scope));
+        let mut overlay = OverlayState::new(&committed, ReadSet::all());
+        apply_event::<OverlayState<'_>>(&mut overlay, &unmuted).unwrap();
+        let materialized = overlay.materialize();
+        assert_eq!(materialized.notification_mutes, direct.notification_mutes);
+        assert!(!materialized.muted(owner, scope));
+        let delta = overlay.into_delta();
+        assert_eq!(delta.notification_mutes.changes.len(), 1);
+        assert!(matches!(
+            &delta.notification_mutes.changes[0],
+            ((user, NotificationScope::Space), Change::Delete { .. }) if *user == owner
+        ));
+    }
+
+    fn message_view(index: i64) -> MessageView {
+        MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::User(Id::new()),
+            acting: None,
+            text: "hello".to_owned(),
+            file: None,
+            files: Vec::new(),
+            card: None,
+            app_context: Vec::new(),
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(index).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        }
+    }
+
+    fn file_view(index: i64) -> FileView {
+        FileView {
+            id: Id::new(),
+            chat: Id::new(),
+            name: format!("file-{index}"),
+            media_type: "text/plain".to_owned(),
+            size: 5,
+            sha256: "a".repeat(64),
+            author: Author::User(Id::new()),
+            acting: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn page_record(index: i64) -> PageRecord {
+        PageRecord {
+            view: neha::surface::PageView {
+                id: Id::new(),
+                chat: Id::new(),
+                owner: Id::new(),
+                bot: Id::new(),
+                title: format!("page-{index}"),
+                access: neha::record::PageAccess::OwnerOnly,
+                read_only: false,
+                current_version: 1,
+                media_type: "text/markdown".to_owned(),
+                size: 5,
+                sha256: "a".repeat(64),
+                created: Timestamp::UNIX_EPOCH,
+                updated: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(index).unwrap(),
+                public_link: None,
+            },
+            versions: HashMap::new(),
+        }
+    }
+
+    fn page_acl() -> PageAcl {
+        PageAcl {
+            owner: Id::new(),
+            access: neha::record::PageAccess::OwnerOnly,
+            source_chat: Id::new(),
+            bot: Id::new(),
+            read_only: false,
+        }
+    }
+
+    fn task_view(index: i64) -> TaskView {
+        TaskView {
+            task: Id::new(),
+            group: Id::new(),
+            root_message: Id::new(),
+            thread: Id::new(),
+            owner: Id::new(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: TaskState::Ready,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn approval_view(index: i64) -> ApprovalView {
+        ApprovalView {
+            approval: Id::new(),
+            run: Id::new(),
+            bot: Id::new(),
+            computer: Id::new(),
+            transfer_from: None,
+            chat: Id::new(),
+            thread: None,
+            subagent_title: None,
+            acting: Id::new(),
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "call".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({}),
+            summary: format!("approval-{index}"),
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: None,
+            expires_at: None,
+            review_reason: None,
+            outgoing_draft: None,
+            decided_outgoing_draft: None,
+            expired: false,
+            handoff: false,
+            seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn memory_view(index: i64) -> MemoryView {
+        MemoryView {
+            memory: Id::new(),
+            bot: Id::new(),
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: Id::new(),
+            author_bot: false,
+            acting: Id::new(),
+            source: Id::new(),
+            source_kind: MemorySourceKind::Message,
+            text: format!("memory-{index}"),
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(index).unwrap(),
+            superseded: false,
+            superseded_by: None,
+        }
+    }
+
+    fn vault_request_view(index: i64) -> VaultRequestView {
+        VaultRequestView {
+            request: Id::new(),
+            run: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            step: 1,
+            index: 0,
+            call: "call".to_owned(),
+            kind: VaultKind::Key,
+            name: format!("key-{index}"),
+            label: "Key".to_owned(),
+            purpose: "purpose".to_owned(),
+            replace: None,
+            template: None,
+            schema: None,
+            defaults: None,
+            ephemeral_only: false,
+            granted_entry: None,
+            granted_persistent: false,
+            saved: false,
+            declined: false,
+            expired: false,
+            answered: false,
+            expires_at: None,
+            seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn thread_view(index: i64) -> ThreadView {
+        ThreadView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::User(Id::new()),
+            preview: format!("thread-{index}"),
+            card: None,
+            file: None,
+            created: Timestamp::UNIX_EPOCH,
+            created_seq: Seq::from_i64(index).unwrap(),
+            reply_count: 0,
+            latest: None,
+            participants: Vec::new(),
+            last_activity: Timestamp::UNIX_EPOCH,
+            last_activity_seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn compaction_view(index: i64) -> CompactionView {
+        CompactionView {
+            chat: Id::new(),
+            thread: None,
+            bot: Id::new(),
+            up_to_seq: Seq::from_i64(index).unwrap(),
+            summary: format!("summary-{index}"),
+            seq: Seq::from_i64(index).unwrap(),
+        }
+    }
+
+    fn fire_view() -> StandingWorkFireView {
+        StandingWorkFireView {
+            scheduled_at: Timestamp::UNIX_EPOCH,
+            fired_at: Timestamp::UNIX_EPOCH,
+            outcome: StandingOutcome::Started {
+                run: Id::new(),
+                check: None,
+            },
+            run_status: None,
+            run_error: None,
+        }
+    }
+
+    fn populated_state(count: usize) -> State {
+        let mut state = State::default();
+        for index in 0..count {
+            let index = i64::try_from(index).unwrap();
+            state.messages.push(message_view(index + 1));
+            state.files.push(file_view(index + 1));
+            state.pages.insert(Id::new(), page_record(index + 1));
+            state.page_acls.insert(Id::new(), page_acl());
+            state.tasks.insert(Id::new(), task_view(index + 1));
+            state.approvals.push(approval_view(index + 1));
+            state.memories.insert(Id::new(), memory_view(index + 1));
+            state
+                .vault_requests
+                .insert(Id::new(), vault_request_view(index + 1));
+            state.vault_uses.insert((Id::new(), Id::new()));
+            state.group_threads.insert(
+                Id::new(),
+                HashMap::from([(Id::new(), thread_view(index + 1))]),
+            );
+            state
+                .compactions
+                .insert((Id::new(), None, Id::new()), compaction_view(index + 1));
+            state.standing_firings.insert(Id::new(), vec![fire_view()]);
+        }
+        state
+    }
+
+    fn capacities(state: &State) -> [usize; 9] {
+        [
+            state.pages.capacity(),
+            state.page_acls.capacity(),
+            state.approvals.capacity(),
+            state.memories.capacity(),
+            state.vault_requests.capacity(),
+            state.vault_uses.capacity(),
+            state.group_threads.capacity(),
+            state.compactions.capacity(),
+            state.standing_firings.capacity(),
+        ]
+    }
+
+    fn assert_cold_collections_empty(state: &State) {
+        assert!(state.messages.is_empty(), "messages");
+        assert!(state.files.is_empty(), "files");
+        assert!(state.pages.is_empty(), "pages");
+        assert!(state.page_acls.is_empty(), "page_acls");
+        assert!(state.tasks.is_empty(), "tasks");
+        assert!(state.approvals.is_empty(), "approvals");
+        assert!(state.memories.is_empty(), "memories");
+        assert!(state.vault_requests.is_empty(), "vault_requests");
+        assert!(state.vault_uses.is_empty(), "vault_uses");
+        assert!(state.group_threads.is_empty(), "group_threads");
+        assert!(state.compactions.is_empty(), "compactions");
+        assert!(state.standing_firings.is_empty(), "standing_firings");
+    }
+
+    #[test]
+    fn evict_cold_history_clears_every_collection_and_shrinks_large_allocations() {
+        let mut state = populated_state(128);
+        assert!(capacities(&state).iter().all(|capacity| *capacity > 64));
+
+        state.evict_cold_history();
+
+        assert_cold_collections_empty(&state);
+        assert!(capacities(&state).iter().all(|capacity| *capacity <= 64));
+    }
+
+    #[test]
+    fn evict_cold_history_keeps_small_allocations_and_only_clears_them() {
+        let mut state = populated_state(1);
+        let before = capacities(&state);
+        assert!(before.iter().all(|capacity| *capacity <= 64));
+
+        state.evict_cold_history();
+
+        assert_cold_collections_empty(&state);
+        assert_eq!(capacities(&state), before);
+    }
 }

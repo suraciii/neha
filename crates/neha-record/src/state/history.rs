@@ -10,6 +10,7 @@
 //! Writes to one key are last-wins and never move another key.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
+use std::hash::Hash;
 use std::marker::PhantomData;
 
 use neha::id::Id;
@@ -199,6 +200,46 @@ impl<T: HistoryEntity> Default for HistoryCollection<T> {
     }
 }
 
+/// Empties a cold collection and returns its allocation once it grew past a
+/// small threshold, so one burst does not pin peak heap memory.
+pub(crate) trait ClearAndShrink {
+    /// Clears the collection and shrinks it when its capacity exceeds `threshold`.
+    fn clear_and_shrink(&mut self, threshold: usize);
+}
+
+impl<K: Eq + Hash, V> ClearAndShrink for HashMap<K, V> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<T: Eq + Hash> ClearAndShrink for HashSet<T> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<T> ClearAndShrink for Vec<T> {
+    fn clear_and_shrink(&mut self, threshold: usize) {
+        self.clear();
+        if self.capacity() > threshold {
+            self.shrink_to(0);
+        }
+    }
+}
+
+impl<K, V> ClearAndShrink for BTreeMap<K, V> {
+    fn clear_and_shrink(&mut self, _threshold: usize) {
+        self.clear();
+    }
+}
+
 // State publicly exposes the collection, while its mutation API stays crate-private.
 #[allow(private_bounds)]
 impl<T: HistoryEntity> HistoryCollection<T> {
@@ -237,6 +278,17 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         self.by_scope.clear();
         self.by_id.clear();
         self.by_scope_order.clear();
+    }
+
+    /// Clears all resident entries and returns the index allocations when the
+    /// collection outgrew `threshold`, keeping an evicted collection from
+    /// pinning a burst's peak heap memory.
+    pub fn clear_and_shrink(&mut self, threshold: usize) {
+        self.by_key.clear_and_shrink(threshold);
+        self.by_order.clear_and_shrink(threshold);
+        self.by_scope.clear_and_shrink(threshold);
+        self.by_id.clear_and_shrink(threshold);
+        self.by_scope_order.clear_and_shrink(threshold);
     }
 
     /// Returns the number of retained entities.
@@ -1036,5 +1088,93 @@ mod tests {
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));
         assert_eq!(partial.retain(|_| true), Err(HistoryError::Incomplete));
         assert!(serde_json::to_vec(&partial).is_err());
+    }
+
+    fn message(id: Id, chat: Id, seq_value: i64) -> MessageView {
+        MessageView {
+            id,
+            chat,
+            author: neha::record::Author::User(Id::new()),
+            acting: None,
+            text: "hello".to_owned(),
+            file: None,
+            files: Vec::new(),
+            card: None,
+            app_context: Vec::new(),
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            seq: seq(seq_value),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        }
+    }
+
+    #[test]
+    fn clear_and_shrink_releases_large_collections_and_keeps_small_ones() {
+        let chat = Id::new();
+        let mut files = HistoryCollection::from_complete(
+            (0..128).map(|index| file(Id::new(), chat, index + 1, &format!("file-{index}"))),
+        );
+        assert!(files.by_key.capacity() > 64);
+        assert!(files.by_id.capacity() > 64);
+        assert!(files.by_scope_order.capacity() > 64);
+        files.clear_and_shrink(64);
+        assert!(files.is_empty());
+        assert_eq!(files.iter().count(), 0);
+        assert!(files.by_key.capacity() <= 64);
+        assert!(files.by_order.is_empty());
+        assert!(files.by_id.capacity() <= 64);
+        assert!(files.by_scope_order.capacity() <= 64);
+
+        let mut small = HistoryCollection::from_complete([file(Id::new(), chat, 1, "small")]);
+        let before = [
+            small.by_key.capacity(),
+            small.by_scope.capacity(),
+            small.by_id.capacity(),
+            small.by_scope_order.capacity(),
+        ];
+        assert!(before.iter().all(|capacity| *capacity <= 64));
+        small.clear_and_shrink(64);
+        assert!(small.is_empty());
+        assert_eq!(
+            [
+                small.by_key.capacity(),
+                small.by_scope.capacity(),
+                small.by_id.capacity(),
+                small.by_scope_order.capacity(),
+            ],
+            before
+        );
+    }
+
+    #[test]
+    fn evict_cold_history_releases_large_history_allocations() {
+        let chat = Id::new();
+        let mut state = crate::state::State {
+            messages: HistoryCollection::from_complete(
+                (0..128).map(|index| message(Id::new(), chat, index + 1)),
+            ),
+            files: HistoryCollection::from_complete(
+                (0..128).map(|index| file(Id::new(), chat, index + 1, &format!("file-{index}"))),
+            ),
+            ..crate::state::State::default()
+        };
+
+        state.evict_cold_history();
+
+        assert!(state.messages.is_empty());
+        assert!(state.files.is_empty());
+        assert!(state.messages.by_key.capacity() <= 64);
+        assert!(state.files.by_key.capacity() <= 64);
+        assert!(state.files.by_id.capacity() <= 64);
+        assert!(state.files.by_scope_order.capacity() <= 64);
     }
 }

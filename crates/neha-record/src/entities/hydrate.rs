@@ -2160,6 +2160,12 @@ fn hydrate_hot_projections(
             )
         })?;
         let muted = parse_bool("notification_mutes", &row.user_id, "muted", row.muted)?;
+        // Older records stored an unmute as a `false` row. The current reducer
+        // removes the key instead, so skip legacy tombstones to keep hydrated
+        // Hot state identical to full replay.
+        if !muted {
+            continue;
+        }
         if state
             .notification_mutes
             .insert((user, scope), muted)
@@ -2780,4 +2786,95 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
             .collect::<HashMap<_, _>>()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projection::{NotificationMuteRow, SpaceSettingsRow, SpaceUserRow};
+    use crate::state::{State, apply_event};
+    use neha::record::{Author, Event, EventKind, KIND_VERSION, NotificationScope};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+
+    fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
+        Event {
+            seq: Seq::from_i64(seq).expect("a test sequence fits"),
+            kind,
+            version: KIND_VERSION,
+            at: Timestamp::UNIX_EPOCH,
+            author,
+            acting: None,
+            command: Some(Id::new()),
+            data,
+        }
+    }
+
+    #[test]
+    fn legacy_false_notification_mute_rows_are_skipped_and_match_replay() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut replayed = State::default();
+        for event in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": false}),
+                1,
+            ),
+            event(
+                EventKind::NotificationMuted,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "scope": {"kind": "space"},
+                    "muted": true,
+                }),
+                2,
+            ),
+            event(
+                EventKind::NotificationMuted,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "scope": {"kind": "bot", "bot": bot},
+                    "muted": true,
+                }),
+                3,
+            ),
+            event(
+                EventKind::NotificationMuted,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "scope": {"kind": "space"},
+                    "muted": false,
+                }),
+                4,
+            ),
+        ] {
+            apply_event(&mut replayed, &event).expect("the replay event applies");
+        }
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(4)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            notification_mutes: vec![
+                NotificationMuteRow::from_parts(owner, NotificationScope::Bot { bot }, true)
+                    .unwrap(),
+                // An older Space stored the unmute as a `muted = 0` tombstone.
+                NotificationMuteRow::from_parts(owner, NotificationScope::Space, false).unwrap(),
+            ],
+            ..Default::default()
+        };
+
+        let hydrated = hydrate_hot_state(&hot).expect("legacy rows hydrate");
+
+        assert_eq!(hydrated.notification_mutes, replayed.notification_mutes);
+        assert_eq!(hydrated.notification_mutes.len(), 1);
+        assert!(hydrated.muted(owner, NotificationScope::Bot { bot }));
+        assert!(!hydrated.muted(owner, NotificationScope::Space));
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated Hot state matches full replay");
+    }
 }
