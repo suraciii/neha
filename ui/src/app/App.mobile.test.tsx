@@ -178,6 +178,20 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
   });
 
+  it("returns a restored Bot details screen to the Chats list when its Bot is gone", async () => {
+    history.replaceState(
+      { chat: space.chat.id, view: "bots", bot: "bot-that-left", section: null },
+      "",
+    );
+    mobile();
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    expect(history.state?.view).toBe("chats");
+    expect(history.state?.bot ?? null).toBeNull();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
+  });
+
   it("opens a Desktop's Chat and Screen without Back returning to Settings", async () => {
     history.replaceState(null, "");
     mobile();

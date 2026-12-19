@@ -743,6 +743,47 @@ describe("App startup", () => {
     }
   });
 
+  it("opens the Primary Bot's Chat when a queued read is the first success on a wide window", async () => {
+    const release = space.holdCommand("provider_list");
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(space.holds.provider_list).toHaveLength(0));
+      await waitFor(() => expect(space.handlers).not.toBeNull());
+      // The snapshot's calibration fills the Chat list while the entry read is
+      // still waiting. A desktop event then queues a reread without asking it to
+      // select a Chat, because the Chat list is no longer empty.
+      await waitFor(() => expect(space.asked).toContain("attention_list"));
+      space.handlers?.onEvent?.({
+        seq: "1",
+        kind: "neha.provider.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { provider: space.providers[0]?.id ?? "p1" },
+      } as unknown as RecordEvent);
+      let refusals = 1;
+      space.refuse = new Proxy(
+        {},
+        {
+          get: (_target, key) =>
+            key === "provider_list" && refusals-- > 0
+              ? new Error("the first list read failed")
+              : undefined,
+        },
+      ) as Record<string, Error>;
+      release();
+      await waitFor(() =>
+        expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name),
+      );
+      expect(view.baseElement.querySelector(".select-chat")).toBeNull();
+      expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
+    } finally {
+      release();
+      space.refuse = {};
+      history.replaceState({}, "", "/");
+    }
+  });
+
   it("opens the Chat and Message a notification names when a queued read is the first success", async () => {
     space.messages = [
       {
