@@ -19,7 +19,8 @@ use crate::approval::{
 };
 use neha_record::state::{RuleView, State};
 
-use super::{LoopError, RunLog};
+use super::RunLog;
+use neha_loop::LoopError;
 
 /// The card data an ordinary approval decision needs.
 pub struct ApprovalCard {
