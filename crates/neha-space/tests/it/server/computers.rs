@@ -477,9 +477,12 @@ async fn a_local_transfer_keeps_its_recorded_source_after_a_rename() {
         .await;
     }
 
+    // The Local Home destination is used for the first time, so the copy
+    // asks the owner's first-use question rather than a transfer card; the
+    // card still records the Local source it resolved.
     let run = run_of(&submit(&mut local.socket, local.chat, "copy", None).await);
     let card = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "first_use_local", "{card}");
     let sealed = requested_approvals(&running, run).await;
     assert_eq!(
         sealed[0].data["transfer_from"],

@@ -42,6 +42,28 @@ pub fn legacy_computer_mcp_server(view: &ApprovalView) -> Option<&str> {
     (!server.is_empty()).then_some(server)
 }
 
+/// Returns the Local Computers one Approval's action touches, as
+/// `(computer, owner)` pairs: its target and, for a `transfer_file` card, the
+/// resolved source. Another User's Local machine always needs its owner's
+/// answer, including as the source of a copy whose destination is Hosted.
+fn local_approval_computers<S: StateAccess>(state: &S, view: &ApprovalView) -> Vec<(Id, Id)> {
+    let mut ids = vec![view.computer];
+    if view.tool == "transfer_file"
+        && let Some(source) = view.transfer_from
+        && source != view.computer
+    {
+        ids.push(source);
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            state
+                .computer(&id)
+                .filter(|computer| computer.kind == "local")
+                .map(|computer| (id, computer.owner))
+        })
+        .collect()
+}
+
 /// Records an Approval card and parks the Run on it.
 pub(super) fn apply_requested<S>(
     state: &mut S,
@@ -222,11 +244,7 @@ where
         return Err("a decided approval must name its run".to_owned());
     }
     let chat = approval.chat;
-    let computer = approval.computer;
-    let local_target = state
-        .computer(&computer)
-        .is_some_and(|view| view.kind == "local");
-    let computer_owner = state.computer(&computer).map(|view| view.owner);
+    let local_ends = local_approval_computers(state, approval);
     let answered = if approval.reason == ApprovalReason::SpaceManagement {
         state.may_answer_space_management(approval.bot, approval.acting, data.user)
     } else if state.is_threaded_container(chat) {
@@ -237,7 +255,7 @@ where
         approval.acting == data.user
     };
     if !answered
-        || (local_target && computer_owner != Some(data.user))
+        || local_ends.iter().any(|(_, owner)| *owner != data.user)
         || event.acting != Some(data.user)
         || !matches!(event.author, Author::User(author) if author == data.user)
     {
@@ -329,27 +347,34 @@ where
                 .approvals()
                 .find(|view| view.approval == data.approval)
                 .and_then(|view| view.lasting_scope.clone());
-            if solo && (offered.is_some() || (quiet_watcher && computer_owner == Some(acting))) {
-                state.insert_first_use_allowed((bot, acting, computer));
+            let offered_computer = match &offered {
+                Some(neha::record::ApprovalScope::LocalComputer { computer }) => Some(*computer),
+                _ => None,
+            };
+            let consent_computer = offered_computer.unwrap_or(computer);
+            let consent_owner = state.computer(&consent_computer).map(|view| view.owner);
+            if solo
+                && (offered.is_some()
+                    || (quiet_watcher && local_ends.iter().any(|(_, owner)| *owner == acting)))
+            {
+                state.insert_first_use_allowed((bot, acting, consent_computer));
             } else {
                 state.insert_local_run(data.run);
             }
-        }
-        if reason == ApprovalReason::FirstUseLocal
-            && data.lasting
-            && computer_owner == Some(data.user)
-        {
-            // The owner chose "all my Bots" on this machine. The approval
-            // itself carries the decision, so no new event or rule is written.
-            state.insert_owner_computer_allowed((data.user, computer));
-            // The machine's execution policy is the other half of the same
-            // answer: a reader of the projection must see what the machine
-            // now lets its Bots do. An explicit later choice keeps its value,
-            // so replaying an old approval never overrides a newer setting.
-            if let Some(view) = state.computer_mut(&computer)
-                && view.execution_policy.is_none()
-            {
-                view.execution_policy = Some(neha::record::LocalExecutionPolicy::Allow);
+            if data.lasting && consent_owner == Some(data.user) {
+                // The owner chose "all my Bots" on this machine. The approval
+                // itself carries the decision, so no new event or rule is
+                // written.
+                state.insert_owner_computer_allowed((data.user, consent_computer));
+                // The machine's execution policy is the other half of the same
+                // answer: a reader of the projection must see what the machine
+                // now lets its Bots do. An explicit later choice keeps its value,
+                // so replaying an old approval never overrides a newer setting.
+                if let Some(view) = state.computer_mut(&consent_computer)
+                    && view.execution_policy.is_none()
+                {
+                    view.execution_policy = Some(neha::record::LocalExecutionPolicy::Allow);
+                }
             }
         }
         if reason == ApprovalReason::FirstAppControl {
@@ -620,12 +645,14 @@ impl State {
     /// lists.
     pub fn approval_refusal(&self, view: &ApprovalView, account: Id) -> Option<ApprovalRefusal> {
         let management = view.reason == ApprovalReason::SpaceManagement;
-        let local_computer_owner = self
-            .computer(&view.computer)
-            .filter(|computer| computer.kind == "local")
-            .map(|computer| computer.owner);
+        let local_ends = local_approval_computers(self, view);
+        let local_computer_owner = local_ends.first().map(|(_, owner)| *owner);
+        let local_owner_mismatch = local_ends.iter().any(|(_, owner)| *owner != account);
         // The same Post and Bot Grants protect both kinds of Thread.
         if self.is_threaded_container(view.chat) {
+            if local_owner_mismatch {
+                return Some(ApprovalRefusal::NotComputerOwner);
+            }
             return GroupApprovalFacts {
                 management,
                 acting: view.acting,
@@ -643,7 +670,7 @@ impl State {
         if view.acting != account {
             return Some(ApprovalRefusal::NotActing);
         }
-        if local_computer_owner.is_some_and(|owner| owner != account) {
+        if local_owner_mismatch {
             return Some(ApprovalRefusal::NotComputerOwner);
         }
         if management {

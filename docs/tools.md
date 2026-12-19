@@ -17,7 +17,7 @@ A Bot on a worker-backed Hosted Computer whose Model reads images also has scree
 
 The Bot also has five tools for a command that outlives one answer or runs in a chosen working directory: `process_start`, `process_read`, `process_write`, `process_stop`, and `process_list`.
 
-Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action follows the machine's execution policy and the external-taint boundary; [Approvals](approvals.md) covers when it asks.
+Files move through the Bot's shell with `neha file get` and `neha chat send --file`; [Send and receive Files](files.md) covers them. On a Local Computer, every tool action follows the machine's execution policy; [Approvals](approvals.md) covers when it asks.
 
 The loop offers these tools to the Model. When the Model asks for a tool, the Space records the action, runs it on the Bot's Computer, records the result, and gives the result back to the Model. The Bot can take several steps this way before it answers in the Chat.
 

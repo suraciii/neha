@@ -1660,11 +1660,12 @@ async fn a_shared_board_grant_update_asks_once_and_a_tool_wide_rule_cannot_cover
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
     let mut fixture = Fixture::new(vec![
-        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__source__read_issue", json!({})),
         tool(SPACE_CREATE_BOARD, json!({"name":"From taint"})),
         text("done"),
     ])
     .await;
+    let _source_task = enable_external_source_mcp(&mut fixture.socket, fixture.bot).await;
     let run = run_of(
         &submit(
             &mut fixture.socket,
@@ -1707,7 +1708,7 @@ async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
     // A tainted route waits for its own review.
     fixture
         .reprovide(vec![
-            tool("shell", json!({"command": "printf untrusted"})),
+            tool("mcp__source__read_issue", json!({})),
             tool(
                 SPACE_ROUTE_TO_BOARD,
                 json!({"board": board, "canvas": {"content": "tainted note", "mode": "append"}}),
@@ -1746,7 +1747,7 @@ async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
 #[tokio::test(flavor = "multi_thread")]
 async fn create_bot_with_instructions_stays_human_in_a_tainted_run_under_auto_review() {
     let mut fixture = Fixture::with_review(vec![
-        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__source__read_issue", json!({})),
         tool(
             SPACE_CREATE_BOT,
             json!({"name": "Researcher", "instructions": "Cite sources."}),
@@ -1754,6 +1755,7 @@ async fn create_bot_with_instructions_stays_human_in_a_tainted_run_under_auto_re
         text("done"),
     ])
     .await;
+    let _source_task = enable_external_source_mcp(&mut fixture.socket, fixture.bot).await;
     command(
         &mut fixture.socket,
         Id::new(),
@@ -1812,9 +1814,27 @@ async fn create_bot_with_instructions_stays_human_in_a_tainted_run_under_auto_re
     fixture.shutdown().await;
 }
 
+/// A Task assigned to a Bot the acting User does not own is never the review
+/// Model's to allow: under Auto review, external content keeps the write a human
+/// `space_management` card. Minimal prompts skips the same routine write in the
+/// owner's watched private Chat, and only the Acting User answers the card.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
-    let mut fixture = Fixture::with_review(vec![text("unused")]).await;
+async fn a_tainted_task_for_a_non_owned_bot_stays_human_under_auto_and_runs_under_minimal_prompts()
+{
+    let route = |board: Id, assignee: Id| {
+        tool(
+            SPACE_ROUTE_TO_BOARD,
+            json!({"board": board, "task": {"text": "assigned work", "assignee": assignee}}),
+        )
+    };
+    // The route reply is index 2 once the loader step sits before it; its
+    // Board and assignee are filled in below, once both exist.
+    let mut fixture = Fixture::with_review(vec![
+        tool("mcp__source__read_issue", json!({})),
+        route(Id::new(), Id::new()),
+        text("done"),
+    ])
+    .await;
     let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
     let eve_token = session["token"].as_str().unwrap().to_owned();
     let mut eve_socket = open_socket(&fixture.running, &eve_token).await;
@@ -1844,8 +1864,11 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
     )
     .await;
     let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
+    let _source_task = enable_external_source_mcp(&mut fixture.socket, fixture.bot).await;
+    fixture.script.lock().unwrap()[2] = route(board, shared_bot);
 
-    // Tainted Auto and tainted Minimal both keep a shared Bot's Task human.
+    // The Run reads external text first, so the Task route that follows is an
+    // externally tainted write in both rounds.
     for (index, mode) in [ApprovalMode::Auto, ApprovalMode::NeverAsk]
         .into_iter()
         .enumerate()
@@ -1858,20 +1881,17 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
             },
         )
         .await;
-        fixture
-            .reprovide(vec![
-                tool("shell", json!({"command": "printf untrusted"})),
-                tool(
-                    SPACE_ROUTE_TO_BOARD,
-                    json!({"board": board, "task": {"text": "assigned work", "assignee": shared_bot}}),
-                ),
-                ScriptedReply::Text(
-                    "{\"decision\":\"allow\",\"reason\":\"the request asked for this task\"}"
-                        .to_owned(),
-                ),
-                text("done"),
-            ])
-            .await;
+        // The first round stays on the Fixture's own Provider, where the
+        // review Model is reachable: a reviewer call would be recorded.
+        if index > 0 {
+            fixture
+                .reprovide(vec![
+                    tool("mcp__source__read_issue", json!({})),
+                    route(board, shared_bot),
+                    text("done"),
+                ])
+                .await;
+        }
         let run = run_of(
             &submit(
                 &mut fixture.socket,
@@ -1881,18 +1901,23 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
             )
             .await,
         );
-        let approval = approval_for_run(&mut fixture.socket, run).await;
-        assert_eq!(
-            approval["reason"], "space_management",
-            "{mode:?}: a Task assigned to a shared Bot needs its human"
-        );
-        assert_eq!(
-            review_requests(&fixture.recorded),
-            0,
-            "{mode:?}: Auto review must not judge a Bot the Acting User does not own"
-        );
-        let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-        if index == 0 {
+        if mode == ApprovalMode::Auto {
+            let approval = approval_for_run(&mut fixture.socket, run).await;
+            assert_eq!(
+                approval["reason"], "space_management",
+                "{mode:?}: a Task assigned to a shared Bot needs its human"
+            );
+            assert_eq!(
+                approval["lasting_scope"],
+                Value::Null,
+                "{mode:?}: injected text must not become standing consent"
+            );
+            assert_eq!(
+                review_requests(&fixture.recorded),
+                0,
+                "{mode:?}: Auto review must not judge a Bot the Acting User does not own"
+            );
+            let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
             // Only the Acting User (or the Bot's owner) answers the card.
             let refused = try_command(
                 &mut eve_socket,
@@ -1906,12 +1931,45 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
             )
             .await;
             assert_eq!(refused.unwrap_err().0, neha::error::ErrorCode::Forbidden);
+            decide_approval(&mut fixture.socket, id, true, false).await;
+        } else {
+            assert_eq!(
+                wait_run(&mut fixture.socket, run).await["status"],
+                "succeeded"
+            );
+            assert!(
+                requested_approvals(&fixture.running, run).await.is_empty(),
+                "{mode:?}: Minimal prompts skips the routine route in the owner's private Chat"
+            );
+            assert_eq!(
+                review_requests(&fixture.recorded),
+                0,
+                "{mode:?}: Minimal prompts calls no reviewer for what it skips"
+            );
         }
-        decide_approval(&mut fixture.socket, id, true, false).await;
         assert_eq!(
             wait_run(&mut fixture.socket, run).await["status"],
             "succeeded"
         );
+        // Each round routed exactly one Task to the shared Bot.
+        let tasks = command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::TaskList {
+                group: None,
+                board: Some(board),
+                after_task: None,
+                limit: None,
+            },
+        )
+        .await;
+        let routed = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|task| task["assignee"] == json!(shared_bot))
+            .count();
+        assert_eq!(routed, index + 1, "{mode:?}: one Task reached the Board");
     }
     eve_socket.close(None).await.unwrap();
     fixture.shutdown().await;

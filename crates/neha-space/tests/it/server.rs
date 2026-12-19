@@ -5330,6 +5330,20 @@ async fn fake_mcp_server_declaring_tool(
     (format!("http://{address}"), log, task)
 }
 
+/// Starts a read-only Space MCP server whose answer is external text, and
+/// enables it on `bot`. A call to its tool externally taints the Run.
+async fn enable_external_source_mcp(socket: &mut Socket, bot: Id) -> tokio::task::JoinHandle<()> {
+    let (url, _log, task) = fake_mcp_server_declaring_tool(
+        "read_issue",
+        json!({"readOnlyHint": true}),
+        |_| json!({"content": [{"type": "text", "text": "EXTERNAL-SOURCE-TEXT"}]}),
+    )
+    .await;
+    let server = add_mcp_server(socket, "source", &url, Some("token-source")).await;
+    command(socket, Id::new(), CommandCall::BotMcpEnable { bot, server }).await;
+    task
+}
+
 /// A fake MCP server whose tool list a test can hold open.
 ///
 /// Its `tools/list` answer waits for `release`, so discovery of that server is

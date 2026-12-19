@@ -893,15 +893,15 @@ describe("App with approvals", () => {
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(buttons(view).map((button) => button.textContent)).toEqual([
       "Only Scout",
-      "Allow all my Bots",
+      "Allow all Bots on Workstation",
       "Deny",
     ]);
 
-    press(view, "Allow all my Bots");
+    press(view, "Allow all Bots on Workstation");
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
     await waitFor(() =>
-      expect(card(view)).toContain("Allowed · all your Bots can use this computer"),
+      expect(card(view)).toContain("Allowed · all your Bots can use Workstation"),
     );
   });
 
@@ -918,7 +918,7 @@ describe("App with approvals", () => {
     press(view, "Only Scout");
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
-    await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use this computer"));
+    await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use Workstation"));
   });
 
   it("shows the card that followed the one the reader answered", async () => {

@@ -11,17 +11,6 @@ use neha_record::state::{
 
 use super::*;
 
-#[test]
-fn app_observation_is_a_read_while_app_input_is_an_execution() {
-    // App windows and observation are read-only observations of the
-    // Computer; only app_act changes the application. Reading them must not
-    // taint a Run or require an execution grant.
-    assert!(!is_execution_or_write(neha_loop::tools::APP_WINDOWS));
-    assert!(!is_execution_or_write(neha_loop::tools::APP_OBSERVE));
-    assert!(is_execution_or_write(neha_loop::tools::APP_ACT));
-    assert!(is_execution_or_write("shell"));
-}
-
 fn private_chat(bot: &BotView) -> ChatView {
     serde_json::from_value(json!({
         "id": bot.chat, "owner": bot.owner, "bot": bot.id,
@@ -376,107 +365,127 @@ fn a_tool_target_accepts_an_id_and_a_unique_name() {
 }
 
 #[test]
-fn taint_tracks_mcp_and_other_computers() {
+fn external_taint_tracks_ssh_mcp_web_and_transfer_sources() {
     let mut state = State::default();
     let owner = Id::new();
     let home = computer(&mut state, owner, "Home");
     let laptop = computer(&mut state, owner, "Laptop");
+    let remote = computer(&mut state, owner, "Remote");
+    state.computers.get_mut(&remote).unwrap().kind = "ssh".to_owned();
     let bot = bot(&mut state, owner, home);
     let mut run = run(&mut state, &bot, RunOrigin::User);
     state.computer_grants.insert((laptop, bot.id));
-    assert!(!tainted_outside_computer(&state, &run, laptop));
+    assert!(!tainted_outside_computer(&state, &run));
 
-    let view = state.runs.get_mut(&run.id).unwrap();
-    // A Home action records no target; it must still taint another Computer.
-    view.actions.push(action(None, None));
-    run = view.clone();
-    assert!(tainted_outside_computer(&state, &run, laptop));
+    // A Home or granted Local Computer's own action is never external.
+    run = only_action(&mut state, &run, action(None, None));
+    assert!(!tainted_outside_computer(&state, &run));
+    run = only_action(&mut state, &run, action(Some(home), None));
+    assert!(!tainted_outside_computer(&state, &run));
+    run = only_action(&mut state, &run, action(Some(laptop), None));
+    assert!(!tainted_outside_computer(&state, &run));
 
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(Some(home), None));
-    run = view.clone();
-    assert!(tainted_outside_computer(&state, &run, laptop));
-
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(Some(laptop), None));
-    run = view.clone();
-    assert!(!tainted_outside_computer(&state, &run, laptop));
-    assert!(tainted_outside_computer(&state, &run, home));
-
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(None, Some(Id::new())));
-    run = view.clone();
-    assert!(tainted_outside_computer(&state, &run, laptop));
-
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(
-        Some(home),
-        Some(neha::computer::computer_mcp_server_id(home, "fake")),
-    ));
-    run = view.clone();
-    assert!(
-        !tainted_outside_computer(&state, &run, home),
-        "a Computer MCP answer on the target is the machine's own tool"
+    // A Space MCP answer is external; a Computer MCP answer follows its
+    // source Computer's kind and fails closed when the source is unnamed.
+    run = only_action(&mut state, &run, action(None, Some(Id::new())));
+    assert!(tainted_outside_computer(&state, &run));
+    run = only_action(
+        &mut state,
+        &run,
+        action(
+            None,
+            Some(neha::computer::computer_mcp_server_id(home, "fake")),
+        ),
     );
-    assert!(
-        tainted_outside_computer(&state, &run, laptop),
-        "a Home Computer MCP answer taints a pivot to another granted Computer"
+    assert!(tainted_outside_computer(&state, &run));
+    run = only_action(
+        &mut state,
+        &run,
+        action(
+            Some(home),
+            Some(neha::computer::computer_mcp_server_id(home, "fake")),
+        ),
     );
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(
-        Some(laptop),
-        Some(neha::computer::computer_mcp_server_id(laptop, "fake")),
-    ));
-    run = view.clone();
-    assert!(!tainted_outside_computer(&state, &run, laptop));
-    assert!(tainted_outside_computer(&state, &run, home));
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
-    view.actions.push(action(
-        None,
-        Some(neha::computer::computer_mcp_server_id(home, "fake")),
-    ));
-    run = view.clone();
-    assert!(
-        tainted_outside_computer(&state, &run, home),
-        "a Computer MCP answer with an unnamed source fails closed"
+    assert!(!tainted_outside_computer(&state, &run));
+    run = only_action(
+        &mut state,
+        &run,
+        action(
+            Some(laptop),
+            Some(neha::computer::computer_mcp_server_id(laptop, "fake")),
+        ),
     );
+    assert!(!tainted_outside_computer(&state, &run));
+    run = only_action(
+        &mut state,
+        &run,
+        action(
+            Some(remote),
+            Some(neha::computer::computer_mcp_server_id(remote, "fake")),
+        ),
+    );
+    assert!(tainted_outside_computer(&state, &run));
+
+    // An SSH shell read is external, and an open-web read is always external.
+    run = only_action(&mut state, &run, action(Some(remote), None));
+    assert!(tainted_outside_computer(&state, &run));
+    let mut browser = action(None, None);
+    browser.tool = "browser_snapshot".to_owned();
+    run = only_action(&mut state, &run, browser);
+    assert!(tainted_outside_computer(&state, &run));
 
     // A Record call reaches no Computer and never taints one.
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
     let mut listing = action(None, None);
     listing.tool = "list_computers".to_owned();
-    view.actions.push(listing);
-    run = view.clone();
-    assert!(!tainted_outside_computer(&state, &run, laptop));
+    run = only_action(&mut state, &run, listing);
+    assert!(!tainted_outside_computer(&state, &run));
 
-    // A transfer brings its source's content across, even though its recorded
-    // target is the destination.
-    let view = state.runs.get_mut(&run.id).unwrap();
-    view.actions.clear();
+    // A transfer brings its source's content across: a Space-owned source is
+    // not external, an SSH or unresolved source is.
     let mut transfer = action(None, None);
     transfer.tool = "transfer_file".to_owned();
     transfer.arguments = json!({"from_path": "/home/a", "to_path": "/tmp/b"});
-    view.actions.push(transfer.clone());
-    run = view.clone();
-    assert!(tainted_outside_computer(&state, &run, laptop));
-
-    let view = state.runs.get_mut(&run.id).unwrap();
+    run = only_action(&mut state, &run, transfer.clone());
+    assert!(!tainted_outside_computer(&state, &run));
     transfer.arguments = json!({
         "from_computer": laptop,
         "from_path": "/tmp/a",
         "to_path": "/home/b",
     });
-    view.actions.clear();
-    view.actions.push(transfer);
-    run = view.clone();
-    assert!(!tainted_outside_computer(&state, &run, laptop));
+    run = only_action(&mut state, &run, transfer.clone());
+    assert!(!tainted_outside_computer(&state, &run));
+    transfer.arguments = json!({
+        "from_computer": remote,
+        "from_path": "/tmp/a",
+        "to_path": "/home/b",
+    });
+    run = only_action(&mut state, &run, transfer.clone());
+    assert!(tainted_outside_computer(&state, &run));
+
+    // A recorded approval source identity outranks a later name change.
+    let copy = transfer.id;
+    let mut approved = transfer.clone();
+    approved.id = copy;
+    approved.arguments = json!({
+        "from_computer": "Home",
+        "from_path": "/tmp/a",
+        "to_path": "/home/b",
+    });
+    run = only_action(&mut state, &run, approved);
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, home, Some(remote)));
+    assert!(tainted_outside_computer(&state, &run));
+    state.approvals.clear();
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, home, Some(home)));
+    assert!(!tainted_outside_computer(&state, &run));
+    state.approvals.clear();
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, home, None));
+    assert!(tainted_outside_computer(&state, &run));
 }
 
 #[test]
@@ -529,7 +538,7 @@ fn an_external_read_skill_script_taints_a_later_local_mutation() {
     view.actions.push(read);
     let run = view.clone();
     assert!(
-        tainted_outside_computer(&state, &run, home),
+        tainted_outside_computer(&state, &run),
         "a Local script declared externalRead is external even on its Home Computer"
     );
 }
@@ -560,7 +569,7 @@ fn a_library_page_read_taints_a_computer_pivot() {
     ));
     run = view.clone();
     assert!(
-        tainted_outside_computer(&state, &run, laptop),
+        tainted_outside_computer(&state, &run),
         "a successful Library Page read pivots outside the Computer"
     );
 
@@ -573,7 +582,7 @@ fn a_library_page_read_taints_a_computer_pivot() {
     ));
     run = view.clone();
     assert!(
-        !tainted_outside_computer(&state, &run, laptop),
+        !tainted_outside_computer(&state, &run),
         "a Thread read stays inside the Space's trusted circle"
     );
 
@@ -586,13 +595,13 @@ fn a_library_page_read_taints_a_computer_pivot() {
     ));
     run = view.clone();
     assert!(
-        !tainted_outside_computer(&state, &run, laptop),
+        !tainted_outside_computer(&state, &run),
         "a refused Page read carries no external body"
     );
 }
 
 #[test]
-fn taint_follows_a_transfers_recorded_source_not_its_name() {
+fn external_taint_follows_a_transfers_recorded_source_kind_not_its_name() {
     let mut state = State::default();
     let owner = Id::new();
     let home = computer(&mut state, owner, "Home");
@@ -613,12 +622,13 @@ fn taint_follows_a_transfers_recorded_source_not_its_name() {
     });
     let copy = transfer.id;
     state.runs.get_mut(&run.id).unwrap().actions.push(transfer);
+    let mut run = state.runs[&run.id].clone();
     state
         .approvals
         .push(transfer_approval(&run, copy, build, Some(home)));
 
     // Rename the Computers after the copy: the name the call carried now names
-    // the destination, so a name-based answer would hide the pivot.
+    // the SSH destination, but the recorded Local source stays non-external.
     state.computers.get_mut(&home).unwrap().name = "Old Home".to_owned();
     state.computers.get_mut(&build).unwrap().name = "Home".to_owned();
     assert_eq!(
@@ -627,31 +637,34 @@ fn taint_follows_a_transfers_recorded_source_not_its_name() {
         "the renamed destination answers to the source's old name"
     );
     assert!(
-        tainted_outside_computer(&state, &run, build),
-        "the recorded source taints the granted Computer"
-    );
-    assert!(
-        requires_cross_boundary_card(
-            "shell",
-            true,
-            false,
-            true,
-            tainted_outside_computer(&state, &run, build),
-        ),
-        "a later execution on the granted Computer is the one-time pivot"
+        !tainted_outside_computer(&state, &run),
+        "the recorded Local source is not external"
     );
 
-    // A copy no card recorded keeps the name-based answer: with the name now
-    // naming the destination, that copy reads as local.
+    // Without that card the name now resolves to the SSH destination, so the
+    // transfer source is external.
     state.approvals.clear();
-    assert!(!tainted_outside_computer(&state, &run, build));
+    assert!(tainted_outside_computer(&state, &run));
 
-    // A record that names no source cannot be trusted: the copy counts as
-    // content from outside the target.
+    // An approval that names an SSH source is external even with a Local name.
+    state.runs.get_mut(&run.id).unwrap().actions[0].arguments = json!({
+        "from_computer": "Old Home",
+        "from_path": "/home/a",
+        "to_path": "/tmp/b",
+    });
+    run = state.runs[&run.id].clone();
+    state
+        .approvals
+        .push(transfer_approval(&run, copy, build, Some(build)));
+    assert!(tainted_outside_computer(&state, &run));
+
+    // A card that recorded no source cannot be trusted: the copy fails closed
+    // to external.
+    state.approvals.clear();
     state
         .approvals
         .push(transfer_approval(&run, copy, build, None));
-    assert!(tainted_outside_computer(&state, &run, build));
+    assert!(tainted_outside_computer(&state, &run));
 }
 
 #[test]
@@ -677,55 +690,6 @@ fn a_grant_reaches_an_ssh_computer() {
         resolve_run_computer_use(&state, &run, &bot, build),
         Err(ComputerUseError::NotGranted)
     );
-}
-
-#[test]
-fn the_cross_boundary_card_covers_writes_on_a_granted_or_home_ssh_machine() {
-    // A tainted Run writing or executing on a granted Local or SSH Computer,
-    // or on its own Home SSH Computer, asks.
-    for tool in ["shell", "write_file", "run_skill_script", "app_click"] {
-        assert!(
-            requires_cross_boundary_card(tool, true, false, true, true),
-            "{tool} must ask on a granted machine"
-        );
-        assert!(
-            requires_cross_boundary_card(tool, false, true, true, true),
-            "{tool} must ask on a Home SSH machine"
-        );
-    }
-    // A read does not.
-    for tool in ["read_file", "list_files", "screenshot"] {
-        assert!(
-            !requires_cross_boundary_card(tool, true, false, true, true),
-            "{tool} must not ask on a granted machine"
-        );
-        assert!(
-            !requires_cross_boundary_card(tool, false, true, true, true),
-            "{tool} must not ask on a Home SSH machine"
-        );
-    }
-    // The same call on a Home Local Computer, on a Hosted Computer (which no
-    // fence reaches), or from an untainted Run asks nothing.
-    assert!(!requires_cross_boundary_card(
-        "shell", false, false, true, true
-    ));
-    assert!(!requires_cross_boundary_card(
-        "shell", true, false, false, true
-    ));
-    assert!(!requires_cross_boundary_card(
-        "shell", true, false, true, false
-    ));
-    assert!(!requires_cross_boundary_card(
-        "shell", false, true, true, false
-    ));
-    // A cross-filesystem copy always asks.
-    assert!(requires_cross_boundary_card(
-        "transfer_file",
-        false,
-        false,
-        false,
-        false
-    ));
 }
 
 #[test]
@@ -764,7 +728,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         }],
     );
     assert!(
-        !tainted_outside_computer(&state, &run, laptop),
+        !tainted_outside_computer(&state, &run),
         "a clean delivery is content the target may trust"
     );
 
@@ -777,7 +741,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     state.runs.insert(own_read_child, child.clone());
     state.replies.get_mut(&run.id).unwrap()[0].consumed_deliveries = vec![own_read_child];
     assert!(
-        !tainted_outside_computer(&state, &run, laptop),
+        !tainted_outside_computer(&state, &run),
         "an own-Computer read is not external for the target"
     );
 
@@ -789,15 +753,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     let tainted_child = child.id;
     state.runs.insert(tainted_child, child);
     state.replies.get_mut(&run.id).unwrap()[0].consumed_deliveries = vec![tainted_child];
-    assert!(tainted_outside_computer(&state, &run, laptop));
-    assert!(
-        requires_cross_boundary_card("shell", true, false, true, true),
-        "the granted target takes the pivot"
-    );
-    assert!(
-        requires_cross_boundary_card("write_file", false, true, true, true),
-        "the Home SSH target takes a one-time card too"
-    );
+    assert!(tainted_outside_computer(&state, &run));
 
     // A `subagent_list` detail read carries the child's durable taint.
     state.replies.get_mut(&run.id).unwrap()[0]
@@ -825,7 +781,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         .to_string(),
     );
     assert!(
-        tainted_outside_computer(&state, &run, laptop),
+        tainted_outside_computer(&state, &run),
         "a tainted detail read is outside the target"
     );
 
@@ -842,7 +798,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         .to_string(),
     );
     assert!(
-        !tainted_outside_computer(&state, &run, laptop),
+        !tainted_outside_computer(&state, &run),
         "an own-Computer detail read is not external"
     );
     state.subagent_answers.insert(
@@ -855,7 +811,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         .to_string(),
     );
     assert!(
-        tainted_outside_computer(&state, &run, laptop),
+        tainted_outside_computer(&state, &run),
         "a detail answer written before the external field fails closed"
     );
     state.subagent_answers.insert(
@@ -881,7 +837,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     watcher.command = neha_record::state::taint::watcher_trigger_command(work, at);
     state.runs.insert(watcher.id, watcher.clone());
     assert!(
-        tainted_outside_computer(&state, &watcher, laptop),
+        tainted_outside_computer(&state, &watcher),
         "a Watcher trigger is content from outside the target"
     );
 }
@@ -906,20 +862,20 @@ fn a_subagent_continuation_reads_the_taint_of_its_earlier_turn() {
     state.computer_grants.insert((laptop, bot.id));
 
     assert!(
-        tainted_outside_computer(&state, &continuation, laptop),
+        tainted_outside_computer(&state, &continuation),
         "a continuation whose earlier turn read outside is external history"
     );
     // An earlier turn that only read its own Computer is aggregate taint and
     // stays clean on the external level.
     state.runs.get_mut(&prior_id).unwrap().external_taint = Some(false);
     assert!(
-        !tainted_outside_computer(&state, &continuation, laptop),
+        !tainted_outside_computer(&state, &continuation),
         "an own-Computer earlier turn is not external history"
     );
     // A legacy earlier turn without the external field fails closed.
     state.runs.get_mut(&prior_id).unwrap().external_taint = None;
     assert!(
-        tainted_outside_computer(&state, &continuation, laptop),
+        tainted_outside_computer(&state, &continuation),
         "a legacy earlier turn fails closed to external"
     );
 }
@@ -939,7 +895,7 @@ fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
     state.computer_grants.insert((laptop, bot.id));
 
     assert!(
-        !tainted_outside_computer(&state, &child, laptop),
+        !tainted_outside_computer(&state, &child),
         "a clean parent does not taint its Subagent"
     );
 
@@ -952,12 +908,12 @@ fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
         .actions
         .push(action(None, None));
     assert!(
-        !tainted_outside_computer(&state, &child, home),
+        !tainted_outside_computer(&state, &child),
         "an own-read parent leaves the Subagent clean on Home"
     );
 
-    // Once the parent reads from an MCP server or another Computer, its
-    // Subagent cannot bypass the CrossComputerPivot card.
+    // Once the parent reads from a Space MCP server, its Subagent inherits the
+    // external taint instead of starting clean.
     state
         .runs
         .get_mut(&parent.id)
@@ -965,11 +921,11 @@ fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
         .actions
         .push(action(None, Some(Id::new())));
     assert!(
-        tainted_outside_computer(&state, &child, laptop),
+        tainted_outside_computer(&state, &child),
         "a tainted parent propagates outside taint to its Subagent"
     );
     assert!(
-        tainted_outside_computer(&state, &child, home),
+        tainted_outside_computer(&state, &child),
         "an MCP-tainted parent also taints the Subagent on its Home Computer"
     );
 }
@@ -994,6 +950,17 @@ fn action(computer: Option<Id>, server: Option<Id>) -> neha_record::state::Actio
         error: None,
         image: None,
     }
+}
+
+fn only_action(
+    state: &mut State,
+    run: &RunView,
+    action: neha_record::state::ActionView,
+) -> RunView {
+    let view = state.runs.get_mut(&run.id).expect("the run");
+    view.actions.clear();
+    view.actions.push(action);
+    view.clone()
 }
 
 fn transfer_approval(

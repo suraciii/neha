@@ -468,7 +468,7 @@ pub fn management_approval(
     run: &RunView,
     attended: bool,
     private_chat: bool,
-    tainted: bool,
+    external_taint: bool,
 ) -> SpaceManagementApproval {
     let target = management_target_computer(state, acting, call);
     let target_executes_without_asking = target.is_some_and(|computer| match call {
@@ -483,7 +483,7 @@ pub fn management_approval(
     SpaceManagementApproval {
         attended,
         private_chat,
-        tainted,
+        external_taint,
         all_named_bots_owned: named_bots_owned(state, acting, call),
         all_named_computers_owned: named_computers_owned(state, acting, call),
         target_executes_without_asking,
@@ -534,7 +534,7 @@ pub fn management_gate(
     call: &LoopCall,
     management: &SpaceManagementCall,
     created_bots: &HashSet<Id>,
-    tainted: bool,
+    external_taint: bool,
     cwd: Option<&str>,
 ) -> ManagementGate {
     let attended = state.attended_for_management(run);
@@ -548,7 +548,7 @@ pub fn management_gate(
         run,
         attended,
         private_chat,
-        tainted,
+        external_taint,
     );
     let risk = space_management_risk(management, approval);
     let always_asks = space_management_always_asks(management, approval);
@@ -571,24 +571,24 @@ pub fn management_gate(
     // A routine write runs by itself only in the private Chat where a person
     // chose it. In a Group or on the Board every management write raises its
     // card; a lasting Allow rule the User wrote still answers later cards. A
-    // tainted Run never runs a management write silently.
+    // Run that read external content never runs a management write silently.
     let runs = matches!(risk, SpaceManagementRisk::Allow)
         && private_chat
-        && !tainted
+        && !external_taint
         && decision != Some(Decision::Wait);
     // Minimal prompts skips routine organization, never a boundary action or
-    // an Ask rule the User wrote.
+    // an Ask rule the User wrote, and never yields because of external taint
+    // in the owner's watched solo conversation.
     let never_ask = attended
         && private_chat
         && may_skip
         && !always_asks
         && approval_mode == ApprovalMode::NeverAsk
-        && !tainted
         && decision != Some(Decision::Wait);
-    if runs || never_ask || (attended && !always_asks && decided_allow && !tainted) {
+    if runs || never_ask || (attended && !always_asks && decided_allow && !external_taint) {
         return ManagementGate::Allow;
     }
-    let tainted_card = tainted && !always_asks;
+    let tainted_card = external_taint && !always_asks;
     let lasting_scope = if always_asks || !attended || tainted_card {
         None
     } else {
@@ -598,7 +598,7 @@ pub fn management_gate(
         .iter()
         .find(|rule| rule.effect == RuleEffect::Ask)
         .map(|rule| rule.rule);
-    let reviewable = (!attended || tainted)
+    let reviewable = (!attended || external_taint)
         && !always_asks
         && ask_rule.is_none()
         && management_reviewable(state, acting, management);
@@ -628,7 +628,7 @@ pub fn management_review_stale(
     call: &LoopCall,
     management: &SpaceManagementCall,
     created_bots: &HashSet<Id>,
-    tainted: bool,
+    external_taint: bool,
     cwd: Option<&str>,
     approval_mode: ApprovalMode,
 ) -> bool {
@@ -652,7 +652,7 @@ pub fn management_review_stale(
         run,
         attended,
         private_chat,
-        tainted,
+        external_taint,
     );
     if space_management_always_asks(management, approval) {
         return true;
@@ -666,7 +666,7 @@ pub fn management_review_stale(
             call,
             management,
             created_bots,
-            tainted,
+            external_taint,
             cwd,
         ),
         ManagementGate::Ask(card) if card.reviewable
@@ -701,7 +701,7 @@ pub fn management_review_fallback(
     call: &LoopCall,
     management: &SpaceManagementCall,
     created_bots: &HashSet<Id>,
-    tainted: bool,
+    external_taint: bool,
     cwd: Option<&str>,
     approval_mode: ApprovalMode,
     ssh_create: Option<&crate::run::ssh_plan::SshCreatePlan>,
@@ -714,7 +714,7 @@ pub fn management_review_fallback(
         call,
         management,
         created_bots,
-        tainted,
+        external_taint,
         cwd,
         approval_mode,
     ) {
@@ -728,7 +728,7 @@ pub fn management_review_fallback(
         call,
         management,
         created_bots,
-        tainted,
+        external_taint,
         cwd,
     ) {
         ManagementGate::Ask(card) => (card.rule, card.lasting_scope),

@@ -8183,21 +8183,20 @@ fn computer_mcp_model() -> crate::commands::bot_ports::BareModelClient {
 }
 
 #[tokio::test]
-async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
-    use neha::record::ApprovalReason;
+async fn computer_mcp_taint_adds_no_standard_card_and_read_only_stays_clean() {
     use neha_loop::Recorder as _;
 
     let fixture = computer_mcp_approval_fixture().await;
     let model = computer_mcp_model();
-    let (owner, bot, chat, run, computer) = (
+    let (owner, bot, chat, run, _computer) = (
         fixture.owner,
         fixture.bot,
         fixture.chat,
         fixture.run,
         fixture.computer,
     );
-    // A Run that already read external text asks before a non-read-only
-    // Computer MCP call it has no lasting Allow for.
+    // Standard lets an allowed Local Computer MCP call run after external
+    // content: external taint only raises a review-only card under Auto.
     let mut tainted = vault_recorder(
         &fixture.space,
         &model,
@@ -8208,27 +8207,28 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     tainted.tainted = true;
     tainted.external_taint = true;
     let review_action = Id::new();
-    assert!(matches!(
-        tainted
-            .approve(1, &fixture.call, review_action, &[], false)
-            .await
-            .unwrap(),
-        neha_loop::Authorization::Wait(_)
-    ));
-    let review = fixture
-        .space
-        .plane
-        .store
-        .reader()
-        .approval_for_action(run, review_action)
+    match tainted
+        .approve(1, &fixture.call, review_action, &[], false)
         .await
         .unwrap()
-        .expect("a review card was recorded");
-    assert_eq!(review.reason, ApprovalReason::Review);
-    assert_eq!(review.computer, computer);
-    assert_eq!(review.server, Some(fixture.server));
-    assert!(review.rule.is_none());
-    assert!(review.lasting_scope.is_none());
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(fixture.computer));
+        }
+        _ => panic!("Standard allows an allowed Local Computer MCP call"),
+    }
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(run, review_action)
+            .await
+            .unwrap()
+            .is_none(),
+        "no human card is recorded under Standard"
+    );
 
     // A Hosted Computer is an isolated container: external taint adds no
     // human card for a non-read-only Computer MCP call.
@@ -8399,9 +8399,8 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     assert_eq!(ask_card.rule, Some(ask.rule));
     assert!(ask_card.lasting_scope.is_none());
 
-    // A tainted non-read-only call asks Review even with an explicit Allow
-    // rule: a lasting rule cannot stand in for the owner's answer to new
-    // external text.
+    // Under Standard an explicit Allow rule covers a tainted call too:
+    // external taint never turns an allowed mutation into a human card.
     let tainted_fixture = computer_mcp_approval_fixture().await;
     let tainted_model = computer_mcp_model();
     let allow = plain_rule(
@@ -8434,24 +8433,33 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     tainted_allow.tainted = true;
     tainted_allow.external_taint = true;
     let tainted_allow_action = Id::new();
-    assert!(matches!(
-        tainted_allow
-            .approve(1, &tainted_fixture.call, tainted_allow_action, &[], false)
-            .await
-            .unwrap(),
-        neha_loop::Authorization::Wait(_)
-    ));
-    let tainted_allow_card = tainted_fixture
-        .space
-        .plane
-        .store
-        .reader()
-        .approval_for_action(tainted_fixture.run, tainted_allow_action)
+    match tainted_allow
+        .approve(1, &tainted_fixture.call, tainted_allow_action, &[], false)
         .await
         .unwrap()
-        .expect("a review card was recorded");
-    assert_eq!(tainted_allow_card.reason, ApprovalReason::Review);
-    assert!(tainted_allow_card.rule.is_none());
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(
+                dispatched.mcp,
+                Some(neha_loop::McpIdentity {
+                    server: tainted_fixture.server,
+                    tool: "echo".to_owned(),
+                })
+            );
+        }
+        _ => panic!("an Allow rule covers the tainted Standard call"),
+    }
+    assert!(
+        tainted_fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(tainted_fixture.run, tainted_allow_action)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // The explicit Allow rule does cover an untainted call under Ask every.
     let policy_fixture = computer_mcp_approval_fixture().await;
@@ -13557,7 +13565,7 @@ async fn a_cold_subagent_delivery_still_reaches_auto_review_outside_targets() {
 }
 
 #[tokio::test]
-async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card() {
+async fn computer_mcp_auto_review_ask_keeps_card_and_provider_failure_falls_back() {
     // Reviewer asks: the card carries the reviewer's sentence.
     let fixture = computer_mcp_approval_fixture().await;
     let (base_url, requests, provider_task) =
@@ -13593,7 +13601,7 @@ async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card()
     );
     provider_task.abort();
 
-    // Provider failure: the call falls back to a human card with no reason.
+    // Provider failure: a review-only card falls back to Standard and allows.
     let failed = computer_mcp_approval_fixture().await;
     let (base_url, requests, provider_task) =
         review_provider(REVIEW_ALLOW, std::time::Duration::ZERO, 400).await;
@@ -13604,34 +13612,97 @@ async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card()
     let redactor = computer_mcp_review_redactor(&failed);
     let mut recorder = computer_mcp_review_recorder(&failed, &deps, &redactor, &model, true);
     let action = Id::new();
-    assert!(matches!(
-        recorder
-            .approve(1, &failed.call, action, &[], false)
-            .await
-            .expect("the approval settles"),
-        neha_loop::Authorization::Wait(_)
-    ));
+    match recorder
+        .approve(1, &failed.call, action, &[], false)
+        .await
+        .expect("the approval settles")
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(failed.computer));
+        }
+        _ => panic!("a provider failure falls back to Standard and allows"),
+    }
     assert!(
         requests.load(std::sync::atomic::Ordering::SeqCst) >= 1,
         "the failing review Provider was called"
     );
-    let card = failed
-        .space
-        .plane
-        .store
-        .reader()
-        .approval_for_action(failed.run, action)
-        .await
-        .unwrap()
-        .expect("a failed provider still records a human card");
-    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
-    assert!(card.review_reason.is_none());
+    assert!(
+        failed
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(failed.run, action)
+            .await
+            .unwrap()
+            .is_none(),
+        "no human card is recorded on a review-only failure"
+    );
     provider_task.abort();
 }
 
 #[tokio::test]
-async fn computer_mcp_auto_review_timeout_falls_back_to_the_human_card() {
+async fn computer_mcp_auto_review_timeout_falls_back_to_standard() {
     let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::from_secs(3), 0).await;
+    let deps = prepare_computer_mcp_review(
+        &fixture,
+        &base_url,
+        neha::record::ApprovalMode::Auto,
+        Some(std::time::Duration::from_millis(300)),
+    )
+    .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    let started = std::time::Instant::now();
+    match recorder
+        .approve(1, &fixture.call, action, &[], false)
+        .await
+        .expect("the approval settles")
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(fixture.computer));
+        }
+        _ => panic!("a review timeout falls back to Standard and allows"),
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the shortened review timeout returns promptly"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the review request reached the Provider before timing out"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(fixture.run, action)
+            .await
+            .unwrap()
+            .is_none(),
+        "no human card is recorded on a review-only timeout"
+    );
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_auto_review_timeout_keeps_an_ask_every_card() {
+    let fixture = computer_mcp_approval_fixture().await;
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        state
+            .computers
+            .get_mut(&fixture.computer)
+            .unwrap()
+            .execution_policy = Some(neha::record::LocalExecutionPolicy::AskEvery);
+    }
     let (base_url, requests, provider_task) =
         review_provider(REVIEW_ALLOW, std::time::Duration::from_secs(3), 0).await;
     let deps = prepare_computer_mcp_review(
@@ -13670,9 +13741,18 @@ async fn computer_mcp_auto_review_timeout_falls_back_to_the_human_card() {
         .approval_for_action(fixture.run, action)
         .await
         .unwrap()
-        .expect("a timed-out review records a human card");
-    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
-    assert!(card.review_reason.is_none());
+        .expect("a consequential AskEvery card fails closed on a review timeout");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Rule);
+    assert_eq!(
+        card.lasting_scope,
+        Some(neha::record::ApprovalScope::Server {
+            server: "computer:fake".to_owned(),
+        })
+    );
+    assert!(
+        card.review_reason.is_none(),
+        "a timeout invents no reviewer reason"
+    );
     provider_task.abort();
 }
 

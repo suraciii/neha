@@ -7,11 +7,13 @@
 //! Run read text it did not write, own Computer reads included; it keeps
 //! driving durable Space writes (memory, Standing Work, Space MCP, Space
 //! management, Note flush) and Subagent inheritance. The `external` flag says
-//! the Run read content from outside its Computer: a Space MCP answer, an
-//! open-web read, a Library Page, another Computer, a Watcher or ProcessEvent
-//! input, or a Subagent that did. Only the external level gates Local
-//! mutations and cross-Computer pivots, so reading one's own shell, files, or
-//! screen never adds a card to the next action on that machine.
+//! the Run read content from outside the Space's own machines: a Space MCP
+//! answer, an open-web read, a Library Page, an `externalRead` script, an SSH
+//! Computer, a transfer from an SSH source, a Watcher or ProcessEvent input,
+//! or a Subagent that did. A Run's own Hosted or Local Computers in one Space
+//! never make each other external. External taint guides Auto review, and the
+//! Standard protection of Automations and routine Space management, never a
+//! hard card on allowed Local work.
 
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -119,37 +121,43 @@ pub fn is_external_web_tool(tool: &str) -> bool {
     neha::tool::is_browser(tool)
 }
 
-/// Returns whether one finished action's result is external to the target
-/// Computer.
+/// Returns whether one finished action's result is external to the Space's
+/// own machines.
 ///
 /// A Space MCP answer crosses from the Space side, so it is external. A
-/// Computer MCP answer is the machine's own only when it ran on the Run's
-/// Home Computer: a named other Computer, or an unnamed source, fails closed
-/// to external. An open-web read is external, and so is a shell, file, or
-/// screen read on a Computer other than Home. An action recorded without a
-/// target ran on the Home Computer.
+/// Computer MCP answer is the machine's own tool when its source is a Space
+/// Hosted or Local Computer; an SSH host or an unnamed source fails closed to
+/// external. An open-web read is external. A shell, file, process, skill
+/// script, or screen read belongs to the machine it actually ran on: Hosted
+/// and Local Computers are the Space's own machines and never make a read
+/// external, while an SSH host or an unknown source fails closed to external.
 #[must_use]
 pub fn external_read_taints(
+    state: &crate::state::State,
     tool: &str,
     server: Option<Id>,
     computer: Option<Id>,
     home: Option<Id>,
 ) -> bool {
+    let is_space_owned = |computer: Option<Id>| {
+        computer.is_some_and(|id| {
+            state
+                .computers
+                .get(&id)
+                .is_some_and(|view| matches!(view.kind.as_str(), "hosted" | "local"))
+        })
+    };
     if let Some(server) = server {
         if !neha::computer::is_computer_mcp_server(server) {
             return true;
         }
-        return home.is_none_or(|home| computer != Some(home));
+        return !is_space_owned(computer);
     }
     if is_external_web_tool(tool) {
         return true;
     }
     if own_computer_read(tool) {
-        return match (home, computer) {
-            (Some(_), None) => false,
-            (Some(home), Some(source)) => source != home,
-            (None, _) => true,
-        };
+        return !is_space_owned(computer.or(home));
     }
     false
 }
@@ -165,20 +173,19 @@ pub fn external_read_taints(
 /// through [`reads_library_page`].
 ///
 /// A Computer-local MCP server is the machine's own tool, like its shell or
-/// screen, but only for the Computer that owns it: `home` is the Run's Home
-/// Computer and `computer` is the Computer the action ran on. Its Home answer
+/// screen, while its source is a Space Hosted or Local Computer. Its answer
 /// is aggregate taint (untrusted text for durable Space writes and Subagent
-/// inheritance) but not external taint (it adds no Local mutation card). A read
-/// from any other Computer, or one whose source the record does not name, is
-/// external on both levels. Every other MCP server's answer is external too.
+/// inheritance) even when it is not external. Every other MCP server's answer
+/// is external too.
 #[must_use]
 pub fn action_taints(
+    state: &crate::state::State,
     tool: &str,
     server: Option<Id>,
     computer: Option<Id>,
     home: Option<Id>,
 ) -> bool {
-    external_read_taints(tool, server, computer, home)
+    external_read_taints(state, tool, server, computer, home)
         || own_computer_read(tool)
         || server.is_some()
 }
@@ -198,49 +205,33 @@ pub fn reads_library_page(tool: &str, arguments: &Value) -> bool {
             .is_some_and(|page| !page.is_empty())
 }
 
-/// Returns whether a `transfer_file` action reads from outside the target
-/// Computer.
+/// Returns whether the resolved source of a `transfer_file` action is external.
 ///
-/// A transfer runs on both ends: the content it brought crosses from its
-/// source even though the recorded action names the destination. A card
-/// records the source it approved, and that identity outranks a name: a
-/// Computer renamed after the copy could otherwise make it look local. Only a
-/// copy no card recorded falls back to the `from_computer` argument; an
-/// absolute name that matches no single Computer counts as outside the target,
-/// and an absent name means the Home Computer.
+/// A transfer runs on both ends, and its content belongs to the source
+/// machine. A Space Hosted or Local source is one of the Space's own machines
+/// and never taints the Run externally; an SSH source, an unresolvable name,
+/// or a missing record fails closed to external. A card records the source it
+/// approved, and that identity outranks a name: a Computer renamed after the
+/// copy could otherwise make it look local. Only a copy no card recorded falls
+/// back to the `from_computer` argument; an absent name means the Run's Home
+/// Computer.
 #[must_use]
-pub fn transfer_reads_outside(
-    state: &crate::state::State,
-    action: &ActionView,
-    target: Option<Id>,
-) -> bool {
-    let named = action
-        .arguments
-        .get("from_computer")
-        .and_then(Value::as_str);
-    transfer_source_outside(state, action.id, named, target)
-}
-
-/// Returns whether the source of one `transfer_file` action lies outside
-/// `target`, from an already-resolved approval `transfer_from` (when one exists)
-/// or the `from_computer` argument.
-#[must_use]
-pub fn transfer_source_outside_with_recorded(
+pub fn transfer_source_external_with_recorded(
     state: &crate::state::State,
     recorded: Option<Option<Id>>,
     named: Option<&str>,
-    target: Option<Id>,
+    home: Option<Id>,
 ) -> bool {
-    let Some(target) = target else {
-        return true;
-    };
     let source = match recorded {
         Some(Some(source)) => source,
         Some(None) => return true,
         None => {
             let named = named.map(str::trim).filter(|name| !name.is_empty());
             match named {
-                None => target,
+                None => match home {
+                    Some(home) => home,
+                    None => return true,
+                },
                 Some(named) => {
                     if let Ok(id) = named.parse::<Id>() {
                         id
@@ -262,24 +253,27 @@ pub fn transfer_source_outside_with_recorded(
             }
         }
     };
-    source != target
+    !state
+        .computers
+        .get(&source)
+        .is_some_and(|computer| matches!(computer.kind.as_str(), "hosted" | "local"))
 }
 
-/// Returns whether the source of one `transfer_file` action lies outside
-/// `target`, from the recorded card source or the `from_computer` name.
+/// Returns whether the source of one `transfer_file` action is external, from
+/// the recorded card source or the `from_computer` name.
 #[must_use]
-pub fn transfer_source_outside(
+pub fn transfer_source_external(
     state: &crate::state::State,
     action: Id,
     named: Option<&str>,
-    target: Option<Id>,
+    home: Option<Id>,
 ) -> bool {
     let recorded = state
         .approvals
         .iter()
         .find(|approval| approval.action == action)
         .map(|approval| approval.transfer_from);
-    transfer_source_outside_with_recorded(state, recorded, named, target)
+    transfer_source_external_with_recorded(state, recorded, named, home)
 }
 
 /// Encodes both taint levels into the one integer a projected Run row keeps.
@@ -325,14 +319,15 @@ pub fn decode_projection(value: Option<i64>) -> (Option<bool>, Option<bool>) {
 ///
 /// `tainted` is the aggregate flag that durable Space writes respect; it
 /// covers reads of the Run's own Computer as well as external content.
-/// `external` covers content from outside the Run's Computer: a Space MCP
-/// answer, an open-web read, a Library Page, another Computer, a Watcher or
-/// ProcessEvent input, or a Subagent or delivery that read such content.
+/// `external` covers content from outside the Space's own Hosted and Local
+/// Computers: a Space MCP answer, an open-web read, a Library Page, an
+/// `externalRead` script, an SSH Computer, a Watcher or ProcessEvent input,
+/// or a Subagent or delivery that read such content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunTaint {
     /// Read any untrusted text, own Computer included.
     pub tainted: bool,
-    /// Read content outside the Run's Computer.
+    /// Read content outside the Space's own machines.
     pub external: bool,
 }
 
@@ -355,7 +350,6 @@ struct SubagentTurns {
 struct ColdTransferCheck {
     run: Id,
     action: Id,
-    home: Id,
     fallback_outside: bool,
 }
 
@@ -368,6 +362,9 @@ struct ColdTaint {
     turns: Option<SubagentTurns>,
     /// `transfer_file` actions whose approval card left Hot state.
     transfers: Vec<ColdTransferCheck>,
+    /// Space-owned (Hosted or Local) Computers, for deciding whether a cold
+    /// recorded `transfer_from` source identifies one of them.
+    space_computers: std::collections::HashSet<Id>,
 }
 
 /// What a taint scan decided from Hot state alone.
@@ -375,7 +372,7 @@ enum TaintScan {
     /// The recorded evidence already decides the answer.
     Known(bool),
     /// Part of the evidence left Hot; the record decides it.
-    Cold(ColdTaint),
+    Cold(Box<ColdTaint>),
 }
 
 /// Which taint level one scan answers.
@@ -383,7 +380,7 @@ enum TaintScan {
 enum Axis {
     /// The aggregate flag: own Computer reads and external content.
     Tainted,
-    /// The external flag: content from outside the Run's Computer.
+    /// The external flag: content from outside the Space's own machines.
     External,
 }
 
@@ -419,11 +416,18 @@ impl Axis {
         );
         match self {
             Self::Tainted => {
-                external_script || action_taints(&action.tool, action.server, action.computer, home)
+                external_script
+                    || action_taints(state, &action.tool, action.server, action.computer, home)
             }
             Self::External => {
                 external_script
-                    || external_read_taints(&action.tool, action.server, action.computer, home)
+                    || external_read_taints(
+                        state,
+                        &action.tool,
+                        action.server,
+                        action.computer,
+                        home,
+                    )
             }
         }
     }
@@ -456,11 +460,12 @@ pub async fn run_tainted(
     run_taint_axis(store, state, run, Axis::Tainted).await
 }
 
-/// Returns whether a Run read content outside its Computer.
+/// Returns whether a Run read content outside the Space's own machines.
 ///
-/// The external level answers the Local mutation and cross-Computer gates.
-/// A record whose end predates the external field fails closed to external,
-/// exactly as a missing aggregate flag fails closed to tainted.
+/// The external level guides Auto review and the Standard Automation and
+/// routine Space management gates. A record whose end predates the external
+/// field fails closed to external, exactly as a missing aggregate flag fails
+/// closed to tainted.
 pub async fn run_external_tainted(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
@@ -599,10 +604,13 @@ fn parent_hot_axis(state: &crate::state::State, parent: Id, axis: Axis) -> (bool
     };
     match scan_hot_taint_inner(state, view, axis, false) {
         TaintScan::Known(tainted) => (tainted, Vec::new()),
-        TaintScan::Cold(cold) => (
-            cold.turns.is_some() || !cold.transfers.is_empty(),
-            cold.flags,
-        ),
+        TaintScan::Cold(cold) => {
+            let cold = *cold;
+            (
+                cold.turns.is_some() || !cold.transfers.is_empty(),
+                cold.flags,
+            )
+        }
     }
 }
 
@@ -622,6 +630,7 @@ fn scan_hot_taint_inner(
         flags: Vec::new(),
         turns: None,
         transfers: Vec::new(),
+        space_computers: std::collections::HashSet::new(),
     };
     // A Watcher trigger Run's own persisted command marks it: the fire derives
     // that command from the quiet check it ran. No other row and no prompt
@@ -697,7 +706,7 @@ fn scan_hot_taint_inner(
                 .iter()
                 .find(|approval| approval.action == action.id)
             {
-                if transfer_source_outside_with_recorded(
+                if transfer_source_external_with_recorded(
                     state,
                     Some(approval.transfer_from),
                     named,
@@ -706,17 +715,21 @@ fn scan_hot_taint_inner(
                     tainted = true;
                 }
             } else {
-                let fallback_outside =
-                    transfer_source_outside_with_recorded(state, None, named, home);
-                match home {
-                    Some(home_id) => cold.transfers.push(ColdTransferCheck {
-                        run: run.id,
-                        action: action.id,
-                        home: home_id,
-                        fallback_outside,
-                    }),
-                    None => tainted = true,
+                if cold.space_computers.is_empty() {
+                    cold.space_computers = state
+                        .computers
+                        .values()
+                        .filter(|computer| matches!(computer.kind.as_str(), "hosted" | "local"))
+                        .map(|computer| computer.id)
+                        .collect();
                 }
+                cold.transfers.push(ColdTransferCheck {
+                    run: run.id,
+                    action: action.id,
+                    fallback_outside: transfer_source_external_with_recorded(
+                        state, None, named, home,
+                    ),
+                });
             }
         }
     }
@@ -774,7 +787,7 @@ fn scan_hot_taint_inner(
     if cold.flags.is_empty() && cold.turns.is_none() && cold.transfers.is_empty() {
         TaintScan::Known(false)
     } else {
-        TaintScan::Cold(cold)
+        TaintScan::Cold(Box::new(cold))
     }
 }
 
@@ -860,6 +873,7 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
         };
         return tainted;
     };
+    let cold = *cold;
     // A child, parent, or earlier turn the record no longer names cannot prove
     // itself clean, so an unreadable or missing row fails closed.
     if cold_flags_tainted_axis(reader, &cold.flags, axis).await {
@@ -918,7 +932,10 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
                     .iter()
                     .find(|approval| approval.action == check.action)
                 {
-                    approval.transfer_from != Some(check.home)
+                    match approval.transfer_from {
+                        Some(source) => !cold.space_computers.contains(&source),
+                        None => true,
+                    }
                 } else {
                     check.fallback_outside
                 };
@@ -973,9 +990,53 @@ pub fn subagent_detail_external_taint(answer: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{Axis, decode_projection, encode_projection};
-    use crate::state::{ActionView, SkillView, State};
+    use crate::state::{ActionView, ComputerView, SkillView, State};
     use neha::id::Id;
     use neha::seq::Seq;
+
+    fn space_state(home: Id, kind: &str) -> State {
+        let mut state = State::default();
+        state.computers.insert(
+            home,
+            ComputerView {
+                id: home,
+                owner: Id::new(),
+                kind: kind.to_owned(),
+                online: true,
+                workspace: String::new(),
+                name: "Home".to_owned(),
+                sharing: neha::record::ComputerSharing::Shared,
+                space: false,
+                screen_geometry: None,
+                paired: None,
+                screen: false,
+                supports_local_viewing: false,
+                supports_local_control: false,
+                screen_viewers: None,
+                app_control: false,
+                permissions: Vec::new(),
+                mcp_servers: None,
+                mcp_error: None,
+                asleep: false,
+                starting: false,
+                start_failed: None,
+                restoring: None,
+                awake_since: None,
+                draining_reason: None,
+                supports_grants: true,
+                supports_full_access: true,
+                supports_cwd: true,
+                execution_policy: None,
+                path_style: neha::folder::PathStyle::Posix,
+                sandboxed: None,
+                home_bots: Vec::new(),
+                granted_bots: Vec::new(),
+                ssh: None,
+                ssh_status: None,
+            },
+        );
+        state
+    }
 
     #[test]
     fn a_script_declared_external_read_taints_externally_on_its_home_computer() {
@@ -998,7 +1059,7 @@ mod tests {
             "omitted_bytes": 0,
         }))
         .expect("an action view");
-        let mut state = State::default();
+        let mut state = space_state(home, "hosted");
         state.skills.push(SkillView {
             id: skill,
             library: neha::record::SkillLibrary::Space,
@@ -1057,7 +1118,7 @@ mod tests {
             "omitted_bytes": 0,
         }))
         .expect("an action view");
-        let mut state = State::default();
+        let mut state = space_state(home, "hosted");
         state.skills.push(SkillView {
             id: skill,
             library: neha::record::SkillLibrary::Space,

@@ -1821,10 +1821,11 @@ const app: Record<AppKey, string> = {
   "settings.appearance.system": "跟随系统",
   "settings.appearance.system.hint": "随设备的浅色或深色外观切换。",
   "settings.approvals.auto": "自动审批",
-  "settings.approvals.auto.hint": "由模型判断常规写入与受污点变更，不确定时再交给你确认。",
+  "settings.approvals.auto.hint":
+    "由模型判断常规写入与读过外部内容后的变更，不确定时再交给你确认。",
   "settings.approvals.unavailable": "当前没有可用的审批模型，暂时按标准模式运行。",
   "settings.approvals.computers.error": "执行方式未保存。",
-  "settings.approvals.computers.policy.allow": "所有 Bot 直接执行，读过外部内容后变更仍询问",
+  "settings.approvals.computers.policy.allow": "在你的私聊和个人群组中，所有 Bot 直接执行。",
   "settings.approvals.computers.policy.askEvery": "只读放行，写入与命令每次询问",
   "settings.approvals.computers.policy.askFirst": "每个 Bot 首次使用前确认一次",
   "settings.approvals.computers.title": "个人电脑",
@@ -1841,9 +1842,11 @@ const app: Record<AppKey, string> = {
   "settings.approvals.model.select": "审批模型",
   "settings.approvals.model.title": "审批模型",
   "settings.approvals.neverAsk": "最少打扰",
-  "settings.approvals.neverAsk.hint": "私聊和个人群组跳过常规确认，高风险和受污点操作仍询问。",
+  "settings.approvals.neverAsk.hint":
+    "私聊和个人群组跳过本机与常规确认，显式规则和高风险边界仍询问。",
   "settings.approvals.standard": "标准",
-  "settings.approvals.standard.hint": "沙盒与只读自动放行，外部写入与高风险操作先询问。",
+  "settings.approvals.standard.hint":
+    "沙盒、只读与已允许的个人电脑自动放行，外部写入与高风险操作先询问。",
   "settings.approvals.rules.author": "由 {name} 创建",
   "settings.approvals.rules.count.one": "1 条",
   "settings.approvals.rules.count.other": "{count} 条",
@@ -2055,7 +2058,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.pair.next.linux": "（Linux），或",
   "settings.computers.policy.allow": "允许直接执行",
   "settings.computers.policy.allow.hint":
-    "你发起的常规操作直接执行；接触过外部内容或高风险变更前仍会先确认。",
+    "在你的私聊和个人群组中直接执行；开启自动审批时，读过外部内容后的变更仍会交由模型判断。",
   "settings.computers.policy.askEvery": "每次询问",
   "settings.computers.policy.askEvery.hint": "读取直接进行；每次执行命令或写入文件前都会询问。",
   "settings.computers.policy.askFirst": "首次确认",

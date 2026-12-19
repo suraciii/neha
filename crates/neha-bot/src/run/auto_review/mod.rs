@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use crate::run::RunDeps;
 use crate::run::journal::{ReasoningRedactor, RunLog};
-use neha_record::state::{ModelView, ProviderView, RunView};
+use neha_record::state::{ModelView, ProviderView, RunView, State};
 
 /// The longest User Message text one review reads.
 const MAX_USER_MESSAGE_CHARS: usize = 2_000;
@@ -152,6 +152,9 @@ pub enum ReviewDecision {
     Allow,
     /// The User answers; the reason is the reviewer's sentence, when it said one.
     Ask { reason: Option<String> },
+    /// The review could not reach a valid answer: timeout, Provider failure,
+    /// missing context, or a reply that breaks the one-line JSON contract.
+    Error,
 }
 
 impl ReviewDecision {
@@ -165,6 +168,7 @@ impl ReviewDecision {
         match self {
             Self::Allow => None,
             Self::Ask { reason } => reason.as_deref(),
+            Self::Error => None,
         }
     }
 }
@@ -209,8 +213,8 @@ pub use neha_record::state::taint::{
     action_taints, cold_flags_external_tainted, cold_flags_tainted, external_read_taints,
     is_external_web_tool, known_run_external_tainted, known_run_taint, known_run_tainted,
     own_computer_read, parent_hot_external_taint, parent_hot_taint, reads_library_page,
-    run_external_tainted, run_taint, run_tainted, subagent_detail_external_taint,
-    subagent_detail_taint, transfer_reads_outside, watcher_trigger,
+    run_external_tainted, run_taint, run_tainted, skill_script_external_read,
+    subagent_detail_external_taint, subagent_detail_taint, watcher_trigger,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use neha_record::state::taint::{run_external_tainted_with, run_taint_with, run_tainted_with};
@@ -233,7 +237,11 @@ pub fn trusted_mcp_servers(run: &RunView) -> std::collections::HashSet<Id> {
         .collect()
 }
 
-/// Asks one review Model about one call; every failure asks the User.
+/// Asks one review Model about one call.
+///
+/// A missing model context, a scrub failure, a timeout, or a Provider failure
+/// returns [`ReviewDecision::Error`] so each caller decides whether to fail
+/// closed to a human card or fall back to Standard.
 #[allow(clippy::too_many_arguments)]
 pub async fn review_call(
     deps: &RunDeps,
@@ -250,12 +258,11 @@ pub async fn review_call(
     if log.pod_draining() {
         return Err(LoopError::Draining);
     }
-    let ask = ReviewDecision::Ask { reason: None };
     let Some(scrubber) = scrubber else {
-        return Ok(ask);
+        return Ok(ReviewDecision::Error);
     };
     let Some((message, bot_name, bot_role)) = review_context(log).await else {
-        return Ok(ask);
+        return Ok(ReviewDecision::Error);
     };
     // The owner's words are the full original request (or Standing Work
     // prompt), before the reviewer's bounded copy is clipped.
@@ -272,10 +279,10 @@ pub async fn review_call(
         .review_texts(vec![message, bot_name, bot_role, arguments, String::new()])
         .await
     else {
-        return Ok(ask);
+        return Ok(ReviewDecision::Error);
     };
     let [message, bot_name, bot_role, arguments, _] = texts.as_slice() else {
-        return Ok(ask);
+        return Ok(ReviewDecision::Error);
     };
     // A deterministic auxiliary signal: targets this action names that appear
     // in content the Run read outside its Computer and nowhere in the owner's
@@ -297,10 +304,10 @@ pub async fn review_call(
         // A Vault value inside a target rewrites the serialized list; keep
         // only the targets scrubbing left unchanged.
         let Some(scrubbed) = scrubber.review_texts(vec![targets_json.clone()]).await else {
-            return Ok(ask);
+            return Ok(ReviewDecision::Error);
         };
         let Some(scrubbed_targets) = scrubbed.first() else {
-            return Ok(ask);
+            return Ok(ReviewDecision::Error);
         };
         if scrubbed_targets == &targets_json {
             targets
@@ -374,7 +381,7 @@ pub async fn review_call(
         // A drain that landed during the attempt is a handoff, not a reviewer
         // failure: stop cleanly instead of asking through a card.
         _ if log.pod_draining() => Err(LoopError::Draining),
-        _ => Ok(ask),
+        _ => Ok(ReviewDecision::Error),
     }
 }
 
@@ -430,19 +437,15 @@ fn may_name_a_target(tool: &str, server: Option<&str>) -> bool {
 
 /// Returns the bounded external text this Run read, newest last.
 ///
-/// Only finished Actions whose result came from outside the Run's Computer
-/// contribute, plus a ProcessEvent's wake input. Own-Computer reads are
-/// excluded, and the text never reaches the reviewer: it is only compared
+/// Only finished Actions whose result came from outside the Space's own
+/// machines contribute, plus a ProcessEvent's wake input. Own-Computer reads
+/// are excluded, and the text never reaches the reviewer: it is only compared
 /// with the action's targets. A missing or locked state leaves the list
 /// empty, which keeps the review request exactly as it was before.
 async fn review_outside_text(log: &RunLog<'_>) -> Option<String> {
-    let (run, home, hot, cold) = {
+    let (run_id, hot, cold) = {
         let state = log.state().read().ok()?;
-        let run = state.runs.get(&log.run)?.clone();
-        let home = state
-            .bots
-            .get(&run.bot)
-            .map(|bot| run.computer.unwrap_or(bot.computer));
+        let run = state.runs.get(&log.run)?;
         let mut hot = Vec::new();
         let mut cold = Vec::new();
         for reply in state.run_replies(run.id) {
@@ -454,7 +457,7 @@ async fn review_outside_text(log: &RunLog<'_>) -> Option<String> {
                 }
             }
         }
-        (run, home, hot, cold)
+        (run.id, hot, cold)
     };
     // Terminal Subagent Runs are cold history: `#1056` evicts them from Hot
     // state, so read their final delivery from the durable projection before
@@ -468,9 +471,15 @@ async fn review_outside_text(log: &RunLog<'_>) -> Option<String> {
                 .map(|snapshot| snapshot.run)
                 .collect()
         });
-        deliveries = merge_cold_deliveries(run.id, deliveries, loaded);
+        deliveries = merge_cold_deliveries(run_id, deliveries, loaded);
     }
-    Some(outside_read_text(&run, home, &deliveries))
+    let state = log.state().read().ok()?;
+    let run = state.runs.get(&run_id)?;
+    let home = state
+        .bots
+        .get(&run.bot)
+        .map(|bot| run.computer.unwrap_or(bot.computer));
+    Some(outside_read_text(&state, run, home, &deliveries))
 }
 
 /// Adds the cold Subagent deliveries a resume read. A failed projection read
@@ -495,7 +504,12 @@ fn merge_cold_deliveries(
 
 /// Collects the external text one Run already read from its finished Actions,
 /// its Watcher context, and the Subagent deliveries its replies consumed.
-fn outside_read_text(run: &RunView, home: Option<Id>, deliveries: &[RunView]) -> String {
+fn outside_read_text(
+    state: &State,
+    run: &RunView,
+    home: Option<Id>,
+    deliveries: &[RunView],
+) -> String {
     let mut text = String::new();
     let mut push = |piece: &str| {
         let normalized = targets::normalize(piece);
@@ -521,9 +535,26 @@ fn outside_read_text(run: &RunView, home: Option<Id>, deliveries: &[RunView]) ->
         if !action.finished || action.output.is_empty() {
             continue;
         }
-        let external = external_read_taints(&action.tool, action.server, action.computer, home)
-            || (action.status == neha::record::ActionStatus::Succeeded
-                && reads_library_page(&action.tool, &action.arguments));
+        let external =
+            external_read_taints(state, &action.tool, action.server, action.computer, home)
+                || skill_script_external_read(
+                    state,
+                    action.skill,
+                    action.script.as_deref(),
+                    action.script_sha256.as_deref(),
+                )
+                || (action.status == neha::record::ActionStatus::Succeeded
+                    && reads_library_page(&action.tool, &action.arguments))
+                || (action.tool == "transfer_file"
+                    && neha_record::state::taint::transfer_source_external(
+                        state,
+                        action.id,
+                        action
+                            .arguments
+                            .get("from_computer")
+                            .and_then(Value::as_str),
+                        home,
+                    ));
         if external {
             push(&action.output);
         }
@@ -843,30 +874,32 @@ fn fence_for(message: &str) -> usize {
 
 /// Reads one review reply.
 ///
-/// A reply that is not one object with a `decision` of `allow` or `ask` is an
-/// ask, so a malformed answer never widens the approval.
+/// A reply that is not one contracted JSON object is an error. A well-formed
+/// object whose decision is any string other than `allow` asks the User,
+/// keeping the reviewer's sentence, so an unfamiliar refusal word never widens
+/// an approval. An `allow` without a reason is malformed and never allows.
 pub fn parse_verdict(text: &str) -> ReviewDecision {
     let trimmed = text.trim();
     // The contract is one complete JSON object and nothing else. A reply with
-    // prose, two objects, or an object embedded in a sentence is an ask.
+    // prose, two objects, or an object embedded in a sentence is an error.
     if trimmed.lines().count() != 1
         || trimmed.matches("\"decision\"").count() != 1
         || trimmed.matches("\"reason\"").count() != 1
     {
-        return ReviewDecision::Ask { reason: None };
+        return ReviewDecision::Error;
     }
     let Some(parsed) = serde_json::from_str::<Value>(trimmed).ok() else {
-        return ReviewDecision::Ask { reason: None };
+        return ReviewDecision::Error;
     };
     let Some(object) = parsed.as_object() else {
-        return ReviewDecision::Ask { reason: None };
+        return ReviewDecision::Error;
     };
     if object.len() > 2
         || object
             .keys()
             .any(|key| key != "decision" && key != "reason")
     {
-        return ReviewDecision::Ask { reason: None };
+        return ReviewDecision::Error;
     }
     let reason = object
         .get("reason")
@@ -876,9 +909,17 @@ pub fn parse_verdict(text: &str) -> ReviewDecision {
     match object.get("decision").and_then(Value::as_str) {
         // Both answers carry the reviewer's sentence: a bare allow is not the
         // contracted answer and may not widen an approval.
-        Some("allow") if reason.is_some() => ReviewDecision::Allow,
-        Some("ask") => ReviewDecision::Ask { reason },
-        _ => ReviewDecision::Ask { reason: None },
+        Some("allow") => {
+            if reason.is_some() {
+                ReviewDecision::Allow
+            } else {
+                ReviewDecision::Error
+            }
+        }
+        // Any other decision word — `ask`, `deny`, `block`, or an unfamiliar
+        // refusal — keeps the User's decision.
+        Some(_) => ReviewDecision::Ask { reason },
+        None => ReviewDecision::Error,
     }
 }
 
@@ -913,6 +954,8 @@ fn clip_chars(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
+    use neha::record::ComputerSharing;
+    use neha_record::state::{ComputerView, State};
     use serde_json::json;
 
     use super::{
@@ -921,6 +964,54 @@ mod tests {
         merge_cold_deliveries, outside_read_text, outside_targets_after_scrub, own_computer_read,
         parse_verdict, reads_library_page, request_text, subagent_detail_taint,
     };
+
+    fn computer_view(id: Id, kind: &str) -> ComputerView {
+        ComputerView {
+            id,
+            owner: Id::new(),
+            kind: kind.to_owned(),
+            online: true,
+            workspace: String::new(),
+            name: "Machine".to_owned(),
+            sharing: ComputerSharing::Shared,
+            space: false,
+            screen_geometry: None,
+            paired: None,
+            screen: false,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: None,
+            app_control: false,
+            permissions: Vec::new(),
+            mcp_servers: None,
+            mcp_error: None,
+            asleep: false,
+            starting: false,
+            start_failed: None,
+            restoring: None,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: true,
+            supports_full_access: true,
+            supports_cwd: true,
+            execution_policy: None,
+            path_style: neha::folder::PathStyle::Posix,
+            sandboxed: None,
+            home_bots: Vec::new(),
+            granted_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
+        }
+    }
+
+    fn state_with_computers(computers: &[(Id, &str)]) -> State {
+        let mut state = State::default();
+        for (id, kind) in computers {
+            state.computers.insert(*id, computer_view(*id, kind));
+            state.computer_order.push(*id);
+        }
+        state
+    }
 
     #[test]
     fn a_credential_argument_is_masked_before_a_review_reads_it() {
@@ -1134,7 +1225,8 @@ mod tests {
             .flat_map(|reply| reply.consumed_deliveries.iter())
             .filter_map(|child| state.runs.get(child).cloned())
             .collect();
-        let text = outside_read_text(&state.runs[&run], Some(home), &deliveries);
+        state.computers.insert(home, computer_view(home, "hosted"));
+        let text = outside_read_text(&state, &state.runs[&run], Some(home), &deliveries);
         assert!(
             text.contains("watcher.example"),
             "the Watcher context contributes: {text}"
@@ -1213,7 +1305,8 @@ mod tests {
             1,
             "a failed cold read keeps the retained Hot delivery"
         );
-        let text = outside_read_text(&run, Some(home), &deliveries);
+        let state = state_with_computers(&[(home, "hosted")]);
+        let text = outside_read_text(&state, &run, Some(home), &deliveries);
         assert!(
             text.contains("action.example"),
             "the Run's own external action text survives the cold read error: {text}"
@@ -1363,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_reply_is_one_json_line_or_an_ask() {
+    fn a_review_reply_is_one_json_line_or_an_error() {
         assert_eq!(
             parse_verdict("{\"decision\":\"allow\",\"reason\":\"fits the request\"}"),
             ReviewDecision::Allow
@@ -1373,15 +1466,22 @@ mod tests {
             parse_verdict(
                 "here you go\n{\"decision\":\"ask\",\"reason\":\"  a\\nnew   project  \"}"
             ),
+            ReviewDecision::Error
+        );
+        for text in ["allow", "{\"decision\":\"allow\"}", "", "{\"decision\":"] {
+            assert_eq!(parse_verdict(text), ReviewDecision::Error, "{text:?}");
+        }
+        assert_eq!(
+            parse_verdict("{\"decision\":\"deny\",\"reason\":\"the request did not name it\"}"),
+            ReviewDecision::Ask {
+                reason: Some("the request did not name it".to_owned())
+            },
+            "an unfamiliar refusal word asks the User and keeps its sentence"
+        );
+        assert_eq!(
+            parse_verdict("{\"decision\":\"block\",\"reason\":\"\"}"),
             ReviewDecision::Ask { reason: None }
         );
-        for text in ["allow", "{\"decision\":\"maybe\"}", "", "{\"decision\":"] {
-            assert_eq!(
-                parse_verdict(text),
-                ReviewDecision::Ask { reason: None },
-                "{text:?}"
-            );
-        }
     }
 
     #[test]
@@ -1431,15 +1531,18 @@ mod tests {
 
     #[test]
     fn process_start_and_process_read_taint_the_run() {
+        let state = State::default();
         // A session's output is external text the Run did not write, exactly
         // as a shell's command output is.
         assert!(action_taints(
+            &state,
             neha_loop::tools::PROCESS_START,
             None,
             None,
             None
         ));
         assert!(action_taints(
+            &state,
             neha_loop::tools::PROCESS_READ,
             None,
             None,
@@ -1447,12 +1550,14 @@ mod tests {
         ));
         // Steering a session writes to the machine; it reads nothing back.
         assert!(!action_taints(
+            &state,
             neha_loop::tools::PROCESS_WRITE,
             None,
             None,
             None
         ));
         assert!(!action_taints(
+            &state,
             neha_loop::tools::PROCESS_LIST,
             None,
             None,
@@ -1461,6 +1566,7 @@ mod tests {
         // Stopping answers the session's last output, so it reads external
         // text back like a read does.
         assert!(action_taints(
+            &state,
             neha_loop::tools::PROCESS_STOP,
             None,
             None,
@@ -1472,55 +1578,104 @@ mod tests {
     fn untrusted_results_taint_a_run_and_own_state_does_not() {
         let home = neha::id::Id::new();
         let other = neha::id::Id::new();
+        let remote = neha::id::Id::new();
+        let state = state_with_computers(&[(home, "hosted"), (other, "local"), (remote, "ssh")]);
         let own_mcp = neha::computer::computer_mcp_server_id(home, "fake");
-        assert!(action_taints("shell", None, None, Some(home)));
-        assert!(action_taints("read_file", None, None, Some(home)));
-        assert!(action_taints("run_skill_script", None, None, Some(home)));
-        assert!(action_taints("screenshot", None, None, Some(home)));
+        let space_mcp = neha::id::Id::new();
+        assert!(action_taints(&state, "shell", None, None, Some(home)));
+        assert!(action_taints(&state, "read_file", None, None, Some(home)));
         assert!(action_taints(
+            &state,
+            "run_skill_script",
+            None,
+            None,
+            Some(home)
+        ));
+        assert!(action_taints(&state, "screenshot", None, None, Some(home)));
+        assert!(action_taints(
+            &state,
             "search",
-            Some(neha::id::Id::new()),
+            Some(space_mcp),
             None,
             Some(home)
         ));
         assert!(
-            action_taints("echo", Some(own_mcp), Some(home), Some(home)),
+            action_taints(&state, "echo", Some(own_mcp), Some(home), Some(home)),
             "an own-machine Computer MCP answer is aggregate taint"
         );
         assert!(
-            !external_read_taints("echo", Some(own_mcp), Some(home), Some(home)),
+            !external_read_taints(&state, "echo", Some(own_mcp), Some(home), Some(home)),
             "an own-machine Computer MCP answer is not external text"
         );
         assert!(
-            action_taints("shell", Some(own_mcp), Some(home), Some(home)),
+            action_taints(&state, "shell", Some(own_mcp), Some(home), Some(home)),
             "a server-provided tool named like a built-in stays the server's tool"
         );
         assert!(
-            !external_read_taints("shell", Some(own_mcp), Some(home), Some(home)),
+            !external_read_taints(&state, "shell", Some(own_mcp), Some(home), Some(home)),
             "a server-provided tool named like a built-in is not external on Home"
         );
         assert!(
-            action_taints("echo", Some(own_mcp), Some(other), Some(home)),
-            "a Computer MCP answer read on another Computer is external"
+            action_taints(&state, "echo", Some(own_mcp), Some(other), Some(home)),
+            "a Computer MCP answer on another Space Computer stays aggregate taint"
         );
         assert!(
-            action_taints("echo", Some(own_mcp), None, Some(home)),
+            !external_read_taints(&state, "echo", Some(own_mcp), Some(other), Some(home)),
+            "another Hosted or Local Computer is not external"
+        );
+        assert!(
+            external_read_taints(&state, "echo", Some(own_mcp), Some(remote), Some(home)),
+            "a Computer MCP answer from an SSH Computer is external"
+        );
+        assert!(
+            external_read_taints(&state, "echo", Some(own_mcp), None, Some(home)),
             "a Computer MCP answer with no recorded source fails closed"
         );
         assert!(
-            action_taints("echo", Some(own_mcp), Some(home), None),
-            "a Computer MCP answer with no known Home fails closed"
+            external_read_taints(
+                &state,
+                "echo",
+                Some(neha::computer::computer_mcp_server_id(
+                    neha::id::Id::new(),
+                    "gone"
+                )),
+                Some(neha::id::Id::new()),
+                Some(home)
+            ),
+            "an unknown Computer source fails closed to external"
         );
-        assert!(!action_taints("plan", None, None, Some(home)));
-        assert!(!action_taints("remember", None, None, Some(home)));
-        assert!(!action_taints("space_list_bots", None, None, Some(home)));
-        assert!(!action_taints("write_file", None, None, Some(home)));
+        assert!(
+            external_read_taints(
+                &state,
+                "echo",
+                Some(own_mcp),
+                Some(neha::id::Id::new()),
+                Some(home)
+            ),
+            "a Computer MCP answer from an unknown source is external"
+        );
+        assert!(
+            !external_read_taints(&state, "echo", Some(own_mcp), Some(home), None),
+            "the source Computer's kind decides even without Home"
+        );
+        assert!(!action_taints(&state, "plan", None, None, Some(home)));
+        assert!(!action_taints(&state, "remember", None, None, Some(home)));
+        assert!(!action_taints(
+            &state,
+            "space_list_bots",
+            None,
+            None,
+            Some(home)
+        ));
+        assert!(!action_taints(&state, "write_file", None, None, Some(home)));
     }
 
     #[test]
-    fn own_computer_reads_stay_aggregate_and_browser_or_other_computers_are_external() {
+    fn own_computer_reads_stay_aggregate_and_browser_or_ssh_reads_are_external() {
         let home = Id::new();
         let other = Id::new();
+        let remote = Id::new();
+        let state = state_with_computers(&[(home, "hosted"), (other, "local"), (remote, "ssh")]);
         let own_mcp = neha::computer::computer_mcp_server_id(home, "fake");
         for tool in [
             "shell",
@@ -1538,56 +1693,98 @@ mod tests {
         ] {
             assert!(own_computer_read(tool), "{tool}");
             assert!(
-                !external_read_taints(tool, None, None, Some(home)),
+                !external_read_taints(&state, tool, None, None, Some(home)),
                 "{tool} is the machine's own read"
             );
-            assert!(action_taints(tool, None, None, Some(home)), "{tool}");
+            assert!(
+                !external_read_taints(&state, tool, None, Some(other), Some(home)),
+                "{tool} on another Local Computer is not external"
+            );
+            assert!(
+                external_read_taints(&state, tool, None, Some(remote), Some(home)),
+                "{tool} on an SSH Computer is external"
+            );
+            assert!(
+                action_taints(&state, tool, None, None, Some(home)),
+                "{tool}"
+            );
         }
         // Steering or listing a process session reads nothing back.
         assert!(!own_computer_read("process_write"));
         assert!(!own_computer_read("process_list"));
         assert!(!external_read_taints(
+            &state,
             "process_write",
             None,
             None,
             Some(home)
         ));
 
-        // A read of another Computer is external to the Home Computer.
-        assert!(external_read_taints(
+        // A read of another Space-owned Computer is not external.
+        assert!(!external_read_taints(
+            &state,
             "read_file",
             None,
             Some(other),
             Some(home)
         ));
-        // A read with no known Home fails closed to external.
-        assert!(external_read_taints("shell", None, None, None));
+        // A read with no known Computer fails closed to external.
+        assert!(external_read_taints(&state, "shell", None, None, None));
+        assert!(external_read_taints(
+            &state,
+            "read_file",
+            None,
+            Some(Id::new()),
+            Some(home)
+        ));
 
         // The Hosted browser tools read the open web even though the screen
         // predicate includes them; they are external and aggregate taint.
         for tool in neha::tool::BROWSER_NAMES {
             assert!(!own_computer_read(tool), "{tool}");
             assert!(is_external_web_tool(tool), "{tool}");
-            assert!(external_read_taints(tool, None, None, Some(home)), "{tool}");
-            assert!(action_taints(tool, None, None, Some(home)), "{tool}");
+            assert!(
+                external_read_taints(&state, tool, None, None, Some(home)),
+                "{tool}"
+            );
+            assert!(
+                action_taints(&state, tool, None, None, Some(home)),
+                "{tool}"
+            );
         }
 
-        // A Computer MCP answer is own only on the Home Computer. It still
-        // counts as aggregate taint for durable writes and Subagent inheritance.
-        assert!(action_taints("echo", Some(own_mcp), Some(home), Some(home)));
-        assert!(!external_read_taints(
+        // A Hosted or Local Computer MCP answer is aggregate taint for durable
+        // writes and Subagent inheritance, never external; an SSH source is.
+        assert!(action_taints(
+            &state,
             "echo",
             Some(own_mcp),
             Some(home),
             Some(home)
         ));
-        assert!(external_read_taints(
+        assert!(!external_read_taints(
+            &state,
+            "echo",
+            Some(own_mcp),
+            Some(home),
+            Some(home)
+        ));
+        assert!(!external_read_taints(
+            &state,
             "echo",
             Some(own_mcp),
             Some(other),
             Some(home)
         ));
         assert!(external_read_taints(
+            &state,
+            "echo",
+            Some(own_mcp),
+            Some(remote),
+            Some(home)
+        ));
+        assert!(external_read_taints(
+            &state,
             "echo",
             Some(own_mcp),
             None,
@@ -1595,6 +1792,7 @@ mod tests {
         ));
         // Any Space MCP answer is external.
         assert!(external_read_taints(
+            &state,
             "search",
             Some(Id::new()),
             None,
@@ -1684,22 +1882,29 @@ mod proptests {
                 "expected Allow for valid reply"
             );
 
-            // Prose prefix, multi-line reply, duplicate object, whitespace-only reason,
-            // missing reason, or non-allow decision must never widen to Allow.
+            // Prose prefix, multi-line reply, duplicate object, whitespace-only
+            // reason, or missing reason is malformed and never widens to Allow.
             for bad in [
                 format!("{prefix} {valid_allow}"),
                 format!("{valid_allow}\n{prefix}"),
                 format!("{valid_allow}{valid_allow}"),
                 format!("{{\"decision\":\"allow\",\"reason\":\"{spaces}\"}}"),
-                format!("{{\"decision\":\"{other_decision}\",\"reason\":\"{reason}\"}}"),
                 "{\"decision\":\"allow\"}".to_owned(),
             ] {
                 prop_assert!(
-                    matches!(parse_verdict(&bad), ReviewDecision::Ask { .. }),
+                    matches!(parse_verdict(&bad), ReviewDecision::Error),
                     "unexpected Allow for malformed verdict: {:?}",
                     bad
                 );
             }
+            // A well-formed object with any non-allow decision never widens to
+            // Allow: unknown refusal words ask the User and keep the reason.
+            let other = format!("{{\"decision\":\"{other_decision}\",\"reason\":\"{reason}\"}}");
+            prop_assert!(
+                matches!(parse_verdict(&other), ReviewDecision::Ask { .. }),
+                "a non-allow decision must ask: {:?}",
+                other
+            );
         }
     }
 }
