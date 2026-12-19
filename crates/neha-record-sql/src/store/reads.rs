@@ -1,9 +1,9 @@
 //! Unified SQLite + PostgreSQL Space Store read implementations.
 //!
 //! Every projection snapshot read, routing lookup, Standing Work prompt lookup,
-//! raw/decoded event page scan, and commit-batch preload runs through [`DbExec`]
-//! and [`Sql`], keeping dialect differences isolated to the few SQL constructs
-//! that genuinely diverge between SQLite and PostgreSQL.
+//! raw/decoded event page scan, and commit-batch cold read runs through
+//! [`DbExec`] and [`Sql`], keeping dialect differences isolated to the few SQL
+//! constructs that genuinely diverge between SQLite and PostgreSQL.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -34,8 +34,8 @@ use neha_record::state::{
     StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
 };
 
-use super::preload::{
-    PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
+use super::cold_read::{
+    COLD_READ_CHUNK, COLD_READ_PAIR_CHUNK, ColdReadBatch, ColdReadError, ColdReadRequest,
     projection_snapshot, requested_pairs,
 };
 use super::read::FromDbRow;
@@ -65,41 +65,41 @@ use super::{
     RunRouting, TaskRouting, VaultRequestRouting, push_saturating_sum, read_saturating_sum,
 };
 
-/// The internal error of one preload read before it becomes a [`PreloadError`].
-enum PreloadReadError {
+/// The internal error of one cold read before it becomes a [`ColdReadError`].
+enum ColdReadFailure {
     Sql(SqlError),
-    Preload(PreloadError),
+    ColdRead(ColdReadError),
 }
 
-impl From<sqlx::Error> for PreloadReadError {
+impl From<sqlx::Error> for ColdReadFailure {
     fn from(error: sqlx::Error) -> Self {
         Self::Sql(SqlError::from(error))
     }
 }
 
-impl From<SqlError> for PreloadReadError {
+impl From<SqlError> for ColdReadFailure {
     fn from(error: SqlError) -> Self {
         Self::Sql(error)
     }
 }
 
-impl From<neha_record::store_error::StoreError> for PreloadReadError {
+impl From<neha_record::store_error::StoreError> for ColdReadFailure {
     fn from(error: neha_record::store_error::StoreError) -> Self {
         Self::Sql(SqlError::from(error))
     }
 }
 
-impl From<PreloadError> for PreloadReadError {
-    fn from(error: PreloadError) -> Self {
-        Self::Preload(error)
+impl From<ColdReadError> for ColdReadFailure {
+    fn from(error: ColdReadError) -> Self {
+        Self::ColdRead(error)
     }
 }
 
-impl From<PreloadReadError> for PreloadError {
-    fn from(error: PreloadReadError) -> Self {
+impl From<ColdReadFailure> for ColdReadError {
+    fn from(error: ColdReadFailure) -> Self {
         match error {
-            PreloadReadError::Sql(error) => Self::Store(error.into()),
-            PreloadReadError::Preload(error) => error,
+            ColdReadFailure::Sql(error) => Self::Store(error.into()),
+            ColdReadFailure::ColdRead(error) => error,
         }
     }
 }
@@ -1207,7 +1207,7 @@ pub async fn read_projection_snapshot(
             unique.sort_unstable();
             unique.dedup();
             let mut tasks = Vec::new();
-            for chunk in unique.chunks(PRELOAD_PAIR_CHUNK) {
+            for chunk in unique.chunks(COLD_READ_PAIR_CHUNK) {
                 let mut q = exec.sql();
                 q.non_persistent()
                     .push("SELECT ")
@@ -1826,39 +1826,39 @@ pub async fn read_raw_events_from(
     Ok(RawEventPage { events, next })
 }
 
-/// Reads one commit batch's preloaded historical rows, cascade Run scopes, and
+/// Reads one commit batch's cold historical rows, cascade Run scopes, and
 /// watermark inside the caller's repeatable-read snapshot transaction.
-pub async fn read_preload(
+pub async fn read_cold(
     exec: &mut DbExec<'_>,
-    request: PreloadRequest,
-) -> Result<PreloadBatch, PreloadError> {
-    read_preload_inner(exec, request)
+    request: ColdReadRequest,
+) -> Result<ColdReadBatch, ColdReadError> {
+    read_cold_inner(exec, request)
         .await
-        .map_err(PreloadError::from)
+        .map_err(ColdReadError::from)
 }
 
-/// Reads one batch's preloaded historical rows without requiring a finalized
+/// Reads one batch's cold historical rows without requiring a finalized
 /// `projection_seq` trust marker.
 ///
 /// Reserved for exclusive write-locked projection rebuild and incremental
 /// catch-up loops, which write their own batches and keep Hot state to active
 /// Runs and pending or active-Run Questions between pages while
 /// `projection_seq` is absent or advancing.
-pub async fn read_preload_unchecked(
+pub async fn read_cold_unchecked(
     exec: &mut DbExec<'_>,
-    request: PreloadRequest,
-) -> Result<PreloadBatch, StoreError> {
+    request: ColdReadRequest,
+) -> Result<ColdReadBatch, StoreError> {
     let watermark = request.expected_seq;
-    if !request.needs_projection_read() {
-        return Ok(PreloadBatch::empty_for_request(watermark, request));
+    if !request.needs_cold_read() {
+        return Ok(ColdReadBatch::empty_for_request(watermark, request));
     }
-    read_preload_rows(exec, request, watermark).await
+    read_cold_rows(exec, request, watermark).await
 }
 
-async fn read_preload_inner(
+async fn read_cold_inner(
     exec: &mut DbExec<'_>,
-    request: PreloadRequest,
-) -> Result<PreloadBatch, PreloadReadError> {
+    request: ColdReadRequest,
+) -> Result<ColdReadBatch, ColdReadFailure> {
     let expected_seq = request.expected_seq;
     let mut marker_q = exec.sql();
     marker_q
@@ -1878,21 +1878,21 @@ async fn read_preload_inner(
     }
     let watermark = projection_snapshot(cursor.as_deref(), manifest.as_deref())?;
     if watermark != expected_seq {
-        return Ok(PreloadBatch::stale(watermark, request.read_set));
+        return Ok(ColdReadBatch::stale(watermark, request.read_set));
     }
-    read_preload_rows(exec, request, watermark)
+    read_cold_rows(exec, request, watermark)
         .await
-        .map_err(PreloadReadError::from)
+        .map_err(ColdReadFailure::from)
 }
 
-async fn read_preload_rows(
+async fn read_cold_rows(
     exec: &mut DbExec<'_>,
-    mut request: PreloadRequest,
+    mut request: ColdReadRequest,
     watermark: Seq,
-) -> Result<PreloadBatch, StoreError> {
+) -> Result<ColdReadBatch, StoreError> {
     let mut files: HashMap<(Id, Id), FileView> = HashMap::new();
     let pairs = requested_pairs(&request);
-    for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
+    for chunk in pairs.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
             .push("SELECT ")
@@ -1913,7 +1913,7 @@ async fn read_preload_rows(
         }
     }
     let scopes: Vec<Id> = request.file_scopes.iter().copied().collect();
-    for chunk in scopes.chunks(PRELOAD_CHUNK) {
+    for chunk in scopes.chunks(COLD_READ_CHUNK) {
         let chat_ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -1957,7 +1957,7 @@ async fn read_preload_rows(
             }
             RunScope::Chats(chats) => chats,
         };
-        for chunk in chats.chunks(PRELOAD_CHUNK) {
+        for chunk in chats.chunks(COLD_READ_CHUNK) {
             let chat_ids = id_strings(chunk);
             let mut q = exec.sql();
             q.push("SELECT run_id FROM runs WHERE ")
@@ -1984,7 +1984,7 @@ async fn read_preload_rows(
     let mut tasks_by_active_run = request.sql_tasks_by_active_run.clone();
     tasks_by_active_run.extend(request.chase_run_task_unlocks.iter().copied());
     let vault_req_list: Vec<Id> = request.sql_vault_requests.iter().copied().collect();
-    for chunk in vault_req_list.chunks(PRELOAD_CHUNK) {
+    for chunk in vault_req_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -1996,7 +1996,6 @@ async fn read_preload_rows(
         for row in exec.fetch_all(q).await? {
             let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
             request.read_set.insert_vault_request(view.request);
-            request.read_set.insert_run(view.run);
             all_sql_runs.insert(view.run);
             tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
@@ -2019,7 +2018,6 @@ async fn read_preload_rows(
         for row in exec.fetch_all(q).await? {
             let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
             request.read_set.insert_vault_request(view.request);
-            request.read_set.insert_run(view.run);
             all_sql_runs.insert(view.run);
             tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
@@ -2033,7 +2031,7 @@ async fn read_preload_rows(
     all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
     let mut runs: HashMap<Id, RunView> = HashMap::new();
     let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
-    for chunk in run_id_list.chunks(PRELOAD_CHUNK) {
+    for chunk in run_id_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2049,7 +2047,7 @@ async fn read_preload_rows(
     }
     if !runs.is_empty() {
         let found_runs: Vec<Id> = runs.keys().copied().collect();
-        for chunk in found_runs.chunks(PRELOAD_CHUNK) {
+        for chunk in found_runs.chunks(COLD_READ_CHUNK) {
             let ids = id_strings(chunk);
             let mut q = exec.sql();
             q.push("SELECT ")
@@ -2106,7 +2104,7 @@ async fn read_preload_rows(
     // directly from `messages`.
     let mut messages_by_key: HashMap<(Id, Seq), MessageView> = HashMap::new();
     let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
-    for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
+    for chunk in msg_pair_list.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
             .push("SELECT ")
@@ -2127,7 +2125,7 @@ async fn read_preload_rows(
         }
     }
     let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
-    for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
+    for chunk in cursor_list.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
             .push("SELECT ")
@@ -2170,7 +2168,7 @@ async fn read_preload_rows(
     // Load requested Pages + immutable versions.
     let mut pages: HashMap<Id, PageRecord> = HashMap::new();
     let page_list: Vec<Id> = request.sql_pages.iter().copied().collect();
-    for chunk in page_list.chunks(PRELOAD_CHUNK) {
+    for chunk in page_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2192,7 +2190,7 @@ async fn read_preload_rows(
     }
     if !pages.is_empty() {
         let found_pages: Vec<Id> = pages.keys().copied().collect();
-        for chunk in found_pages.chunks(PRELOAD_CHUNK) {
+        for chunk in found_pages.chunks(COLD_READ_CHUNK) {
             let ids = id_strings(chunk);
             let mut q = exec.sql();
             q.push("SELECT ")
@@ -2210,7 +2208,7 @@ async fn read_preload_rows(
         }
     }
     let owner_list: Vec<Id> = request.page_owner_scopes.iter().copied().collect();
-    for chunk in owner_list.chunks(PRELOAD_CHUNK) {
+    for chunk in owner_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2231,7 +2229,7 @@ async fn read_preload_rows(
     // The Pages a deleted Bot hosts are read as one snapshot so its cascade
     // removes the writable ones and keeps its read-only archives.
     let bot_list: Vec<Id> = request.sql_pages_by_bot.iter().copied().collect();
-    for chunk in bot_list.chunks(PRELOAD_CHUNK) {
+    for chunk in bot_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2269,7 +2267,7 @@ async fn read_preload_rows(
     // Load requested Approvals.
     let mut approvals: HashMap<Id, ApprovalView> = HashMap::new();
     let approval_list: Vec<Id> = request.sql_approvals.iter().copied().collect();
-    for chunk in approval_list.chunks(PRELOAD_CHUNK) {
+    for chunk in approval_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT card_json FROM approvals WHERE ")
@@ -2286,7 +2284,7 @@ async fn read_preload_rows(
     // Load requested Memories.
     let mut memories: HashMap<Id, MemoryView> = HashMap::new();
     let memory_list: Vec<Id> = request.sql_memories.iter().copied().collect();
-    for chunk in memory_list.chunks(PRELOAD_CHUNK) {
+    for chunk in memory_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2309,7 +2307,7 @@ async fn read_preload_rows(
     initial_task_ids.extend(request.chase_task_needs_transitive.iter().copied());
     initial_task_ids.extend(request.chase_task_unlocks.iter().copied());
     let initial_task_list: Vec<Id> = initial_task_ids.into_iter().collect();
-    for chunk in initial_task_list.chunks(PRELOAD_CHUNK) {
+    for chunk in initial_task_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2325,7 +2323,7 @@ async fn read_preload_rows(
     }
     let mut unlock_seeds: BTreeSet<Id> = request.chase_task_unlocks.clone();
     let active_run_list: Vec<Id> = tasks_by_active_run.into_iter().collect();
-    for chunk in active_run_list.chunks(PRELOAD_CHUNK) {
+    for chunk in active_run_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2355,7 +2353,7 @@ async fn read_preload_rows(
         }
     }
     let direct_list: Vec<Id> = direct_needs.into_iter().collect();
-    for chunk in direct_list.chunks(PRELOAD_CHUNK) {
+    for chunk in direct_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2395,7 +2393,7 @@ async fn read_preload_rows(
                 .copied()
                 .filter(|id| !tasks.contains_key(id))
                 .collect();
-            for chunk in missing.chunks(PRELOAD_CHUNK) {
+            for chunk in missing.chunks(COLD_READ_CHUNK) {
                 let ids = id_strings(chunk);
                 let mut q = exec.sql();
                 q.push("SELECT ")
@@ -2431,7 +2429,7 @@ async fn read_preload_rows(
             .into_iter()
             .filter(|id| !tasks.contains_key(id))
             .collect();
-        for chunk in dep_need_list.chunks(PRELOAD_CHUNK) {
+        for chunk in dep_need_list.chunks(COLD_READ_CHUNK) {
             let ids = id_strings(chunk);
             let mut q = exec.sql();
             q.push("SELECT ")
@@ -2450,7 +2448,7 @@ async fn read_preload_rows(
     // Load requested historical Questions.
     let mut questions: HashMap<Id, QuestionView> = HashMap::new();
     let question_list: Vec<Id> = request.sql_questions.iter().copied().collect();
-    for chunk in question_list.chunks(PRELOAD_CHUNK) {
+    for chunk in question_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
@@ -2524,7 +2522,7 @@ async fn read_preload_rows(
     // Load requested Group Threads.
     let mut group_threads: HashMap<Id, HashMap<Id, ThreadView>> = HashMap::new();
     let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
-    for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
+    for chunk in thread_pairs.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
             .push("SELECT ")
@@ -2568,7 +2566,7 @@ async fn read_preload_rows(
         ..ColdSnapshot::default()
     };
     Ok(
-        PreloadBatch::from_projection(watermark, request, BTreeMap::new(), BTreeMap::new())
+        ColdReadBatch::from_projection(watermark, request, BTreeMap::new(), BTreeMap::new())
             .with_cold(cold),
     )
 }
@@ -3463,7 +3461,7 @@ async fn read_push_notifications(
     }
     task_threads.sort_unstable();
     task_threads.dedup();
-    for chunk in task_threads.chunks(PRELOAD_PAIR_CHUNK) {
+    for chunk in task_threads.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
             .push("SELECT group_id, thread_id FROM tasks WHERE ")

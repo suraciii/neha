@@ -85,7 +85,7 @@ proptest! {
             // Check OverlayState + CommitPlan parity at every single step.
             let before = state.clone();
             let wakeup = WakeupState::from_state(before.hot(), before.cold()).unwrap();
-            let mut overlay = OverlayState::new(before.hot(), ReadSet::all());
+            let mut overlay = OverlayState::new(before.hot());
             let mut cold = ColdStore::from_snapshot(before.cold_snapshot(), ReadSet::all());
             let direct_res = state.apply(&ev);
             let overlay_res = apply_event(&mut overlay, &mut cold, &ev);

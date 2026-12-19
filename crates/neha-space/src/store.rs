@@ -20,7 +20,7 @@ pub use neha_record_sql::store::{
     StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription, StoredReasoning,
     StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting, ThreadSnapshot,
     VaultValueWrite, WakeupBaseProvider, WakeupContext, append, append_rules, archive, auxiliary,
-    background, billing, channel, preload, projected, projection_metadata, read, reads, rows,
+    background, billing, channel, cold_read, projected, projection_metadata, read, reads, rows,
     sql_error, sqlite, thinking_level_from_text, thinking_level_to_text,
 };
 

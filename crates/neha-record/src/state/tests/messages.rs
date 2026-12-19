@@ -118,7 +118,7 @@ fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
     assert_eq!(replay.cold_snapshot().messages.len(), 2);
 
     // The same events in one overlay batch materialize to the direct State.
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         event(
@@ -175,7 +175,7 @@ fn a_repeated_group_reply_updates_its_thread_once_per_added_event() {
     assert_eq!(thread.last_activity_seq, seq(13));
 
     // One overlay batch and two split batches agree with the direct replay.
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for (at, text) in replies {
         apply_event(

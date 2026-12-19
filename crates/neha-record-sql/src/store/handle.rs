@@ -41,7 +41,7 @@ use super::{
     MemberQuotaWrite, PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection,
     StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    WakeupContext, preload, projected, read, sqlite,
+    WakeupContext, cold_read, projected, read, sqlite,
 };
 
 /// Resolves a caller's database path for [`Store::open`] and
@@ -497,11 +497,11 @@ impl ReadBackend for Store {
     ) -> BoxFuture<'_, Result<read::ReadResponse, StoreError>> {
         self.backend.projection_read(request)
     }
-    fn preload(
+    fn read_cold(
         &self,
-        request: preload::PreloadRequest,
-    ) -> BoxFuture<'_, Result<preload::PreloadBatch, preload::PreloadError>> {
-        self.backend.preload(request)
+        request: cold_read::ColdReadRequest,
+    ) -> BoxFuture<'_, Result<cold_read::ColdReadBatch, cold_read::ColdReadError>> {
+        self.backend.read_cold(request)
     }
 }
 

@@ -42,7 +42,7 @@ use neha_record::state::{ReplayState, State, WakeupState};
 use neha_record::store::PruneEventsReport;
 
 use super::archive::WorkspaceArchiveRow;
-use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
+use super::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 #[cfg(test)]
 use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
 use super::read::{ReadRequest, ReadResponse};
@@ -264,11 +264,11 @@ impl ReadBackend for PostgresReader {
         })
     }
 
-    fn preload(
+    fn read_cold(
         &self,
-        request: PreloadRequest,
-    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
-        Box::pin(read_preload(&self.pool, self.space_id, request))
+        request: ColdReadRequest,
+    ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
+        Box::pin(read_cold(&self.pool, self.space_id, request))
     }
 }
 
@@ -318,11 +318,11 @@ impl ReadBackend for PostgresStore {
         })
     }
 
-    fn preload(
+    fn read_cold(
         &self,
-        request: PreloadRequest,
-    ) -> BoxFuture<'_, Result<PreloadBatch, PreloadError>> {
-        Box::pin(read_preload(&self.pool, self.space_id, request))
+        request: ColdReadRequest,
+    ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
+        Box::pin(read_cold(&self.pool, self.space_id, request))
     }
 }
 
@@ -1078,17 +1078,17 @@ impl PostgresStore {
                 continue;
             }
             let next = events.last().expect("nonempty event page").seq;
-            let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
-            let preload = if preload_req.needs_projection_read() {
+            let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
+            let preload = if preload_req.needs_cold_read() {
                 let mut read_tx =
                     ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
-                let batch = reads::read_preload_unchecked(&mut read_tx.exec(), preload_req).await?;
+                let batch = reads::read_cold_unchecked(&mut read_tx.exec(), preload_req).await?;
                 read_tx.commit().await?;
                 batch
             } else {
-                PreloadBatch::empty_for_request(applied_seq, preload_req)
+                ColdReadBatch::empty_for_request(applied_seq, preload_req)
             };
-            let plan = CommitPlan::build_replay_with_preload(
+            let plan = CommitPlan::build_replay_with_cold_read(
                 &state,
                 applied_seq,
                 events,
@@ -4248,18 +4248,18 @@ async fn read_projection_snapshot(
     Ok(response)
 }
 
-async fn read_preload(
+async fn read_cold(
     pool: &PgPool,
     space_id: Id,
-    request: PreloadRequest,
-) -> Result<PreloadBatch, PreloadError> {
+    request: ColdReadRequest,
+) -> Result<ColdReadBatch, ColdReadError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id)
         .await
-        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
-    let batch = reads::read_preload(&mut tx.exec(), request).await?;
+        .map_err(|error| ColdReadError::Store(StoreError::Database(error.to_string())))?;
+    let batch = reads::read_cold(&mut tx.exec(), request).await?;
     tx.commit()
         .await
-        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
+        .map_err(|error| ColdReadError::Store(StoreError::Database(error.to_string())))?;
     Ok(batch)
 }
 

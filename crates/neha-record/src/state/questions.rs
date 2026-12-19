@@ -35,7 +35,7 @@ where
     {
         return Err("a Question is written by its run's Bot".to_owned());
     }
-    if present(state.question(&data.question))? || present(cold.question(&data.question))? {
+    if state.question(&data.question).is_some() || present(cold.question(&data.question))? {
         return Err("a Question is recorded once".to_owned());
     }
     let input = serde_json::to_value(&data.input)
@@ -164,10 +164,9 @@ where
     if let Some((answer_id, seq, context)) = answer_app_context {
         state.insert_run_steer_context((data.run, answer_id), (seq, context));
     }
-    let question = required(
-        state.question_mut(&data.question),
-        "a decided Question must have been requested",
-    )?;
+    let Some(question) = state.question_mut(&data.question) else {
+        return Err("a decided Question must have been requested".to_owned());
+    };
     question.decision = Some(data.decision);
     question.answer = data.message;
     super::board::apply_run_waiting(state, cold, data.run, false);
@@ -210,11 +209,10 @@ where
         "an expired Question must belong to a run",
     )?;
     waits::transition(run, WaitTransition::ExpireQuestion(data.question))?;
-    required(
-        state.question_mut(&data.question),
-        "an expired Question must have been requested",
-    )?
-    .expired = true;
+    let Some(question) = state.question_mut(&data.question) else {
+        return Err("an expired Question must have been requested".to_owned());
+    };
+    question.expired = true;
     super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())

@@ -334,7 +334,7 @@ fn duplicate_file_added_is_last_wins_and_projects_once() {
         Seq::from_i64(5).unwrap()
     );
 
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     apply_event(&mut overlay, &mut cold, &first).unwrap();
     apply_event(&mut overlay, &mut cold, &duplicate).unwrap();
@@ -472,7 +472,7 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     assert!(direct.model_text(&message_b).contains("B-secret.csv"));
     assert!(!direct.model_text(&message_b).contains("A-secret.csv"));
 
-    let mut overlay = OverlayState::new(planning_base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(planning_base.hot());
     let mut cold = ColdStore::from_snapshot(planning_base.cold_snapshot(), ReadSet::all());
     apply_event(&mut overlay, &mut cold, &first).unwrap();
     apply_event(&mut overlay, &mut cold, &duplicate).unwrap();

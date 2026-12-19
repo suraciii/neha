@@ -561,7 +561,7 @@ fn run_activity_is_updated_by_the_shared_reducer_for_state_and_overlay() {
     );
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let mut step = acted_event(
         EventKind::RunStep,
         Author::Bot(bot),
@@ -594,7 +594,7 @@ fn run_activity_is_updated_by_the_shared_reducer_for_state_and_overlay() {
 }
 
 #[test]
-fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
+fn cold_read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     let (state, owner, bot, chat) = vault_state();
     let mut base = state;
     let run = Id::new();
@@ -641,11 +641,11 @@ fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     ));
 
     let hot = base.hot().clone();
-    let overlay = OverlayState::new(&hot, ReadSet::default());
-    assert!(matches!(overlay.run(&run), Lookup::NotLoaded(_)));
-
-    let mut overlay = OverlayState::new(&hot, ReadSet::default().with_run(run));
-    assert!(matches!(overlay.run(&run), Lookup::Loaded(_)));
+    let mut overlay = OverlayState::new(&hot);
+    assert!(
+        overlay.run(&run).is_some(),
+        "Hot Runs need no batch read set"
+    );
     let unloaded = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
     assert!(matches!(unloaded.page(&page), Lookup::NotLoaded(_)));
     let loaded = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default().with_page(page));
@@ -680,7 +680,7 @@ fn a_rejected_event_rolls_back_overlay_but_preserves_legacy_direct_behavior() {
     let missing = Id::new();
     direct.replies.insert(missing, Vec::new());
     let base = direct.clone();
-    let overlay = OverlayState::new(&base, ReadSet::all());
+    let overlay = OverlayState::new(&base);
     let event = acted_event(
         EventKind::RunFinished,
         Author::Bot(bot),
@@ -718,7 +718,7 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
         if event.kind.decode(&event.data).is_err() {
             decode_errors += 1;
             let mut direct = base.clone();
-            let mut overlay = OverlayState::new(&base, ReadSet::all());
+            let mut overlay = OverlayState::new(&base);
             let direct_result = apply_event::<State, crate::state::ColdStore>(
                 &mut direct,
                 &mut crate::state::ColdStore::complete(),
@@ -745,7 +745,7 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
         } else {
             decode_successes += 1;
             let mut direct = base.clone();
-            let mut overlay = OverlayState::new(&base, ReadSet::all());
+            let mut overlay = OverlayState::new(&base);
             if apply_both(&mut direct, &mut overlay, &event).is_ok() {
                 reducer_oks += 1;
             } else {
@@ -945,7 +945,7 @@ fn representative_success_prefixes_match_including_cascades() {
     let mut snapshot = base.cold_snapshot();
     snapshot.watermark = Seq::from_i64(13).unwrap();
     let mut direct = ReplayState::from_snapshot(base.hot().clone(), snapshot.clone());
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
     let mut seq = 14;
     let mut events = Vec::new();
@@ -1046,7 +1046,7 @@ fn representative_success_prefixes_match_including_cascades() {
 fn a_seeded_two_hundred_event_sequence_matches_at_every_prefix() {
     let (base, owner, bot, chat) = vault_state();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let mut seed = 0x5eed_u64;
     for (index, seq) in (0..200).zip(4_i64..) {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -1152,7 +1152,7 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
     snapshot.watermark = Seq::from_i64(3).unwrap();
     let base = ReplayState::from_snapshot(base.hot().clone(), snapshot);
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::complete();
     let events = [
         event(
@@ -1273,7 +1273,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
         ColdSnapshot::new(Seq::from_i64(3).unwrap()),
     );
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::complete();
     let mut seq = 4;
     let mut events = Vec::new();
@@ -1710,7 +1710,7 @@ fn plugin_update_errors_match_for_state_and_overlay_without_panicking() {
             2,
         );
         let mut direct = base.clone();
-        let mut overlay = OverlayState::new(&base, ReadSet::all());
+        let mut overlay = OverlayState::new(&base);
         let overlay_before = overlay.materialize();
         let direct_result = apply_event::<State, crate::state::ColdStore>(
             &mut direct,
@@ -1776,13 +1776,13 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
 
     let mut direct = base.clone();
     direct.apply(&event).unwrap();
-    let mut unloaded = OverlayState::new(base.hot(), ReadSet::default());
+    let mut unloaded = OverlayState::new(base.hot());
     let mut unloaded_cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::default());
     let error = apply_event(&mut unloaded, &mut unloaded_cold, &event).unwrap_err();
     assert!(error.contains("reducer read set omitted Pages"), "{error}");
     assert_eq!(&unloaded.materialize(), base.hot());
 
-    let mut loaded = OverlayState::new(base.hot(), ReadSet::default());
+    let mut loaded = OverlayState::new(base.hot());
     let mut loaded_cold =
         ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::default().with_page(page));
     apply_event(&mut loaded, &mut loaded_cold, &event).unwrap();
@@ -1793,7 +1793,7 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
 fn a_rejected_event_preserves_earlier_overlay_deltas() {
     let (base, owner, _bot, _chat) = vault_state();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -1851,7 +1851,7 @@ fn deleted_users_and_computers_can_rejoin_with_the_same_id() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let events = [
         event(
             EventKind::UserRemoved,
@@ -1923,7 +1923,7 @@ fn duplicate_ordered_ids_preserve_first_match_and_position_semantics() {
     base.apply(&add("second", "https://second.example"))
         .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
 
     apply_both_ok(
         &mut direct,
@@ -2034,7 +2034,7 @@ fn duplicate_message_id_uses_the_just_pushed_value() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     apply_event(
         &mut overlay,
@@ -2147,7 +2147,7 @@ fn approval_requested_rejection_order_matches_for_state_and_overlay() {
             7,
         );
         let mut direct = case_base.clone();
-        let mut overlay = OverlayState::new(case_base.hot(), ReadSet::all());
+        let mut overlay = OverlayState::new(case_base.hot());
         let mut cold = ColdStore::from_snapshot(case_base.cold_snapshot(), ReadSet::all());
         let direct_result = direct.apply(&event);
         let overlay_result = apply_event(&mut overlay, &mut cold, &event);
@@ -2206,7 +2206,7 @@ fn approval_decided_preserves_legacy_partial_mutation_order() {
             _ => unreachable!(),
         }
         let mut direct = case_base.clone();
-        let mut overlay = OverlayState::new(case_base.hot(), ReadSet::all());
+        let mut overlay = OverlayState::new(case_base.hot());
         let mut cold = ColdStore::from_snapshot(case_base.cold_snapshot(), ReadSet::all());
         let direct_result = direct.apply(&event);
         let overlay_result = apply_event(&mut overlay, &mut cold, &event);
@@ -2270,7 +2270,7 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
         );
     }
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot());
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     apply_both_cold_ok(
         &mut direct,
@@ -2436,7 +2436,7 @@ fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
     }
 
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
     for event in [
         acted_event(
@@ -2487,7 +2487,7 @@ fn an_oauth_client_change_replays_identically_through_the_overlay() {
     ))
     .unwrap();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     for change in [
         event(
             EventKind::McpOAuthClientSet,
@@ -2527,7 +2527,7 @@ fn a_local_execution_policy_projects_the_same_way_in_state_and_overlay() {
     let (base, owner, _bot, _chat) = vault_state();
     let computer = Id::new();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     apply_both_ok(
         &mut direct,
         &mut overlay,
@@ -2566,7 +2566,7 @@ fn a_computer_grant_projects_the_same_way_in_state_and_overlay() {
     let (base, owner, bot, _chat) = vault_state();
     let computer = Id::new();
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(&base);
     apply_both_ok(
         &mut direct,
         &mut overlay,

@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
-use crate::store::preload::PreloadRequest;
+use crate::store::cold_read::ColdReadRequest;
 use crate::store::read::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
     HistoryWindowRequest, PushNotificationRequest, READ_BATCH_ROWS, RunListQuery,
@@ -4439,10 +4439,10 @@ async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
     }
     // The Bot's Page snapshot carries both hosted Pages and derived ACLs.
     let batch = reader
-        .preload(PreloadRequest {
+        .read_cold(ColdReadRequest {
             expected_seq: last_seq,
             sql_pages_by_bot: BTreeSet::from([bot]),
-            ..PreloadRequest::default()
+            ..ColdReadRequest::default()
         })
         .await
         .unwrap();
@@ -4488,10 +4488,10 @@ async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
         "a writable Page of the deleted Bot is removed"
     );
     let batch = reader
-        .preload(PreloadRequest {
+        .read_cold(ColdReadRequest {
             expected_seq: last_seq,
             sql_pages_by_bot: BTreeSet::from([bot]),
-            ..PreloadRequest::default()
+            ..ColdReadRequest::default()
         })
         .await
         .unwrap();
@@ -6988,7 +6988,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         bot,
         chats: Vec::new(),
     };
-    let mut preload_req = PreloadRequest {
+    let mut preload_req = ColdReadRequest {
         expected_seq: last_seq,
         ..Default::default()
     };
@@ -7008,7 +7008,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     preload_req.sql_group_threads.insert((group, root_msg));
     preload_req.run_scopes.push(bot_scope.clone());
 
-    let batch = reader.preload(preload_req).await.unwrap();
+    let batch = reader.read_cold(preload_req).await.unwrap();
     assert!(!batch.stale);
     assert_eq!(batch.watermark, last_seq);
     assert!(batch.cold.files.get_keyed(&(file_id, group)).is_some());
@@ -7033,7 +7033,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     );
 
     let stale = reader
-        .preload(PreloadRequest {
+        .read_cold(ColdReadRequest {
             expected_seq: Seq::ZERO,
             ..Default::default()
         })

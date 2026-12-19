@@ -16,15 +16,13 @@
 //! diagnostic only: entity and projection materializers reject a duplicate
 //! their primary key cannot represent. Reducer acceptance is unchanged.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use neha::id::Id;
 use neha::seq::Seq;
 
-use super::access::{EntityKind, Lookup, ReadSet};
+use super::access::EntityKind;
 use super::{State, ThreadView};
 
 pub use super::access::OverlayState;
@@ -646,8 +644,6 @@ impl GroupThreadsDelta {
 #[derive(Clone)]
 pub struct OverlayMap<'a, K, V, H: EntityKind> {
     base: &'a HashMap<K, V>,
-    preloaded: Option<&'a HashMap<K, V>>,
-    iter_preloaded: bool,
     changes: HashMap<K, Change<V>>,
     kind: std::marker::PhantomData<H>,
 }
@@ -660,51 +656,30 @@ where
     pub fn new(base: &'a HashMap<K, V>) -> Self {
         Self {
             base,
-            preloaded: None,
-            iter_preloaded: false,
             changes: HashMap::new(),
             kind: std::marker::PhantomData,
         }
     }
 
-    pub fn use_preloaded(&mut self, preloaded: &'a HashMap<K, V>) {
-        self.preloaded = Some(preloaded);
-    }
-
-    /// Makes preloaded entries visible to [`Self::iter`] and [`Self::values`]
-    /// in addition to point lookups (used for `page_acls` and `vault_requests`,
-    /// while keeping `runs` isolated from preloaded terminal Runs).
-    pub fn use_preloaded_iterable(&mut self, preloaded: &'a HashMap<K, V>) {
-        self.preloaded = Some(preloaded);
-        self.iter_preloaded = true;
-    }
-
     fn source_get(&self, key: &K) -> Option<&'a V> {
-        self.base
-            .get(key)
-            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
+        self.base.get(key)
     }
 
     fn source_contains(&self, key: &K) -> bool {
-        self.base.contains_key(key) || self.preloaded.is_some_and(|map| map.contains_key(key))
+        self.base.contains_key(key)
     }
 
-    pub fn get(&self, key: &K, read_set: &ReadSet) -> Lookup<&V, H> {
-        if let Some(change) = self.changes.get(key) {
-            return match change {
-                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
-            };
+    pub fn get(&self, key: &K) -> Option<&V> {
+        match self.changes.get(key) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. } | Change::Evict(_)) => None,
+            None => self.base.get(key),
         }
-        if !read_set.contains::<H>(key) {
-            return Lookup::NotLoaded(super::access::EntityKey { key: key.clone() });
-        }
-        self.source_get(key).map_or(Lookup::Absent, Lookup::Loaded)
     }
 
-    /// Reads one resident entry from the overlay or base map without checking
-    /// `read_set`. Callers use this only for Hot-resident subsets (such as
-    /// active Runs) whose absent entries cannot satisfy an active-state check.
+    /// Reads one resident entry from the overlay or base map. Callers use this
+    /// only for Hot-resident subsets (such as active Runs) whose absent
+    /// entries cannot satisfy an active-state check.
     pub fn get_resident(&self, key: &K) -> Option<&V> {
         match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
@@ -713,38 +688,28 @@ where
         }
     }
 
-    pub fn get_mut(&mut self, key: &K, read_set: &ReadSet, seq: Seq) -> Lookup<&mut V, H> {
-        if !self.changes.contains_key(key) {
-            if !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: key.clone() });
-            }
-            if let Some(value) = self.source_get(key) {
-                self.changes
-                    .insert(key.clone(), Change::upsert(value.clone(), seq));
-            }
+    /// Reports whether one key is absent from the base map and has no pending
+    /// change in this overlay.
+    ///
+    /// A partial base State may omit a Hot-resident entity a projection
+    /// preload still names as live; that absence is not a removal.
+    pub fn is_untouched_absent(&self, key: &K) -> bool {
+        !self.base.contains_key(key) && !self.changes.contains_key(key)
+    }
+
+    pub fn get_mut(&mut self, key: &K, seq: Seq) -> Option<&mut V> {
+        if !self.changes.contains_key(key)
+            && let Some(value) = self.source_get(key)
+        {
+            self.changes
+                .insert(key.clone(), Change::upsert(value.clone(), seq));
         }
         if let Some(Change::Upsert(touch)) = self.changes.get_mut(key) {
             touch.seq = seq;
         }
         match self.changes.get_mut(key) {
-            Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
-        }
-    }
-
-    pub fn get_optional(&self, key: &K, read_set: &ReadSet) -> Option<&V> {
-        match self.get(key, read_set) {
-            Lookup::Loaded(value) => Some(value),
-            Lookup::Absent => None,
-            Lookup::NotLoaded(_) => unreachable!("hot map entities are always loaded"),
-        }
-    }
-
-    pub fn get_mut_optional(&mut self, key: &K, read_set: &ReadSet, seq: Seq) -> Option<&mut V> {
-        match self.get_mut(key, read_set, seq) {
-            Lookup::Loaded(value) => Some(value),
-            Lookup::Absent => None,
-            Lookup::NotLoaded(_) => unreachable!("hot map entities are always loaded"),
+            Some(Change::Upsert(touch)) => Some(&mut touch.value),
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => None,
         }
     }
 
@@ -831,32 +796,6 @@ where
         }
     }
 
-    pub fn entry_loaded(&mut self, key: K, read_set: &ReadSet, seq: Seq) -> Lookup<&mut V, H>
-    where
-        V: Default,
-    {
-        if matches!(
-            self.changes.get(&key),
-            Some(Change::Delete { .. } | Change::Evict(_))
-        ) {
-            self.changes
-                .insert(key.clone(), Change::upsert(V::default(), seq));
-        }
-        if !self.changes.contains_key(&key) {
-            if !read_set.contains::<H>(&key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key });
-            }
-            let value = self.source_get(&key).cloned().unwrap_or_default();
-            self.changes.insert(key.clone(), Change::upsert(value, seq));
-        } else if let Some(Change::Upsert(touch)) = self.changes.get_mut(&key) {
-            touch.seq = seq;
-        }
-        match self.changes.get_mut(&key) {
-            Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
-        }
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.base
             .iter()
@@ -866,19 +805,6 @@ where
                     Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
                 )
             })
-            .chain(
-                self.preloaded
-                    .filter(|_| self.iter_preloaded)
-                    .into_iter()
-                    .flat_map(|map| map.iter())
-                    .filter(move |(key, _)| {
-                        !self.base.contains_key(*key)
-                            && !matches!(
-                                self.changes.get(*key),
-                                Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
-                            )
-                    }),
-            )
             .chain(
                 self.changes
                     .iter()
@@ -907,7 +833,7 @@ where
     pub fn update(&mut self, mut update: impl FnMut(&K, &mut V), seq: Seq) {
         let keys = self.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
         for key in keys {
-            if let Lookup::Loaded(value) = self.get_mut(&key, &ReadSet::all(), seq) {
+            if let Some(value) = self.get_mut(&key, seq) {
                 update(&key, value);
             }
         }
@@ -925,7 +851,7 @@ where
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in keys {
-            if let Lookup::Loaded(value) = self.get_mut(&key, &ReadSet::all(), seq) {
+            if let Some(value) = self.get_mut(&key, seq) {
                 update(&key, value);
             }
         }
@@ -957,7 +883,6 @@ where
 #[derive(Clone)]
 pub struct OverlayBTreeMap<'a, K, V, H: EntityKind> {
     base: &'a std::collections::BTreeMap<K, V>,
-    preloaded: Option<&'a std::collections::BTreeMap<K, V>>,
     changes: HashMap<K, Change<V>>,
     kind: std::marker::PhantomData<H>,
 }
@@ -970,27 +895,20 @@ where
     pub fn new(base: &'a std::collections::BTreeMap<K, V>) -> Self {
         Self {
             base,
-            preloaded: None,
             changes: HashMap::new(),
             kind: std::marker::PhantomData,
         }
     }
 
-    pub fn use_preloaded(&mut self, preloaded: &'a std::collections::BTreeMap<K, V>) {
-        self.preloaded = Some(preloaded);
-    }
-
     fn source_get(&self, key: &K) -> Option<&'a V> {
-        self.base
-            .get(key)
-            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
+        self.base.get(key)
     }
 
     fn source_contains(&self, key: &K) -> bool {
-        self.base.contains_key(key) || self.preloaded.is_some_and(|map| map.contains_key(key))
+        self.base.contains_key(key)
     }
 
-    pub fn get(&self, key: &K, _read_set: &ReadSet) -> Option<&V> {
+    pub fn get(&self, key: &K) -> Option<&V> {
         match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
             Some(Change::Delete { .. } | Change::Evict(_)) => None,
@@ -998,7 +916,7 @@ where
         }
     }
 
-    pub fn get_mut(&mut self, key: &K, _read_set: &ReadSet, seq: Seq) -> Option<&mut V> {
+    pub fn get_mut(&mut self, key: &K, seq: Seq) -> Option<&mut V> {
         if !self.changes.contains_key(key)
             && let Some(value) = self.source_get(key)
         {
@@ -1071,15 +989,6 @@ where
                 Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
             )
         }));
-        if let Some(preloaded) = self.preloaded {
-            entries.extend(preloaded.iter().filter(|(key, _)| {
-                !self.base.contains_key(*key)
-                    && !matches!(
-                        self.changes.get(*key),
-                        Some(Change::Delete { .. } | Change::Upsert(_) | Change::Evict(_))
-                    )
-            }));
-        }
         entries.extend(
             self.changes
                 .iter()
@@ -1110,7 +1019,7 @@ where
     pub fn update(&mut self, mut update: impl FnMut(&K, &mut V), seq: Seq) {
         let keys = self.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
         for key in keys {
-            if let Some(value) = self.get_mut(&key, &ReadSet::all(), seq) {
+            if let Some(value) = self.get_mut(&key, seq) {
                 update(&key, value);
             }
         }
@@ -1128,7 +1037,7 @@ where
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in keys {
-            if let Some(value) = self.get_mut(&key, &ReadSet::all(), seq) {
+            if let Some(value) = self.get_mut(&key, seq) {
                 update(&key, value);
             }
         }
@@ -1174,8 +1083,6 @@ enum VecSlot {
 #[derive(Clone)]
 pub struct OverlayVec<'a, T, H: EntityKind> {
     base: &'a [T],
-    preloaded: Option<&'a HashMap<Id, T>>,
-    shadowed_preloaded: HashSet<Id>,
     slots: HashMap<usize, VecSlot>,
     replacements: HashMap<usize, T>,
     appended: Vec<VecAppend<T>>,
@@ -1191,8 +1098,6 @@ where
     pub fn new(base: &'a [T], id: fn(&T) -> Id) -> Self {
         Self {
             base,
-            preloaded: None,
-            shadowed_preloaded: HashSet::new(),
             slots: HashMap::new(),
             replacements: HashMap::new(),
             appended: Vec::new(),
@@ -1200,10 +1105,6 @@ where
             id,
             kind: std::marker::PhantomData,
         }
-    }
-
-    pub fn use_preloaded(&mut self, preloaded: &'a HashMap<Id, T>) {
-        self.preloaded = Some(preloaded);
     }
 
     fn base_value(&self, index: usize) -> &T {
@@ -1251,47 +1152,29 @@ where
         });
     }
 
-    pub fn get(&self, key: &Id, read_set: &ReadSet) -> Lookup<&T, H> {
+    pub fn get(&self, key: &Id) -> Option<&T> {
         for index in 0..self.base.len() {
             if !self.matches(index, *key) {
                 continue;
             }
-            if !self.slots.contains_key(&index) && !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-            }
-            return Lookup::Loaded(self.base_value(index));
+            return Some(self.base_value(index));
         }
         if let Some(append) = self
             .appended
             .iter()
             .find(|append| (self.id)(&append.touch.value) == *key)
         {
-            return Lookup::Loaded(&append.touch.value);
+            return Some(&append.touch.value);
         }
-        if !self.shadowed_preloaded.contains(key)
-            && let Some(value) = self.preloaded.and_then(|map| map.get(key))
-        {
-            if !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-            }
-            return Lookup::Loaded(value);
-        }
-        if !read_set.contains::<H>(key) {
-            Lookup::NotLoaded(super::access::EntityKey { key: *key })
-        } else {
-            Lookup::Absent
-        }
+        None
     }
 
-    pub fn get_mut(&mut self, key: &Id, read_set: &ReadSet, seq: Seq) -> Lookup<&mut T, H> {
+    pub fn get_mut(&mut self, key: &Id, seq: Seq) -> Option<&mut T> {
         for index in 0..self.base.len() {
             if !self.matches(index, *key) {
                 continue;
             }
-            if !self.slots.contains_key(&index) && !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-            }
-            return Lookup::Loaded(self.replace(index, seq));
+            return Some(self.replace(index, seq));
         }
         if let Some(position) = self
             .appended
@@ -1300,49 +1183,9 @@ where
         {
             let append = &mut self.appended[position];
             append.touch.seq = seq;
-            return Lookup::Loaded(&mut append.touch.value);
+            return Some(&mut append.touch.value);
         }
-        if !self.shadowed_preloaded.contains(key)
-            && let Some(value) = self.preloaded.and_then(|map| map.get(key)).cloned()
-        {
-            if !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-            }
-            self.shadowed_preloaded.insert(*key);
-            self.appended.push(VecAppend {
-                touch: Touch::new(value, seq),
-                replaces_base: None,
-            });
-            return Lookup::Loaded(
-                &mut self
-                    .appended
-                    .last_mut()
-                    .expect("just pushed preloaded entry")
-                    .touch
-                    .value,
-            );
-        }
-        if !read_set.contains::<H>(key) {
-            Lookup::NotLoaded(super::access::EntityKey { key: *key })
-        } else {
-            Lookup::Absent
-        }
-    }
-
-    pub fn get_optional(&self, key: &Id, read_set: &ReadSet) -> Option<&T> {
-        match self.get(key, read_set) {
-            Lookup::Loaded(value) => Some(value),
-            Lookup::Absent => None,
-            Lookup::NotLoaded(_) => unreachable!("hot ordered entities are always loaded"),
-        }
-    }
-
-    pub fn get_mut_optional(&mut self, key: &Id, read_set: &ReadSet, seq: Seq) -> Option<&mut T> {
-        match self.get_mut(key, read_set, seq) {
-            Lookup::Loaded(value) => Some(value),
-            Lookup::Absent => None,
-            Lookup::NotLoaded(_) => unreachable!("hot ordered entities are always loaded"),
-        }
+        None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &T> {
@@ -1352,20 +1195,6 @@ where
                 Some(VecSlot::Replace(_)) => Some(&self.replacements[&index]),
                 Some(VecSlot::Removed(_)) => None,
             })
-            .chain(
-                self.preloaded
-                    .into_iter()
-                    .flat_map(|map| map.iter())
-                    .filter(move |(key, _)| {
-                        !self.shadowed_preloaded.contains(*key)
-                            && !(0..self.base.len()).any(|index| self.matches(index, **key))
-                            && !self
-                                .appended
-                                .iter()
-                                .any(|append| (self.id)(&append.touch.value) == **key)
-                    })
-                    .map(|(_, value)| value),
-            )
             .chain(self.appended.iter().map(|append| &append.touch.value))
     }
 
@@ -1404,12 +1233,6 @@ where
             }
             return Some(append.touch.value);
         }
-        if !self.shadowed_preloaded.contains(key)
-            && let Some(value) = self.preloaded.and_then(|map| map.get(key)).cloned()
-        {
-            self.shadowed_preloaded.insert(*key);
-            return Some(value);
-        }
         None
     }
 
@@ -1427,14 +1250,6 @@ where
             }
             self.removed_ids.entry(id).or_default().insert(index);
             self.slots.insert(index, VecSlot::Removed(seq));
-        }
-        if let Some(preloaded) = self.preloaded {
-            let shadowed: Vec<Id> = preloaded
-                .iter()
-                .filter(|(key, value)| !self.shadowed_preloaded.contains(*key) && !keep(value))
-                .map(|(key, _)| *key)
-                .collect();
-            self.shadowed_preloaded.extend(shadowed);
         }
         let removed = self
             .appended

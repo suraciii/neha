@@ -297,16 +297,14 @@ where
             for run in active {
                 // The projection named this Run as active when the batch
                 // began. An earlier event in the same batch may have ended or
-                // removed it, so the overlay decides: a tombstone is gone, a
-                // terminal view no longer blocks, and a Run the partial State
+                // removed it, so the overlay decides: a terminal view or a
+                // removed Run no longer blocks, and a Run the partial State
                 // does not carry still counts because the preload proved it.
-                match state.run(run) {
-                    Lookup::Loaded(view) => {
-                        blocked |= view.status.is_active();
-                    }
-                    Lookup::Absent => {}
-                    Lookup::NotLoaded(_) => blocked = true,
-                }
+                let still_active = match state.run(run) {
+                    Some(view) => view.status.is_active(),
+                    None => state.run_absent_without_removal(run),
+                };
+                blocked |= still_active;
                 if blocked {
                     break;
                 }

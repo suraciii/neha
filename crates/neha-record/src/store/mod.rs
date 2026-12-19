@@ -16,7 +16,7 @@ use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
 use crate::projection::ProjectionMetadata;
-use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
+use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State, cold_read};
 use archive::WorkspaceArchiveRow;
 use background::BackgroundProcessRow;
 use rows::{
@@ -27,7 +27,6 @@ use rows::{
 pub mod append_rules;
 pub mod archive;
 pub mod background;
-pub mod preload;
 pub mod projected;
 pub mod read;
 pub mod rows;
@@ -836,11 +835,11 @@ pub trait ReadBackend: Send + Sync {
     /// prove a requested `(file, chat)` attachment fails closed rather than
     /// reading it as absent.
     #[allow(dead_code)]
-    fn preload(
+    fn read_cold(
         &self,
-        _request: preload::PreloadRequest,
-    ) -> BoxFuture<'_, Result<preload::PreloadBatch, preload::PreloadError>> {
-        Box::pin(async { Err(preload::PreloadError::Unsupported) })
+        _request: cold_read::ColdReadRequest,
+    ) -> BoxFuture<'_, Result<cold_read::ColdReadBatch, cold_read::ColdReadError>> {
+        Box::pin(async { Err(cold_read::ColdReadError::Unsupported) })
     }
 }
 
@@ -1651,11 +1650,11 @@ impl StoreReader {
 
     /// Reads the Files one commit batch may point-read from one snapshot.
     #[allow(dead_code)]
-    pub async fn preload(
+    pub async fn read_cold(
         &self,
-        request: preload::PreloadRequest,
-    ) -> Result<preload::PreloadBatch, preload::PreloadError> {
-        self.backend.preload(request).await
+        request: cold_read::ColdReadRequest,
+    ) -> Result<cold_read::ColdReadBatch, cold_read::ColdReadError> {
+        self.backend.read_cold(request).await
     }
 
     /// Reads the projection rows one notification batch needs in one snapshot.
@@ -2222,11 +2221,11 @@ impl ReadBackend for Arc<dyn RecordBackend> {
     ) -> BoxFuture<'_, Result<read::ReadResponse, StoreError>> {
         (**self).projection_read(_request)
     }
-    fn preload(
+    fn read_cold(
         &self,
-        _request: preload::PreloadRequest,
-    ) -> BoxFuture<'_, Result<preload::PreloadBatch, preload::PreloadError>> {
-        (**self).preload(_request)
+        _request: cold_read::ColdReadRequest,
+    ) -> BoxFuture<'_, Result<cold_read::ColdReadBatch, cold_read::ColdReadError>> {
+        (**self).read_cold(_request)
     }
 }
 impl RecordBackend for Arc<dyn RecordBackend> {

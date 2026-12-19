@@ -2974,9 +2974,6 @@ impl ColdAccess for ColdStore {
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
-        if !self.read_set.contains::<Runs>(id) {
-            return Lookup::NotLoaded(EntityKey { key: *id });
-        }
         self.base
             .terminal_runs
             .get(id)
@@ -2984,19 +2981,16 @@ impl ColdAccess for ColdStore {
     }
 
     fn terminal_run_mut(&mut self, id: &Id) -> Lookup<&mut RunView, Runs> {
-        if !self.writes.terminal_runs.contains_key(id) {
-            if !self.read_set.contains::<Runs>(id) {
-                return Lookup::NotLoaded(EntityKey { key: *id });
-            }
-            if let Some(value) = self.base.terminal_runs.get(id).cloned() {
-                self.writes.terminal_runs.insert(
-                    *id,
-                    Change::Upsert(Touch {
-                        value,
-                        seq: self.current_seq,
-                    }),
-                );
-            }
+        if !self.writes.terminal_runs.contains_key(id)
+            && let Some(value) = self.base.terminal_runs.get(id).cloned()
+        {
+            self.writes.terminal_runs.insert(
+                *id,
+                Change::Upsert(Touch {
+                    value,
+                    seq: self.current_seq,
+                }),
+            );
         }
         match self.writes.terminal_runs.get_mut(id) {
             Some(Change::Upsert(touch)) => {
@@ -3066,9 +3060,6 @@ impl ColdAccess for ColdStore {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
-        }
-        if !self.read_set.contains::<Questions>(id) {
-            return Lookup::NotLoaded(EntityKey { key: *id });
         }
         self.base
             .questions
@@ -3411,7 +3402,7 @@ impl ReplayState {
 
     /// Applies one event through the reducer to both halves.
     pub fn apply(&mut self, event: &neha::record::Event) -> Result<(), String> {
-        let mut overlay = super::OverlayState::new(&self.hot, ReadSet::all());
+        let mut overlay = super::OverlayState::new(&self.hot);
         super::apply_event(&mut overlay, &mut self.cold, event)?;
         overlay.into_delta().apply_to(&mut self.hot);
         self.cold.flush_writes();

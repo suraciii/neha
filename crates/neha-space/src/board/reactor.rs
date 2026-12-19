@@ -8,7 +8,7 @@
 //! `RunFinished`, `RunQueued`, `RunStarted`, `RunReply`).
 //!
 //! [`ProjectedStore`](crate::store::ProjectedStore) runs [`commit_reactor`]
-//! inside its write lock immediately before `CommitPlan::build_with_preload`,
+//! inside its write lock immediately before `CommitPlan::build_with_cold_read`,
 //! enriching the batch with any derived `TaskStateChanged` drafts so the Run
 //! event and its Task transition still land in the same atomic transaction,
 //! projection update, and live fanout.
