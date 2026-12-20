@@ -10,10 +10,10 @@ importers:
     dependencies:
       '@capacitor/android':
         specifier: 8.6.3
-        version: 8.6.3(@capacitor/core@8.6.3)
+        version: 8.6.3(@capacitor/core@8.7.1)
       '@capacitor/core':
-        specifier: 8.6.3
-        version: 8.6.3
+        specifier: 8.7.1
+        version: 8.7.1
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.9
@@ -103,8 +103,8 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@capacitor/core@8.6.3':
-    resolution: {integrity: sha512-WJ/DM2OTriEED5sI4jUyJU0NL3QJ/YenS2+SepW/nghMA5ixFJhm8NqGWdqDYYg+eRtJkjD8PcXtIxy4zTP0PA==}
+  '@capacitor/core@8.7.1':
+    resolution: {integrity: sha512-ysrJo4CG4ympkKotvSWLR1y/mDdJArUcIApVQcULGHWAc06fWwXK66kSFght9q/6Nmcdfr8yTzVn/tu2U9iMZQ==}
 
   '@ionic/cli-framework-output@2.2.8':
     resolution: {integrity: sha512-TshtaFQsovB4NWRBydbNFawql6yul7d5bMiW1WYYf17hd99V6xdDdk3vtF51bw6sLkxON3bDQpWsnUc9/hVo3g==}
@@ -517,9 +517,9 @@ snapshots:
   '@biomejs/cli-win32-x64@2.6.9':
     optional: true
 
-  '@capacitor/android@8.6.3(@capacitor/core@8.6.3)':
+  '@capacitor/android@8.6.3(@capacitor/core@8.7.1)':
     dependencies:
-      '@capacitor/core': 8.6.3
+      '@capacitor/core': 8.7.1
 
   '@capacitor/cli@8.6.3':
     dependencies:
@@ -544,7 +544,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@capacitor/core@8.6.3':
+  '@capacitor/core@8.7.1':
     dependencies:
       tslib: 2.9.1
 
