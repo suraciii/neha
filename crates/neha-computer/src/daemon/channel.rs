@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -21,8 +21,10 @@ use crate::{
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::folder::{PathStyle, normalize_recorded_workspace_for, normalize_workspace_for};
+use neha::record::ScreenGeometry;
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -710,7 +712,7 @@ pub(super) async fn connect_and_serve(
             computer_id = %config.computer, "Local Computer connected");
     }
 
-    let result = serve_channel(
+    let result = serve_channel(ChannelDeps {
         config,
         hidden,
         denied,
@@ -722,13 +724,13 @@ pub(super) async fn connect_and_serve(
         local_control,
         stop,
         machine,
-        None,
-        None,
+        screen_input: None,
+        desktops_override: None,
         mcp,
         active_workspace,
         workspace_history,
         workspace_store,
-    )
+    })
     .await;
     if !worker {
         tracing::debug!(target: "neha::computer::status", event = "computer.disconnected",
@@ -792,6 +794,84 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
     }
 }
 
+/// Everything one connected channel serves with.
+pub(super) struct ChannelDeps<'a> {
+    pub(super) config: &'a Config,
+    pub(super) hidden: &'a [PathBuf],
+    pub(super) denied: &'a [PathBuf],
+    pub(super) worker: bool,
+    pub(super) socket: Socket,
+    pub(super) runtimes: Runtimes,
+    pub(super) processes: Arc<crate::ProcessManager>,
+    pub(super) local_apps: Arc<LocalApps>,
+    pub(super) local_control: bool,
+    pub(super) stop: watch::Sender<bool>,
+    pub(super) machine: Option<MachineControls>,
+    pub(super) screen_input: Option<Arc<dyn ScreenInput>>,
+    pub(super) desktops_override: Option<Arc<Desktops>>,
+    pub(super) mcp: Arc<McpHost>,
+    pub(super) active_workspace: Arc<RwLock<PathBuf>>,
+    pub(super) workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
+    pub(super) workspace_store: Option<WorkspaceStore>,
+}
+
+/// How many Computer MCP requests one channel runs at once.
+///
+/// A request may wait on an MCP server; past this bound the reader refuses
+/// another immediately instead of growing the task set without limit.
+const MAX_IN_FLIGHT_MCP_TASKS: usize = CHANNEL_QUEUE;
+
+/// How many control frames may wait for the serial control worker.
+const CONTROL_QUEUE: usize = 16;
+
+/// The channel-scoped resources its writer, control worker, reader, and action
+/// worker share after the channel is set up.
+struct ChannelShared {
+    config: Config,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    worker: bool,
+    outbound_bytes: Arc<AtomicUsize>,
+    inbound_bytes: Arc<AtomicUsize>,
+    cancels: Arc<CancelTracker>,
+    screens: Screens,
+    controls: Controls,
+    draining: Draining,
+    desktops: Arc<Desktops>,
+    local_apps: Arc<LocalApps>,
+    activities: Activities,
+    desktop_starts: Arc<tokio::sync::Mutex<()>>,
+    runtimes: Runtimes,
+    active_workspace: Arc<RwLock<PathBuf>>,
+    workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
+    workspace_store: Option<WorkspaceStore>,
+    local_control: bool,
+    current: Arc<Mutex<Option<Arc<LocalRuntime>>>>,
+    processes: Arc<crate::ProcessManager>,
+    process_tasks: Arc<super::process::ProcessTasks>,
+    mcp: Arc<McpHost>,
+    stop: watch::Sender<bool>,
+    flush: mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    writer_failed: Arc<AtomicBool>,
+}
+
+/// One control frame the serial control worker applies in order.
+enum ControlRequest {
+    /// A Hosted Worker's recorded screen size restated on reconnect.
+    ScreenGeometry {
+        geometry: ScreenGeometry,
+        sequence: u64,
+    },
+    /// A Space request to change the recorded screen size.
+    SetScreenGeometry {
+        id: u64,
+        geometry: ScreenGeometry,
+        sequence: u64,
+    },
+    /// A Local Computer's working-directory change.
+    SetWorkspace { id: u64, workspace: String },
+}
+
 /// Serves one open channel: reads frames, runs them one at a time, and kills
 /// the running action as soon as the Space goes away.
 ///
@@ -800,29 +880,29 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
 /// queue or a budget fills, the channel is treated as broken and dropped, and
 /// the worker's action dies with it. Socket writes have a deadline for the
 /// same reason.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_channel(
-    config: &Config,
-    hidden: &[PathBuf],
-    denied: &[PathBuf],
-    worker: bool,
-    socket: Socket,
-    runtimes: Runtimes,
-    processes: Arc<crate::ProcessManager>,
-    local_apps: Arc<LocalApps>,
-    local_control: bool,
-    stop: watch::Sender<bool>,
-    machine: Option<MachineControls>,
-    screen_input: Option<Arc<dyn ScreenInput>>,
-    desktops_override: Option<Arc<Desktops>>,
-    mcp: Arc<McpHost>,
-    active_workspace: Arc<RwLock<PathBuf>>,
-    workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
-    workspace_store: Option<WorkspaceStore>,
-) -> Result<()> {
+pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
+    let ChannelDeps {
+        config,
+        hidden,
+        denied,
+        worker,
+        socket,
+        runtimes,
+        processes,
+        local_apps,
+        local_control,
+        stop,
+        machine,
+        screen_input,
+        desktops_override,
+        mcp,
+        active_workspace,
+        workspace_history,
+        workspace_store,
+    } = deps;
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
-    let (answers, mut outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
+    let (answers, outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
     // A reconnect first learns what survived the previous connection: the
     // background sessions' metadata and the boundary each stream stopped at.
     // The frame is queued before the writer starts and before any event can
@@ -844,77 +924,15 @@ pub(super) async fn serve_channel(
     // A close that must not lose an answer (a refusal the Space is waiting for)
     // asks the writer to flush everything already queued before the socket
     // goes away.
-    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
-    let mut writer = tokio::spawn({
-        let outbound_bytes = Arc::clone(&outbound_bytes);
-        let stop = stop.clone();
-        let writer_failed = Arc::clone(&writer_failed);
-        async move {
-            let mut sink = sink;
-            loop {
-                tokio::select! {
-                    biased;
-                    message = outgoing.recv() => {
-                        let Some((text, size)) = message else {
-                            // No frames left: satisfy a pending flush once the
-                            // queue is empty, then end with the channel.
-                            while let Ok(ack) = flush_rx.try_recv() {
-                                let _ = ack.send(());
-                            }
-                            break;
-                        };
-                        // A Space that never drains its socket must not pin
-                        // this task (or the answers behind it) forever.
-                        let sent = tokio::time::timeout(
-                            CHANNEL_WRITE_TIMEOUT,
-                            sink.send(Message::Text(text.into())),
-                        )
-                        .await;
-                        if !matches!(sent, Ok(Ok(()))) {
-                            writer_failed.store(true, Ordering::SeqCst);
-                            let _ = stop.send(true);
-                            break;
-                        }
-                        release_bytes(&outbound_bytes, size);
-                    }
-                    Some(ack) = flush_rx.recv() => {
-                        let mut failed = false;
-                        // Send everything queued before the flush request, then
-                        // flush the socket, so the Space receives the answer
-                        // the Computer is about to close behind.
-                        while let Ok((text, size)) = outgoing.try_recv() {
-                            let sent = tokio::time::timeout(
-                                CHANNEL_WRITE_TIMEOUT,
-                                sink.send(Message::Text(text.into())),
-                            )
-                            .await;
-                            if !matches!(sent, Ok(Ok(()))) {
-                                writer_failed.store(true, Ordering::SeqCst);
-                                let _ = stop.send(true);
-                                failed = true;
-                                break;
-                            }
-                            release_bytes(&outbound_bytes, size);
-                        }
-                        if failed {
-                            break;
-                        }
-                        match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
-                            Ok(Ok(())) => {
-                                let _ = ack.send(());
-                            }
-                            _ => {
-                                writer_failed.store(true, Ordering::SeqCst);
-                                let _ = stop.send(true);
-                                break;
-                            }
-                        }
-                    }
-                    else => break,
-                }
-            }
-        }
-    });
+    let (flush_tx, flush_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+    let mut writer = spawn_writer(
+        sink,
+        outgoing,
+        flush_rx,
+        Arc::clone(&outbound_bytes),
+        stop.clone(),
+        Arc::clone(&writer_failed),
+    );
 
     // A screen outlives one view: the desktop it shows keeps the Bot's browser
     // profile, and this channel owns every desktop it started, so the end of
@@ -990,8 +1008,9 @@ pub(super) async fn serve_channel(
     );
     let process_tasks: Arc<super::process::ProcessTasks> =
         Arc::new(super::process::ProcessTasks::default());
-    let reader_process_tasks = Arc::clone(&process_tasks);
-    let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
+    let (frames, incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
+    let (control_tx, control_rx) = mpsc::channel::<ControlRequest>(CONTROL_QUEUE);
+    let (geometry_applied_tx, geometry_applied_rx) = watch::channel(0_u64);
     let mcp_reaper = mcp.spawn_reaper();
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
@@ -999,630 +1018,50 @@ pub(super) async fn serve_channel(
     // that owns the child process; the reader only signals it.
     let current: Arc<Mutex<Option<Arc<LocalRuntime>>>> = Arc::new(Mutex::new(None));
     let cancels = Arc::new(CancelTracker::default());
-
-    let mut reader = tokio::spawn({
-        let answers = answers.clone();
-        let frames = frames.clone();
-        let inbound_bytes = Arc::clone(&inbound_bytes);
-        let outbound_bytes = Arc::clone(&outbound_bytes);
-        let cancels = Arc::clone(&cancels);
-        // A screen's lifecycle is not a tool action: opening or closing one
-        // runs here, so it is never queued behind a long foreground action.
-        let screens = Arc::clone(&screens);
-        let controls = Arc::clone(&controls);
-        let draining = Arc::clone(&draining);
-        let desktops = Arc::clone(&desktops);
-        let local_apps = Arc::clone(&local_apps);
-        let activities = Arc::clone(&activities);
-        let desktop_starts = Arc::clone(&desktop_starts);
-        // The reader outlives the borrow of its caller, so it owns what a
-        // screen start needs instead of borrowing it.
-        let screen_config = config.clone();
-        let screen_hidden = hidden.to_vec();
-        let screen_denied = denied.to_vec();
-        let screen_runtimes = Arc::clone(&runtimes);
-        let reader_active_workspace = Arc::clone(&active_workspace);
-        let reader_workspace_history = Arc::clone(&workspace_history);
-        let reader_workspace_store = workspace_store.clone();
-        let screen_current = Arc::clone(&current);
-        let process_manager = Arc::clone(&processes);
-        let stop = stop.clone();
-        let flush_tx = flush_tx.clone();
-        let mut fatal = fatal;
-        let mut stopped = stop.subscribe();
-        let writer_failed = Arc::clone(&writer_failed);
-        let reader_mcp = Arc::clone(&mcp);
-        async move {
-            let mut stream = stream;
-            let mut probe = None;
-            let mut mcp_tasks = tokio::task::JoinSet::new();
-            let observe = |frame| -> Result<()> {
-                let text = serde_json::to_string(&frame)?;
-                let size = text.len();
-                if within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
-                    && answers.try_send((text, size)).is_err()
-                {
-                    release_bytes(&outbound_bytes, size);
-                }
-                Ok(())
-            };
-            let result = loop {
-                let message = tokio::select! {
-                    biased;
-                    _ = stopped.changed() => {
-                        // A writer that really failed ends the channel in
-                        // failure; only a stop this daemon asked for is normal.
-                        if writer_failed.load(Ordering::SeqCst) {
-                            break Err(anyhow::anyhow!("the channel writer failed"));
-                        }
-                        break Err(ChannelStopped.into());
-                    }
-                    changed = fatal.changed() => {
-                        // A control change or release could not be queued. The
-                        // channel must not keep a stale control route: stop
-                        // here and let teardown release every held key.
-                        let reason = match changed {
-                            Ok(()) => fatal.borrow().clone().unwrap_or_else(|| {
-                                "the screen control queue stopped".to_owned()
-                            }),
-                            Err(_) => "the screen control queue stopped".to_owned(),
-                        };
-                        break Err(anyhow::anyhow!(reason));
-                    }
-                    permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
-                        probe = None;
-                        if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
-                        continue;
-                    }
-                    // A finished Computer MCP request must leave the JoinSet
-                    // as soon as it is done: a long-lived connection that
-                    // lists or calls tools repeatedly would otherwise keep
-                    // every completed task handle and output forever.
-                    joined = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
-                        #[cfg(test)]
-                        record_mcp_task_reaped();
-                        if let Some(Err(error)) = joined
-                            && error.is_panic()
-                        {
-                            break Err(anyhow::anyhow!(
-                                "a Computer MCP request task panicked"
-                            ));
-                        }
-                        continue;
-                    }
-                    message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => match message {
-                        Ok(message) => message,
-                        // A Space that stopped answering is indistinguishable
-                        // from a half-open link; end the channel so the daemon
-                        // reconnects instead of waiting forever.
-                        Err(_) => break Err(anyhow::anyhow!(
-                            "the Space stopped sending frames; the channel is half-open"
-                        )),
-                    },
-                };
-                match message {
-                    Some(Ok(Message::Text(text))) => {
-                        match serde_json::from_str::<HostFrame>(text.as_str()) {
-                            // Observations run outside the action queue. Periodic
-                            // queries must not pile up behind a long shell command.
-                            Ok(HostFrame::Ping) => {
-                                if let Err(error) = observe(DeviceFrame::Pong) {
-                                    break Err(error);
-                                }
-                            }
-                            Ok(HostFrame::Cancel { id }) => {
-                                cancels.cancel(id);
-                                // A start is not an action the serial worker
-                                // runs: its own task can commit and answer in
-                                // the poll that first sees the tracker. The
-                                // manager takes the Cancel at once, so the
-                                // start's commit and its answer both refuse.
-                                process_manager.cancel_request(id);
-                                // Release any key or button the native helper
-                                // still holds for this channel; failing to
-                                // confirm marks native input unusable.
-                                let local_apps = Arc::clone(&local_apps);
-                                tokio::spawn(async move {
-                                    if let Err(error) = local_apps.release_held_inputs().await {
-                                        tracing::warn!(
-                                            target: "neha::computer::dsh_cua",
-                                            error = %error,
-                                            "releasing held native inputs after cancellation failed"
-                                        );
-                                    }
-                                });
-                                reader_mcp.cancel(id);
-                            }
-                            Ok(HostFrame::McpList { id, server }) => {
-                                // Computer MCP requests run beside the action
-                                // queue: a cold server start must not hold up a
-                                // Pong, a Cancel, or a screen frame.
-                                let mcp = Arc::clone(&reader_mcp);
-                                let answers = answers.clone();
-                                let outbound_bytes = Arc::clone(&outbound_bytes);
-                                let stop = stop.clone();
-                                #[cfg(test)]
-                                record_mcp_task_spawned();
-                                mcp_tasks.spawn(async move {
-                                    let answer = match mcp.list_tools_request(id, &server).await {
-                                        Ok(tools) => DeviceFrame::McpTools {
-                                            id,
-                                            server,
-                                            tools: Some(tools),
-                                            error: None,
-                                        },
-                                        Err(error) => DeviceFrame::McpTools {
-                                            id,
-                                            server,
-                                            tools: None,
-                                            error: Some(error),
-                                        },
-                                    };
-                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
-                                        tracing::warn!(
-                                            target: "neha::computer::mcp",
-                                            "the Computer MCP tool-list answer could not be queued; closing the channel"
-                                        );
-                                        let _ = stop.send(true);
-                                    }
-                                });
-                            }
-                            Ok(HostFrame::McpCall {
-                                id,
-                                bot: _,
-                                server,
-                                tool,
-                                arguments,
-                            }) => {
-                                let mcp = Arc::clone(&reader_mcp);
-                                let answers = answers.clone();
-                                let outbound_bytes = Arc::clone(&outbound_bytes);
-                                let stop = stop.clone();
-                                #[cfg(test)]
-                                record_mcp_task_spawned();
-                                mcp_tasks.spawn(async move {
-                                    let answer = match mcp.call(id, &server, &tool, arguments).await
-                                    {
-                                        Ok(result) => DeviceFrame::McpResult {
-                                            id,
-                                            content: result.content,
-                                            is_error: result.is_error,
-                                        },
-                                        Err(message) => DeviceFrame::Failed { id, message },
-                                    };
-                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
-                                        tracing::warn!(
-                                            target: "neha::computer::mcp",
-                                            "the Computer MCP tool-call answer could not be queued; closing the channel"
-                                        );
-                                        let _ = stop.send(true);
-                                    }
-                                });
-                            }
-                            Ok(HostFrame::QueryPermissions) if worker => {
-                                if let Err(error) = observe(DeviceFrame::Permissions {
-                                    permissions: vec![],
-                                }) {
-                                    break Err(error);
-                                }
-                            }
-                            Ok(HostFrame::QueryPermissions) => {
-                                // Coalesce requests. Dropping this reader cancels its driver.
-                                probe.get_or_insert_with(|| Box::pin(local_apps.permissions()));
-                            }
-                            // A screen frame asks for a connection of its own,
-                            // so it is answered here rather than executed.
-                            Ok(HostFrame::ScreenOpen { session, bot }) => {
-                                open_screen(
-                                    FrameContext {
-                                        config: &screen_config,
-                                        hidden: &screen_hidden,
-                                        denied: &screen_denied,
-                                        runtimes: &screen_runtimes,
-                                        active_workspace: &reader_active_workspace,
-                                        workspace_history: &reader_workspace_history,
-                                        current: &screen_current,
-                                        desktops: &desktops,
-                                        local_apps: &local_apps,
-                                        screens: &screens,
-                                        controls: &controls,
-                                        activities: &activities,
-                                        desktop_starts: &desktop_starts,
-                                        draining: &draining,
-                                        stop: None,
-                                        worker,
-                                    },
-                                    &screens,
-                                    &draining,
-                                    &answers,
-                                    &outbound_bytes,
-                                    &stop.subscribe(),
-                                    session,
-                                    bot,
-                                );
-                            }
-                            Ok(HostFrame::ScreenClose { session }) => {
-                                // The viewer left: whatever its own keys and
-                                // buttons still hold down goes up before the
-                                // desktop outlives it in the grace. Another
-                                // session's held input is not this viewer's to
-                                // release.
-                                let released = viewer_departed(&desktops, &controls, &session);
-                                close_screen(&screens, &session);
-                                if let Err(reason) = released {
-                                    break Err(anyhow::anyhow!(reason));
-                                }
-                            }
-                            Ok(HostFrame::ScreenGeometry { geometry }) if worker => {
-                                // Sizing runs here, before any control notice
-                                // the Space sends after it, so a later action
-                                // sees the resized desktop. A failure could not
-                                // be restated on this channel, so the channel
-                                // restarts and the Space restates the recorded
-                                // size before any action reaches it.
-                                if let Err(error) = desktops.set_geometry(geometry).await {
-                                    tracing::warn!(
-                                        target: "neha::computer",
-                                        event = "computer.screen.geometry_failed",
-                                        %error,
-                                        "a desktop could not change size"
-                                    );
-                                    break Err(anyhow::anyhow!(
-                                        "the Hosted screen size could not be applied on reconnect"
-                                    ));
-                                }
-                            }
-                            Ok(HostFrame::ScreenGeometry { .. }) => {}
-                            Ok(HostFrame::SetScreenGeometry { id, geometry }) if worker => {
-                                // The Space records the setting only after this
-                                // acknowledgement, so it is sent once the resize
-                                // has finished, with the refusal when one
-                                // running desktop could not move.
-                                let (answer, close) = screen_geometry_answer(
-                                    id,
-                                    desktops.set_geometry(geometry).await,
-                                );
-                                // This is a request's answer, not an
-                                // observation: wait for room instead of
-                                // dropping it, so the Space never times out
-                                // while the Worker has already resized.
-                                if !queue_answer(&answers, &outbound_bytes, answer).await {
-                                    break Err(anyhow::anyhow!(
-                                        "the screen size answer could not be queued"
-                                    ));
-                                }
-                                if close {
-                                    // The Space is waiting for this refusal to
-                                    // explain why the link closes. Flush what
-                                    // was queued before the socket goes away.
-                                    let _ = flush_answers(&flush_tx).await;
-                                    // The Space closes the link on the error
-                                    // too; closing here makes the reconnect
-                                    // restate the recorded size even when the
-                                    // command was cancelled or the answer was
-                                    // not read.
-                                    break Err(anyhow::anyhow!(
-                                        "the Hosted screen size change failed; the channel restarts to restate the recorded size"
-                                    ));
-                                }
-                            }
-                            Ok(HostFrame::SetScreenGeometry { id, .. }) => {
-                                // Only a Hosted Worker owns Bot desktops; a Local
-                                // Computer cannot change its host's display.
-                                let error = Some(
-                                    "only a Hosted Computer has Bot desktops to resize".to_owned(),
-                                );
-                                if !queue_answer(
-                                    &answers,
-                                    &outbound_bytes,
-                                    DeviceFrame::ScreenGeometryApplied { id, error },
-                                )
-                                .await
-                                {
-                                    break Err(anyhow::anyhow!(
-                                        "the screen size answer could not be queued"
-                                    ));
-                                }
-                            }
-                            Ok(HostFrame::SetWorkspace { id, workspace }) => {
-                                // The working-directory change is answered
-                                // before the action queue: it must not wait
-                                // behind a long shell command, and the Space
-                                // records the new directory only after this
-                                // acknowledgement.
-                                let hidden = screen_hidden.clone();
-                                let denied = screen_denied.clone();
-                                let active_workspace = Arc::clone(&reader_active_workspace);
-                                let history = Arc::clone(&reader_workspace_history);
-                                let runtimes = Arc::clone(&screen_runtimes);
-                                let store = reader_workspace_store.clone();
-                                let answer = match tokio::task::spawn_blocking(move || {
-                                    set_workspace_answer(
-                                        id,
-                                        &workspace,
-                                        &hidden,
-                                        &denied,
-                                        worker,
-                                        &active_workspace,
-                                        &history,
-                                        &runtimes,
-                                        store.as_ref(),
-                                    )
-                                })
-                                .await
-                                {
-                                    Ok(answer) => answer,
-                                    Err(_) => {
-                                        break Err(anyhow::anyhow!(
-                                            "the working directory change task failed"
-                                        ));
-                                    }
-                                };
-                                if !queue_answer(&answers, &outbound_bytes, answer).await {
-                                    break Err(anyhow::anyhow!(
-                                        "the working directory answer could not be queued"
-                                    ));
-                                }
-                            }
-                            // Control reaches the reader, not the action
-                            // queue: a User's click must not wait behind a
-                            // long command the Bot is running. A frame that is
-                            // not control still runs in the worker.
-                            Ok(HostFrame::ControlMode { .. } | HostFrame::Control { .. })
-                                if !worker && !local_control => {}
-                            Ok(HostFrame::ControlMode {
-                                session,
-                                bot,
-                                controlled,
-                                held,
-                                generation,
-                            }) => {
-                                if let Err(reason) = apply_control_mode(
-                                    &desktops, &controls, &session, &bot, controlled, held,
-                                    generation,
-                                ) {
-                                    break Err(anyhow::anyhow!(reason));
-                                }
-                                if controlled {
-                                    // A viewer taking control must not inherit
-                                    // a held key or button from the Bot.
-                                    let local_apps = Arc::clone(&local_apps);
-                                    tokio::spawn(async move {
-                                        if let Err(error) = local_apps.release_held_inputs().await {
-                                            tracing::warn!(
-                                                target: "neha::computer::dsh_cua",
-                                                error = %error,
-                                                "releasing held native inputs after a viewer took control failed"
-                                            );
-                                        }
-                                    });
-                                }
-                            }
-                            Ok(HostFrame::Control {
-                                session,
-                                bot,
-                                event,
-                            }) => {
-                                // Injection runs on the channel's blocking
-                                // worker. The reader only queues the event, so
-                                // a long submission or a portal wait never
-                                // holds a Ping, Cancel, ControlMode, or screen
-                                // close behind it. A full queue refuses this
-                                // one event without ending the session.
-                                if let Err(reason) =
-                                    submit_control_event(&controls, &session, &bot, event)
-                                {
-                                    tracing::debug!(%reason, "Local input unsupported");
-                                    if let Err(error) =
-                                        observe(DeviceFrame::ControlRejected { session, reason })
-                                    {
-                                        break Err(error);
-                                    }
-                                }
-                            }
-                            // A managed session outlives its frame: every
-                            // process frame gets a task of its own, so a wait
-                            // for output never holds an action behind it.
-                            Ok(
-                                frame @ (HostFrame::ProcessStart { .. }
-                                | HostFrame::ProcessRead { .. }
-                                | HostFrame::ProcessPeek { .. }
-                                | HostFrame::ProcessWrite { .. }
-                                | HostFrame::ProcessStop { .. }
-                                | HostFrame::ProcessList { .. }
-                                | HostFrame::ProcessStopScope { .. }
-                                | HostFrame::ProcessStopRun { .. }),
-                            ) => {
-                                super::process::spawn(
-                                    super::process::ProcessContext {
-                                        active_workspace: Arc::clone(&reader_active_workspace),
-                                        workspace_history: Arc::clone(&reader_workspace_history),
-                                        hidden: screen_hidden.clone(),
-                                        denied: screen_denied.clone(),
-                                        runtimes: Arc::clone(&screen_runtimes),
-                                        worker,
-                                        processes: Arc::clone(&process_manager),
-                                        answers: answers.clone(),
-                                        outbound_bytes: Arc::clone(&outbound_bytes),
-                                        stop: stop.clone(),
-                                        cancels: Arc::clone(&cancels),
-                                        tasks: Arc::clone(&reader_process_tasks),
-                                    },
-                                    frame,
-                                );
-                            }
-                            Ok(frame) => {
-                                let size = text.len();
-                                if !within_byte_budget(&inbound_bytes, INBOUND_QUEUE_BYTES, size) {
-                                    break Err(anyhow::anyhow!(
-                                        "the Space is sending more than this Computer can run"
-                                    ));
-                                }
-                                if frames.try_send((frame, size)).is_err() {
-                                    release_bytes(&inbound_bytes, size);
-                                    break Err(anyhow::anyhow!(
-                                        "the Space is sending frames faster than this Computer runs them"
-                                    ));
-                                }
-                            }
-                            Err(_) => {
-                                break Err(anyhow::anyhow!(
-                                    "the Space sent a frame this daemon does not understand"
-                                ));
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => {
-                        break Err(anyhow::anyhow!("the Space closed the channel"));
-                    }
-                    Some(Ok(Message::Binary(_))) => {
-                        break Err(anyhow::anyhow!("the Space sent a binary frame"));
-                    }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                    Some(Err(error)) => {
-                        // A reset without a close frame means the Space left;
-                        // either way this channel is over.
-                        break Err(anyhow::anyhow!("the Space closed the channel: {error}"));
-                    }
-                }
-            };
-            // Tell the worker to stop. The worker owns the running child, so
-            // it stops the action and finishes the whole process tree before
-            // the execute future and its pid are released; the reader must not
-            // reach into another task's child.
-            //
-            // Computer MCP requests are this channel's own tasks: abort and
-            // join every one before the reader returns, so no task or server
-            // child outlives the connection. Their guards kill the process
-            // groups as they drop; `mcp.shutdown` below is the final sweep.
-            mcp_tasks.abort_all();
-            while mcp_tasks.join_next().await.is_some() {
-                #[cfg(test)]
-                record_mcp_task_reaped();
-            }
-            let _ = stop.send(true);
-
-            result
-        }
+    let shared = Arc::new(ChannelShared {
+        config: config.clone(),
+        hidden: hidden.to_vec(),
+        denied: denied.to_vec(),
+        worker,
+        outbound_bytes: Arc::clone(&outbound_bytes),
+        inbound_bytes: Arc::clone(&inbound_bytes),
+        cancels: Arc::clone(&cancels),
+        screens: Arc::clone(&screens),
+        controls: Arc::clone(&controls),
+        draining: Arc::clone(&draining),
+        desktops: Arc::clone(&desktops),
+        local_apps: Arc::clone(&local_apps),
+        activities: Arc::clone(&activities),
+        desktop_starts: Arc::clone(&desktop_starts),
+        runtimes: Arc::clone(&runtimes),
+        active_workspace: Arc::clone(&active_workspace),
+        workspace_history: Arc::clone(&workspace_history),
+        workspace_store: workspace_store.clone(),
+        local_control,
+        current: Arc::clone(&current),
+        processes: Arc::clone(&processes),
+        process_tasks: Arc::clone(&process_tasks),
+        mcp: Arc::clone(&mcp),
+        stop: stop.clone(),
+        flush: flush_tx,
+        writer_failed: Arc::clone(&writer_failed),
     });
-
-    let mut worker = tokio::spawn({
-        let config = config.clone();
-        let hidden = hidden.to_vec();
-        let denied = denied.to_vec();
-        let runtimes = Arc::clone(&runtimes);
-        let active_workspace = Arc::clone(&active_workspace);
-        let workspace_history = Arc::clone(&workspace_history);
-        let current = Arc::clone(&current);
-        let answers = answers.clone();
-        let inbound_bytes = Arc::clone(&inbound_bytes);
-        let outbound_bytes = Arc::clone(&outbound_bytes);
-        let screens = Arc::clone(&screens);
-        let controls = Arc::clone(&controls);
-        let draining = Arc::clone(&draining);
-        let desktops = Arc::clone(&desktops);
-        let local_apps = Arc::clone(&local_apps);
-        let activities = Arc::clone(&activities);
-        let desktop_starts = Arc::clone(&desktop_starts);
-        let cancels = Arc::clone(&cancels);
-        let stop = stop.clone();
-        let mut stopped = stop.subscribe();
-        async move {
-            enum FrameOutcome {
-                Stopped,
-                Cancelled,
-                // A greeting frame is large; boxing keeps the outcome small
-                // now that `Hello` carries its optional managed Python path.
-                Finished(Box<DeviceFrame>),
-            }
-
-            loop {
-                if *stopped.borrow() {
-                    break;
-                }
-                tokio::select! {
-                    biased;
-                    _ = stopped.changed() => break,
-                    frame = incoming.recv() => {
-                        let Some((frame, size)) = frame else { break; };
-                        let req_id = frame.request_id();
-                        if req_id.is_some_and(|id| cancels.take(id)) {
-                            release_bytes(&inbound_bytes, size);
-                            continue;
-                        }
-                        // The reader handles screen open and close frames before
-                        // work enters the queue.
-                        let stop_rx = stop.subscribe();
-                        let outcome = {
-                            let executing = execute_frame(
-                                FrameContext {
-                                    config: &config,
-                                    hidden: &hidden,
-                                    denied: &denied,
-                                    runtimes: &runtimes,
-                                    active_workspace: &active_workspace,
-                                    workspace_history: &workspace_history,
-                                    current: &current,
-                                    desktops: &desktops,
-                                    local_apps: &local_apps,
-                                    screens: &screens,
-                                    controls: &controls,
-                                    activities: &activities,
-                                    desktop_starts: &desktop_starts,
-                                    draining: &draining,
-                                    stop: Some(&stop_rx),
-                                    worker,
-                                },
-                                frame,
-                            );
-                            tokio::pin!(executing);
-                            // This task owns the child process the frame may start.
-                            // When the channel goes away or the Space cancels this
-                            // id, it stops that child and ends its whole process
-                            // tree before the execute future and its pid are
-                            // released; no other task touches the child, so the
-                            // cleanup happens exactly once. A future that never
-                            // started owns no child and is just dropped.
-                            let outcome = tokio::select! {
-                                biased;
-                                _ = stopped.changed() => {
-                                    if let Ok(mut current) = current.lock()
-                                        && let Some(runtime) = current.take()
-                                    {
-                                        runtime.cancel_in_flight();
-                                    }
-                                    FrameOutcome::Stopped
-                                }
-                                _ = cancels.wait_for(req_id) => {
-                                    if let Ok(mut current) = current.lock()
-                                        && let Some(runtime) = current.take()
-                                    {
-                                        runtime.cancel_in_flight();
-                                    }
-                                    FrameOutcome::Cancelled
-                                }
-                                answer = &mut executing => {
-                                    FrameOutcome::Finished(Box::new(answer))
-                                }
-                            };
-                            outcome
-                        };
-                        release_bytes(&inbound_bytes, size);
-                        let answer = match outcome {
-                            FrameOutcome::Stopped => break,
-                            FrameOutcome::Cancelled => continue,
-                            FrameOutcome::Finished(answer) => *answer,
-                        };
-                        if !queue_answer(&answers, &outbound_bytes, answer).await {
-                            let _ = stop.send(true);
-                            break;
-                        }
-                    }
-                }
-            }
-            let _ = stop.send(true);
-        }
-    });
+    let mut control_worker = spawn_control_worker(
+        Arc::clone(&shared),
+        answers.clone(),
+        control_rx,
+        geometry_applied_tx,
+    );
+    let mut reader = spawn_reader(
+        Arc::clone(&shared),
+        answers.clone(),
+        stream,
+        frames,
+        fatal,
+        control_tx,
+        geometry_applied_rx,
+    );
+    let mut worker = spawn_action_worker(Arc::clone(&shared), answers.clone(), incoming);
 
     // Observe every task, not only the reader. A panicking action task used to
     // sit unnoticed while the reader waited forever; a panicking writer could
@@ -1645,13 +1084,21 @@ pub(super) async fn serve_channel(
             };
             (result, panic, 1)
         }
+        result = &mut control_worker => {
+            let panic = matches!(&result, Err(error) if error.is_panic());
+            let result = match result {
+                Ok(result) => result,
+                Err(error) => Err(channel_join_error(error)),
+            };
+            (result, panic, 2)
+        }
         result = &mut writer => {
             let panic = matches!(&result, Err(error) if error.is_panic());
             let result = match result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(channel_join_error(error)),
             };
-            (result, panic, 2)
+            (result, panic, 3)
         }
     };
     let _ = stop.send(true);
@@ -1691,6 +1138,24 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
+    // The control worker may still be queueing an answer: join it while the
+    // answer queue is still open, and remember its error so a reader that only
+    // stopped because the daemon asked it to cannot hide it.
+    let control_result = if index == 2 {
+        completed_result
+            .take()
+            .expect("the completed control worker result")
+    } else {
+        match finish_channel_task(&mut control_worker).await {
+            Ok(result) => result,
+            Err(error) => {
+                if error.is_panic() {
+                    panic = true;
+                }
+                Err(channel_join_error(error))
+            }
+        }
+    };
     // The reader and worker are gone, so the executor is too: stop its
     // blocking worker (which holds an answer sender) and close any portal
     // input session before the writer is allowed to drain to EOF.
@@ -1699,7 +1164,7 @@ pub(super) async fn serve_channel(
     // sender lets the writer observe EOF immediately instead of waiting for
     // its cancellation timeout on every normal channel shutdown.
     drop(answers);
-    if index != 2 {
+    if index != 3 {
         let joined = finish_channel_task(&mut writer).await;
         if matches!(&joined, Err(error) if error.is_panic()) {
             panic = true;
@@ -1732,9 +1197,937 @@ pub(super) async fn serve_channel(
         return Err(anyhow::anyhow!("the channel writer failed"));
     }
     if let Some(result) = reader_result {
+        // A reader that stopped only because the channel is ending must not
+        // hide a real control-worker failure: the reader sees the stop the
+        // control worker's error triggered.
+        if matches!(&result, Err(error) if error.downcast_ref::<ChannelStopped>().is_some())
+            && let Err(error) = control_result
+        {
+            return Err(error);
+        }
         return result;
     }
     completed_result.expect("a non-reader channel task completed")
+}
+
+/// Starts the writer task that sends queued answers to the socket.
+fn spawn_writer(
+    sink: SplitSink<Socket, Message>,
+    mut outgoing: mpsc::Receiver<(String, usize)>,
+    mut flush_rx: mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>>,
+    outbound_bytes: Arc<AtomicUsize>,
+    stop: watch::Sender<bool>,
+    writer_failed: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut sink = sink;
+        loop {
+            tokio::select! {
+                biased;
+                message = outgoing.recv() => {
+                    let Some((text, size)) = message else {
+                        // No frames left: satisfy a pending flush once the
+                        // queue is empty, then end with the channel.
+                        while let Ok(ack) = flush_rx.try_recv() {
+                            let _ = ack.send(());
+                        }
+                        break;
+                    };
+                    // A Space that never drains its socket must not pin
+                    // this task (or the answers behind it) forever.
+                    let sent = tokio::time::timeout(
+                        CHANNEL_WRITE_TIMEOUT,
+                        sink.send(Message::Text(text.into())),
+                    )
+                    .await;
+                    if !matches!(sent, Ok(Ok(()))) {
+                        writer_failed.store(true, Ordering::SeqCst);
+                        let _ = stop.send(true);
+                        break;
+                    }
+                    release_bytes(&outbound_bytes, size);
+                }
+                Some(ack) = flush_rx.recv() => {
+                    let mut failed = false;
+                    // Send everything queued before the flush request, then
+                    // flush the socket, so the Space receives the answer
+                    // the Computer is about to close behind.
+                    while let Ok((text, size)) = outgoing.try_recv() {
+                        let sent = tokio::time::timeout(
+                            CHANNEL_WRITE_TIMEOUT,
+                            sink.send(Message::Text(text.into())),
+                        )
+                        .await;
+                        if !matches!(sent, Ok(Ok(()))) {
+                            writer_failed.store(true, Ordering::SeqCst);
+                            let _ = stop.send(true);
+                            failed = true;
+                            break;
+                        }
+                        release_bytes(&outbound_bytes, size);
+                    }
+                    if failed {
+                        break;
+                    }
+                    match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
+                        Ok(Ok(())) => {
+                            let _ = ack.send(());
+                        }
+                        _ => {
+                            writer_failed.store(true, Ordering::SeqCst);
+                            let _ = stop.send(true);
+                            break;
+                        }
+                    }
+                }
+                else => break,
+            }
+        }
+    })
+}
+
+/// Starts the serial control worker that applies geometry and workspace
+/// changes in the order the Space sent them.
+fn spawn_control_worker(
+    shared: Arc<ChannelShared>,
+    answers: mpsc::Sender<(String, usize)>,
+    mut requests: mpsc::Receiver<ControlRequest>,
+    geometry_applied: watch::Sender<u64>,
+) -> tokio::task::JoinHandle<Result<()>> {
+    tokio::spawn(async move {
+        let desktops = Arc::clone(&shared.desktops);
+        let outbound_bytes = Arc::clone(&shared.outbound_bytes);
+        let stop = shared.stop.clone();
+        let mut stopped = stop.subscribe();
+        loop {
+            if *stopped.borrow() {
+                break Ok(());
+            }
+            let request = tokio::select! {
+                biased;
+                _ = stopped.changed() => break Ok(()),
+                request = requests.recv() => request,
+            };
+            let Some(request) = request else {
+                break Ok(());
+            };
+            match request {
+                ControlRequest::ScreenGeometry { geometry, sequence } => {
+                    // Sizing runs here, before any control notice the Space
+                    // sends after it, so a later action sees the resized
+                    // desktop. A failure could not be restated on this channel,
+                    // so the channel restarts and the Space restates the
+                    // recorded size before any action reaches it.
+                    if let Err(error) = desktops.set_geometry(geometry).await {
+                        tracing::warn!(
+                            target: "neha::computer",
+                            event = "computer.screen.geometry_failed",
+                            %error,
+                            "a desktop could not change size"
+                        );
+                        break Err(anyhow::anyhow!(
+                            "the Hosted screen size could not be applied on reconnect"
+                        ));
+                    }
+                    geometry_applied.send_replace(sequence);
+                }
+                ControlRequest::SetScreenGeometry {
+                    id,
+                    geometry,
+                    sequence,
+                } => {
+                    // The Space records the setting only after this
+                    // acknowledgement, so it is sent once the resize has
+                    // finished, with the refusal when one running desktop could
+                    // not move.
+                    let (answer, close) =
+                        screen_geometry_answer(id, desktops.set_geometry(geometry).await);
+                    // This is a request's answer, not an observation: wait for
+                    // room instead of dropping it, so the Space never times out
+                    // while the Worker has already resized.
+                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                        break Err(anyhow::anyhow!(
+                            "the screen size answer could not be queued"
+                        ));
+                    }
+                    if close {
+                        // The Space is waiting for this refusal to explain why
+                        // the link closes. Flush what was queued before the
+                        // socket goes away.
+                        let _ = flush_answers(&shared.flush).await;
+                        // The Space closes the link on the error too; closing
+                        // here makes the reconnect restate the recorded size
+                        // even when the command was cancelled or the answer was
+                        // not read.
+                        break Err(anyhow::anyhow!(
+                            "the Hosted screen size change failed; the channel restarts to restate the recorded size"
+                        ));
+                    }
+                    geometry_applied.send_replace(sequence);
+                }
+                ControlRequest::SetWorkspace { id, workspace } => {
+                    // The working-directory change is answered before the
+                    // action queue: it must not wait behind a long shell
+                    // command, and the Space records the new directory only
+                    // after this acknowledgement.
+                    let hidden = shared.hidden.clone();
+                    let denied = shared.denied.clone();
+                    let active_workspace = Arc::clone(&shared.active_workspace);
+                    let history = Arc::clone(&shared.workspace_history);
+                    let runtimes = Arc::clone(&shared.runtimes);
+                    let store = shared.workspace_store.clone();
+                    let worker = shared.worker;
+                    let answer = match tokio::task::spawn_blocking(move || {
+                        set_workspace_answer(
+                            id,
+                            &workspace,
+                            &hidden,
+                            &denied,
+                            worker,
+                            &active_workspace,
+                            &history,
+                            &runtimes,
+                            store.as_ref(),
+                        )
+                    })
+                    .await
+                    {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            break Err(anyhow::anyhow!("the working directory change task failed"));
+                        }
+                    };
+                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                        break Err(anyhow::anyhow!(
+                            "the working directory answer could not be queued"
+                        ));
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Starts the channel reader: it reads frames, serves control and screen
+/// frames beside the action queue, and stops the channel when the link breaks.
+#[allow(clippy::too_many_arguments)]
+fn spawn_reader(
+    shared: Arc<ChannelShared>,
+    answers: mpsc::Sender<(String, usize)>,
+    stream: SplitStream<Socket>,
+    frames: mpsc::Sender<(HostFrame, usize)>,
+    mut fatal: watch::Receiver<Option<String>>,
+    control_tx: mpsc::Sender<ControlRequest>,
+    geometry_applied: watch::Receiver<u64>,
+) -> tokio::task::JoinHandle<Result<()>> {
+    tokio::spawn(async move {
+        let outbound_bytes = Arc::clone(&shared.outbound_bytes);
+        let inbound_bytes = Arc::clone(&shared.inbound_bytes);
+        let cancels = Arc::clone(&shared.cancels);
+        let screens = Arc::clone(&shared.screens);
+        let controls = Arc::clone(&shared.controls);
+        let draining = Arc::clone(&shared.draining);
+        let desktops = Arc::clone(&shared.desktops);
+        let local_apps = Arc::clone(&shared.local_apps);
+        let activities = Arc::clone(&shared.activities);
+        let desktop_starts = Arc::clone(&shared.desktop_starts);
+        let screen_config = shared.config.clone();
+        let screen_hidden = shared.hidden.clone();
+        let screen_denied = shared.denied.clone();
+        let screen_runtimes = Arc::clone(&shared.runtimes);
+        let reader_active_workspace = Arc::clone(&shared.active_workspace);
+        let reader_workspace_history = Arc::clone(&shared.workspace_history);
+        let screen_current = Arc::clone(&shared.current);
+        let process_manager = Arc::clone(&shared.processes);
+        let stop = shared.stop.clone();
+        let writer_failed = Arc::clone(&shared.writer_failed);
+        let reader_mcp = Arc::clone(&shared.mcp);
+        let reader_process_tasks = Arc::clone(&shared.process_tasks);
+        let worker = shared.worker;
+        let local_control = shared.local_control;
+        let mut geometry_applied = geometry_applied;
+        let geometry_requested = AtomicU64::new(0);
+        let mut stopped = stop.subscribe();
+        let mut stream = stream;
+        let mut probe = None;
+        let mut mcp_tasks = tokio::task::JoinSet::new();
+        let mut releases = tokio::task::JoinSet::new();
+        let mut release_pending = false;
+        let observe = |frame| -> Result<()> {
+            let text = serde_json::to_string(&frame)?;
+            let size = text.len();
+            if within_byte_budget(&outbound_bytes, OUTBOUND_QUEUE_BYTES, size)
+                && answers.try_send((text, size)).is_err()
+            {
+                release_bytes(&outbound_bytes, size);
+            }
+            Ok(())
+        };
+        let result = loop {
+            let message = tokio::select! {
+                biased;
+                _ = stopped.changed() => {
+                    // A writer that really failed ends the channel in
+                    // failure; only a stop this daemon asked for is normal.
+                    if writer_failed.load(Ordering::SeqCst) {
+                        break Err(anyhow::anyhow!("the channel writer failed"));
+                    }
+                    break Err(ChannelStopped.into());
+                }
+                changed = fatal.changed() => {
+                    // A control change or release could not be queued. The
+                    // channel must not keep a stale control route: stop
+                    // here and let teardown release every held key.
+                    let reason = match changed {
+                        Ok(()) => fatal.borrow().clone().unwrap_or_else(|| {
+                            "the screen control queue stopped".to_owned()
+                        }),
+                        Err(_) => "the screen control queue stopped".to_owned(),
+                    };
+                    break Err(anyhow::anyhow!(reason));
+                }
+                permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
+                    probe = None;
+                    if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
+                    continue;
+                }
+                // A finished Computer MCP request must leave the JoinSet
+                // as soon as it is done: a long-lived connection that
+                // lists or calls tools repeatedly would otherwise keep
+                // every completed task handle and output forever.
+                joined = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
+                    #[cfg(test)]
+                    record_mcp_task_reaped();
+                    if let Some(Err(error)) = joined
+                        && error.is_panic()
+                    {
+                        break Err(anyhow::anyhow!(
+                            "a Computer MCP request task panicked"
+                        ));
+                    }
+                    continue;
+                }
+                // One native-input release runs at a time; later requests
+                // coalesce into a trailing release instead of piling up tasks.
+                joined = releases.join_next(), if !releases.is_empty() => {
+                    if matches!(&joined, Some(Err(error)) if error.is_panic()) {
+                        break Err(anyhow::anyhow!(
+                            "a native input release task panicked"
+                        ));
+                    }
+                    if release_pending {
+                        release_pending = false;
+                        spawn_held_input_release(&mut releases, &local_apps);
+                    }
+                    continue;
+                }
+                message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => match message {
+                    Ok(message) => message,
+                    // A Space that stopped answering is indistinguishable
+                    // from a half-open link; end the channel so the daemon
+                    // reconnects instead of waiting forever.
+                    Err(_) => break Err(anyhow::anyhow!(
+                        "the Space stopped sending frames; the channel is half-open"
+                    )),
+                },
+            };
+            match message {
+                Some(Ok(Message::Text(text))) => {
+                    match serde_json::from_str::<HostFrame>(text.as_str()) {
+                        // Observations run outside the action queue. Periodic
+                        // queries must not pile up behind a long shell command.
+                        Ok(HostFrame::Ping) => {
+                            if let Err(error) = observe(DeviceFrame::Pong) {
+                                break Err(error);
+                            }
+                        }
+                        Ok(HostFrame::Cancel { id }) => {
+                            cancels.cancel(id);
+                            // A start is not an action the serial worker
+                            // runs: its own task can commit and answer in
+                            // the poll that first sees the tracker. The
+                            // manager takes the Cancel at once, so the
+                            // start's commit and its answer both refuse.
+                            process_manager.cancel_request(id);
+                            // Release any key or button the native helper
+                            // still holds for this channel; failing to
+                            // confirm marks native input unusable.
+                            request_held_input_release(
+                                &mut releases,
+                                &mut release_pending,
+                                &local_apps,
+                            );
+                            reader_mcp.cancel(id);
+                        }
+                        Ok(HostFrame::McpList { id, server }) => {
+                            // Computer MCP requests run beside the action
+                            // queue: a cold server start must not hold up a
+                            // Pong, a Cancel, or a screen frame, and the set
+                            // is bounded so a Space cannot grow it forever.
+                            if reap_mcp_tasks(&mut mcp_tasks) {
+                                break Err(anyhow::anyhow!("a Computer MCP request task panicked"));
+                            }
+                            if mcp_tasks.len() >= MAX_IN_FLIGHT_MCP_TASKS {
+                                let refusal = DeviceFrame::McpTools {
+                                    id,
+                                    server,
+                                    tools: None,
+                                    error: Some(format!(
+                                        "the Computer already has {MAX_IN_FLIGHT_MCP_TASKS} Computer MCP requests in flight; retry when one finishes"
+                                    )),
+                                };
+                                if !try_queue_answer(&answers, &outbound_bytes, refusal) {
+                                    break Err(anyhow::anyhow!(
+                                        "the Computer MCP refusal could not be queued; closing the channel"
+                                    ));
+                                }
+                            } else {
+                                let mcp = Arc::clone(&reader_mcp);
+                                let answers = answers.clone();
+                                let outbound_bytes = Arc::clone(&outbound_bytes);
+                                let stop = stop.clone();
+                                #[cfg(test)]
+                                record_mcp_task_spawned();
+                                mcp_tasks.spawn(async move {
+                                    let answer = match mcp.list_tools_request(id, &server).await {
+                                        Ok(tools) => DeviceFrame::McpTools {
+                                            id,
+                                            server,
+                                            tools: Some(tools),
+                                            error: None,
+                                        },
+                                        Err(error) => DeviceFrame::McpTools {
+                                            id,
+                                            server,
+                                            tools: None,
+                                            error: Some(error),
+                                        },
+                                    };
+                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                        tracing::warn!(
+                                            target: "neha::computer::mcp",
+                                            "the Computer MCP tool-list answer could not be queued; closing the channel"
+                                        );
+                                        let _ = stop.send(true);
+                                    }
+                                });
+                            }
+                        }
+                        Ok(HostFrame::McpCall {
+                            id,
+                            bot: _,
+                            server,
+                            tool,
+                            arguments,
+                        }) => {
+                            if reap_mcp_tasks(&mut mcp_tasks) {
+                                break Err(anyhow::anyhow!("a Computer MCP request task panicked"));
+                            }
+                            if mcp_tasks.len() >= MAX_IN_FLIGHT_MCP_TASKS {
+                                let refusal = DeviceFrame::Failed {
+                                    id,
+                                    message: format!(
+                                        "the Computer already has {MAX_IN_FLIGHT_MCP_TASKS} Computer MCP requests in flight; retry when one finishes"
+                                    ),
+                                };
+                                if !try_queue_answer(&answers, &outbound_bytes, refusal) {
+                                    break Err(anyhow::anyhow!(
+                                        "the Computer MCP refusal could not be queued; closing the channel"
+                                    ));
+                                }
+                            } else {
+                                let mcp = Arc::clone(&reader_mcp);
+                                let answers = answers.clone();
+                                let outbound_bytes = Arc::clone(&outbound_bytes);
+                                let stop = stop.clone();
+                                #[cfg(test)]
+                                record_mcp_task_spawned();
+                                mcp_tasks.spawn(async move {
+                                    let answer = match mcp.call(id, &server, &tool, arguments).await
+                                    {
+                                        Ok(result) => DeviceFrame::McpResult {
+                                            id,
+                                            content: result.content,
+                                            is_error: result.is_error,
+                                        },
+                                        Err(message) => DeviceFrame::Failed { id, message },
+                                    };
+                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                        tracing::warn!(
+                                            target: "neha::computer::mcp",
+                                            "the Computer MCP tool-call answer could not be queued; closing the channel"
+                                        );
+                                        let _ = stop.send(true);
+                                    }
+                                });
+                            }
+                        }
+                        Ok(HostFrame::QueryPermissions) if worker => {
+                            if let Err(error) = observe(DeviceFrame::Permissions {
+                                permissions: vec![],
+                            }) {
+                                break Err(error);
+                            }
+                        }
+                        Ok(HostFrame::QueryPermissions) => {
+                            // Coalesce requests. Dropping this reader cancels its driver.
+                            probe.get_or_insert_with(|| Box::pin(local_apps.permissions()));
+                        }
+                        // A screen frame asks for a connection of its own,
+                        // so it is answered here rather than executed.
+                        Ok(HostFrame::ScreenOpen { session, bot }) => {
+                            if wait_for_geometry(&mut geometry_applied, &geometry_requested)
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                            open_screen(
+                                FrameContext {
+                                    config: &screen_config,
+                                    hidden: &screen_hidden,
+                                    denied: &screen_denied,
+                                    runtimes: &screen_runtimes,
+                                    active_workspace: &reader_active_workspace,
+                                    workspace_history: &reader_workspace_history,
+                                    current: &screen_current,
+                                    desktops: &desktops,
+                                    local_apps: &local_apps,
+                                    screens: &screens,
+                                    controls: &controls,
+                                    activities: &activities,
+                                    desktop_starts: &desktop_starts,
+                                    draining: &draining,
+                                    stop: None,
+                                    worker,
+                                },
+                                &screens,
+                                &draining,
+                                &answers,
+                                &outbound_bytes,
+                                &stop.subscribe(),
+                                session,
+                                bot,
+                            );
+                        }
+                        Ok(HostFrame::ScreenClose { session }) => {
+                            // The viewer left: whatever its own keys and
+                            // buttons still hold down goes up before the
+                            // desktop outlives it in the grace. Another
+                            // session's held input is not this viewer's to
+                            // release.
+                            let released = viewer_departed(&desktops, &controls, &session);
+                            close_screen(&screens, &session);
+                            if let Err(reason) = released {
+                                break Err(anyhow::anyhow!(reason));
+                            }
+                        }
+                        Ok(HostFrame::ScreenGeometry { geometry }) if worker => {
+                            // Sizing runs on the serial control worker, in
+                            // order with every earlier control frame; the
+                            // geometry barrier below keeps the action worker
+                            // and screen opens behind it. A failure cannot be
+                            // restated on this channel, so the control worker
+                            // ends it and the Space restates the recorded size
+                            // before any action reaches the next desktop.
+                            let sequence = geometry_requested.fetch_add(1, Ordering::SeqCst) + 1;
+                            if control_tx
+                                .send(ControlRequest::ScreenGeometry { geometry, sequence })
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                        }
+                        Ok(HostFrame::ScreenGeometry { .. }) => {}
+                        Ok(HostFrame::SetScreenGeometry { id, geometry }) if worker => {
+                            // The Space records the setting only after this
+                            // acknowledgement, so the control worker sends it
+                            // once the resize has finished, with the refusal
+                            // when one running desktop could not move.
+                            let sequence = geometry_requested.fetch_add(1, Ordering::SeqCst) + 1;
+                            if control_tx
+                                .send(ControlRequest::SetScreenGeometry {
+                                    id,
+                                    geometry,
+                                    sequence,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                        }
+                        Ok(HostFrame::SetScreenGeometry { id, .. }) => {
+                            // Only a Hosted Worker owns Bot desktops; a Local
+                            // Computer cannot change its host's display.
+                            let error = Some(
+                                "only a Hosted Computer has Bot desktops to resize".to_owned(),
+                            );
+                            if !queue_answer(
+                                &answers,
+                                &outbound_bytes,
+                                DeviceFrame::ScreenGeometryApplied { id, error },
+                            )
+                            .await
+                            {
+                                break Err(anyhow::anyhow!(
+                                    "the screen size answer could not be queued"
+                                ));
+                            }
+                        }
+                        Ok(HostFrame::SetWorkspace { id, workspace }) => {
+                            // The working-directory change is answered before
+                            // the action queue: it must not wait behind a long
+                            // shell command, and the Space records the new
+                            // directory only after this acknowledgement.
+                            if control_tx
+                                .send(ControlRequest::SetWorkspace { id, workspace })
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                        }
+                        // Control reaches the reader, not the action
+                        // queue: a User's click must not wait behind a
+                        // long command the Bot is running. A frame that is
+                        // not control still runs in the worker.
+                        Ok(HostFrame::ControlMode { .. } | HostFrame::Control { .. })
+                            if !worker && !local_control => {}
+                        Ok(HostFrame::ControlMode {
+                            session,
+                            bot,
+                            controlled,
+                            held,
+                            generation,
+                        }) => {
+                            if let Err(reason) = apply_control_mode(
+                                &desktops, &controls, &session, &bot, controlled, held, generation,
+                            ) {
+                                break Err(anyhow::anyhow!(reason));
+                            }
+                            if controlled {
+                                // A viewer taking control must not inherit
+                                // a held key or button from the Bot.
+                                request_held_input_release(
+                                    &mut releases,
+                                    &mut release_pending,
+                                    &local_apps,
+                                );
+                            }
+                        }
+                        Ok(HostFrame::Control {
+                            session,
+                            bot,
+                            event,
+                        }) => {
+                            // Injection runs on the channel's blocking
+                            // worker. The reader only queues the event, so
+                            // a long submission or a portal wait never
+                            // holds a Ping, Cancel, ControlMode, or screen
+                            // close behind it. A full queue refuses this
+                            // one event without ending the session.
+                            if let Err(reason) =
+                                submit_control_event(&controls, &session, &bot, event)
+                            {
+                                tracing::debug!(%reason, "Local input unsupported");
+                                if let Err(error) =
+                                    observe(DeviceFrame::ControlRejected { session, reason })
+                                {
+                                    break Err(error);
+                                }
+                            }
+                        }
+                        // A managed session outlives its frame: every
+                        // process frame gets a task of its own, so a wait
+                        // for output never holds an action behind it.
+                        Ok(
+                            frame @ (HostFrame::ProcessStart { .. }
+                            | HostFrame::ProcessRead { .. }
+                            | HostFrame::ProcessPeek { .. }
+                            | HostFrame::ProcessWrite { .. }
+                            | HostFrame::ProcessStop { .. }
+                            | HostFrame::ProcessList { .. }
+                            | HostFrame::ProcessStopScope { .. }
+                            | HostFrame::ProcessStopRun { .. }),
+                        ) => {
+                            if !super::process::spawn(
+                                super::process::ProcessContext {
+                                    active_workspace: Arc::clone(&reader_active_workspace),
+                                    workspace_history: Arc::clone(&reader_workspace_history),
+                                    hidden: screen_hidden.clone(),
+                                    denied: screen_denied.clone(),
+                                    runtimes: Arc::clone(&screen_runtimes),
+                                    worker,
+                                    processes: Arc::clone(&process_manager),
+                                    answers: answers.clone(),
+                                    outbound_bytes: Arc::clone(&outbound_bytes),
+                                    stop: stop.clone(),
+                                    cancels: Arc::clone(&cancels),
+                                    tasks: Arc::clone(&reader_process_tasks),
+                                },
+                                frame,
+                            ) {
+                                break Err(anyhow::anyhow!(
+                                    "the process failure answer could not be queued; closing the channel"
+                                ));
+                            }
+                        }
+                        Ok(frame) => {
+                            // The action worker and screen opens must not
+                            // start before the geometry change the Space sent
+                            // on reconnect has been applied.
+                            if wait_for_geometry(&mut geometry_applied, &geometry_requested)
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                            let size = text.len();
+                            if !within_byte_budget(&inbound_bytes, INBOUND_QUEUE_BYTES, size) {
+                                break Err(anyhow::anyhow!(
+                                    "the Space is sending more than this Computer can run"
+                                ));
+                            }
+                            if frames.try_send((frame, size)).is_err() {
+                                release_bytes(&inbound_bytes, size);
+                                break Err(anyhow::anyhow!(
+                                    "the Space is sending frames faster than this Computer runs them"
+                                ));
+                            }
+                        }
+                        Err(_) => {
+                            break Err(anyhow::anyhow!(
+                                "the Space sent a frame this daemon does not understand"
+                            ));
+                        }
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    break Err(anyhow::anyhow!("the Space closed the channel"));
+                }
+                Some(Ok(Message::Binary(_))) => {
+                    break Err(anyhow::anyhow!("the Space sent a binary frame"));
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Err(error)) => {
+                    // A reset without a close frame means the Space left;
+                    // either way this channel is over.
+                    break Err(anyhow::anyhow!("the Space closed the channel: {error}"));
+                }
+            }
+        };
+        // Tell the worker to stop. The worker owns the running child, so
+        // it stops the action and finishes the whole process tree before
+        // the execute future and its pid are released; the reader must not
+        // reach into another task's child.
+        //
+        // Computer MCP requests are this channel's own tasks: abort and
+        // join every one before the reader returns, so no task or server
+        // child outlives the connection. Their guards kill the process
+        // groups as they drop; `mcp.shutdown` below is the final sweep.
+        mcp_tasks.abort_all();
+        while mcp_tasks.join_next().await.is_some() {
+            #[cfg(test)]
+            record_mcp_task_reaped();
+        }
+        // A native-input release in flight is aborted and joined here, well
+        // before the channel shuts the native helper connections down.
+        releases.abort_all();
+        while releases.join_next().await.is_some() {}
+        let _ = stop.send(true);
+
+        result
+    })
+}
+
+/// Starts the serial action worker that runs queued frames one at a time.
+fn spawn_action_worker(
+    shared: Arc<ChannelShared>,
+    answers: mpsc::Sender<(String, usize)>,
+    mut incoming: mpsc::Receiver<(HostFrame, usize)>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        enum FrameOutcome {
+            Stopped,
+            Cancelled,
+            // A greeting frame is large; boxing keeps the outcome small
+            // now that `Hello` carries its optional managed Python path.
+            Finished(Box<DeviceFrame>),
+        }
+
+        let mut stopped = shared.stop.subscribe();
+        loop {
+            if *stopped.borrow() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => break,
+                frame = incoming.recv() => {
+                    let Some((frame, size)) = frame else { break; };
+                    let req_id = frame.request_id();
+                    if req_id.is_some_and(|id| shared.cancels.take(id)) {
+                        release_bytes(&shared.inbound_bytes, size);
+                        continue;
+                    }
+                    // The reader handles screen open and close frames before
+                    // work enters the queue.
+                    let stop_rx = shared.stop.subscribe();
+                    let outcome = {
+                        let executing = execute_frame(
+                            FrameContext {
+                                config: &shared.config,
+                                hidden: &shared.hidden,
+                                denied: &shared.denied,
+                                runtimes: &shared.runtimes,
+                                active_workspace: &shared.active_workspace,
+                                workspace_history: &shared.workspace_history,
+                                current: &shared.current,
+                                desktops: &shared.desktops,
+                                local_apps: &shared.local_apps,
+                                screens: &shared.screens,
+                                controls: &shared.controls,
+                                activities: &shared.activities,
+                                desktop_starts: &shared.desktop_starts,
+                                draining: &shared.draining,
+                                stop: Some(&stop_rx),
+                                worker: shared.worker,
+                            },
+                            frame,
+                        );
+                        tokio::pin!(executing);
+                        // This task owns the child process the frame may start.
+                        // When the channel goes away or the Space cancels this
+                        // id, it stops that child and ends its whole process
+                        // tree before the execute future and its pid are
+                        // released; no other task touches the child, so the
+                        // cleanup happens exactly once. A future that never
+                        // started owns no child and is just dropped.
+                        let outcome = tokio::select! {
+                            biased;
+                            _ = stopped.changed() => {
+                                if let Ok(mut current) = shared.current.lock()
+                                    && let Some(runtime) = current.take()
+                                {
+                                    runtime.cancel_in_flight();
+                                }
+                                FrameOutcome::Stopped
+                            }
+                            _ = shared.cancels.wait_for(req_id) => {
+                                if let Ok(mut current) = shared.current.lock()
+                                    && let Some(runtime) = current.take()
+                                {
+                                    runtime.cancel_in_flight();
+                                }
+                                FrameOutcome::Cancelled
+                            }
+                            answer = &mut executing => {
+                                FrameOutcome::Finished(Box::new(answer))
+                            }
+                        };
+                        outcome
+                    };
+                    release_bytes(&shared.inbound_bytes, size);
+                    let answer = match outcome {
+                        FrameOutcome::Stopped => break,
+                        FrameOutcome::Cancelled => continue,
+                        FrameOutcome::Finished(answer) => *answer,
+                    };
+                    if !queue_answer(&answers, &shared.outbound_bytes, answer).await {
+                        let _ = shared.stop.send(true);
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = shared.stop.send(true);
+    })
+}
+
+/// Waits until every geometry change the reader handed the control worker has
+/// been applied.
+///
+/// The Space restates a Hosted screen's recorded size on reconnect before it
+/// sends actions; the action worker and screen opens must not start a desktop
+/// at the old size while that resize is still queued on the control worker.
+async fn wait_for_geometry(
+    applied: &mut watch::Receiver<u64>,
+    requested: &AtomicU64,
+) -> Result<(), ()> {
+    let target = requested.load(Ordering::SeqCst);
+    loop {
+        if *applied.borrow_and_update() >= target {
+            return Ok(());
+        }
+        if applied.changed().await.is_err() {
+            return Err(());
+        }
+    }
+}
+
+/// Reaps every finished Computer MCP task, returning whether one panicked.
+fn reap_mcp_tasks(tasks: &mut tokio::task::JoinSet<()>) -> bool {
+    while let Some(joined) = tasks.try_join_next() {
+        #[cfg(test)]
+        record_mcp_task_reaped();
+        if matches!(joined, Err(error) if error.is_panic()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Queues one answer without waiting for room.
+///
+/// Returns false when the answer queue or its byte budget refuses the frame,
+/// so the caller ends the channel instead of letting the Space wait forever.
+fn try_queue_answer(
+    answers: &mpsc::Sender<(String, usize)>,
+    outbound: &AtomicUsize,
+    answer: DeviceFrame,
+) -> bool {
+    let Ok(text) = serde_json::to_string(&answer) else {
+        return false;
+    };
+    let size = text.len();
+    if !within_byte_budget(outbound, OUTBOUND_QUEUE_BYTES, size) {
+        return false;
+    }
+    if answers.try_send((text, size)).is_ok() {
+        return true;
+    }
+    release_bytes(outbound, size);
+    false
+}
+
+/// Starts one release of the native helper's held inputs unless one is already
+/// running; a request that arrives meanwhile is re-issued when it ends.
+fn request_held_input_release(
+    releases: &mut tokio::task::JoinSet<()>,
+    pending: &mut bool,
+    local_apps: &Arc<LocalApps>,
+) {
+    if releases.is_empty() {
+        spawn_held_input_release(releases, local_apps);
+    } else {
+        *pending = true;
+    }
+}
+
+/// Spawns one task that releases every held native key and button.
+fn spawn_held_input_release(releases: &mut tokio::task::JoinSet<()>, local_apps: &Arc<LocalApps>) {
+    let local_apps = Arc::clone(local_apps);
+    releases.spawn(async move {
+        if let Err(error) = local_apps.release_held_inputs().await {
+            tracing::warn!(
+                target: "neha::computer::dsh_cua",
+                error = %error,
+                "releasing held native inputs failed"
+            );
+        }
+    });
 }
 
 async fn finish_channel_task<T>(
@@ -3259,25 +3652,25 @@ mod background_channel_tests {
                 crate::local::mcp::McpConfig::default(),
             ))
         });
-        super::serve_channel(
+        super::serve_channel(super::ChannelDeps {
             config,
-            &hidden,
-            &denied,
+            hidden: &hidden,
+            denied: &denied,
             worker,
             socket,
             runtimes,
             processes,
-            Arc::new(crate::screen_backend::LocalApps::default()),
+            local_apps: Arc::new(crate::screen_backend::LocalApps::default()),
             local_control,
             stop,
-            None,
-            input,
-            desktops,
+            machine: None,
+            screen_input: input,
+            desktops_override: desktops,
             mcp,
             active_workspace,
             workspace_history,
             workspace_store,
-        )
+        })
         .await
     }
 
@@ -4213,7 +4606,211 @@ mod background_channel_tests {
             .await
             .expect("the channel ends after flushing")
             .expect("the channel task ends");
-        assert!(outcome.is_err(), "the failed resize restarts the channel");
+        let error = outcome.expect_err("the failed resize restarts the channel");
+        assert!(
+            error.to_string().contains("screen size change failed"),
+            "the control worker's failure must not be masked by the channel stop: {error}"
+        );
+        desktops.shutdown().await;
+    }
+
+    /// A screen action must wait for the geometry change the Space sent on
+    /// reconnect: the action worker never runs ahead of the control worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restated_screen_size_applies_before_the_next_action() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("a temporary root");
+        let idle = root.path().join("idle.sh");
+        std::fs::write(&idle, "#!/bin/sh\nsleep 60\n").expect("the script is written");
+        std::fs::set_permissions(&idle, std::fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
+        let displays = crate::screen::tests::TestDisplays::new(2);
+        let gate = Arc::new((Mutex::new((false, false)), std::sync::Condvar::new()));
+        let resize_gate = Arc::clone(&gate);
+        let desktops = Arc::new(
+            Desktops::new_with_ready(
+                root.path(),
+                DesktopSettings {
+                    server: idle.to_string_lossy().into_owned(),
+                    window_manager: idle.to_string_lossy().into_owned(),
+                    browser: idle.to_string_lossy().into_owned(),
+                    ibus: None,
+                    displays: displays.range(),
+                    ready_limit: Duration::from_millis(300),
+                    ..DesktopSettings::default()
+                },
+                Arc::new(|_, _| true),
+            )
+            .with_resize_for_test(move |_, _, _| {
+                let (lock, condvar) = &*resize_gate;
+                let mut state = lock.lock().expect("the resize gate lock");
+                state.0 = true;
+                condvar.notify_all();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !state.1 {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    state = condvar
+                        .wait_timeout(state, remaining)
+                        .expect("the resize gate wait")
+                        .0;
+                }
+                Ok(())
+            }),
+        );
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let config = test_config(root.path().join("workspace"));
+        let bot = neha::id::Id::new().to_string();
+        let folder = config.workspace.join(&bot);
+        std::fs::create_dir_all(&folder).expect("the bot folder exists");
+        std::fs::write(folder.join("marker.txt"), "marker").expect("the marker is written");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-resize-barrier"));
+        let (mut client, server) = connect_with_input(
+            processes,
+            config,
+            true,
+            false,
+            None,
+            Some(Arc::clone(&desktops)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        send_host(
+            &mut client,
+            &HostFrame::ScreenGeometry {
+                geometry: ScreenGeometry::Hd,
+            },
+        )
+        .await;
+        send_host(
+            &mut client,
+            &HostFrame::Read {
+                id: 5,
+                bot,
+                bot_folder: None,
+                path: "marker.txt".to_owned(),
+                working_dir: None,
+                working_dir_fallback: false,
+                access: AccessFrame::default(),
+
+                workspace: None,
+            },
+        )
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let entered = {
+                let (lock, _) = &*gate;
+                lock.lock().expect("the resize gate lock").0
+            };
+            if entered {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the control worker entered the resize"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // While the resize is blocked the action must not run.
+        let early =
+            tokio::time::timeout(Duration::from_millis(200), next_device(&mut client)).await;
+        assert!(
+            early.is_err(),
+            "the action answered before the restated screen size applied"
+        );
+        {
+            let (lock, condvar) = &*gate;
+            lock.lock().expect("the resize gate lock").1 = true;
+            condvar.notify_all();
+        }
+        match next_device(&mut client).await {
+            DeviceFrame::Bytes { id, bytes } => {
+                assert_eq!(id, 5);
+                assert_eq!(
+                    super::decode_bytes(&bytes).expect("the file bytes decode"),
+                    b"marker"
+                );
+            }
+            other => panic!("expected the read result, got {other:?}"),
+        }
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        desktops.shutdown().await;
+    }
+
+    /// A failed reconnect resize ends the channel with the control worker's
+    /// real error instead of the stop the failure caused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_restated_screen_size_reports_its_own_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("a temporary root");
+        let idle = root.path().join("idle.sh");
+        std::fs::write(&idle, "#!/bin/sh\nsleep 60\n").expect("the script is written");
+        std::fs::set_permissions(&idle, std::fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
+        let displays = crate::screen::tests::TestDisplays::new(2);
+        let desktops = Arc::new(
+            Desktops::new_with_ready(
+                root.path(),
+                DesktopSettings {
+                    server: idle.to_string_lossy().into_owned(),
+                    window_manager: idle.to_string_lossy().into_owned(),
+                    browser: idle.to_string_lossy().into_owned(),
+                    ibus: None,
+                    displays: displays.range(),
+                    ready_limit: Duration::from_millis(300),
+                    ..DesktopSettings::default()
+                },
+                Arc::new(|_, _| true),
+            )
+            .with_resize_for_test(|_, _, _| {
+                Err(ScreenError::Resize("the X server refused it".to_owned()))
+            }),
+        );
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let config = test_config(root.path().join("workspace"));
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-resize-reconnect"));
+        let (mut client, server) = connect_with_input(
+            processes,
+            config,
+            true,
+            false,
+            None,
+            Some(Arc::clone(&desktops)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        send_host(
+            &mut client,
+            &HostFrame::ScreenGeometry {
+                geometry: ScreenGeometry::Hd,
+            },
+        )
+        .await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        let error = outcome.expect_err("the failed resize restarts the channel");
+        assert!(
+            error
+                .to_string()
+                .contains("could not be applied on reconnect"),
+            "the control worker's failure must not be masked by the channel stop: {error}"
+        );
         desktops.shutdown().await;
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -4456,6 +5053,108 @@ for line in sys.stdin:
         );
         drop(client);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
+    }
+
+    /// A Space that keeps asking for Computer MCP work gets an immediate
+    /// refusal once the in-flight bound is reached, without waiting on a
+    /// server that is already busy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_computer_mcp_task_set_refuses_another_request() {
+        let _mcp_guard = MCP_TEST_LOCK.lock().await;
+        super::reset_mcp_task_counts_for_test();
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("slow_list.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0.1"}}}), flush=True)
+    elif method == "tools/list":
+        time.sleep(30)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "echo", "description": "Echo.", "inputSchema": {"type": "object"}}]}}), flush=True)
+"#,
+        )
+        .unwrap();
+        let host = Arc::new(McpHost::from_config(
+            directory.path(),
+            crate::local::mcp::McpConfig {
+                servers: std::collections::BTreeMap::from([(
+                    "fake".to_owned(),
+                    crate::local::mcp::ServerConfig {
+                        command: "python3".to_owned(),
+                        args: vec![script.to_string_lossy().into_owned()],
+                        env: std::collections::BTreeMap::new(),
+                        cwd: None,
+                        idle_timeout_secs: Some(60),
+                        startup_timeout_secs: None,
+                        call_timeout_secs: None,
+                    },
+                )]),
+            },
+        ));
+        let config = test_config(directory.path().join("workspace"));
+        std::fs::create_dir_all(&config.workspace).unwrap();
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-mcp-bound"));
+        let (mut client, server) = connect_with_input_mcp(
+            Arc::clone(&processes),
+            config,
+            false,
+            false,
+            None,
+            None,
+            Some(Arc::clone(&host)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        let last = 100 + super::MAX_IN_FLIGHT_MCP_TASKS as u64;
+        for id in 100..=last {
+            let request = HostFrame::McpList {
+                id,
+                server: "fake".to_owned(),
+            };
+            client
+                .send(Message::Text(
+                    serde_json::to_string(&request).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+        }
+        // The requests stay in flight on the slow server; the one past the
+        // bound is refused without waiting.
+        let refusal = tokio::time::timeout(Duration::from_secs(10), async {
+            match next_device(&mut client).await {
+                DeviceFrame::McpTools {
+                    id,
+                    tools: None,
+                    error: Some(error),
+                    ..
+                } if id == last => error,
+                other => panic!("expected the refusal for {last}, got {other:?}"),
+            }
+        })
+        .await
+        .expect("the refusal arrives while the first requests wait");
+        assert!(refusal.contains("in flight"), "{refusal}");
+        assert_eq!(
+            super::mcp_task_counts_for_test().0,
+            super::MAX_IN_FLIGHT_MCP_TASKS,
+            "only the admitted requests spawned tasks"
+        );
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
             .await
             .expect("the channel ends")
             .expect("the channel task ends");

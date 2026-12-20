@@ -6,7 +6,7 @@
 //! `DSH Computer Use.app` launcher and Unix socket, on Windows through the
 //! `--serve` connector and a per-user named pipe.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(windows)]
 use std::path::Path;
 #[cfg(unix)]
@@ -55,6 +55,41 @@ pub(crate) struct BotEntry {
     state: BotAppState,
 }
 
+/// The largest number of targetable applications one Bot tracks at once.
+///
+/// An inventory larger than this is refused instead of letting one Bot's
+/// reference state grow without bound.
+pub(super) const MAX_APPS_PER_BOT: usize = 128;
+
+/// The most element observations one Bot keeps for `@obs-N:e<id>` targets.
+pub(super) const MAX_OBSERVATIONS_PER_BOT: usize = 32;
+
+/// The most per-window activity marks one application keeps before folding
+/// them fail-closed into [`ActivityWindow::Any`].
+pub(super) const MAX_ACTIVITY_WINDOWS_PER_APP: usize = 128;
+
+/// Which window one activity mark was observed in.
+///
+/// `None` is activity the helper reported without a window, `Id` is one named
+/// window, and `Any` is the fail-closed bucket a busy application folds its
+/// per-window marks into once they exceed [`MAX_ACTIVITY_WINDOWS_PER_APP`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ActivityWindow {
+    None,
+    Id(String),
+    Any,
+}
+
+/// The newest unobserved activity sequence numbers for one application and
+/// window, split by whether a User or another program produced it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ActivityMark {
+    /// The latest `external-input` sequence, or 0 when no user activity is pending.
+    pub(super) external_seq: u64,
+    /// The latest non-user sequence, or 0 when no other activity is pending.
+    pub(super) other_seq: u64,
+}
+
 /// One Bot's application references, observations, and coordinate cache.
 #[derive(Default)]
 pub(crate) struct BotAppState {
@@ -67,16 +102,26 @@ pub(crate) struct BotAppState {
     pub(super) latest_app: Option<String>,
     pub(super) next_app: u64,
     pub(super) next_obs: u64,
+    /// The monotonic clock behind the observation cache's least-recently-used
+    /// order.
+    pub(super) next_observation_use: u64,
     pub(super) coordinates: Coordinates,
-    /// Window activity rows drained from the helper that no successful
-    /// observation has covered yet. Rows for one window are preserved while
+    /// Window activity drained from the helper that no successful observation
+    /// has covered yet, keyed by the helper's application handle and window.
+    ///
+    /// Each mark is a pair of sequence numbers assigned before an observation
+    /// reads the helper state, so an observation consumes only the activity
+    /// that predates its boundary. Marks for one window are preserved while
     /// another window is observed or acted on, so an unrelated window can
     /// never hide real activity in the target window.
     ///
-    /// The queue is bounded only by the helper's activity session lifetime
-    /// (and this Bot's channel); rows for windows the Bot never observes or
-    /// acts on accumulate until then rather than being dropped unsafely.
-    pub(super) activity: Vec<Value>,
+    /// When one application exceeds [`MAX_ACTIVITY_WINDOWS_PER_APP`] tracked
+    /// windows its marks fold into [`ActivityWindow::Any`] with the largest
+    /// sequence numbers kept, so the Bot blocks on that application rather than
+    /// silently dropping the User's activity.
+    pub(super) activity: HashMap<(String, ActivityWindow), ActivityMark>,
+    /// The monotonic sequence handed to each drained activity row.
+    pub(super) next_activity_seq: u64,
     /// The app reference and window of the most recent targeted action.
     ///
     /// A batch's trailing observation that names neither app nor window uses
@@ -95,6 +140,118 @@ pub(super) struct Observation {
     /// helper always does; an older response omits it and leaves target
     /// validation to the helper.
     pub(super) complete_elements: bool,
+    /// The LRU clock value of the last use of this observation's references.
+    pub(super) last_used: u64,
+}
+
+impl BotAppState {
+    /// Records one use of an observation's element references for LRU order.
+    pub(super) fn touch_observation(&mut self, reference: &str) {
+        self.next_observation_use += 1;
+        let clock = self.next_observation_use;
+        if let Some(observation) = self.observations.get_mut(reference) {
+            observation.last_used = clock;
+        }
+    }
+
+    /// Keeps one new observation and evicts the least recently used ones
+    /// beyond [`MAX_OBSERVATIONS_PER_BOT`].
+    pub(super) fn insert_observation(&mut self, reference: String, mut observation: Observation) {
+        self.next_observation_use += 1;
+        observation.last_used = self.next_observation_use;
+        self.observations.insert(reference, observation);
+        while self.observations.len() > MAX_OBSERVATIONS_PER_BOT {
+            let Some(oldest) = self
+                .observations
+                .iter()
+                .min_by_key(|(_, observation)| observation.last_used)
+                .map(|(reference, _)| reference.clone())
+            else {
+                break;
+            };
+            self.observations.remove(&oldest);
+            self.latest_observation
+                .retain(|_, latest| latest != &oldest);
+        }
+    }
+
+    /// Points one application reference at its current helper handle,
+    /// forgetting state bound to an earlier handle when it restarted.
+    pub(super) fn set_app_handle(&mut self, app_ref: &str, handle: String) {
+        if let Some(previous) = self.app_refs.insert(app_ref.to_owned(), handle.clone())
+            && previous != handle
+        {
+            self.coordinates.forget_app(&previous);
+            self.activity
+                .retain(|(activity_handle, _), _| activity_handle != &previous);
+            let stale: Vec<String> = self
+                .observations
+                .iter()
+                .filter(|(_, observation)| observation.app_ref == app_ref)
+                .map(|(reference, _)| reference.clone())
+                .collect();
+            for reference in stale {
+                self.observations.remove(&reference);
+                self.latest_observation
+                    .retain(|_, latest| latest != &reference);
+            }
+        }
+    }
+
+    /// Forgets every selector, handle, window, observation, coordinate frame,
+    /// and activity mark of one application that exited.
+    pub(super) fn forget_app(&mut self, app_ref: &str) {
+        if let Some(handle) = self.app_refs.remove(app_ref) {
+            self.coordinates.forget_app(&handle);
+            self.activity
+                .retain(|(activity_handle, _), _| activity_handle != &handle);
+        }
+        let removed: Vec<String> = self
+            .observations
+            .iter()
+            .filter(|(_, observation)| observation.app_ref == app_ref)
+            .map(|(reference, _)| reference.clone())
+            .collect();
+        for reference in removed {
+            self.observations.remove(&reference);
+            self.latest_observation
+                .retain(|_, latest| latest != &reference);
+        }
+        self.selector_refs
+            .retain(|_, reference| reference != app_ref);
+        self.app_names.remove(app_ref);
+        self.windows.retain(|_, owner| owner != app_ref);
+        if self.latest_app.as_deref() == Some(app_ref) {
+            self.latest_app = None;
+        }
+        if self
+            .last_scope
+            .as_ref()
+            .is_some_and(|(app, _)| app == app_ref)
+        {
+            self.last_scope = None;
+        }
+    }
+
+    /// Forgets every application reference whose selector is no longer in the
+    /// live application inventory.
+    pub(super) fn retain_live_apps(&mut self, live_selectors: &HashSet<String>) {
+        self.selector_refs
+            .retain(|selector, _| live_selectors.contains(selector));
+        let live: HashSet<String> = self.selector_refs.values().cloned().collect();
+        let stale: Vec<String> = self
+            .app_refs
+            .keys()
+            .filter(|reference| !live.contains(*reference))
+            .cloned()
+            .collect();
+        for app_ref in stale {
+            self.forget_app(&app_ref);
+        }
+        let known: HashSet<String> = self.app_refs.keys().cloned().collect();
+        self.selector_refs
+            .retain(|_, reference| known.contains(reference));
+    }
 }
 
 pub(super) struct ElementInfo {
@@ -1190,5 +1347,137 @@ mod tests {
                 "{name} must stay targetable"
             );
         }
+    }
+
+    fn observation(app_ref: &str, handle: &str, window: Option<&str>) -> Observation {
+        Observation {
+            app_ref: app_ref.to_owned(),
+            app_handle: handle.to_owned(),
+            window_id: window.map(ToOwned::to_owned),
+            snapshot_id: "snap".to_owned(),
+            elements: HashMap::new(),
+            complete_elements: true,
+            last_used: 0,
+        }
+    }
+
+    #[test]
+    fn the_observation_cache_evicts_the_least_recently_used_observation() {
+        let mut state = BotAppState::default();
+        for index in 1..=MAX_OBSERVATIONS_PER_BOT {
+            let reference = format!("obs-{index}");
+            state.insert_observation(reference.clone(), observation("app-1", "h1", Some("w1")));
+            state
+                .latest_observation
+                .insert(("app-1".to_owned(), Some(format!("w{index}"))), reference);
+        }
+        // Use the oldest observation: it must survive the next insertion.
+        state.touch_observation("obs-1");
+        state.insert_observation("obs-33".to_owned(), observation("app-1", "h1", Some("w1")));
+        assert_eq!(state.observations.len(), MAX_OBSERVATIONS_PER_BOT);
+        assert!(
+            state.observations.contains_key("obs-1"),
+            "the recently used observation stays"
+        );
+        assert!(
+            !state.observations.contains_key("obs-2"),
+            "the least recently used observation is evicted"
+        );
+        assert!(state.observations.contains_key("obs-33"));
+        assert!(
+            state
+                .latest_observation
+                .values()
+                .all(|reference| reference != "obs-2"),
+            "the evicted observation leaves the latest map"
+        );
+    }
+
+    #[test]
+    fn a_live_inventory_forgets_every_reference_to_an_exited_application() {
+        let mut state = BotAppState::default();
+        state
+            .selector_refs
+            .insert("sel-1".to_owned(), "app-1".to_owned());
+        state
+            .selector_refs
+            .insert("sel-2".to_owned(), "app-2".to_owned());
+        state.app_refs.insert("app-1".to_owned(), "h1".to_owned());
+        state.app_refs.insert("app-2".to_owned(), "h2".to_owned());
+        state
+            .app_names
+            .insert("app-1".to_owned(), "Notes".to_owned());
+        state
+            .app_names
+            .insert("app-2".to_owned(), "Terminal".to_owned());
+        state.windows.insert("w1".to_owned(), "app-1".to_owned());
+        state.windows.insert("w2".to_owned(), "app-2".to_owned());
+        state
+            .coordinates
+            .observe("h1", &[("w1".to_owned(), 800.0, 600.0)], None);
+        state
+            .coordinates
+            .observe("h2", &[("w2".to_owned(), 800.0, 600.0)], None);
+        state.activity.insert(
+            ("h1".to_owned(), ActivityWindow::Id("w1".to_owned())),
+            ActivityMark {
+                external_seq: 1,
+                other_seq: 0,
+            },
+        );
+        state.activity.insert(
+            ("h2".to_owned(), ActivityWindow::Id("w2".to_owned())),
+            ActivityMark {
+                external_seq: 2,
+                other_seq: 0,
+            },
+        );
+        state.insert_observation("obs-1".to_owned(), observation("app-1", "h1", Some("w1")));
+        state.insert_observation("obs-2".to_owned(), observation("app-2", "h2", Some("w2")));
+        state.latest_observation.insert(
+            ("app-2".to_owned(), Some("w2".to_owned())),
+            "obs-2".to_owned(),
+        );
+        state.latest_app = Some("app-2".to_owned());
+        state.last_scope = Some(("app-2".to_owned(), Some("w2".to_owned())));
+
+        // Terminal exited; Notes is still running.
+        state.retain_live_apps(&HashSet::from(["sel-1".to_owned()]));
+
+        assert!(state.selector_refs.contains_key("sel-1"));
+        assert!(state.app_refs.contains_key("app-1"));
+        assert!(state.app_names.contains_key("app-1"));
+        assert!(state.windows.contains_key("w1"));
+        assert!(state.observations.contains_key("obs-1"));
+        assert!(state.activity.keys().any(|(handle, _)| handle == "h1"));
+        assert_eq!(
+            state
+                .coordinates
+                .convert("h1", "w1", 500, 500, true)
+                .unwrap(),
+            (400.0, 300.0)
+        );
+
+        assert!(!state.selector_refs.contains_key("sel-2"));
+        assert!(!state.app_refs.contains_key("app-2"));
+        assert!(!state.app_names.contains_key("app-2"));
+        assert!(!state.windows.contains_key("w2"));
+        assert!(!state.observations.contains_key("obs-2"));
+        assert!(
+            !state
+                .latest_observation
+                .contains_key(&("app-2".to_owned(), Some("w2".to_owned())))
+        );
+        assert!(!state.activity.keys().any(|(handle, _)| handle == "h2"));
+        assert_eq!(
+            state
+                .coordinates
+                .convert("h2", "w2", 1, 1, true)
+                .unwrap_err()
+                .code,
+            "STALE_SNAPSHOT"
+        );
+        assert_eq!(state.latest_app, None);
+        assert_eq!(state.last_scope, None);
     }
 }

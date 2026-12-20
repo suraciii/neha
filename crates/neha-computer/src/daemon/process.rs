@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::local::{
@@ -57,12 +57,48 @@ pub(super) struct ProcessContext {
 /// start that is still waiting for its first output cannot outlive the channel
 /// it answers for. The set keeps only unfinished tasks, so a long-lived
 /// channel does not grow it without bound.
-#[derive(Default)]
 pub(super) struct ProcessTasks {
     handles: Mutex<Vec<JoinHandle<()>>>,
+    /// Bounds `Start`/`Read`/`Peek`/`Write`/`List`, whose reads may wait for
+    /// output for minutes.
+    general_permits: Arc<Semaphore>,
+    /// Bounds `ProcessStop` on its own, so a channel full of long reads can
+    /// still stop a session.
+    stop_permits: Arc<Semaphore>,
+}
+
+/// How many process frames other than `ProcessStop` may run at once in one
+/// channel.
+const MAX_IN_FLIGHT_PROCESS_TASKS: usize = 64;
+/// How many `ProcessStop` frames may run at once in one channel.
+const MAX_IN_FLIGHT_PROCESS_STOPS: usize = 32;
+
+impl Default for ProcessTasks {
+    fn default() -> Self {
+        Self::with_permits(MAX_IN_FLIGHT_PROCESS_TASKS, MAX_IN_FLIGHT_PROCESS_STOPS)
+    }
 }
 
 impl ProcessTasks {
+    fn with_permits(general: usize, stop: usize) -> Self {
+        Self {
+            handles: Mutex::new(Vec::new()),
+            general_permits: Arc::new(Semaphore::new(general)),
+            stop_permits: Arc::new(Semaphore::new(stop)),
+        }
+    }
+
+    /// Claims one permit for a frame, or returns `None` when its class is
+    /// already at its bound.
+    fn try_permit(&self, frame: &HostFrame) -> Option<OwnedSemaphorePermit> {
+        let permits = if matches!(frame, HostFrame::ProcessStop { .. }) {
+            &self.stop_permits
+        } else {
+            &self.general_permits
+        };
+        Arc::clone(permits).try_acquire_owned().ok()
+    }
+
     /// Adds one task to the set, dropping the handles that already finished.
     fn track(&self, handle: JoinHandle<()>) {
         let mut handles = self
@@ -164,12 +200,15 @@ impl Served {
 }
 
 /// Serves one process frame on its own task.
-pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
+///
+/// Returns false when a refusal could not be queued, so the reader can end
+/// the channel instead of leaving the Space waiting forever.
+pub(super) fn spawn(context: ProcessContext, frame: HostFrame) -> bool {
     // A Run's end is a notice, not a request: there is nothing to answer, and
     // ending the sessions must not wait for their exits.
     if let HostFrame::ProcessStopRun { bot, run } = &frame {
         context.processes.cancel_run(ProcessOwner { bot, run });
-        return;
+        return true;
     }
     // A scope stop is the Space's cascade, not an answer to a Run's tool call:
     // it names no request and expects no result frame.
@@ -182,8 +221,26 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         context
             .processes
             .stop_scope(bot, owner_key.as_deref(), session.as_deref());
-        return;
+        return true;
     }
+    // Claim the bound before touching the manager: a refused frame reserves
+    // nothing, and a spawned task owns its permit until it ends. `ProcessStop`
+    // draws from its own bound so a long read can never starve it.
+    let Some(permit) = context.tasks.try_permit(&frame) else {
+        let Some(id) = frame.request_id() else {
+            return true;
+        };
+        let message = if matches!(frame, HostFrame::ProcessStop { .. }) {
+            format!(
+                "the Computer already has {MAX_IN_FLIGHT_PROCESS_STOPS} process stops in flight; retry shortly"
+            )
+        } else {
+            format!(
+                "the Computer already has {MAX_IN_FLIGHT_PROCESS_TASKS} process requests in flight; wait for one to finish and retry"
+            )
+        };
+        return context.answer(DeviceFrame::Failed { id, message });
+    };
     let request_id = frame.request_id();
     // Reserve the slot here, where the reader holds the frame, and not in
     // the task: a StopRun or a Cancel the reader serves next finds this
@@ -215,6 +272,7 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
     };
     let tasks = Arc::clone(&context.tasks);
     let task = tokio::spawn(async move {
+        let _permit = permit;
         // Subscribe before any work: a stop or disconnect that already
         // happened must be seen here, and one that lands while the start waits
         // wakes this task.
@@ -256,6 +314,7 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         let _ = start.answer(served.start_exited, || context.answer(served.answer));
     });
     tasks.track(task);
+    true
 }
 
 /// Serves one process frame and builds its answer.
@@ -1291,6 +1350,175 @@ mod tests {
             )
             .collect();
         // Read acquired `answer_lock` first, so commit/enqueue order stays [2, 3].
+        assert_eq!(ids, vec![2, 3]);
+        tasks.join_all().await;
+    }
+
+    /// The general process bound refuses a new request at once, while a
+    /// `ProcessStop` still draws from its own bound and ends the long read
+    /// without waiting for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_process_request_bound_still_admits_a_stop() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let run = neha::id::Id::new().to_string();
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut received) = mpsc::channel(8);
+        let (stop, _stop_rx) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::with_permits(1, 1));
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            HostFrame::ProcessStart {
+                working_dir_fallback: false,
+                id: 1,
+                bot: bot.clone(),
+                bot_folder: None,
+                ensure_shared: false,
+                run: run.clone(),
+                command: "exec sleep 30".to_owned(),
+                pty: false,
+                working_dir: None,
+                cwd: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                wait_ms: 0,
+
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                max_ttl_secs: None,
+                unwatched_idle_ttl_secs: None,
+
+                workspace: None,
+            },
+        );
+        let (text, _) = received.recv().await.expect("start answers");
+        let DeviceFrame::Result { output, .. } =
+            serde_json::from_str::<DeviceFrame>(&text).unwrap()
+        else {
+            panic!("start failed: {text}");
+        };
+        let started: crate::ProcessReply = serde_json::from_str(&output.text).unwrap();
+        let session = started.session;
+        // Let the start task finish and release the only general permit.
+        tasks.join_all().await;
+
+        // One long read now holds the whole general bound.
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            HostFrame::ProcessRead {
+                id: 2,
+                bot: bot.clone(),
+                run: run.clone(),
+                session: session.clone(),
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+                wait_ms: 30_000,
+                wait_for_exit: false,
+
+                owner_key: None,
+                view: crate::channel::ProcessReadView::Stream,
+                watch_idle_secs: None,
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            spawn(
+                context(
+                    &workspace,
+                    &bot,
+                    &processes,
+                    answers.clone(),
+                    stop.clone(),
+                    &tasks,
+                ),
+                HostFrame::ProcessList {
+                    id: 4,
+                    bot: bot.clone(),
+                    run: run.clone(),
+                    owner_key: None,
+                    include_all_background: false,
+                },
+            ),
+            "the refusal itself is queued"
+        );
+        let (refusal, _) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("the refusal arrives promptly")
+            .expect("the channel stays open");
+        match serde_json::from_str::<DeviceFrame>(&refusal).unwrap() {
+            DeviceFrame::Failed { id, message } => {
+                assert_eq!(id, 4);
+                assert!(message.contains("in flight"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+
+        let begin = std::time::Instant::now();
+        assert!(
+            spawn(
+                context(
+                    &workspace,
+                    &bot,
+                    &processes,
+                    answers.clone(),
+                    stop.clone(),
+                    &tasks,
+                ),
+                HostFrame::ProcessStop {
+                    id: 3,
+                    bot: bot.clone(),
+                    run: run.clone(),
+                    session: session.clone(),
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+
+                    owner_key: None,
+                },
+            ),
+            "a stop is admitted on its own bound"
+        );
+        let (first, _) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("first reply arrives promptly")
+            .expect("channel open");
+        let (second, _) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("second reply arrives promptly")
+            .expect("channel open");
+        assert!(
+            begin.elapsed() < Duration::from_secs(5),
+            "stop stalled behind the 30s read: {:?}",
+            begin.elapsed()
+        );
+        let ids: Vec<u64> = [first, second]
+            .into_iter()
+            .map(
+                |raw| match serde_json::from_str::<DeviceFrame>(&raw).unwrap() {
+                    DeviceFrame::Result { id, .. } => id,
+                    other => panic!("unexpected frame: {other:?}"),
+                },
+            )
+            .collect();
         assert_eq!(ids, vec![2, 3]);
         tasks.join_all().await;
     }

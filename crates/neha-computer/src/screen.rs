@@ -482,7 +482,7 @@ impl Desktops {
         let mut resized = Vec::new();
         let mut failure = None;
         for display in displays {
-            match self.resize_display(display, width, height) {
+            match self.resize_display(display, width, height).await {
                 Ok(()) => resized.push(display),
                 Err(error) => {
                     failure = Some(error);
@@ -497,7 +497,11 @@ impl Desktops {
                 (Some((old_width, old_height)), false) => {
                     let mut restored = true;
                     for display in resized {
-                        if self.resize_display(display, old_width, old_height).is_err() {
+                        if self
+                            .resize_display(display, old_width, old_height)
+                            .await
+                            .is_err()
+                        {
                             restored = false;
                         }
                     }
@@ -519,10 +523,27 @@ impl Desktops {
     }
 
     /// Resizes one running display, or a unit test's replacement for it.
-    fn resize_display(&self, display: u16, width: u16, height: u16) -> Result<(), ScreenError> {
+    ///
+    /// The real RandR call opens an X connection and may block, so it runs on
+    /// the blocking pool instead of stalling the channel's async tasks.
+    async fn resize_display(
+        &self,
+        display: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<(), ScreenError> {
         match &self.resize_override {
             Some(resize) => resize(display, width, height),
-            None => resize_display(display, width, height),
+            None => {
+                match tokio::task::spawn_blocking(move || resize_display(display, width, height))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(ScreenError::Resize(format!(
+                        "the display resize task failed: {error}"
+                    ))),
+                }
+            }
         }
     }
 

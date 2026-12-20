@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::agent::{
-    BotAppState, Bounds, ElementInfo, Observation, WindowInfo, protected_app_identity,
+    ActivityWindow, BotAppState, Bounds, ElementInfo, MAX_ACTIVITY_WINDOWS_PER_APP,
+    MAX_APPS_PER_BOT, Observation, WindowInfo, protected_app_identity,
 };
 use super::connection::SharedConnection;
 use super::protocol::{
@@ -135,6 +136,29 @@ fn update_window_maps(
     for window in windows.iter().filter(|window| keep(window)) {
         state.windows.insert(window.id.clone(), app_ref.to_owned());
     }
+    // A window the application no longer reports is closed: its element
+    // references and screenshot bindings are gone with it. Activity marks are
+    // deliberately kept here: only an observation of the application's scope
+    // (or the application itself exiting) consumes them.
+    let closed: Vec<String> = state
+        .observations
+        .iter()
+        .filter(|(_, observation)| {
+            observation.app_ref == app_ref
+                && observation.window_id.as_ref().is_some_and(|window| {
+                    !windows
+                        .iter()
+                        .any(|candidate| &candidate.id == window && keep(candidate))
+                })
+        })
+        .map(|(reference, _)| reference.clone())
+        .collect();
+    for reference in closed {
+        state.observations.remove(&reference);
+        state
+            .latest_observation
+            .retain(|_, latest| latest != &reference);
+    }
 }
 
 fn geometry(windows: &[WindowInfo]) -> Vec<(String, f64, f64)> {
@@ -156,6 +180,30 @@ where
 {
     let apps = call(connection, config, "listApps", json!({})).await?;
     let apps = apps.as_array().cloned().unwrap_or_default();
+    // The running applications name every selector that is still alive.
+    // References to applications that exited are forgotten before the
+    // inventory is enriched, so an exited application cannot pin memory.
+    let mut live_selectors = std::collections::HashSet::new();
+    for app_row in &apps {
+        let Some(app_object) = app_row.as_object() else {
+            continue;
+        };
+        if app_object.get("isRunning").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let name = string_field(app_object, "name").unwrap_or_default();
+        let id = string_field(app_object, "id");
+        let pid = app_object.get("pid").and_then(Value::as_u64);
+        if let Some(selector) = match (id, pid, name.is_empty()) {
+            (Some(id), _, _) if !id.is_empty() => Some(id.to_owned()),
+            (_, Some(pid), _) => Some(pid.to_string()),
+            (_, _, false) => Some(name.to_owned()),
+            _ => None,
+        } {
+            live_selectors.insert(selector);
+        }
+    }
+    state.retain_live_apps(&live_selectors);
     // One process snapshot covers every application so a large inventory does
     // not scan the whole process table once per app.
     let processes = crate::screen_backend::local::processes();
@@ -237,6 +285,14 @@ where
         let app_ref = match state.selector_refs.get(&selector) {
             Some(existing) if state.app_refs.contains_key(existing) => existing.clone(),
             _ => {
+                if state.app_refs.len() >= MAX_APPS_PER_BOT {
+                    return Err(NativeError::refused(
+                        "TOO_MANY_APPS",
+                        format!(
+                            "more than {MAX_APPS_PER_BOT} targetable applications are running; close some and call app_windows again"
+                        ),
+                    ));
+                }
                 let number = state.next_app + 1;
                 state.next_app = number;
                 let reference = format!("app-{number}");
@@ -246,7 +302,7 @@ where
                 reference
             }
         };
-        state.app_refs.insert(app_ref.clone(), app_handle.clone());
+        state.set_app_handle(&app_ref, app_handle.clone());
         state
             .app_names
             .insert(app_ref.clone(), resolved_name.clone());
@@ -462,6 +518,13 @@ fn resolve_target_scope(
     window_context: Option<&str>,
 ) -> Result<TargetRef, NativeError> {
     let resolved = resolve_target(state, target, app_context, window_context)?;
+    if let Some(reference) = target
+        .strip_prefix('@')
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(reference, _)| reference)
+    {
+        state.touch_observation(reference);
+    }
     state.last_scope = Some((resolved.app_ref.clone(), resolved.window_id.clone()));
     Ok(resolved)
 }
@@ -736,19 +799,7 @@ fn expect_dispatched(result: &Value, method: &str) -> Result<(), NativeError> {
     }
 }
 
-fn activity_refusal(rows: &[Value]) -> NativeError {
-    let mut windows = Vec::new();
-    let mut external = false;
-    for row in rows {
-        if let Some(window) = row.get("windowId").and_then(Value::as_str)
-            && !windows.iter().any(|existing| existing == window)
-        {
-            windows.push(window.to_owned());
-        }
-        if row.get("source").and_then(Value::as_str) == Some("external-input") {
-            external = true;
-        }
-    }
+fn activity_refusal(windows: &[String], external: bool) -> NativeError {
     let actor = if external {
         "a user"
     } else {
@@ -770,8 +821,9 @@ fn activity_refusal(rows: &[Value]) -> NativeError {
 /// Drains the helper's pending window-activity rows into this Bot's queue.
 ///
 /// `takeWindowActivity` is destructive on the helper side, so every drained
-/// row is kept in [`BotAppState::activity`] until an observation covers its
-/// own application and window. Draining never discards rows for other windows.
+/// row becomes a sequence-numbered mark in [`BotAppState::activity`] until an
+/// observation covers its own application and window. Draining never discards
+/// marks for other windows.
 async fn refresh_activity<S>(
     connection: &SharedConnection<S>,
     config: &ClientConfig,
@@ -782,19 +834,149 @@ where
 {
     let value = call(connection, config, "takeWindowActivity", json!({})).await?;
     if let Some(rows) = value.as_array() {
-        state.activity.extend(rows.iter().cloned());
+        record_activity(state, rows);
     }
     Ok(())
 }
 
-/// Whether one activity row belongs to the action's own target.
+/// Records drained activity rows into the Bot's bounded mark table.
+fn record_activity(state: &mut BotAppState, rows: &[Value]) {
+    for row in rows {
+        let Some(app_handle) = row.get("appHandle").and_then(Value::as_str) else {
+            continue;
+        };
+        let window = match row
+            .get("windowId")
+            .and_then(Value::as_str)
+            .filter(|window| !window.is_empty())
+        {
+            Some(window) => ActivityWindow::Id(window.to_owned()),
+            None => ActivityWindow::None,
+        };
+        state.next_activity_seq += 1;
+        let sequence = state.next_activity_seq;
+        let external = row.get("source").and_then(Value::as_str) == Some("external-input");
+        let mark = state
+            .activity
+            .entry((app_handle.to_owned(), window))
+            .or_default();
+        if external {
+            mark.external_seq = mark.external_seq.max(sequence);
+        } else {
+            mark.other_seq = mark.other_seq.max(sequence);
+        }
+        fold_activity_windows(state, app_handle);
+    }
+}
+
+/// Folds one application's marks fail-closed into [`ActivityWindow::Any`]
+/// once it tracks more windows than [`MAX_ACTIVITY_WINDOWS_PER_APP`].
+///
+/// The folded mark keeps the largest sequence number of every folded mark, so
+/// an observation boundary can still tell which activity predates it.
+fn fold_activity_windows(state: &mut BotAppState, app_handle: &str) {
+    let tracked = state
+        .activity
+        .keys()
+        .filter(|(handle, window)| handle == app_handle && !matches!(window, ActivityWindow::Any))
+        .count();
+    if tracked <= MAX_ACTIVITY_WINDOWS_PER_APP {
+        return;
+    }
+    let mut folded = state
+        .activity
+        .remove(&(app_handle.to_owned(), ActivityWindow::Any))
+        .unwrap_or_default();
+    let keys: Vec<(String, ActivityWindow)> = state
+        .activity
+        .keys()
+        .filter(|(handle, window)| handle == app_handle && !matches!(window, ActivityWindow::Any))
+        .cloned()
+        .collect();
+    for key in keys {
+        if let Some(mark) = state.activity.remove(&key) {
+            folded.external_seq = folded.external_seq.max(mark.external_seq);
+            folded.other_seq = folded.other_seq.max(mark.other_seq);
+        }
+    }
+    state
+        .activity
+        .insert((app_handle.to_owned(), ActivityWindow::Any), folded);
+}
+
+/// The windows and whether a User produced the pending activity blocking one
+/// action scope.
 ///
 /// A window-less scope (a macOS application-wide observation) matches every
 /// window of that application. Activity in unrelated windows never blocks an
-/// action aimed at another window.
-fn activity_matches(row: &Value, app_handle: &str, window: Option<&str>) -> bool {
-    row.get("appHandle").and_then(Value::as_str) == Some(app_handle)
-        && window.is_none_or(|window| row.get("windowId").and_then(Value::as_str) == Some(window))
+/// action aimed at another window. A folded [`ActivityWindow::Any`] mark names
+/// no window, so it blocks every action aimed at its application.
+fn pending_activity(
+    state: &BotAppState,
+    app_handle: &str,
+    window: Option<&str>,
+) -> Option<(Vec<String>, bool)> {
+    let mut windows = Vec::new();
+    let mut external = false;
+    let mut pending = false;
+    for ((handle, scope), mark) in &state.activity {
+        if handle != app_handle || (mark.external_seq == 0 && mark.other_seq == 0) {
+            continue;
+        }
+        let matches = match (window, scope) {
+            (Some(window), ActivityWindow::Id(activity_window)) => activity_window == window,
+            (Some(_), ActivityWindow::Any) => true,
+            (Some(_), ActivityWindow::None) => false,
+            (None, _) => true,
+        };
+        if !matches {
+            continue;
+        }
+        pending = true;
+        external |= mark.external_seq > 0;
+        if let ActivityWindow::Id(activity_window) = scope
+            && !windows.iter().any(|existing| existing == activity_window)
+        {
+            windows.push(activity_window.clone());
+        }
+    }
+    pending.then(|| {
+        windows.sort();
+        (windows, external)
+    })
+}
+
+/// Consumes every pending mark at or before one observation's boundary.
+///
+/// A window-scoped observation covers only its own window, keeping other
+/// windows' marks and the fail-closed [`ActivityWindow::Any`] bucket. An
+/// application-wide observation covers every mark of the application,
+/// including the folded bucket.
+fn consume_activity(
+    state: &mut BotAppState,
+    app_handle: &str,
+    window: Option<&str>,
+    boundary: u64,
+) {
+    state.activity.retain(|(handle, scope), mark| {
+        if handle != app_handle {
+            return true;
+        }
+        let covered = match (window, scope) {
+            (Some(window), ActivityWindow::Id(activity_window)) => activity_window == window,
+            (None, _) => true,
+            (Some(_), _) => false,
+        };
+        if covered {
+            if mark.external_seq <= boundary {
+                mark.external_seq = 0;
+            }
+            if mark.other_seq <= boundary {
+                mark.other_seq = 0;
+            }
+        }
+        mark.external_seq > 0 || mark.other_seq > 0
+    });
 }
 
 fn ensure_no_activity(
@@ -802,16 +984,9 @@ fn ensure_no_activity(
     app_handle: &str,
     window: Option<&str>,
 ) -> Result<(), NativeError> {
-    let matching: Vec<Value> = state
-        .activity
-        .iter()
-        .filter(|row| activity_matches(row, app_handle, window))
-        .cloned()
-        .collect();
-    if matching.is_empty() {
-        Ok(())
-    } else {
-        Err(activity_refusal(&matching))
+    match pending_activity(state, app_handle, window) {
+        Some((windows, external)) => Err(activity_refusal(&windows, external)),
+        None => Ok(()),
     }
 }
 
@@ -1707,7 +1882,7 @@ where
     // rows up to this boundary; rows captured after the read are new activity
     // and stay queued for the next action.
     refresh_activity(connection, config, state).await?;
-    let activity_boundary = state.activity.len();
+    let activity_boundary = state.next_activity_seq;
     let state_result = call(connection, config, "getState", params).await?;
     let object = require_object(&state_result)?;
     if string_field(object, "appHandle") != Some(app_handle.as_str()) {
@@ -1758,7 +1933,7 @@ where
     match call(connection, config, "takeWindowActivity", json!({})).await {
         Ok(value) => {
             if let Some(rows) = value.as_array() {
-                state.activity.extend(rows.iter().cloned());
+                record_activity(state, rows);
             }
         }
         Err(error) if error.fatal => return Err(error),
@@ -1768,19 +1943,15 @@ where
             "draining window activity after observation failed"
         ),
     }
-    // Consume only the pre-observation rows belonging to the observed
+    // Consume only the pre-observation marks belonging to the observed
     // application/window. Other windows' activity, and anything that arrived
-    // during the read, stays queued.
-    let mut kept = Vec::with_capacity(state.activity.len());
-    for (index, row) in std::mem::take(&mut state.activity).into_iter().enumerate() {
-        if index < activity_boundary
-            && activity_matches(&row, &app_handle, selected_window.as_deref())
-        {
-            continue;
-        }
-        kept.push(row);
-    }
-    state.activity = kept;
+    // during the read, stays pending.
+    consume_activity(
+        state,
+        &app_handle,
+        selected_window.as_deref(),
+        activity_boundary,
+    );
 
     let mut elements = HashMap::new();
     let mut complete_elements = false;
@@ -1805,7 +1976,7 @@ where
     let number = state.next_obs + 1;
     state.next_obs = number;
     let observation = format!("obs-{number}");
-    state.observations.insert(
+    state.insert_observation(
         observation.clone(),
         Observation {
             app_ref: app_ref.clone(),
@@ -1814,6 +1985,7 @@ where
             snapshot_id,
             elements,
             complete_elements,
+            last_used: 0,
         },
     );
     state
@@ -2400,6 +2572,139 @@ mod tests {
         truncate_text(&mut text, 11);
         assert!(text.starts_with(&"é".repeat(5)));
         assert!(text.ends_with("[observation text truncated]\n"));
+    }
+
+    fn activity_value(app: &str, window: Option<&str>, source: &str) -> Value {
+        let mut row = json!({"appHandle": app, "source": source});
+        if let Some(window) = window {
+            row["windowId"] = json!(window);
+        }
+        row
+    }
+
+    fn window_info(id: &str) -> WindowInfo {
+        WindowInfo {
+            id: id.to_owned(),
+            title: String::new(),
+            bounds: Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            on_screen: true,
+            on_current_space: Some(true),
+            cache_only: false,
+        }
+    }
+
+    #[test]
+    fn observations_consume_only_activity_at_or_before_their_boundary() {
+        let mut state = BotAppState::default();
+        let old = activity_value("h1", Some("w1"), "external-input");
+        record_activity(&mut state, std::slice::from_ref(&old));
+        let boundary = state.next_activity_seq;
+        let new = activity_value("h1", Some("w1"), "external-input");
+        record_activity(&mut state, &[new]);
+        consume_activity(&mut state, "h1", Some("w1"), boundary);
+        assert_eq!(
+            pending_activity(&state, "h1", Some("w1")),
+            Some((vec!["w1".to_owned()], true)),
+            "activity captured after the boundary stays pending"
+        );
+        let boundary = state.next_activity_seq;
+        consume_activity(&mut state, "h1", Some("w1"), boundary);
+        assert_eq!(pending_activity(&state, "h1", Some("w1")), None);
+        assert!(state.activity.is_empty());
+    }
+
+    #[test]
+    fn a_busy_application_folds_its_activity_into_a_fail_closed_bucket() {
+        let mut state = BotAppState::default();
+        let rows: Vec<Value> = (0..=MAX_ACTIVITY_WINDOWS_PER_APP)
+            .map(|index| {
+                let window = format!("w{index}");
+                activity_value("h1", Some(&window), "external-input")
+            })
+            .collect();
+        record_activity(&mut state, &rows);
+        assert_eq!(
+            state.activity.len(),
+            1,
+            "the per-window marks folded into one bucket"
+        );
+        let folded = state
+            .activity
+            .get(&("h1".to_owned(), ActivityWindow::Any))
+            .copied()
+            .expect("the fold keeps an Any mark");
+        assert_eq!(
+            folded.external_seq, state.next_activity_seq,
+            "the fold preserves the largest sequence"
+        );
+        assert!(ensure_no_activity(&state, "h1", Some("w0")).is_err());
+        assert!(ensure_no_activity(&state, "h1", Some("w128")).is_err());
+        assert!(ensure_no_activity(&state, "h1", None).is_err());
+        // A window-scoped observation does not consume the folded bucket.
+        let boundary = state.next_activity_seq;
+        consume_activity(&mut state, "h1", Some("w0"), boundary);
+        assert!(ensure_no_activity(&state, "h1", Some("w0")).is_err());
+        // An application-wide observation does, at its own boundary.
+        consume_activity(&mut state, "h1", None, boundary);
+        assert!(state.activity.is_empty());
+    }
+
+    #[test]
+    fn a_closed_window_drops_its_observations_but_never_its_activity() {
+        let mut state = BotAppState::default();
+        state
+            .selector_refs
+            .insert("sel-1".to_owned(), "app-1".to_owned());
+        state.app_refs.insert("app-1".to_owned(), "h1".to_owned());
+        for window in ["w1", "w2"] {
+            state.windows.insert(window.to_owned(), "app-1".to_owned());
+            state.insert_observation(
+                format!("obs-{window}"),
+                Observation {
+                    app_ref: "app-1".to_owned(),
+                    app_handle: "h1".to_owned(),
+                    window_id: Some(window.to_owned()),
+                    snapshot_id: "snap".to_owned(),
+                    elements: HashMap::new(),
+                    complete_elements: true,
+                    last_used: 0,
+                },
+            );
+            state.latest_observation.insert(
+                ("app-1".to_owned(), Some(window.to_owned())),
+                format!("obs-{window}"),
+            );
+        }
+        record_activity(
+            &mut state,
+            &[
+                activity_value("h1", Some("w1"), "external-input"),
+                activity_value("h1", Some("w2"), "external-input"),
+            ],
+        );
+        update_window_maps(&mut state, "app-1", &[window_info("w2")], None);
+        assert!(!state.windows.contains_key("w1"));
+        assert!(state.observations.contains_key("obs-w2"));
+        assert!(
+            !state.observations.contains_key("obs-w1"),
+            "a closed window's element references are dropped"
+        );
+        assert!(
+            !state
+                .latest_observation
+                .contains_key(&("app-1".to_owned(), Some("w1".to_owned()))),
+            "a closed window's latest observation is dropped"
+        );
+        assert!(
+            ensure_no_activity(&state, "h1", Some("w1")).is_err(),
+            "closing a window never discards its pending activity"
+        );
+        assert!(ensure_no_activity(&state, "h1", Some("w2")).is_err());
     }
 }
 
@@ -3611,8 +3916,12 @@ mod helper_tests {
         .unwrap();
         let queued: Vec<&str> = state
             .activity
-            .iter()
-            .filter_map(|row| row.get("windowId").and_then(Value::as_str))
+            .keys()
+            .filter(|(handle, _)| handle == "h1")
+            .filter_map(|(_, window)| match window {
+                ActivityWindow::Id(window) => Some(window.as_str()),
+                _ => None,
+            })
             .collect();
         assert_eq!(
             queued,
@@ -3636,8 +3945,12 @@ mod helper_tests {
         );
         let queued: Vec<&str> = state
             .activity
-            .iter()
-            .filter_map(|row| row.get("windowId").and_then(Value::as_str))
+            .keys()
+            .filter(|(handle, _)| handle == "h1")
+            .filter_map(|(_, window)| match window {
+                ActivityWindow::Id(window) => Some(window.as_str()),
+                _ => None,
+            })
             .collect();
         assert_eq!(
             queued,
