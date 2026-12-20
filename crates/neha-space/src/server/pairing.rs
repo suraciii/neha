@@ -13,7 +13,6 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::identity::PairingAttempts;
 use crate::identity::PairingState;
 use crate::identity::ticket::{self, TicketError};
 use neha::diagnostics::scrub_error;

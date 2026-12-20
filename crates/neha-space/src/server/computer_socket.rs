@@ -46,6 +46,7 @@ use neha::id::Id;
 use neha::record::ScreenGeometry;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
+use crate::screens::control::screen_generation;
 use neha_computer::channel::{
     CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, DeviceFrame,
     HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
@@ -58,10 +59,7 @@ use tracing::Instrument as _;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::proxy::computer_origin;
-use super::{
-    AcceptedSocket, ApiError, SpaceServer, bearer, computer_is_recorded, identity_error,
-    screen_generation,
-};
+use super::{AcceptedSocket, ApiError, SpaceServer, bearer, computer_is_recorded, identity_error};
 
 /// How long a Computer may take to send its Hello.
 ///
@@ -1280,7 +1278,7 @@ async fn handle_computer_socket(
                         neha_record::billing::ComputeRefusal::StoreUnavailable
                     ) {
                         let code = crate::workers::DrainCode::for_refusal(&refusal);
-                        let reason = crate::space::workers::compute_drain_reason(&refusal);
+                        let reason = crate::workers::compute_drain_reason(&refusal);
                         refuse_reconnecting_compute(
                             &server,
                             runtime,
@@ -1863,7 +1861,7 @@ async fn handle_computer_socket(
         if let Some(refusal) = refusal
             && let Some(runtime) = &server.worker_runtime
         {
-            let reason = crate::space::workers::compute_drain_reason(&refusal);
+            let reason = crate::workers::compute_drain_reason(&refusal);
             runtime.mark_draining_with_code(
                 computer,
                 &reason,

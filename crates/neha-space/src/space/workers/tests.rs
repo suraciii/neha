@@ -3540,7 +3540,7 @@ mod archive_tests {
             Some(unassigned),
             "the earliest deadline stays unassigned_since"
         );
-        crate::space::workers::archive::record_workspace_awake(
+        crate::workers::archive::record_workspace_awake(
             &fixture.server.store,
             Some(&fixture.runtime),
             fixture.computer,
@@ -3580,7 +3580,7 @@ mod archive_tests {
             .unwrap();
         let unassigned_at = now + 1;
         let ((), ()) = tokio::join!(
-            crate::space::workers::archive::record_workspace_stop(
+            crate::workers::archive::record_workspace_stop(
                 &fixture.server.store,
                 Some(&fixture.runtime),
                 fixture.computer,

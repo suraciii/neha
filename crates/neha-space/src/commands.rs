@@ -55,8 +55,8 @@ use neha_bot::runtime::SharedRuntime as BotRuntime;
 use neha_record::conversation::drafts::MessageDraft;
 
 use crate::error::ApiError;
+use crate::identity::PairingAttempts;
 use crate::secrets::Secrets;
-use crate::server::PairingAttempts;
 use crate::state::SharedRuntime;
 use crate::workers::WorkerRuntime;
 use neha_record::state::{BotView, ComputerView, RuleView, State, StateAccess};

@@ -94,6 +94,7 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-deployment/src/postgres/mod.rs",
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
+        "crates/neha-space/src/workers/archive.rs",
         "crates/neha-space/src/postgres/mod.rs",
         "crates/neha-space/src/space/workers.rs",
         "crates/neha-space/src/space/workers/archive.rs",

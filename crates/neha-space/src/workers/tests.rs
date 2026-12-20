@@ -20,8 +20,9 @@ use super::reset;
 use super::{DemandKind, WorkerPhase, WorkerRuntime};
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
-use crate::space::workers::{computer_active, snapshot, workspace_path};
+use crate::space::workers::snapshot;
 use crate::state::SharedRuntime;
+use crate::workers::{computer_active, workspace_path};
 use neha_record::state::State;
 use neha_supervisor_client::{CreateOutcome, ResetTracking, WorkerConfig, build_http_client};
 #[test]
@@ -70,7 +71,7 @@ fn a_manager_drain_reason_never_carries_owner_amounts() {
         resets_at: neha::time::Timestamp::now(),
         for_owner: true,
     };
-    let reason = crate::space::workers::compute_drain_reason(&refusal);
+    let reason = crate::workers::compute_drain_reason(&refusal);
     assert!(
         !reason.contains('$') && !reason.contains("12,345") && !reason.contains("12.34"),
         "a manager drain reason leaked owner amounts: {reason}"

@@ -127,6 +127,7 @@ CHAOS_CRATE_FILES = {
     "crates/neha-space/src/space/workers/archive.rs",
     "crates/neha-space/src/space_backend.rs",
     "crates/neha-space/src/workers.rs",
+    "crates/neha-space/src/workers/archive.rs",
     "crates/neha-space/src/workers/reset.rs",
     "crates/neha/src/schema.rs",
 }
