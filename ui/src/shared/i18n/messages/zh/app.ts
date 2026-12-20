@@ -1976,7 +1976,7 @@ const app: Record<AppKey, string> = {
     "“无需询问”规则只用于自动审批，标准和最少打扰模式不会使用。",
   "settings.approvals.exceptions.allow.empty": "还没有为自动审批保存规则。",
   "settings.approvals.exceptions.allow.note":
-    "人话「不再询问」规则仅用于自动审批；确定性放行规则在所有模式生效。",
+    "人话「无需询问」规则仅用于自动审批；确定性放行规则在所有模式生效。",
   "settings.approvals.exceptions.allow.switchAuto": "切换到自动审批",
   "settings.approvals.exceptions.allow.title": "无需询问",
   "settings.approvals.exceptions.ask.allModes": "在所有审批模式下生效。",
