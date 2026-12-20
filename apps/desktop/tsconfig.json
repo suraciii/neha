@@ -14,5 +14,5 @@
     "forceConsistentCasingInFileNames": true
   },
   "include": ["src/**/*.js"],
-  "exclude": ["src/preload.template.js", "src/preload.js"]
+  "exclude": ["src/preload.template.js"]
 }

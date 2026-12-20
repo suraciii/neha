@@ -16,6 +16,109 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 // this map into the file and desktop-check regenerates it.
 const CHANNELS = __CHANNELS__;
 
+/**
+ * The Remote Access settings a trusted page sends for one save.
+ * @typedef {{
+ *   enabled?: unknown,
+ *   externalOrigin?: unknown,
+ *   port?: unknown,
+ *   preventSleep?: unknown,
+ *   trustedProxies?: unknown,
+ *   mode?: unknown,
+ *   relayUrl?: unknown,
+ *   relayToken?: unknown,
+ *   clearRelayToken?: unknown,
+ * }} RemoteAccessInput
+ *
+ * @typedef {{ initial?: unknown }} LocaleOptions
+ * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown }} NotifyPayload
+ *
+ * The launcher's bridge. Every call is authorized again in the main process.
+ * @typedef {{
+ *   chooseLocal: () => Promise<unknown>,
+ *   connectRemote: (url: unknown) => Promise<unknown>,
+ *   waitRemoteLogin: () => Promise<unknown>,
+ *   cancelRemoteLogin: () => Promise<unknown>,
+ *   remoteAccess: () => Promise<unknown>,
+ *   setRemoteAccess: (config: RemoteAccessInput) => Promise<unknown>,
+ *   testRemoteAccess: (origin?: unknown) => Promise<unknown>,
+ *   showPhonePairing: () => Promise<unknown>,
+ *   onRemoteAccessChanged: (callback: (view: unknown) => void) => () => void,
+ *   getPreferences: () => Promise<unknown>,
+ *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
+ *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
+ *   platform: string,
+ * }} TrustedDesktopBridge
+ *
+ * The trusted Spaces picker's bridge.
+ * @typedef {{
+ *   list: () => Promise<unknown>,
+ *   open: (key: unknown) => Promise<unknown>,
+ *   add: (url: unknown) => Promise<unknown>,
+ *   remove: (key: unknown) => Promise<unknown>,
+ *   rename: (key: unknown, label: unknown) => Promise<unknown>,
+ *   sync: () => Promise<unknown>,
+ *   hostedRoot: () => Promise<unknown>,
+ *   openYourSpaces: () => Promise<unknown>,
+ *   close: () => Promise<unknown>,
+ *   onChanged: (callback: () => void) => () => void,
+ *   onLayout: (callback: (layout: unknown) => void) => () => void,
+ * }} TrustedSpacesBridge
+ *
+ * The trusted updater pane's bridge.
+ * @typedef {{
+ *   state: () => Promise<unknown>,
+ *   check: () => Promise<unknown>,
+ *   download: () => Promise<unknown>,
+ *   setReceiveBeta: (enabled: unknown) => Promise<unknown>,
+ *   install: (confirmed?: boolean) => Promise<unknown>,
+ *   dismiss: () => Promise<unknown>,
+ *   openReleaseNotes: () => Promise<unknown>,
+ *   onChanged: (callback: (state: unknown) => void) => () => void,
+ * }} TrustedUpdaterBridge
+ *
+ * A Space page's narrow bridge.
+ * @typedef {{
+ *   openSpaces: (rect: unknown, locale: unknown) => Promise<unknown>,
+ *   getSpaceLabel: () => Promise<unknown>,
+ *   localComputerId: (candidateId: unknown) => Promise<unknown>,
+ *   pairLocalComputer: () => Promise<unknown>,
+ *   retryLocalComputer: () => Promise<unknown>,
+ *   localComputerStatus: () => Promise<unknown>,
+ *   pickLocalFolder: () => Promise<unknown>,
+ *   openLocalWorkspace: (botFolder?: unknown) => Promise<unknown>,
+ *   resolveDroppedFolderPath: (file: File) => Promise<string | null>,
+ *   openSpaceFile: (fileId: unknown, fileName: unknown) => Promise<unknown>,
+ *   saveSpaceFileAs: (fileId: unknown, fileName: unknown) => Promise<unknown>,
+ *   saveSpaceExportAs: (fileName: unknown) => Promise<unknown>,
+ *   onLocalComputerCode: (callback: (payload: unknown) => void) => () => void,
+ *   onLocalComputerState: (callback: (payload: unknown) => void) => () => void,
+ *   notify: (payload: NotifyPayload | null | undefined) => void,
+ *   onNotificationOpen: (callback: (target: unknown) => void) => () => void,
+ *   hostedRoot: () => Promise<unknown>,
+ *   openYourSpaces: () => Promise<unknown>,
+ *   onOpenPhoneConnect: (callback: () => void) => () => void,
+ *   spaceOpenRemoteAccess: () => Promise<unknown>,
+ *   onSpaceAttention: (callback: (payload: unknown) => void) => () => void,
+ *   getPreferences: () => Promise<unknown>,
+ *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
+ *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
+ *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
+ * }} SpaceDesktopBridge
+ */
+
+/**
+ * Wraps a page callback as an ipcRenderer listener, dropping the event argument
+ * and typing the payload the channel carries.
+ * @template T
+ * @param {(payload: T) => void} callback
+ * @returns {(event: unknown, payload: T) => void}
+ */
+function channelListener(callback) {
+  return (_event, payload) => callback(payload);
+}
+
 const pageKind = process.argv.includes("--neha-root")
   ? "root"
   : process.argv.includes("--neha-space")
@@ -23,7 +126,9 @@ const pageKind = process.argv.includes("--neha-root")
     : "trusted";
 
 if (pageKind === "trusted" && window.location.protocol === "neha:") {
-  contextBridge.exposeInMainWorld("nehaDesktop", {
+  contextBridge.exposeInMainWorld(
+    "nehaDesktop",
+    /** @type {TrustedDesktopBridge} */ ({
     // Opening the Local Space always starts this machine's Local Computer;
     // there is no separate opt-in.
     chooseLocal: () => ipcRenderer.invoke(CHANNELS.chooseLocal),
@@ -36,6 +141,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // probe runs in the main process; a Space page never receives these.
     remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),
     setRemoteAccess: (config) => {
+      /** @type {Record<string, unknown>} */
       const payload = {
         enabled: config?.enabled === true,
         externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
@@ -70,7 +176,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // settings while this page is open. The payload is the new view so the
     // page can re-render without another request.
     onRemoteAccessChanged: (callback) => {
-      const listener = (_event, view) => callback(view);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
     },
@@ -91,15 +197,18 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // A change from another view or the native menu re-renders this page
     // without another request.
     onPreferencesChanged: (callback) => {
-      const listener = (_event, preferences) => callback(preferences);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.preferencesChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
     },
     // Exposes the shell's operating system without guessing from the user agent.
     platform: process.platform,
-  });
+    }),
+  );
 
-  contextBridge.exposeInMainWorld("nehaSpaces", {
+  contextBridge.exposeInMainWorld(
+    "nehaSpaces",
+    /** @type {TrustedSpacesBridge} */ ({
     list: () => ipcRenderer.invoke(CHANNELS.spacesList),
     open: (key) => ipcRenderer.invoke(CHANNELS.spacesOpen, String(key)),
     add: (url) => ipcRenderer.invoke(CHANNELS.spacesAdd, String(url)),
@@ -115,13 +224,16 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       return () => ipcRenderer.removeListener(CHANNELS.spacesChanged, listener);
     },
     onLayout: (callback) => {
-      const listener = (_event, layout) => callback(layout);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.spacesLayout, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spacesLayout, listener);
     },
-  });
+    }),
+  );
 
-  contextBridge.exposeInMainWorld("nehaUpdater", {
+  contextBridge.exposeInMainWorld(
+    "nehaUpdater",
+    /** @type {TrustedUpdaterBridge} */ ({
     state: () => ipcRenderer.invoke(CHANNELS.updaterState),
     check: () => ipcRenderer.invoke(CHANNELS.updaterCheck),
     download: () => ipcRenderer.invoke(CHANNELS.updaterDownload),
@@ -132,13 +244,16 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),
     openReleaseNotes: () => ipcRenderer.invoke(CHANNELS.updaterReleaseNotes),
     onChanged: (callback) => {
-      const listener = (_event, state) => callback(state);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.updaterChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.updaterChanged, listener);
     },
-  });
+    }),
+  );
 } else if (pageKind === "space") {
-  contextBridge.exposeInMainWorld("nehaDesktop", {
+  contextBridge.exposeInMainWorld(
+    "nehaDesktop",
+    /** @type {SpaceDesktopBridge} */ ({
     openSpaces: (rect, locale) =>
       ipcRenderer.invoke(
         CHANNELS.spaceOpenPicker,
@@ -205,12 +320,12 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         typeof fileName === "string" ? fileName : "",
       ),
     onLocalComputerCode: (callback) => {
-      const listener = (_event, payload) => callback(payload);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);
       return () => ipcRenderer.removeListener(CHANNELS.localComputerCode, listener);
     },
     onLocalComputerState: (callback) => {
-      const listener = (_event, payload) => callback(payload);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.localComputerState, listener);
       return () => ipcRenderer.removeListener(CHANNELS.localComputerState, listener);
     },
@@ -231,7 +346,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         .catch(() => {});
     },
     onNotificationOpen: (callback) => {
-      const listener = (_event, target) => callback(target);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.notificationOpen, listener);
       return () => ipcRenderer.removeListener(CHANNELS.notificationOpen, listener);
     },
@@ -248,7 +363,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // process refuses Hosted Spaces and subframes.
     spaceOpenRemoteAccess: () => ipcRenderer.invoke(CHANNELS.spaceOpenRemoteAccess),
     onSpaceAttention: (callback) => {
-      const listener = (_event, payload) => callback(payload);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.spaceAttention, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spaceAttention, listener);
     },
@@ -267,9 +382,10 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
       ),
     onPreferencesChanged: (callback) => {
-      const listener = (_event, preferences) => callback(preferences);
+      const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.preferencesChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
     },
-  });
+    }),
+  );
 }

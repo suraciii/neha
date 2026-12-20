@@ -34,6 +34,9 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     workspaceOpenError,
     setWorkspaceOpenError,
   } = props.workspace;
+  // Read the parent's Computer through an accessor so the detail follows a
+  // refreshed record instead of pinning the first object it was rendered with.
+  const computer = () => props.computer;
   // Only the owner of a Local Computer changes its working directory. Another
   // User reads no path and no control for a machine they do not own.
   const ownsComputer = (computer: Computer) => computer.owner === props.accountId;
@@ -105,7 +108,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   // refusal stays on the row as a quiet sentence rather than a banner.
   async function openWorkspace(): Promise<void> {
     if (props.busy || workspaceOpening()) return;
-    const viewing = props.computer.id;
+    const viewing = computer().id;
     setWorkspaceOpenError(null);
     setWorkspaceOpening(true);
     const result = await openLocalWorkspaceOnThisComputer();
@@ -117,20 +120,20 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     setWorkspaceOpenError(reason !== "" ? reason : t("settings.computers.workspace.openFailed"));
   }
 
-  function renderWorkspace(computer: Computer) {
+  function renderWorkspace() {
     return (
-      <Show when={computer.kind === "local" && ownsComputer(computer)}>
+      <Show when={computer().kind === "local" && ownsComputer(computer())}>
         <div class="computer-working-dir">
           <h3 class="computer-bots__title">{t("settings.computers.workspace.title")}</h3>
           <Show
-            when={editingWorkspace(computer)}
+            when={editingWorkspace(computer())}
             fallback={
               <div class="computer-working-dir__row">
                 <span
                   class="mono computer-working-dir__path"
-                  title={computer.workspace === "" ? undefined : computer.workspace}
+                  title={computer().workspace === "" ? undefined : computer().workspace}
                 >
-                  {computer.workspace.trim() === "" ? "—" : computer.workspace}
+                  {computer().workspace.trim() === "" ? "—" : computer().workspace}
                 </span>
                 <Show when={props.canOpenWorkspace}>
                   <Button
@@ -145,8 +148,8 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                 <Button
                   variant="quiet"
                   size="sm"
-                  disabled={props.busy || computer.online !== true}
-                  onClick={() => beginWorkspaceEdit(computer)}
+                  disabled={props.busy || computer().online !== true}
+                  onClick={() => beginWorkspaceEdit(computer())}
                 >
                   {t("settings.computers.workspace.change")}
                 </Button>
@@ -157,17 +160,17 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               class="computer-working-dir__edit"
               onSubmit={(event) => {
                 event.preventDefault();
-                void saveWorkspace(computer);
+                void saveWorkspace(computer());
               }}
             >
               <FolderField
-                id={`computer-workspace-${computer.id}`}
+                id={`computer-workspace-${computer().id}`}
                 name="computer_workspace"
                 ariaLabel={t("settings.computers.workspace.title")}
-                computerId={computer.id}
-                value={workspaceDraftOf(computer)}
+                computerId={computer().id}
+                value={workspaceDraftOf(computer())}
                 disabled={props.busy || workspaceSaving()}
-                onInput={(value) => patchWorkspaceDraft(computer, value)}
+                onInput={(value) => patchWorkspaceDraft(computer(), value)}
               />
               <div class="field-row">
                 <Button
@@ -175,8 +178,8 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                   disabled={
                     props.busy ||
                     workspaceSaving() ||
-                    workspaceDraftOf(computer).trim() === "" ||
-                    workspaceDraftOf(computer).trim() === computer.workspace
+                    workspaceDraftOf(computer()).trim() === "" ||
+                    workspaceDraftOf(computer()).trim() === computer().workspace
                   }
                 >
                   {t("common.save")}
@@ -191,7 +194,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               </div>
             </form>
           </Show>
-          <Show when={computer.online !== true}>
+          <Show when={computer().online !== true}>
             <p class="computer-working-dir__offline" role="status">
               {t("settings.computers.workspace.offline")}
             </p>
@@ -216,5 +219,5 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
     );
   }
 
-  return renderWorkspace(props.computer);
+  return renderWorkspace();
 }

@@ -833,6 +833,39 @@ test("two callers share the one Local Space start in flight", async (t) => {
   assert.equal(second, first);
 });
 
+test("a Space start without a listening address closes its child and fails clearly", async (t) => {
+  const main = loadMain(t);
+  const child = fakeStartChild();
+  main.context.__child = child;
+  main.context.__kills = 0;
+  vm.runInContext(
+    `
+      startSpace = async () => {
+        server = __child;
+        return { child: __child, listening: undefined, setup: undefined, browser: undefined };
+      };
+      // Stop the child through its own kill hook so the close path stays
+      // platform-independent: on Windows the shell otherwise shells out to
+      // taskkill, which the harness turns into a no-op for a synthetic pid.
+      killTree = (target) => {
+        __kills += 1;
+        target.kill();
+      };
+    `,
+    main.context,
+  );
+  const error = await vm.runInContext("ensureLocalSpace()", main.context).then(
+    () => {
+      throw new Error("the start should have failed");
+    },
+    (reason) => reason,
+  );
+  assert.match(error.message, /listening address/);
+  assert.equal(main.context.__kills, 1, "the child is closed through the shell's kill path");
+  assert.equal(child.killed, true, "the child that never printed an address is closed");
+  assert.equal(vm.runInContext("server", main.context), undefined);
+});
+
 test("opening the Local Space waits for the old Computer to stop", async (t) => {
   const main = loadMain(t);
   let release;

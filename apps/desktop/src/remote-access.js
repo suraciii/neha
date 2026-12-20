@@ -196,7 +196,7 @@ async function probeRemoteAccess(origin, options = {}) {
  * phone pairing.
  *
  * @typedef {import("./shell-context").ShellContext} ShellContext
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 function createRemoteAccessShell({ ctx, electron, lib }) {
   const { powerSaveBlocker } = electron;
@@ -986,7 +986,7 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     try {
       const entry = ctx.spaces.get(selection.LOCAL_KEY);
       const alreadyOpen =
-        Boolean(entry) &&
+        entry !== undefined &&
         Boolean(ctx.liveView(entry.view)) &&
         entry.online !== false &&
         Boolean(ctx.server) &&
@@ -994,15 +994,16 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       if (alreadyOpen) {
         await ctx.showSpace(selection.LOCAL_KEY);
         const shown = ctx.spaces.get(selection.LOCAL_KEY);
-        if (!shown || shown.view.webContents.isDestroyed()) {
+        const view = shown?.view;
+        if (!view || view.webContents.isDestroyed()) {
           return { ok: false, message: "The Local Space page is not available." };
         }
         // The cached startup URL keeps `/setup#token` for the child's lifetime;
         // a client that finished setup shows `/` in the live view. Only a page
         // still on setup must not receive the dialog request.
-        const liveUrl = shown.view.webContents.getURL?.() ?? "";
+        const liveUrl = view.webContents.getURL?.() ?? "";
         if (!ctx.isSetupPath(liveUrl)) {
-          shown.view.webContents.send(CHANNELS.spaceOpenPhoneConnect);
+          view.webContents.send(CHANNELS.spaceOpenPhoneConnect);
         }
         return { ok: true };
       }

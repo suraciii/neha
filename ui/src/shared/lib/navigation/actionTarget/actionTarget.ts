@@ -1,7 +1,7 @@
 // The action targets an `action` Card or a deep link can name. Every target
 // is a fixed kind the client knows how to navigate to; a URL, a raw path, or
 // any field outside the contract's whitelist is refused outright.
-import { isEntityId } from "@/shared/lib/primitives/uuid/uuid";
+import { isEntityId } from "@/shared/lib/primitives";
 
 export const ACTION_SETTINGS_SECTIONS = [
   "preferences",

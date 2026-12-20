@@ -5,7 +5,7 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { standingRelative } from "@/pages/chat/model/standing";
 import { catalogs, setLocale } from "@/shared/i18n";
-import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain/cnProviders";
+import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain";
 import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
 import { formatMicroUsd, MICRO_USD_PER_USD } from "@/shared/lib/usage";
 

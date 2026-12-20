@@ -8,7 +8,7 @@
 const { messages: desktopMessages } = require("./i18n");
 
 /**
- * @param {{ ctx: import("./shell-context").ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 module.exports = function createDeepLink({ ctx, electron, lib }) {
   const { app, net, protocol, session, shell } = electron;

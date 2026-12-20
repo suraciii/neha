@@ -27,6 +27,9 @@ interface ComputerRuntimeSectionProps {
 export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProps) {
   const { policyDraft, setPolicyDraft, screenGeometryDraft, setScreenGeometryDraft } =
     props.runtime;
+  // Read the parent's Computer through an accessor so the detail follows a
+  // refreshed record instead of pinning the first object it was rendered with.
+  const computer = () => props.computer;
 
   function screenGeometryOf(computer: Computer): ScreenGeometry {
     const draft = screenGeometryDraft();
@@ -48,19 +51,19 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
     setScreenGeometryDraft(null);
   }
 
-  function renderScreenGeometry(computer: Computer) {
+  function renderScreenGeometry() {
     return (
-      <Show when={computerOffersScreen(computer)}>
+      <Show when={computerOffersScreen(computer())}>
         <div class="computer-policy">
           <h3 class="computer-bots__title">{t("settings.computers.screen.title")}</h3>
           <p class="computer-policy__hint">{t("settings.computers.screen.hint")}</p>
-          <Show when={!computer.online}>
+          <Show when={!computer().online}>
             <p class="computer-policy__hint">{t("settings.computers.screen.offline")}</p>
           </Show>
           <SegmentedControl<ScreenGeometry>
             label={t("settings.computers.screen.title")}
-            value={screenGeometryOf(computer)}
-            disabled={props.busy || !computer.online}
+            value={screenGeometryOf(computer())}
+            disabled={props.busy || !computer().online}
             items={[
               {
                 value: "standard",
@@ -71,7 +74,7 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
                 label: t("settings.computers.screen.hd"),
               },
             ]}
-            onChange={(geometry) => void chooseScreenGeometry(computer, geometry)}
+            onChange={(geometry) => void chooseScreenGeometry(computer(), geometry)}
           />
         </div>
       </Show>
@@ -103,9 +106,9 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
     setPolicyDraft(null);
   }
 
-  function renderExecutionPolicy(computer: Computer) {
+  function renderExecutionPolicy() {
     return (
-      <Show when={computer.kind === "local"}>
+      <Show when={computer().kind === "local"}>
         <div class="computer-policy">
           <h3 class="computer-bots__title">{t("settings.computers.policy.title")}</h3>
           <p class="computer-policy__hint">{t("settings.computers.policy.hint")}</p>
@@ -114,11 +117,11 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
               {(policy) => (
                 <Radio
                   class="row settings-choice"
-                  name={`computer_execution_policy_${computer.id}`}
+                  name={`computer_execution_policy_${computer().id}`}
                   value={policy}
-                  checked={executionPolicyOf(computer) === policy}
+                  checked={executionPolicyOf(computer()) === policy}
                   disabled={props.busy}
-                  onChange={() => void chooseExecutionPolicy(computer, policy)}
+                  onChange={() => void chooseExecutionPolicy(computer(), policy)}
                 >
                   <span class="settings-choice__icon">
                     <Icon name={POLICY_CHOICES[policy].icon} size="sm" />
@@ -138,8 +141,8 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
 
   return (
     <>
-      {renderScreenGeometry(props.computer)}
-      {renderExecutionPolicy(props.computer)}
+      {renderScreenGeometry()}
+      {renderExecutionPolicy()}
     </>
   );
 }

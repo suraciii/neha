@@ -71,7 +71,7 @@ const { hidesOnClose, quitsWhenAllWindowsClosed, createLifecycle } = require("./
 const { buildMenuTemplate } = require("./menu");
 const { createTray, createTrayShell } = require("./tray");
 const { cliInvocation } = require("./cli-process");
-const createWindowIpc = require("./window-ipc");
+const createSpaceStore = require("./space-store");
 const createDeepLink = require("./deep-link");
 const { createRemoteAccessShell } = require("./remote-access");
 
@@ -282,7 +282,7 @@ const computer = createComputer({ ctx, electron, lib });
 const remoteLogin = createRemoteLogin({ ctx, electron, lib });
 const desktopLink = createDesktopLink({ ctx, electron, lib });
 const ipc = createIpc({ ctx, electron, lib });
-const windowIpc = createWindowIpc({ ctx, electron, lib });
+const spaceStore = createSpaceStore({ ctx, electron, lib });
 const tray = createTrayShell({ ctx, electron, lib });
 const deepLink = createDeepLink({ ctx, electron, lib });
 const remoteAccess = createRemoteAccessShell({ ctx, electron, lib });
@@ -298,7 +298,7 @@ Object.assign(
   remoteLogin,
   desktopLink,
   ipc,
-  windowIpc,
+  spaceStore,
   tray,
   deepLink,
   remoteAccess,

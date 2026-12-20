@@ -1,4 +1,4 @@
-import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser/push/push";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
 import { pageContentUrl } from "../pageUrl";
 
 // Where one Page's current HTML downloads as an attachment for offline use.

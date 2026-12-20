@@ -17,11 +17,10 @@ const {
 /** @typedef {import("./shell-context").ShellContext} ShellContext */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
-module.exports = function createWindowIpc({ ctx, electron, lib }) {
+module.exports = function createSpaceStore({ ctx, electron, lib }) {
   const { app, dialog, session } = electron;
-  const selection = require("./selection");
 
   const {
     fs,
@@ -44,6 +43,7 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
     spaceKey,
     shortDigest,
     workspaceSlug,
+    selection,
     console,
   } = lib;
 
@@ -227,10 +227,11 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
    * not a deployment root and has no `default.<host>` Space. Returning the same
    * model keeps a clean launch from rewriting the file.
    */
-  /** @param {ReturnType<typeof selection.emptyModel> | null | undefined} model @returns {ReturnType<typeof selection.emptyModel> | null | undefined} */
+  /** @param {ReturnType<typeof selection.emptyModel>} model @returns {ReturnType<typeof selection.emptyModel>} */
   function healSavedModel(model) {
     const healed = selection.healModel(model);
     if (healed === model) return model;
+    if (healed === null || healed === undefined) return model;
     ctx.log("removed stale single-origin entries from the saved Space list");
     try {
       return ctx.writeModel(healed);
@@ -425,9 +426,10 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
     };
   }
 
-  /** @param {string} key */
+  /** @param {string | null} key */
   function labelFor(key) {
     if (key === selection.LOCAL_KEY) return desktopMessages(ctx.effectiveLocale()).menuThisComputer;
+    if (key === null) return "";
     const url = selection.addressOf(ctx.model, key);
     if (url === null) return "";
     const entry = ctx.model.remotes.find(
@@ -497,15 +499,18 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
         ctx.log(
           `${copy.archiveTitle}: ${location}: ${/** @type {{ message?: string }} */ (error)?.message || String(error)}`,
         );
-        void dialog
-          .showMessageBox(ctx.mainWindow, {
-            type: "warning",
-            title: copy.archiveTitle,
-            message: copy.archiveMessage,
-            buttons: [copy.continueLabel],
-            noLink: true,
-          })
-          .catch(() => {});
+        /** @type {import("electron").MessageBoxOptions} */
+        const box = {
+          type: "warning",
+          title: copy.archiveTitle,
+          message: copy.archiveMessage,
+          buttons: [copy.continueLabel],
+          noLink: true,
+        };
+        const window = ctx.mainWindow;
+        void (window ? dialog.showMessageBox(window, box) : dialog.showMessageBox(box)).catch(
+          () => {},
+        );
       }
     }
   }
@@ -598,10 +603,11 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
             selection.originKey(entry.url),
           ),
         );
-        const dropped = [...before].filter((key) => key !== null && !kept.has(key));
+        const dropped = [...before].filter((key) => key !== null).filter((key) => !kept.has(key));
         // A Space the catalog dropped is cleaned up before its row leaves the
         // list. A cleanup that fails keeps the row, so the next pass finds the
         // Space again and retries instead of leaving its page and cookies behind.
+        /** @type {string[]} */
         const pending = [];
         for (const key of dropped) {
           if (!(await ctx.dropCatalogSpace(key))) pending.push(key);
@@ -646,7 +652,7 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
     if (entry) {
       const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
-      entry.view.webContents.close();
+      entry.view?.webContents.close();
       if (wasActive) ctx.activeKey = null;
     }
 
@@ -739,6 +745,7 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
       throw new Error("the Space address is not valid");
     }
     const key = selection.originKey(normalized);
+    if (key === null) throw new Error("the Space address is not valid");
     // A Subdomain deployment's invitation, setup, login, and device pages live
     // at the deployment root; only a root view can finish their `/__auth`
     // handoff. A SingleOrigin deployment keeps them inside its one Space.
@@ -884,7 +891,7 @@ module.exports = function createWindowIpc({ ctx, electron, lib }) {
     if (entry) {
       const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
-      entry.view.webContents.close();
+      entry.view?.webContents.close();
       if (wasActive) ctx.activeKey = null;
     }
     ctx.writeModel(selection.withoutRemote(ctx.model, key));

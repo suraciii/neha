@@ -7,7 +7,7 @@ const selection = require("./selection");
 const { messages: desktopMessages } = require("./i18n");
 const { startPagePreviews } = require("./page-preview");
 
-/** @typedef {{ exitCode?: number | null, signalCode?: string | null, pid?: number, kill(signal?: string): void, once(event: string, listener: (...args: any[]) => void): void, stdout?: any, stderr?: any }} SpaceChild */
+/** @typedef {import("node:child_process").ChildProcess} SpaceChild */
 /** @typedef {{ name: string, value: string, secure?: boolean, maxAge?: number | null, [key: string]: any }} SessionCookie */
 /** @typedef {{ status?: number, headers?: any }} SpaceResponse */
 
@@ -241,7 +241,7 @@ function parseSessionCookie(header) {
  */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 function createLocalSpace({ ctx, electron, lib }) {
   const {
@@ -379,10 +379,12 @@ function createLocalSpace({ ctx, electron, lib }) {
     if (!entry) return;
     const url = ctx.localUrl;
     const origin = selection.originKey(url);
+    if (url === null || origin === null) return;
     if (entry.url !== url || entry.origin !== origin) {
-      if (ctx.liveView(entry.view)) {
-        ctx.removeView?.(entry.view);
-        entry.view.webContents.close();
+      const view = entry.view;
+      if (view && ctx.liveView(view)) {
+        ctx.removeView?.(view);
+        view.webContents.close();
       }
       entry.url = url;
       entry.origin = origin;
@@ -395,6 +397,7 @@ function createLocalSpace({ ctx, electron, lib }) {
   }
 
   function computerEnv() {
+    /** @type {NodeJS.ProcessEnv} */
     const env = {
       ...process.env,
       // Name both Neha data roots so the daemon can refuse them as working
@@ -447,6 +450,7 @@ function createLocalSpace({ ctx, electron, lib }) {
   }
 
   function spaceEnv() {
+    /** @type {NodeJS.ProcessEnv} */
     const env = {
       ...process.env,
       NEHA_HOME: ctx.spaceHome(),
@@ -621,7 +625,7 @@ function createLocalSpace({ ctx, electron, lib }) {
         // mode's output that happens to mention the phrase is ignored.
         if (isRelay && parsed.relay) {
           if (parsed.relay === "connected") {
-            ctx.relayReporter?.connected(parsed.relayOrigin);
+            ctx.relayReporter?.connected(parsed.relayOrigin ?? "");
           } else if (parsed.relay === "disconnected") {
             ctx.relayReporter?.disconnected();
           } else if (parsed.relay === "auth_failed") {
@@ -781,7 +785,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     if (cookie.name.startsWith("__Host-") && cookie.secure !== true) return false;
     const store = session?.defaultSession?.cookies;
     if (!store || typeof store.set !== "function") return false;
-    /** @type {Record<string, any>} */
+    /** @type {import("electron").CookiesSetDetails} */
     const details = {
       url: origin,
       name: cookie.name,
@@ -1139,21 +1143,16 @@ function createLocalSpace({ ctx, electron, lib }) {
     const webRequest = session?.defaultSession?.webRequest;
     if (typeof webRequest?.onHeadersReceived !== "function") return;
     sessionRecoveryInstalled = true;
-    webRequest.onHeadersReceived(
-      (
-        /** @type {{ responseHeaders?: unknown } | null | undefined} */ details,
-        /** @type {(response: { responseHeaders?: unknown }) => void} */ callback,
-      ) => {
-        if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
-        else callback({});
-        observeLocalSessionResponse(details);
-      },
-    );
+    webRequest.onHeadersReceived((details, callback) => {
+      if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
+      else callback({});
+      observeLocalSessionResponse(details);
+    });
   }
 
   /**
    * @param {SpaceChild | null | undefined} child
-   * @param {string} [signal]
+   * @param {NodeJS.Signals} [signal]
    */
   function killTree(child, signal = "SIGTERM") {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -1263,15 +1262,22 @@ function createLocalSpace({ ctx, electron, lib }) {
     return guarded;
   }
 
-  /** Stops the child a half-finished start left up, then reports the quit.
+  /** Stops the child a half-finished start left up.
    * @param {{ child?: SpaceChild | null } | null | undefined} started
    */
-  async function abortStart(started) {
+  async function releaseStartedChild(started) {
     stopPagePreviews();
     if (started?.child) {
       if (ctx.server === started.child) ctx.server = undefined;
       await closeSpace(started.child);
     }
+  }
+
+  /** Stops the child a half-finished start left up, then reports the quit.
+   * @param {{ child?: SpaceChild | null } | null | undefined} started
+   */
+  async function abortStart(started) {
+    await releaseStartedChild(started);
     throw new Error("Neha is quitting");
   }
 
@@ -1282,12 +1288,17 @@ function createLocalSpace({ ctx, electron, lib }) {
     ctx.log("starting the local Space");
     const started = await ctx.startSpace();
     if (ctx.quitting) await abortStart(started);
-    ctx.log(`the Space is ready at ${started.listening}`);
-    const origin = await ctx.discoverOrigin(started.listening);
+    const listening = started.listening;
+    if (listening === undefined) {
+      await releaseStartedChild(started);
+      throw new Error("the Local Space did not print its listening address");
+    }
+    ctx.log(`the Space is ready at ${listening}`);
+    const origin = await ctx.discoverOrigin(listening);
     if (ctx.quitting) await abortStart(started);
     ctx.log(`the browser origin is ${origin}`);
     ctx.localOrigin = origin;
-    ctx.localListening = started.listening;
+    ctx.localListening = listening;
     // A fresh child prints a one-time Setup link: the desktop exchanges its
     // token for the passwordless local owner and a Host Session so the view
     // opens the app instead of Setup. An already initialized Space restores a
@@ -1422,7 +1433,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     const entry = ctx.spaces.get(selection.LOCAL_KEY);
     if (entry) {
       ctx.spaces.delete(selection.LOCAL_KEY);
-      entry.view.webContents.close();
+      entry.view?.webContents.close();
     }
     if (ctx.activeKey === selection.LOCAL_KEY) {
       ctx.activeKey = null;

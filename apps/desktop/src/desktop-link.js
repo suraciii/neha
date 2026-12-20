@@ -15,7 +15,7 @@ const REDEEM_TIMEOUT_MS = 10_000;
 /** @typedef {import("./shell-context").ShellContext} ShellContext */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 module.exports = function createDesktopLink({ ctx, electron, lib }) {
   const { session } = electron;
@@ -65,6 +65,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     // Without a way to ask, the shell does not spend the code.
     if (!dialog?.showMessageBox) return false;
     const copy = desktopMessages(ctx.effectiveLocale?.());
+    /** @type {import("electron").MessageBoxOptions} */
     const options = {
       type: "question",
       buttons: [copy.cancel, copy.open],
@@ -93,6 +94,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     const dialog = electron.dialog;
     if (!dialog?.showMessageBox) return;
     const copy = desktopMessages(ctx.effectiveLocale?.());
+    /** @type {import("electron").MessageBoxOptions} */
     const options = {
       type: "error",
       buttons: [copy.ok],

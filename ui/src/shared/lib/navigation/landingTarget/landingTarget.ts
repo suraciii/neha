@@ -1,6 +1,6 @@
 // The invite-accept landing target a startup URL or a handoff redirect names:
 // `landing=<kind>:<uuid>` with kind board or group.
-import { isEntityId } from "@/shared/lib/primitives/uuid/uuid";
+import { isEntityId } from "@/shared/lib/primitives";
 
 export type LandingKind = "board" | "group";
 

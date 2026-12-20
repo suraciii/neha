@@ -856,21 +856,24 @@ export default function ComputersSection(props: ComputersSectionProps) {
     setOpenDevice((current) => (current === computer ? null : computer));
   }
 
-  function renderBotRow(computer: Computer, known: Bot, granted: boolean) {
+  function renderBotRow(computer: () => Computer, known: Bot, granted: boolean) {
     // The keyed row owns this identity for its lifetime. Names, pictures and
     // access below still follow the live record.
-    const key = untrack(() => `${computer.id}:${known.id}:${granted ? "granted" : "home"}`);
+    const key = untrack(() => `${computer().id}:${known.id}:${granted ? "granted" : "home"}`);
     const panelId = `computer-bot-${key}`;
-    const expandable = () => botHasDetail(computer, known, granted);
+    const expandable = () => botHasDetail(computer(), known, granted);
     const armed = () => {
       const current = armedBotGrantRevoke();
       return (
-        granted && current !== null && current.computer === computer.id && current.bot === known.id
+        granted &&
+        current !== null &&
+        current.computer === computer().id &&
+        current.bot === known.id
       );
     };
     const open = () => armed() || expandedBots().includes(key);
-    const access = () => accessOf(known, computer);
-    const facts = () => accessFactsOf(known, computer);
+    const access = () => accessOf(known, computer());
+    const facts = () => accessFactsOf(known, computer());
     const name = () => botName(known);
     const body = (
       <>
@@ -932,7 +935,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
                 </p>
               </Show>
               <div class="computer-bot__actions">
-                <Show when={computerOffersScreen(computer) && !granted}>
+                <Show when={computerOffersScreen(computer()) && !granted}>
                   <Button
                     variant="quiet"
                     size="sm"
@@ -952,23 +955,23 @@ export default function ComputersSection(props: ComputersSectionProps) {
                     label={t("settingsGrants.revoke.confirm")}
                     ariaLabel={t("settingsGrants.revoke.label", {
                       name: name(),
-                      computer: displayName(computer),
+                      computer: displayName(computer()),
                     })}
                     confirmLabel={t("settingsGrants.revoke.confirm")}
                     hint={t("settingsGrants.revoke.hint", {
                       name: name(),
-                      computer: displayName(computer),
+                      computer: displayName(computer()),
                     })}
                     disabled={props.busy}
-                    fallback={() => botRows.get(key) ?? menuTriggers.get(computer.id)}
+                    fallback={() => botRows.get(key) ?? menuTriggers.get(computer().id)}
                     onArm={() => {
                       setExpandedBots((current) =>
                         current.includes(key) ? current : [...current, key],
                       );
-                      setArmedBotGrantRevoke({ computer: computer.id, bot: known.id });
+                      setArmedBotGrantRevoke({ computer: computer().id, bot: known.id });
                     }}
                     onCancel={() => setArmedBotGrantRevoke(null)}
-                    onConfirm={() => revokeBotGrant(computer.id, known.id)}
+                    onConfirm={() => revokeBotGrant(computer().id, known.id)}
                   />
                 </Show>
               </div>
@@ -979,10 +982,10 @@ export default function ComputersSection(props: ComputersSectionProps) {
     );
   }
 
-  function renderRenameEditor(computer: Computer) {
-    const inputId = `computer-rename-${computer.id}`;
+  function renderRenameEditor(computer: () => Computer) {
+    const inputId = () => `computer-rename-${computer().id}`;
     return (
-      <Show when={renaming() === computer.id}>
+      <Show when={renaming() === computer().id}>
         <fieldset
           class="computer-device__rename"
           aria-label={t("settings.computers.rename")}
@@ -991,10 +994,10 @@ export default function ComputersSection(props: ComputersSectionProps) {
           }}
           onKeyDown={onRenameEditorKey}
         >
-          <Field label={t("settings.computers.rename.name")} forId={inputId}>
+          <Field label={t("settings.computers.rename.name")} forId={inputId()}>
             <Input
               ref={setRenameInput}
-              id={inputId}
+              id={inputId()}
               name="computer_rename"
               maxlength={64}
               value={renameDraft()}
@@ -1019,25 +1022,25 @@ export default function ComputersSection(props: ComputersSectionProps) {
     );
   }
 
-  function renderBots(computer: Computer) {
-    const home = homeBotsOf(computer);
-    const granted = grantedBotsOf(computer);
+  function renderBots(computer: () => Computer) {
+    const home = () => homeBotsOf(computer());
+    const granted = () => grantedBotsOf(computer());
     return (
       <div class="computer-bots">
         <div class="computer-bots__titlebar">
           <h3 class="computer-bots__title">{t("settings.computers.bots.title")}</h3>
-          <Show when={canGrant(computer)}>
+          <Show when={canGrant(computer())}>
             <Button
               variant="quiet"
               size="sm"
               class="computer-bots__grant"
               ariaLabel={rowActionLabel(
                 t("settings.computers.bots.authorize"),
-                displayName(computer),
+                displayName(computer()),
               )}
-              ref={(element) => grantTriggers.set(computer.id, element)}
+              ref={(element) => grantTriggers.set(computer().id, element)}
               disabled={props.busy}
-              onClick={() => beginGrant(computer.id)}
+              onClick={() => beginGrant(computer().id)}
             >
               <Icon name="plus" size="sm" />
               {t("settings.computers.bots.authorize")}
@@ -1046,30 +1049,30 @@ export default function ComputersSection(props: ComputersSectionProps) {
         </div>
 
         <Show
-          when={home.length + granted.length > 0}
+          when={home().length + granted().length > 0}
           fallback={<p class="computer-bots__empty">{t("settings.computers.bots.none")}</p>}
         >
-          <Show when={granted.length > 0 && home.length > 0}>
+          <Show when={granted().length > 0 && home().length > 0}>
             <div class="computer-bots__head">
               <span>{t("settingsGrants.home")}</span>
               <span>{t("settings.computers.access.heading")}</span>
             </div>
           </Show>
-          <For each={home}>{(known) => renderBotRow(computer, known, false)}</For>
-          <Show when={granted.length > 0}>
+          <For each={home()}>{(known) => renderBotRow(computer, known, false)}</For>
+          <Show when={granted().length > 0}>
             <div class="computer-bots__head computer-bots__head--sub">
               <span>{t("settingsGrants.granted")}</span>
               <span>{t("settings.computers.access.heading")}</span>
             </div>
-            <For each={granted}>{(known) => renderBotRow(computer, known, true)}</For>
+            <For each={granted()}>{(known) => renderBotRow(computer, known, true)}</For>
           </Show>
         </Show>
 
-        <Show when={canGrant(computer) && grantComputer() === computer.id}>
+        <Show when={canGrant(computer()) && grantComputer() === computer().id}>
           <div class="computer-grant">
             <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
             <div class="computer-grant__choices">
-              <For each={grantCandidatesOf(computer)}>
+              <For each={grantCandidatesOf(computer())}>
                 {(known) => (
                   <Button
                     ref={(element) => {
@@ -1079,10 +1082,10 @@ export default function ComputersSection(props: ComputersSectionProps) {
                     size="sm"
                     ariaLabel={t("settingsGrants.grant.label", {
                       name: botName(known),
-                      computer: displayName(computer),
+                      computer: displayName(computer()),
                     })}
                     disabled={props.busy}
-                    onClick={() => void grantBot(computer.id, known.id)}
+                    onClick={() => void grantBot(computer().id, known.id)}
                   >
                     <BotAvatar name={known.name} picture={known.picture} size="sm" />
                     {botName(known)}
@@ -1099,75 +1102,78 @@ export default function ComputersSection(props: ComputersSectionProps) {
     );
   }
 
-  function renderConfirmations(computer: Computer) {
+  function renderConfirmations(computer: () => Computer) {
     return (
       <div class="computer-device__confirmations">
-        <Show when={canStop(computer)}>
+        <Show when={canStop(computer())}>
           <InlineConfirm
-            armed={armedDesktopStop() === computer.id}
+            armed={armedDesktopStop() === computer().id}
             label={t("settings.computers.desktop.stop")}
-            confirmLabel={stopConfirmCopy(computer)}
-            hint={stopHintCopy(computer)}
+            confirmLabel={stopConfirmCopy(computer())}
+            hint={stopHintCopy(computer())}
             hiddenTrigger
             tone="neutral"
             disabled={props.busy}
-            fallback={() => menuTriggers.get(computer.id)}
-            onArm={() => armDesktopStop(computer.id)}
+            fallback={() => menuTriggers.get(computer().id)}
+            onArm={() => armDesktopStop(computer().id)}
             onCancel={() => setArmedDesktopStop(null)}
-            onConfirm={() => stopDesktop(computer.id)}
+            onConfirm={() => stopDesktop(computer().id)}
           />
         </Show>
-        <Show when={resettable(computer)}>
+        <Show when={resettable(computer())}>
           <InlineConfirm
-            armed={armedReset() === computer.id}
+            armed={armedReset() === computer().id}
             label={t("bot.computer.reset")}
-            confirmLabel={resetConfirmCopy(computer)}
-            hint={resetHintCopy(computer)}
+            confirmLabel={resetConfirmCopy(computer())}
+            hint={resetHintCopy(computer())}
             hiddenTrigger
             tone="neutral"
             disabled={props.busy}
-            fallback={() => menuTriggers.get(computer.id)}
-            onArm={() => armReset(computer.id)}
+            fallback={() => menuTriggers.get(computer().id)}
+            onArm={() => armReset(computer().id)}
             onCancel={() => setArmedReset(null)}
-            onConfirm={() => reset(computer.id)}
+            onConfirm={() => reset(computer().id)}
           />
         </Show>
       </div>
     );
   }
 
-  function renderRemoval(computer: Computer) {
-    const removal = removalOf(computer);
-    if (removal === null) return null;
+  function renderRemoval(computer: () => Computer) {
+    const removal = () => removalOf(computer());
     return (
-      <div class="computers-detail__remove">
-        <InlineConfirm
-          armed={removalArmed(removal, computer)}
-          label={removalLabel(removal)}
-          ariaLabel={rowActionLabel(removalLabel(removal), displayName(computer))}
-          confirmLabel={removalConfirm(removal, computer)}
-          hint={removalHint(removal, computer)}
-          actionVariant="ghost-danger"
-          actionClass="computers-detail__remove-trigger"
-          disabled={props.busy}
-          fallback={() => addTrigger ?? null}
-          onArm={() => {
-            if (removal === "revoke") setArmedComputerRevoke(computer.id);
-            else if (removal === "ssh") setArmedSshDelete(computer.id);
-            else setArmedDesktopDelete(computer.id);
-          }}
-          onCancel={() => {
-            if (removal === "revoke") setArmedComputerRevoke(null);
-            else if (removal === "ssh") setArmedSshDelete(null);
-            else setArmedDesktopDelete(null);
-          }}
-          onConfirm={() => {
-            if (removal === "revoke") return revokeComputer(computer.id);
-            if (removal === "ssh") return deleteSsh(computer.id);
-            return deleteDesktop(computer.id);
-          }}
-        />
-      </div>
+      <Show when={removal()}>
+        {(kind) => (
+          <div class="computers-detail__remove">
+            <InlineConfirm
+              armed={removalArmed(kind(), computer())}
+              label={removalLabel(kind())}
+              ariaLabel={rowActionLabel(removalLabel(kind()), displayName(computer()))}
+              confirmLabel={removalConfirm(kind(), computer())}
+              hint={removalHint(kind(), computer())}
+              actionVariant="ghost-danger"
+              actionClass="computers-detail__remove-trigger"
+              disabled={props.busy}
+              fallback={() => addTrigger ?? null}
+              onArm={() => {
+                if (kind() === "revoke") setArmedComputerRevoke(computer().id);
+                else if (kind() === "ssh") setArmedSshDelete(computer().id);
+                else setArmedDesktopDelete(computer().id);
+              }}
+              onCancel={() => {
+                if (kind() === "revoke") setArmedComputerRevoke(null);
+                else if (kind() === "ssh") setArmedSshDelete(null);
+                else setArmedDesktopDelete(null);
+              }}
+              onConfirm={() => {
+                if (kind() === "revoke") return revokeComputer(computer().id);
+                if (kind() === "ssh") return deleteSsh(computer().id);
+                return deleteDesktop(computer().id);
+              }}
+            />
+          </div>
+        )}
+      </Show>
     );
   }
 
@@ -1275,14 +1281,14 @@ export default function ComputersSection(props: ComputersSectionProps) {
   const canOpenWorkspace = (computer: Computer) =>
     isThisComputer(computer) && typeof bridge()?.openLocalWorkspace === "function";
 
-  function renderDetail(computer: Computer) {
-    // A pending write changes what this page shows without a new Computer
-    // record. Read through accessors so the open page updates instead of
-    // freezing its first render.
-    const name = () => displayName(computer);
-    const items = () => menuItems(computer);
+  function renderDetail(computer: () => Computer) {
+    // A pending write or a refreshed list changes what this page shows without
+    // leaving the page. Read through accessors so the open page updates in place
+    // instead of freezing its first render or remounting its controls.
+    const name = () => displayName(computer());
+    const items = () => menuItems(computer());
     return (
-      <div class="computers-detail" data-computer={computer.id}>
+      <div class="computers-detail" data-computer={computer().id}>
         <Show when={!props.onHead}>
           <IconButton
             icon="chevron-left"
@@ -1294,7 +1300,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
 
         <div class="computer-device__head">
           <span class="computer-device__icon" aria-hidden="true">
-            <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="lg" />
+            <Icon name={computer().kind === "ssh" ? "server" : "monitor"} size="lg" />
           </span>
           <div class="computer-device__id">
             <div class="computer-device__line">
@@ -1307,20 +1313,20 @@ export default function ComputersSection(props: ComputersSectionProps) {
               >
                 {name()}
               </h2>
-              <span class={`computer-state is-${statusTone(computer)}`}>
+              <span class={`computer-state is-${statusTone(computer())}`}>
                 <span class="computer-state__dot" aria-hidden="true" />
-                {statusText(computer)}
+                {statusText(computer())}
               </span>
-              <Show when={isThisComputer(computer)}>
+              <Show when={isThisComputer(computer())}>
                 <Badge>{t("settings.computers.thisComputer")}</Badge>
               </Show>
             </div>
             <Show
               when={
-                computer.kind === "local" &&
-                !computer.online &&
-                !localSpaceOwn(computer) &&
-                !isThisComputer(computer)
+                computer().kind === "local" &&
+                !computer().online &&
+                !localSpaceOwn(computer()) &&
+                !isThisComputer(computer())
               }
             >
               <p class="row__meta computer-device__meta">
@@ -1328,10 +1334,10 @@ export default function ComputersSection(props: ComputersSectionProps) {
               </p>
             </Show>
             <p class="row__meta computer-device__meta">
-              {kindOf(computer)} · {sharingOf(computer)}
+              {kindOf(computer())} · {sharingOf(computer())}
             </p>
             <Show
-              when={!props.isLocalDeployment && computer.kind === "hosted" && computeSupported()}
+              when={!props.isLocalDeployment && computer().kind === "hosted" && computeSupported()}
             >
               <p class="row__meta computer-device__meta">
                 {computeRate() > 0
@@ -1344,7 +1350,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
             <Show
               when={
                 !props.isLocalDeployment &&
-                computer.kind === "hosted" &&
+                computer().kind === "hosted" &&
                 computeSupported() &&
                 props.computersCapability.compute_paused === true
               }
@@ -1353,17 +1359,17 @@ export default function ComputersSection(props: ComputersSectionProps) {
                 {t("settings.computers.compute.paused")}
               </p>
             </Show>
-            <Show when={computeDrainingReason(computer)}>
+            <Show when={computeDrainingReason(computer())}>
               {(reason) => (
                 <p class="row__meta computer-device__meta is-warning">
                   {t("settings.computers.compute.draining", { reason: reason() })}
                 </p>
               )}
             </Show>
-            <Show when={computer.kind === "ssh"}>
-              <p class="row__meta computer-device__meta mono">{sshAddress(computer)}</p>
+            <Show when={computer().kind === "ssh"}>
+              <p class="row__meta computer-device__meta mono">{sshAddress(computer())}</p>
             </Show>
-            <Show when={isThisComputer(computer) && connectFailed() && !thisComputerOnline()}>
+            <Show when={isThisComputer(computer()) && connectFailed() && !thisComputerOnline()}>
               <div class="computer-device__connect">
                 <span class="field__error" role="alert">
                   {t("settings.computers.connect.failed")}
@@ -1375,8 +1381,8 @@ export default function ComputersSection(props: ComputersSectionProps) {
             <div class="computer-device__actions">
               <ActionMenu
                 label={t("notify.rowMenu", { name: name() })}
-                disabled={props.busy || renaming() === computer.id}
-                onTrigger={(element) => menuTriggers.set(computer.id, element)}
+                disabled={props.busy || renaming() === computer().id}
+                onTrigger={(element) => menuTriggers.set(computer().id, element)}
                 items={items()}
               />
             </div>
@@ -1388,7 +1394,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         {renderBots(computer)}
 
         <ComputerRuntimeSection
-          computer={computer}
+          computer={computer()}
           busy={props.busy}
           runtime={detailState.runtime}
           onSetScreenGeometry={props.onSetScreenGeometry}
@@ -1397,11 +1403,11 @@ export default function ComputersSection(props: ComputersSectionProps) {
         />
 
         <ComputerWorkspaceSection
-          computer={computer}
+          computer={computer()}
           busy={props.busy}
           accountId={props.account.id}
           computers={props.computers}
-          canOpenWorkspace={canOpenWorkspace(computer)}
+          canOpenWorkspace={canOpenWorkspace(computer())}
           selectedId={selectedComputer}
           workspace={detailState.workspace}
           onSetWorkspace={props.onSetWorkspace}
@@ -1409,7 +1415,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         />
 
         <ComputerPermissionSection
-          computer={computer}
+          computer={computer()}
           openDevice={openDevice}
           onToggleDevice={toggleDevice}
           selectedId={selectedComputer}
@@ -1417,13 +1423,34 @@ export default function ComputersSection(props: ComputersSectionProps) {
           onRequestPermission={props.onRequestPermission}
         />
 
-        <ComputerInfoSection computer={computer} />
+        <ComputerInfoSection computer={computer()} />
 
         {renderConfirmations(computer)}
 
         {renderRemoval(computer)}
       </div>
     );
+  }
+
+  // The detail page lives for one Computer id, not for one object identity: a
+  // refreshed list replaces the record in place, while a late callback after
+  // the page closed still reads the last record it was showing.
+  function detailComputer(id: string): () => Computer {
+    let last: Computer | null = null;
+    return () => {
+      const current = selected();
+      if (current !== null && current.id === id) {
+        last = current;
+        return current;
+      }
+      if (last !== null) return last;
+      const known = managed().find((computer) => computer.id === id);
+      if (known) {
+        last = known;
+        return known;
+      }
+      throw new Error("the selected Computer is no longer present");
+    };
   }
 
   function renderList() {
@@ -1897,8 +1924,8 @@ export default function ComputersSection(props: ComputersSectionProps) {
         <Show
           when={addOpen()}
           fallback={
-            <Show when={selected()} keyed fallback={<ListView />}>
-              {(computer) => renderDetail(computer)}
+            <Show when={selected()?.id ?? null} keyed fallback={<ListView />}>
+              {(id) => renderDetail(detailComputer(id))}
             </Show>
           }
         >

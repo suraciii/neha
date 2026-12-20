@@ -21,6 +21,9 @@ interface ComputerPermissionSectionProps {
 export default function ComputerPermissionSection(props: ComputerPermissionSectionProps) {
   const { permissionBusy, setPermissionBusy, permissionFeedback, setPermissionFeedback } =
     props.permission;
+  // Read the parent's Computer through an accessor so the detail follows a
+  // refreshed record instead of pinning the first object it was rendered with.
+  const computer = () => props.computer;
   const canGuidePermission = (computer: Computer, permission: { kind: string; state: string }) =>
     props.onRequestPermission !== undefined &&
     computer.kind === "local" &&
@@ -55,49 +58,51 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
     }
   }
 
-  function renderPermission(computer: Computer) {
+  function renderPermission() {
     return (
-      <Show when={computer.kind === "local"}>
+      <Show when={computer().kind === "local"}>
         <div class="computer-device__permission-block">
           <button
             class="computer-device__permission"
             type="button"
-            aria-expanded={props.openDevice() === computer.id ? "true" : "false"}
-            aria-controls={`computer-device-${computer.id}`}
-            onClick={() => props.onToggleDevice(computer.id)}
+            aria-expanded={props.openDevice() === computer().id ? "true" : "false"}
+            aria-controls={`computer-device-${computer().id}`}
+            onClick={() => props.onToggleDevice(computer().id)}
           >
             <Icon name="shield" size="sm" />
             <span class="computer-device__permission-label">
               {t("settings.computers.device.title")}
             </span>
-            <span class="computer-device__permission-summary">{deviceSummary(computer)}</span>
+            <span class="computer-device__permission-summary">{deviceSummary(computer())}</span>
             <Icon
-              name={props.openDevice() === computer.id ? "chevron-up" : "chevron-down"}
+              name={props.openDevice() === computer().id ? "chevron-up" : "chevron-down"}
               size="sm"
               class="computer-device__permission-chevron"
             />
           </button>
-          <Show when={props.openDevice() === computer.id}>
-            <div class="computer-device__permission-detail" id={`computer-device-${computer.id}`}>
-              <Show when={(computer.permissions?.length ?? 0) > 1 || computer.sandboxed !== true}>
+          <Show when={props.openDevice() === computer().id}>
+            <div class="computer-device__permission-detail" id={`computer-device-${computer().id}`}>
+              <Show
+                when={(computer().permissions?.length ?? 0) > 1 || computer().sandboxed !== true}
+              >
                 <ul class="computer-device__permissions">
-                  <For each={computer.permissions ?? []}>
+                  <For each={computer().permissions ?? []}>
                     {(permission) => {
-                      const guideKey = () => `${computer.id}:${permission.kind}:guide`;
-                      const settingsKey = () => `${computer.id}:${permission.kind}:settings`;
+                      const guideKey = () => `${computer().id}:${permission.kind}:guide`;
+                      const settingsKey = () => `${computer().id}:${permission.kind}:settings`;
                       return (
                         <li class="computer-device__permission-row">
                           <span>
                             {permissionKind(permission.kind)} · {permissionState(permission.state)}
                           </span>
-                          <Show when={canGuidePermission(computer, permission)}>
+                          <Show when={canGuidePermission(computer(), permission)}>
                             <span class="computer-device__permission-actions">
                               <button
                                 type="button"
                                 class="computer-device__permission-action"
                                 disabled={permissionBusy() !== null}
                                 onClick={() =>
-                                  void requestPermission(computer, permission.kind, false)
+                                  void requestPermission(computer(), permission.kind, false)
                                 }
                               >
                                 {permissionBusy() === guideKey()
@@ -109,7 +114,7 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                                 class="computer-device__permission-action"
                                 disabled={permissionBusy() !== null}
                                 onClick={() =>
-                                  void requestPermission(computer, permission.kind, true)
+                                  void requestPermission(computer(), permission.kind, true)
                                 }
                               >
                                 {permissionBusy() === settingsKey()
@@ -125,9 +130,9 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                 </ul>
                 <Show
                   when={
-                    isWindowsComputer(computer) &&
-                    (computer.permissions ?? []).some((permission) =>
-                      canGuidePermission(computer, permission),
+                    isWindowsComputer(computer()) &&
+                    (computer().permissions ?? []).some((permission) =>
+                      canGuidePermission(computer(), permission),
                     )
                   }
                 >
@@ -145,13 +150,13 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
               </Show>
               <p>
                 {t("computer.appControl.title")} ·{" "}
-                {computer.app_control
+                {computer().app_control
                   ? `${t("computer.appControl.available")} · ${t("computer.appControl.ownerOnly")}`
                   : t("computer.appControl.unavailable")}
               </p>
-              <Show when={computer.sandboxed !== true}>
+              <Show when={computer().sandboxed !== true}>
                 <p>
-                  {computer.sandboxed === false
+                  {computer().sandboxed === false
                     ? t("settings.computers.device.machineBoundary")
                     : t("settings.computers.device.unknownBoundary")}
                 </p>
@@ -163,5 +168,5 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
     );
   }
 
-  return renderPermission(props.computer);
+  return renderPermission();
 }

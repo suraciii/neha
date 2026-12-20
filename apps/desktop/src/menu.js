@@ -65,7 +65,7 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  * }} MenuTemplateOptions
  */
 
-/** @param {MenuTemplateOptions} options */
+/** @param {MenuTemplateOptions} options @returns {import("electron").MenuItemConstructorOptions[]} */
 function buildMenuTemplate({
   platform,
   locale = "en-US",
@@ -96,6 +96,7 @@ function buildMenuTemplate({
   const activeLocale = normalizeLocale(locale);
   const copy = messages(activeLocale);
   const resolvedDriverLabels = driverLabels ?? copy.driverLabels;
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
   const settings = driverState
     ? [
         {
@@ -119,7 +120,7 @@ function buildMenuTemplate({
   const formattedActiveStatus = active ? formatComputerStatus(active.status, activeLocale) : null;
   // Running state is read-only: Spaces stay online until the user quits, so
   // the Local Computer menu never offers Start, Stop, or Connect controls.
-  /** @type {Array<Record<string, any>>} */
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
   const computerItems = [{ label: formattedActiveStatus ?? formattedStatus, enabled: false }];
   if (showComputerSummary && active && computerStatus !== active.status) {
     computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
@@ -132,6 +133,7 @@ function buildMenuTemplate({
       { label: copy.menuOpenInBrowser, click: onOpenInBrowser },
     );
   }
+  /** @type {import("electron").MenuItemConstructorOptions} */
   const localComputer = {
     label: copy.menuLocalComputer,
     submenu: computerItems,
@@ -142,6 +144,7 @@ function buildMenuTemplate({
   // Connect phone is a Local Space action; without a saved Local Space there
   // is no Space it may open or start.
   const hasLocalSpace = remoteAccess?.hasLocalSpace !== false;
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
   const remoteAccessItems = remoteAccessOn
     ? [
         {
@@ -160,7 +163,9 @@ function buildMenuTemplate({
         { label: copy.remoteAccessOff, enabled: false },
         { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
       ];
+  /** @type {import("electron").MenuItemConstructorOptions} */
   const remoteAccessMenu = { label: copy.menuRemoteAccess, submenu: remoteAccessItems };
+  /** @type {import("electron").MenuItemConstructorOptions} */
   const quitOnCloseItem = {
     label: copy.menuQuitOnClose,
     type: "checkbox",
