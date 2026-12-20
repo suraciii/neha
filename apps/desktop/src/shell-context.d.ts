@@ -156,9 +156,12 @@ export interface ShellContext {
   launcherView: WebContentsView | undefined;
   pickerView: WebContentsView | undefined;
   rootView: WebContentsView | undefined;
+  errorView: WebContentsView | undefined;
   rootOrigin: string | null;
   rootActive: boolean;
   rootReturnKey: string | null;
+  errorTarget: { kind: "space"; key: string } | { kind: "root" } | null;
+  rootLoadError: { failedUrl: string } | null;
   localOrigin: string | null | undefined;
   localUrl: string | null;
   localListening: string | null | undefined;
@@ -203,7 +206,7 @@ export interface ShellContext {
   ) => WebContentsView;
   createWindow: () => void;
   evictBeyondCap: () => void;
-  isExternalHttp: (value: unknown) => boolean;
+  isAllowedExternalLink: (value: unknown) => boolean;
   layout: () => void;
   liveView: <T>(view: T | null | undefined) => T | null;
   navigationAllowed: (
@@ -242,6 +245,7 @@ export interface ShellContext {
   removeView: (view: WebContentsView | null | undefined) => void;
   returnToRootSpace: () => Promise<void>;
   returnToRootSpaceAt: (url: unknown) => Promise<void>;
+  retryLoadError: () => Promise<boolean>;
   setOnline: (entry: SpaceEntry, online: boolean) => void;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;

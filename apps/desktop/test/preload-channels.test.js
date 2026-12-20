@@ -78,6 +78,8 @@ test("the trusted bridges map each method to its own channel", async () => {
   await page.exposed.nehaUpdater.install(true);
   await page.exposed.nehaUpdater.dismiss();
   await page.exposed.nehaUpdater.openReleaseNotes();
+  await page.exposed.nehaDesktop.errorRetry();
+  await page.exposed.nehaDesktop.errorOpenLauncher();
   assert.deepEqual(
     page.calls.map(([channel]) => channel),
     [
@@ -108,6 +110,8 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.updaterInstall,
       CHANNELS.updaterDismiss,
       CHANNELS.updaterReleaseNotes,
+      CHANNELS.errorRetry,
+      CHANNELS.errorOpenLauncher,
     ],
   );
   // Opening the Local Space always starts this computer; no flag travels.
@@ -130,6 +134,8 @@ test("the trusted bridges map each method to its own channel", async () => {
     CHANNELS.updaterInstall,
     { confirmed: true },
   ]);
+  assert.deepEqual(Array.from(page.calls[27]), [CHANNELS.errorRetry]);
+  assert.deepEqual(Array.from(page.calls[28]), [CHANNELS.errorOpenLauncher]);
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
