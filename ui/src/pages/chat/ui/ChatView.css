@@ -895,7 +895,8 @@
    overflow beside the view switch, so opening a Thread never pushes the
    switch onto a line of its own. */
 
-  .chat__group-menu-wrap {
+  .chat__group-menu-wrap,
+  .chat__more-wrap {
     position: relative;
     flex: none;
   }
@@ -1999,13 +2000,42 @@
   }
 
   .chat-model__value {
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    max-width: 100%;
     padding-inline: var(--sp-2);
+    border-radius: var(--r-pill);
     overflow: hidden;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat-model__value:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat-model__value-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .chat-model__value .chat-model__mark {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .chat--single .chat-model__value {
+    min-height: var(--h-ctl-lg);
   }
 
   /* A shared Bot on an available Space default shows the same quiet Model
@@ -2030,6 +2060,30 @@
   .chat-model__value--compact .icon {
     width: 18px;
     height: 18px;
+  }
+
+  .chat-model__readonly {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    max-width: 300px;
+    padding: var(--sp-3);
+    outline: none;
+  }
+
+  .chat-model__readonly-value {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-model__readonly-hint {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
   .chat-model__error {
@@ -2733,7 +2787,7 @@
      (Back and the Group menu) step down with the rest of the
      row. The picture steps down too, and the title keeps the same type. */
     .chat__head {
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       min-height: 56px;
       gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
@@ -2741,6 +2795,11 @@
 
     .chat__back,
     .chat__group-more {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .chat__more {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
     }
@@ -2841,12 +2900,6 @@
     .chat__attention-short,
     .chat__stop-label {
       display: none;
-    }
-
-    /* The Model capsule keeps the composer's taller round control on a phone;
-       the worded "Choose model" action stays a worded capsule. */
-    .chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
-      width: var(--h-ctl-lg);
     }
 
     .chat__bubble {

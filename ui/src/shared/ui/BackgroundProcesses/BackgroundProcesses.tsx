@@ -950,9 +950,20 @@ export function BackgroundProcessPill(props: {
   onOpen: () => void;
   onChanged: () => void;
   resetKey?: string;
+  // A phone's overflow menu owns the trigger; the pill draws only its panel
+  // under that anchor and leaves the open state to its owner.
+  hideTrigger?: boolean;
+  anchor?: HTMLElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const panelId = createUniqueId();
-  const [open, setOpen] = createSignal(false);
+  const [localOpen, setLocalOpen] = createSignal(false);
+  const open = () => (props.hideTrigger ? props.open === true : localOpen());
+  const setOpen = (next: boolean) => {
+    if (props.hideTrigger) props.onOpenChange?.(next);
+    else setLocalOpen(next);
+  };
   let trigger: HTMLButtonElement | undefined;
   let restoreFallback: HTMLElement | undefined;
   const count = () => props.items.length;
@@ -995,7 +1006,8 @@ export function BackgroundProcessPill(props: {
     const panel = document.getElementById(panelId);
     const restore = panel?.contains(document.activeElement) === true;
     setOpen(false);
-    if (restore) queueMicrotask(() => trigger?.focus());
+    const target = props.hideTrigger ? props.anchor : trigger;
+    if (restore) queueMicrotask(() => target?.focus());
   }
 
   function openDialog(item: ProcessSessionItem) {
@@ -1032,7 +1044,7 @@ export function BackgroundProcessPill(props: {
   // outlives it needs another place to return the keyboard. Capture the first
   // visible control in the header that owns the pill before the dialog opens.
   function headerFallback(): HTMLElement | undefined {
-    const header = trigger?.closest("header");
+    const header = (trigger ?? props.anchor)?.closest("header");
     if (!header) return undefined;
     for (const candidate of header.querySelectorAll<HTMLElement>(
       "button, a[href], input, select, textarea, [tabindex]:not([tabindex='-1'])",
@@ -1048,56 +1060,58 @@ export function BackgroundProcessPill(props: {
   return (
     <>
       <Show when={props.items.length > 0}>
-        <div class="chat__processes-wrap">
-          <button
-            class="chat__processes"
-            type="button"
-            ref={trigger}
-            aria-expanded={open() ? "true" : "false"}
-            aria-controls={panelId}
-            aria-label={label()}
-            title={label()}
-            onClick={() => {
-              if (!open()) props.onOpen();
-              setOpen((shown) => !shown);
-            }}
-          >
-            <Icon name="terminal" size="sm" />
-            <span class="chat__processes-count" aria-hidden="true">
-              {count()}
-            </span>
-          </button>
-          <Popover
-            anchor={trigger}
-            open={open()}
-            onClose={close}
-            align="end"
-            minWidth={220}
-            maxWidth={320}
-            role="dialog"
-            label={t("chat.processes.title")}
-            id={panelId}
-            class="chat__processes-panel"
-          >
-            <div class="process-list">
-              <For each={props.items}>
-                {(item) => (
-                  <ProcessRow
-                    item={item}
-                    commands={props.commands}
-                    now={now()}
-                    detailed={false}
-                    expanded={dialog.expandedId() === item.session_id}
-                    dialogSessionId={dialog.dialogSessionId}
-                    onToggle={() => dialog.toggleExpanded(item.session_id)}
-                    onOpenDialog={() => openDialog(item)}
-                    onChanged={props.onChanged}
-                  />
-                )}
-              </For>
-            </div>
-          </Popover>
-        </div>
+        <Show when={!props.hideTrigger}>
+          <div class="chat__processes-wrap">
+            <button
+              class="chat__processes"
+              type="button"
+              ref={trigger}
+              aria-expanded={open() ? "true" : "false"}
+              aria-controls={panelId}
+              aria-label={label()}
+              title={label()}
+              onClick={() => {
+                if (!open()) props.onOpen();
+                setOpen(!open());
+              }}
+            >
+              <Icon name="terminal" size="sm" />
+              <span class="chat__processes-count" aria-hidden="true">
+                {count()}
+              </span>
+            </button>
+          </div>
+        </Show>
+        <Popover
+          anchor={props.hideTrigger ? props.anchor : trigger}
+          open={open()}
+          onClose={close}
+          align="end"
+          minWidth={220}
+          maxWidth={320}
+          role="dialog"
+          label={t("chat.processes.title")}
+          id={panelId}
+          class="chat__processes-panel"
+        >
+          <div class="process-list">
+            <For each={props.items}>
+              {(item) => (
+                <ProcessRow
+                  item={item}
+                  commands={props.commands}
+                  now={now()}
+                  detailed={false}
+                  expanded={dialog.expandedId() === item.session_id}
+                  dialogSessionId={dialog.dialogSessionId}
+                  onToggle={() => dialog.toggleExpanded(item.session_id)}
+                  onOpenDialog={() => openDialog(item)}
+                  onChanged={props.onChanged}
+                />
+              )}
+            </For>
+          </div>
+        </Popover>
       </Show>
       <Show when={dialog.dialogItem()}>
         {(current) => (
@@ -1107,8 +1121,8 @@ export function BackgroundProcessPill(props: {
             onChanged={props.onChanged}
             onClose={dialog.closeDialog}
             restoreFocus={() =>
-              props.items.length > 0 && trigger?.isConnected
-                ? trigger
+              props.items.length > 0 && (trigger?.isConnected || props.anchor?.isConnected)
+                ? (trigger ?? props.anchor)
                 : restoreFallback?.isConnected
                   ? restoreFallback
                   : undefined

@@ -818,6 +818,7 @@ const app: Record<AppKey, string> = {
   "chat.invitation.uses.count": "最多 {count} 次使用",
   "chat.invitation.uses.one": "限一次使用",
   "chat.invitation.uses.unlimited": "不限使用次数",
+  "chat.more": "更多操作",
   "chat.compacted": "更早的消息已压缩",
   "chat.composer.add": "补充",
   "chat.composer.answer": "回答",

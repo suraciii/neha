@@ -851,6 +851,7 @@ const app = {
   "chat.invitation.uses.count": "Up to {count} uses",
   "chat.invitation.uses.one": "Single use",
   "chat.invitation.uses.unlimited": "Unlimited uses",
+  "chat.more": "More actions",
   "chat.compacted": "Earlier Messages were compacted",
   "chat.composer.add": "Join",
   "chat.composer.answer": "Answer",
