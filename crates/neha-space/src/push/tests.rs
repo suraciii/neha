@@ -2953,3 +2953,157 @@ fn a_process_wake_answers_in_a_board_thread_without_addressing_the_bot() {
         matches!(notice.scope, NotificationScope::Board { board: notified } if notified == board)
     );
 }
+
+#[tokio::test]
+async fn a_card_only_process_wake_notifies_after_hot_eviction() {
+    use neha::record::{EventDraft, EventKind, RunOrigin};
+    use neha_record_sql::store::read::PushNotificationRequest;
+
+    let space = crate::commands::fixtures::TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let trigger_msg = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let action = Id::new();
+
+    space
+        .record_events(
+            Id::new(),
+            "push-card-only-process-wake",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Watcher",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({"message": trigger_msg, "chat": chat, "text": "watch"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": trigger_msg,
+                        "origin": RunOrigin::ProcessEvent,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": trigger_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "action": action,
+                        "step": 1,
+                        "tool": neha::tool::PRESENT_CARD,
+                        "arguments": {"title": "Build passed", "body": [{"kind": "divider"}]},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "action": action,
+                        "step": 1,
+                        "tool": neha::tool::PRESENT_CARD,
+                        "status": "succeeded",
+                        "output": "{\"presented\":true}",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    serde_json::json!({"run": run, "status": "succeeded"}),
+                )
+                .acting(owner),
+            ],
+            serde_json::json!(null),
+        )
+        .await;
+
+    // RunFinished evicted the terminal Run from Hot state.runs.
+    let state = space.plane.state.read().unwrap().clone();
+    assert!(
+        !state.runs.contains_key(&run),
+        "terminal Run must be evicted from Hot state.runs"
+    );
+
+    // SQL projection preserves presented_view_card on PushRun so push notification fires.
+    let projections = space
+        .plane
+        .store
+        .reader()
+        .push_notifications(PushNotificationRequest {
+            runs: vec![run],
+            messages: Vec::new(),
+            bots: vec![bot],
+            tasks: Vec::new(),
+            task_threads: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        projections.runs[&run].presented_view_card,
+        "SQL PushRun projection must record succeeded present_card"
+    );
+
+    let finished_event = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    let notice = super::finished(&finished_event, &state, &projections)
+        .expect("a card-only ProcessEvent Run still notifies after Hot eviction");
+    assert_eq!(notice.account, owner);
+    assert_eq!(notice.kind, "finished");
+}

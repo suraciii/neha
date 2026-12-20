@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Card } from "@/shared/api";
 import { VIEW_CARD_KIND, ViewCard, viewCardReference } from "./index";
@@ -17,7 +18,7 @@ describe("ViewCard", () => {
   it("renders all nine primitives and handles local tab switching and fold disclosure", async () => {
     const onPrompt = vi.fn();
     const card = cardOf({
-      title: "Q3 Plan Summary",
+      title: "Q3 Plan Summary 👨‍💻",
       subtitle: "50-person team estimate",
       body: [
         {
@@ -35,14 +36,19 @@ describe("ViewCard", () => {
               label: "Breakdown",
               body: [
                 { kind: "detail", label: "Hosted Compute", value: "$2,800" },
-                { kind: "meter", label: "Budget used", value: 62, max: 100, value_text: "62%" },
+                { kind: "meter", label: "Budget used", value: 120, max: 100 },
+                {
+                  kind: "fold",
+                  title: "Tab fold",
+                  body: [{ kind: "text", text: "Kept across tab switches." }],
+                },
               ],
             },
             {
               label: "Risks",
               body: [
                 { kind: "badge", label: "Low risk", tone: "success" },
-                { kind: "text", text: "Verify **90-day** retention.", muted: true },
+                { kind: "text", text: "# Heading\n\nVerify **90-day** retention.", muted: true },
               ],
             },
           ],
@@ -59,23 +65,43 @@ describe("ViewCard", () => {
       ],
     });
 
-    const view = render(() => <ViewCard card={card} onPrompt={onPrompt} />);
+    const [activeCard, setActiveCard] = createSignal<Card>(card);
+    const view = render(() => <ViewCard card={activeCard()} onPrompt={onPrompt} />);
 
-    expect(screen.getByText("Q3 Plan Summary")).toBeTruthy();
+    expect(screen.getByText("Q3 Plan Summary 👨‍💻")).toBeTruthy();
     expect(screen.getByText("50-person team estimate")).toBeTruthy();
     expect(screen.getByText("$4,200")).toBeTruthy();
     expect(screen.getByText("Hosted Compute")).toBeTruthy();
-    expect(screen.getByRole("progressbar", { name: "Budget used" })).toBeTruthy();
+    const progress = screen.getByRole("progressbar", { name: "Budget used" });
+    expect(progress.getAttribute("aria-valuetext")).toBe("120 / 100");
 
-    // Switch tab locally via keyboard and pointer on TabBar's named tablist.
-    const tablist = screen.getByRole("tablist", { name: "Q3 Plan Summary" });
+    // Open fold inside Tab 0, switch to Tab 1 via keyboard, verify heading level (h4, not h2),
+    // and confirm refreshing with a structurally equal card preserves tab selection and fold state.
+    const tabFold = view.container.querySelector<HTMLDetailsElement>(
+      ".view-card__tabpanel .view-card__fold",
+    );
+    const tabFoldSummary = tabFold?.querySelector("summary");
+    if (!tabFold || !tabFoldSummary) throw new Error("missing tab fold");
+    await fireEvent.click(tabFoldSummary);
+    expect(tabFold.open).toBe(true);
+
+    const tablist = screen.getByRole("tablist", { name: "Q3 Plan Summary 👨‍💻" });
     await fireEvent.keyDown(tablist, { key: "ArrowRight" });
     expect(screen.getByText("Low risk")).toBeTruthy();
     expect(screen.getByText("90-day")).toBeTruthy();
-    expect(screen.getByRole("tabpanel").getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("heading", { level: 4, name: "Heading" })).toBeTruthy();
 
-    // Open fold locally via Disclosure summary trigger.
-    const foldDetails = view.container.querySelector<HTMLDetailsElement>(".view-card__fold");
+    // Structurally equal card refresh keeps Tab 1 active and Tab 0's fold open.
+    setActiveCard(structuredClone(card));
+    expect(screen.getByRole("tab", { name: "Risks" }).getAttribute("aria-selected")).toBe("true");
+    await fireEvent.click(screen.getByRole("tab", { name: "Breakdown" }));
+    expect(tabFold.open).toBe(true);
+
+    // Open outer fold locally via Disclosure summary trigger.
+    const outerFolds = view.container.querySelectorAll<HTMLDetailsElement>(
+      ".view-card__body > .view-card__fold",
+    );
+    const foldDetails = outerFolds[0];
     const foldTrigger = foldDetails?.querySelector("summary");
     expect(foldDetails?.open).toBe(false);
     expect(foldTrigger?.getAttribute("aria-expanded")).toBe("false");

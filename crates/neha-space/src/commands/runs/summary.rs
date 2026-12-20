@@ -162,6 +162,7 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
             skill_script_summary(skill, script)
         }
         tools::SKILL => single_line_summary(argument_str(arguments, "name")),
+        tools::PRESENT_CARD => single_line_summary(argument_str(arguments, "title")),
         tools::SHELL => shell_summary(argument_str(arguments, "command")),
         tools::SCREEN_ACT => screen_act_summary(arguments),
         tools::BROWSER_NAVIGATE => browser_navigate_summary(arguments),

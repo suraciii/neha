@@ -252,20 +252,17 @@ describe("cards", () => {
     });
     expect(readCard({ kind: "future" })).toEqual({
       kind: "future",
-      file: null,
-      input: undefined,
-      result: undefined,
-      csp: null,
     });
-    // A historical Card that names no server keeps exactly the keys it had, so
-    // a refresh can still keep its row's identity.
+    // Absent optional fields are omitted to match Rust's wire CardData keys, so
+    // a refresh's equal Message keeps its row and mounted Card state intact.
     expect(readCard({ kind: "app", file: "f1", server: "s1" })).toEqual({
       kind: "app",
       file: "f1",
-      input: undefined,
-      result: undefined,
-      csp: null,
       server: "s1",
+    });
+    expect(readCard({ kind: "view", input: { title: "Summary", body: [] } })).toEqual({
+      kind: "view",
+      input: { title: "Summary", body: [] },
     });
     expect(readCard(null)).toBeNull();
     expect(readCard([])).toBeNull();

@@ -1411,6 +1411,8 @@ pub struct PushRun {
     /// Group or Chat delivery carries none.
     pub subagent_parent: Option<Id>,
     pub reply: Option<Id>,
+    /// Whether this Run successfully presented at least one declarative `view` Card.
+    pub presented_view_card: bool,
 }
 
 /// The Message fields needed for audience and deep-link decisions.

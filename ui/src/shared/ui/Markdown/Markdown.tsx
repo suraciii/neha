@@ -30,9 +30,12 @@ import "./Markdown.css";
 
 interface MarkdownProps {
   text: string;
+  /** Minimum HTML heading level (`h2`..`h4`) for `#` headings; defaults to `2`. */
+  headingBase?: 2 | 3 | 4;
 }
 
 const LinkDefinitions = createContext<Accessor<Map<string, string>>>(() => new Map());
+const HeadingBase = createContext<Accessor<2 | 3 | 4>>(() => 2);
 
 /**
  * Renders a Bot Message's text as the supported GFM subset. The renderer walks
@@ -52,21 +55,25 @@ export default function Markdown(props: MarkdownProps) {
       </Match>
       <Match when={parsed()?.rich === true}>
         <div class="chat__text chat__text--markdown">
-          <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
-            {renderBlocks(parsed()?.tree.children ?? [])}
-            <Show when={footnotes().length > 0}>
-              <div class="md-footnotes">
-                <For each={footnotes()}>
-                  {(definition) => (
-                    <div class="md-footnote-item">
-                      <span class="md-footnote">[{definition.label ?? definition.identifier}]</span>
-                      {renderBlocks(definition.children)}
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </LinkDefinitions>
+          <HeadingBase value={() => props.headingBase ?? 2}>
+            <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
+              {renderBlocks(parsed()?.tree.children ?? [])}
+              <Show when={footnotes().length > 0}>
+                <div class="md-footnotes">
+                  <For each={footnotes()}>
+                    {(definition) => (
+                      <div class="md-footnote-item">
+                        <span class="md-footnote">
+                          [{definition.label ?? definition.identifier}]
+                        </span>
+                        {renderBlocks(definition.children)}
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </LinkDefinitions>
+          </HeadingBase>
         </div>
       </Match>
     </Switch>
@@ -190,9 +197,10 @@ function textOf(node: Nodes): string {
 }
 
 function Heading(props: { depth: number; children: JSX.Element }) {
-  // The Chat title is the page's h1. A Message's own headings start at h2,
-  // even when the model writes a single `#`, and never go below h6.
-  const level = () => Math.min(Math.max(props.depth + 1, 2), 6);
+  const base = useContext(HeadingBase);
+  // The Chat title is the page's h1. A Message's own headings start at h2
+  // (or `headingBase` inside nested cards) and never go below h6.
+  const level = () => Math.min(Math.max(props.depth + base() - 1, base()), 6);
   const className = () => `md-heading md-heading--${Math.min(props.depth, 4)}`;
   return (
     <Switch>

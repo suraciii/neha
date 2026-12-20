@@ -41,7 +41,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
-import { compareSeq } from "@/shared/lib/primitives";
+import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
@@ -210,8 +210,13 @@ export default function BoardThread(props: BoardThreadProps) {
       settled = true;
       const page = unpackMessagePage(answer);
       const previous = messages();
-      const firstLatest = page.messages[0];
-      const latestIds = new Set(page.messages.map((message) => message.id));
+      const prior = new Map(previous.map((message) => [message.id, message]));
+      const nextPage = page.messages.map((incoming) => {
+        const existing = prior.get(incoming.id);
+        return existing && sameJson(existing, incoming) ? existing : incoming;
+      });
+      const firstLatest = nextPage[0];
+      const latestIds = new Set(nextPage.map((message) => message.id));
       const overlaps = previous.some((message) => latestIds.has(message.id));
       if (page.has_more && overlaps && firstLatest !== undefined) {
         const earlier = previous.filter(
@@ -220,14 +225,14 @@ export default function BoardThread(props: BoardThreadProps) {
             !latestIds.has(message.id) &&
             compareSeq(message.seq, firstLatest.seq) < 0,
         );
-        const merged = [...earlier, ...page.messages];
+        const merged = [...earlier, ...nextPage];
         setMessages(merged);
         if (earlier.length === 0) {
           setHasEarlier(page.has_more);
           setOlderCursor(page.older_cursor ?? null);
         }
       } else {
-        setMessages(page.messages);
+        setMessages(nextPage);
         setHasEarlier(page.has_more);
         setOlderCursor(page.older_cursor ?? null);
       }
@@ -1209,11 +1214,17 @@ export default function BoardThread(props: BoardThreadProps) {
                     </header>
                     <Show
                       when={message.author.kind === "bot"}
-                      fallback={<p class="board-thread__text">{message.text}</p>}
+                      fallback={
+                        <Show when={message.text.trim() !== ""}>
+                          <p class="board-thread__text">{message.text}</p>
+                        </Show>
+                      }
                     >
-                      <div class="board-thread__markdown">
-                        <Markdown text={message.text} />
-                      </div>
+                      <Show when={message.text.trim() !== ""}>
+                        <div class="board-thread__markdown">
+                          <Markdown text={message.text} />
+                        </div>
+                      </Show>
                     </Show>
                     <Show when={message.card}>
                       {(card) => (
@@ -1232,10 +1243,20 @@ export default function BoardThread(props: BoardThreadProps) {
                             <ViewCard
                               card={card()}
                               onPrompt={
-                                canPost()
+                                canPost() && !sending()
                                   ? (text) => {
-                                      setDraft(text);
+                                      const current = draft();
+                                      const next =
+                                        current.trim() === ""
+                                          ? text
+                                          : `${current.trimEnd()}\n${text}`;
+                                      setDraft(next);
                                       replyInput?.focus();
+                                      queueMicrotask(() => {
+                                        if (!replyInput) return;
+                                        const end = next.length;
+                                        replyInput.setSelectionRange(end, end);
+                                      });
                                     }
                                   : undefined
                               }

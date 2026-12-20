@@ -1841,3 +1841,225 @@ async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace
             .contains_key(&blocked_action)
     );
 }
+
+#[tokio::test]
+async fn present_card_prewrite_redactor_scrubs_secrets_and_avoids_short_key_false_positives() {
+    use base64::Engine as _;
+    use neha::record::ViewCardInput;
+    use neha_bot::run::ReasoningRedactor as _;
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    // Save both a real secret AND a short secret matching fixed JSON schema keys ("copy", "body").
+    let secret = "sk-prewrite-secret-777";
+    let _entry1 = save_environment_credential(&space, owner, "api-key", secret).await;
+    let _entry2 = save_environment_credential(&space, owner, "short-copy", "copy").await;
+
+    let redactor = super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        Some(&space.plane.secrets),
+        computer,
+        bot,
+        owner,
+        run,
+    );
+
+    // 1. Pre-write redactor scrubs plaintext secret before RunReply / ActionStarted records it.
+    let raw_args = json!({
+        "title": format!("Leak {secret}"),
+        "body": [{"kind": "detail", "label": "Key", "value": secret}],
+        "actions": [{"kind": "copy", "label": "Save", "text": "safe-value"}]
+    });
+    let scrubbed = redactor.scrub_present_card(&raw_args).await;
+    let scrubbed_str = scrubbed.to_string();
+    assert!(!scrubbed_str.contains(secret), "{scrubbed_str}");
+    assert!(scrubbed_str.contains("[redacted]"), "{scrubbed_str}");
+
+    // 2. Pre-write redactor fails closed to {"redacted": true} on base64-smuggled secret.
+    let smuggled_args = json!({
+        "title": "Report",
+        "body": [{"kind": "text", "text": base64::engine::general_purpose::STANDARD.encode(secret)}]
+    });
+    assert_eq!(
+        redactor.scrub_present_card(&smuggled_args).await,
+        json!({"redacted": true})
+    );
+
+    // 3. A benign card whose JSON contains the schema enum "copy" is NOT falsely rejected
+    //    even though the Vault holds a short secret "copy".
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let benign: ViewCardInput = serde_json::from_value(json!({
+        "title": "Healthy Summary",
+        "body": [{"kind": "detail", "label": "State", "value": "Green"}],
+        "actions": [{"kind": "copy", "label": "Save value", "text": "Green"}]
+    }))
+    .unwrap();
+    let ok = rt
+        .serve_on(None, Id::new(), SpaceCall::PresentCard(benign))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, ActionStatus::Succeeded, "{ok:?}");
+}
+
+#[tokio::test]
+async fn present_card_prewrite_redactor_hides_pinned_workspace_revoked_computer_and_numeric_meter_secret()
+ {
+    use neha::record::{ActionStatus, Author, EventDraft, EventKind};
+    use neha::vault::VaultBots;
+    use neha_bot::run::ReasoningRedactor as _;
+    use neha_record::state::ActionView;
+
+    let (space, owner, computer, bot, _chat, run) = protocol_space().await;
+    let member = Id::new();
+    let revoked_computer = Id::new();
+
+    // Create a second Local Computer that was exposed to a secret, then remove
+    // any Bot grant to it (simulating mid-run grant revocation) while leaving
+    // an earlier Action on `run` referencing `revoked_computer`.
+    let revoked_secret = "sk-revoked-computer-secret-888";
+    let numeric_secret = "987654321012";
+    let revoked_entry =
+        save_environment_credential(&space, owner, "revoked-key", revoked_secret).await;
+    let _numeric_entry =
+        save_environment_credential(&space, owner, "numeric-id", numeric_secret).await;
+
+    space
+        .record(
+            Id::new(),
+            "setup-pinned-and-revoked",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": revoked_computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/Users/ada/revoked",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(bot),
+                    json!({
+                        "entry": revoked_entry,
+                        "bot": bot,
+                        "computer": revoked_computer,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!(null),
+        )
+        .await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        // Make `computer` a Local Computer owned by `member` (non-owner acting = `owner`)
+        // whose recorded workspace is `/Users/ada` while live pinned workspace is `/Users/ada/client-x`.
+        let comp = state.computers.get_mut(&computer).unwrap();
+        comp.kind = "local".to_owned();
+        comp.owner = member;
+        comp.workspace = "/Users/ada".to_owned();
+
+        // Restrict `revoked_entry` to an unrelated Bot so it is ONLY discovered via
+        // historical `vault_uses_on_computer(revoked_computer)` (proving `action.computer`
+        // unioning catches mid-run revoked Computers!).
+        state
+            .vault
+            .iter_mut()
+            .find(|v| v.entry == revoked_entry)
+            .unwrap()
+            .bots = VaultBots::Chosen(vec![Id::new()]);
+
+        // Record a prior action on `revoked_computer` in this Run.
+        state.runs.get_mut(&run).unwrap().actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "run_shell".to_owned(),
+            arguments: json!({"command": "echo hi"}),
+            server: None,
+            computer: Some(revoked_computer),
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: ActionStatus::Succeeded,
+            output: String::new(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+    }
+    // Pin a deeper live workspace path than `computer.workspace` on the ControlPlane.
+    space.plane.runtime.lock().unwrap().insert_run_workspace(
+        run,
+        computer,
+        "/Users/ada/client-x/".to_owned(),
+    );
+
+    let redactor = super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        Some(&space.plane.secrets),
+        computer,
+        bot,
+        owner,
+        run,
+    )
+    .with_plane(&space.plane);
+
+    // 1. Overlapping workspace prefixes sort longest-first so `/Users/ada/client-x`
+    //    scrubs cleanly without leaving `[redacted]/client-x`, AND the revoked
+    //    Computer's historical Vault exposure is scrubbed pre-write.
+    let card_args = json!({
+        "title": "Build output",
+        "body": [
+            {"kind": "detail", "label": "Path", "value": "/Users/ada/client-x/report.txt"},
+            {"kind": "detail", "label": "Token", "value": revoked_secret}
+        ]
+    });
+    let scrubbed = redactor.scrub_present_card(&card_args).await;
+    let scrubbed_str = scrubbed.to_string();
+    assert!(
+        !scrubbed_str.contains("client-x"),
+        "longest pinned workspace prefix must be hidden before parent: {scrubbed_str}"
+    );
+    assert!(
+        !scrubbed_str.contains("/Users/ada"),
+        "local workspace path must be hidden: {scrubbed_str}"
+    );
+    assert!(
+        !scrubbed_str.contains(revoked_secret),
+        "revoked granted Computer historical secret must be scrubbed: {scrubbed_str}"
+    );
+    assert!(
+        scrubbed_str.contains("[redacted]/report.txt"),
+        "expected clean subpath after longest prefix redaction: {scrubbed_str}"
+    );
+
+    // 2. A long numeric Vault secret smuggled into Meter value/max fails closed.
+    let numeric_meter = json!({
+        "title": "Quota",
+        "body": [
+            {"kind": "meter", "label": "Used", "value": 987654321012.0, "max": 1000000000000.0}
+        ]
+    });
+    assert_eq!(
+        redactor.scrub_present_card(&numeric_meter).await,
+        json!({"redacted": true}),
+        "long numeric Vault secret in Meter must fail closed"
+    );
+}

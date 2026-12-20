@@ -557,9 +557,11 @@ fn settle_completion(
     if state.run_handed_off_without_later_steer(run) {
         return Ok((String::new(), true));
     }
-    let may_end_silently = allow_silent
-        && !state.run_addressed_by_steer(run)
-        && !state.run_has_visible_side_effect(run);
+    let presented_card = state.run_presented_view_card(run);
+    let may_end_silently = presented_card
+        || (allow_silent
+            && !state.run_addressed_by_steer(run)
+            && !state.run_has_visible_side_effect(run));
     // An empty reply has nothing to post: it stays silent only while the
     // record still permits silence. The loop already fails an empty reply on a
     // Run that must answer; this is the recovered final's own guard.

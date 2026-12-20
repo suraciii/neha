@@ -2,6 +2,314 @@
 
 use super::*;
 
+/// Context for fail-closed scrubbing of one `present_card` payload across both
+/// pre-write event recording (`RunReply`/`ActionStarted`) and card staging.
+pub(super) struct ViewCardScrubContext<'a> {
+    pub(super) state: neha_record::state::StateRef<'a>,
+    pub(super) store: &'a dyn neha_record_sql::store::RecordBackend,
+    pub(super) secrets: Option<&'a Secrets>,
+    pub(super) plane: Option<&'a crate::commands::plane::CommandPlane>,
+    pub(super) run_secret: Option<&'a str>,
+    pub(super) computer: Id,
+    pub(super) extra_computers: Vec<Id>,
+    pub(super) extra_prefixes: Vec<String>,
+    pub(super) bot: Id,
+    pub(super) acting: Id,
+    pub(super) run: Id,
+}
+
+/// Scrubs and validates one `ViewCardInput` against Vault entries, historical
+/// exposures across home and granted Computers, enabled Bot MCP credentials,
+/// Provider API keys, and hidden Local Workspace paths.
+///
+/// Fails closed if any Vault entry or enabled MCP credential cannot be read,
+/// or if any user-authored string or long numeric Meter reading carries a
+/// base64-encoded or residual secret.
+pub(super) async fn scrub_view_card_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    arguments: neha::record::ViewCardInput,
+) -> Result<neha::record::ViewCardInput, String> {
+    let selection = match ctx.secrets {
+        Some(secrets) => {
+            match secret_scrubber_selection(
+                ctx.store,
+                ctx.state,
+                secrets,
+                ctx.acting,
+                ctx.bot,
+                Some(ctx.run),
+            )
+            .await
+            {
+                Ok(selection) => selection,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::vault",
+                        event = "vault.fail",
+                        error = %neha::diagnostics::scrub_error(&error),
+                        "a Vault selection failure stops a view Card"
+                    );
+                    return Err("the Space could not verify this Card against its Vault".to_owned());
+                }
+            }
+        }
+        None => VaultSelection::default(),
+    };
+    if let Some(unreadable) = selection.unreadable.first() {
+        tracing::warn!(
+            target: "neha::vault",
+            event = "vault.fail",
+            entry = %unreadable.entry,
+            name = %unreadable.name,
+            "an unreadable Vault entry stops a view Card"
+        );
+        return Err("the Space could not verify this Card against its Vault".to_owned());
+    }
+
+    let (computers, hidden_local_computers, mut prefixes, mcp_servers, secret_names) = {
+        let Ok(state) = ctx.state.read() else {
+            return Err("the Space state is locked".to_owned());
+        };
+        let run_view = state.runs.get(&ctx.run);
+        let chat = run_view.map(|run| run.chat);
+        let shared_container = chat.is_some_and(|chat| state.is_threaded_container(chat));
+
+        let mut computers = vec![ctx.computer];
+        for computer in state.granted_computers(ctx.bot) {
+            if !computers.contains(&computer) {
+                computers.push(computer);
+            }
+        }
+        // Include Computers recorded on this Run's actions so a mid-run Grant
+        // revocation or Run resume still scrubs historical exposures and
+        // hidden Local Workspace paths.
+        if let Some(run_view) = run_view {
+            for action in &run_view.actions {
+                if let Some(computer) = action.computer
+                    && !computers.contains(&computer)
+                {
+                    computers.push(computer);
+                }
+            }
+        }
+        for computer in ctx.extra_computers {
+            if !computers.contains(&computer) {
+                computers.push(computer);
+            }
+        }
+
+        let mut hidden_local_computers = Vec::new();
+        let mut prefixes = ctx.extra_prefixes;
+        for &target in &computers {
+            if let Some(computer) = state.computers.get(&target)
+                && computer.kind == "local"
+                && (computer.owner != ctx.acting || shared_container)
+            {
+                hidden_local_computers.push(target);
+                if !computer.workspace.trim().is_empty() {
+                    prefixes.push(computer.workspace.clone());
+                }
+            }
+        }
+
+        let mcp_servers: Vec<Id> = state
+            .mcps
+            .iter()
+            .filter(|view| match view.scope {
+                neha::record::McpScope::Space => true,
+                neha::record::McpScope::User => view.user == Some(ctx.acting),
+            })
+            .map(|view| view.server)
+            .collect();
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
+        for server in &mcp_servers {
+            for slot in [Some(ctx.acting), None] {
+                secret_names.push(crate::secrets::mcp_name(*server, slot));
+                secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
+            }
+            secret_names.push(crate::secrets::mcp_oauth_client_name(*server));
+        }
+        for provider in state.providers.values() {
+            if provider.scope == neha::usage::ProviderScope::Space
+                || (provider.scope == neha::usage::ProviderScope::Personal
+                    && provider.owner == Some(ctx.acting))
+            {
+                secret_names.push(crate::secrets::provider_name(provider.id));
+            }
+        }
+        secret_names.sort_unstable();
+        secret_names.dedup();
+        (
+            computers,
+            hidden_local_computers,
+            prefixes,
+            mcp_servers,
+            secret_names,
+        )
+    };
+    if let Some(plane) = ctx.plane {
+        for target in hidden_local_computers {
+            if let Some(pinned) = plane
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.run_workspace(ctx.run, target))
+                && !pinned.trim().is_empty()
+            {
+                prefixes.push(pinned);
+            }
+            if let Some(reported) = plane
+                .links
+                .link(target)
+                .and_then(|link| link.reported_workspace())
+                && !reported.trim().is_empty()
+            {
+                prefixes.push(reported);
+            }
+        }
+    }
+
+    let mut builder = neha::redact::SecretSet::builder();
+    if let Some(token) = ctx.run_secret {
+        builder.add_secret(token);
+    }
+    for computer in computers {
+        let Some(computer_values) = redaction_values(
+            ctx.state,
+            ctx.store,
+            bot_secrets(ctx.secrets),
+            ctx.acting,
+            computer,
+            &selection,
+        )
+        .await
+        else {
+            return Err("the Space could not verify this Card against its Vault".to_owned());
+        };
+        for value in computer_values {
+            builder.add_secret(value.as_str());
+        }
+    }
+
+    if let Some(secrets) = ctx.secrets
+        && !secret_names.is_empty()
+    {
+        let opened = secrets
+            .open_secrets_batch(&secret_names)
+            .await
+            .map_err(|_| "the Space could not verify this Card against its Vault".to_owned())?;
+        for server in &mcp_servers {
+            for slot in [Some(ctx.acting), None] {
+                for (key, oauth_row) in [
+                    (crate::secrets::mcp_name(*server, slot), false),
+                    (crate::secrets::mcp_oauth_token_name(*server, slot), true),
+                ] {
+                    match opened.get(&key) {
+                        Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value)
+                        {
+                            Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
+                                for secret in credential.secret_values() {
+                                    builder.add_secret(&secret);
+                                }
+                            }
+                            Ok(crate::secrets::StoredMcpCredential::Static(token))
+                                if !oauth_row =>
+                            {
+                                builder.add_secret(&token);
+                            }
+                            Ok(_) | Err(_) => {
+                                return Err(
+                                    "the Space could not verify this Card against its Vault"
+                                        .to_owned(),
+                                );
+                            }
+                        },
+                        Some(Err(_)) => {
+                            return Err(
+                                "the Space could not verify this Card against its Vault".to_owned()
+                            );
+                        }
+                        None => {}
+                    }
+                }
+            }
+            match opened.get(&crate::secrets::mcp_oauth_client_name(*server)) {
+                Some(Ok(value)) => match crate::secrets::OAuthClientSecret::decode(value) {
+                    Ok(client) => {
+                        builder.add_secret(&client.secret);
+                    }
+                    Err(_) => {
+                        return Err(
+                            "the Space could not verify this Card against its Vault".to_owned()
+                        );
+                    }
+                },
+                Some(Err(_)) => {
+                    return Err("the Space could not verify this Card against its Vault".to_owned());
+                }
+                None => {}
+            }
+        }
+        for (name, result) in &opened {
+            if name.starts_with("provider:") {
+                match result {
+                    Ok(value) if value.len() >= neha::vault::MIN_SCRUB_BYTES => {
+                        builder.add_secret(value);
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        return Err(
+                            "the Space could not verify this Card against its Vault".to_owned()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let secrets = builder.build();
+    // Normalize trailing separators and sort longest-first so nested workspaces
+    // (e.g. "/Users/ada/client-x" and "/Users/ada") never leave a leaked subpath.
+    let mut normalized_prefixes: Vec<String> = prefixes
+        .into_iter()
+        .map(|prefix| prefix.trim_end_matches(['/', '\\']).to_owned())
+        .filter(|prefix| !prefix.is_empty())
+        .collect();
+    normalized_prefixes.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    normalized_prefixes.dedup();
+
+    let mut input = arguments.normalized();
+    if input.any_text(|text| secrets.contains_in_base64(text)) {
+        return Err("a view Card cannot carry a credential".to_owned());
+    }
+    input.scrub_text(|text| {
+        let scrubbed = secrets.scrub_text(text);
+        if normalized_prefixes.is_empty() {
+            scrubbed
+        } else {
+            hide_workspace_paths(&scrubbed, &normalized_prefixes)
+        }
+    });
+    let input = input.normalized();
+    input.validate().map_err(|error| error.to_string())?;
+    if input.any_text(|text| secrets.contains_unredacted_in_text(text))
+        || input.any_meter_number(|number| {
+            let formatted = number.to_string();
+            let int_formatted =
+                (number.is_finite() && number.fract() == 0.0).then(|| format!("{number:.0}"));
+            (formatted.len() >= neha::vault::MIN_SCRUB_BYTES
+                && secrets.contains_unredacted_in_text(&formatted))
+                || int_formatted.as_deref().is_some_and(|digits| {
+                    digits.len() >= neha::vault::MIN_SCRUB_BYTES
+                        && secrets.contains_unredacted_in_text(digits)
+                })
+        })
+    {
+        return Err("a view Card cannot carry a credential".to_owned());
+    }
+    Ok(input)
+}
+
 /// Replaces each Workspace directory in a tool result with the redaction
 /// marker, so a non-owner acting on a Local Computer never reads its path.
 pub(super) fn hide_workspace_paths(text: &str, prefixes: &[String]) -> String {
@@ -57,6 +365,7 @@ pub(crate) struct VaultReasoningRedactor<'a> {
     state: neha_record::state::StateRef<'a>,
     store: &'a dyn neha_record_sql::store::RecordBackend,
     secrets: Option<&'a Secrets>,
+    plane: Option<&'a crate::commands::plane::CommandPlane>,
     computer: Id,
     bot: Id,
     acting: Id,
@@ -82,11 +391,19 @@ impl<'a> VaultReasoningRedactor<'a> {
             state,
             store,
             secrets,
+            plane: None,
             computer,
             bot,
             acting,
             run,
         }
+    }
+
+    /// Attaches the Space's [`CommandPlane`] so pre-write `present_card`
+    /// scrubbing also resolves pinned and daemon-reported Local Workspaces.
+    pub(crate) fn with_plane(mut self, plane: &'a crate::commands::plane::CommandPlane) -> Self {
+        self.plane = Some(plane);
+        self
     }
 }
 
@@ -208,6 +525,37 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             .await?;
             let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
             sanitize_summary(text, &scrubbed, limit)
+        })
+    }
+
+    fn scrub_present_card<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let Ok(parsed) = neha::record::ViewCardInput::parse_and_normalize_tool(arguments)
+            else {
+                return json!({"redacted": true});
+            };
+            let ctx = ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers: Vec::new(),
+                extra_prefixes: Vec::new(),
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            };
+            match scrub_view_card_for_run(ctx, parsed).await {
+                Ok(scrubbed) => {
+                    serde_json::to_value(&scrubbed).unwrap_or_else(|_| json!({"redacted": true}))
+                }
+                Err(_) => json!({"redacted": true}),
+            }
         })
     }
 }

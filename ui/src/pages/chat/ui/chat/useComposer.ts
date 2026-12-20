@@ -477,6 +477,24 @@ export function createComposer(
     }
   }
 
+  // Fills a Card's prompt action without clobbering an existing unsent draft
+  // or tracked Group @mentions, and without spontaneously opening the mention
+  // popover when the prompt carries `@`.
+  function appendPrompt(text: string) {
+    setDropNotice(null);
+    setMentionOpen(false);
+    setMentionQuery("");
+    const current = props.draft;
+    const next = current.trim() === "" ? text : `${current.trimEnd()}\n${text}`;
+    props.onEdit(next);
+    focus();
+    queueMicrotask(() => {
+      if (!composer) return;
+      const end = next.length;
+      composer.setSelectionRange(end, end);
+    });
+  }
+
   function insertMention(name: string) {
     const token = `@${name} `;
     const caret = composer?.selectionStart ?? props.draft.length;
@@ -835,6 +853,7 @@ export function createComposer(
     setPicker,
     mentionMatches,
     edit,
+    appendPrompt,
     chooseMention,
     chooseAllBots,
     focus,

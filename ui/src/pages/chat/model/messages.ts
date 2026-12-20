@@ -2,9 +2,8 @@
 // shows, and the row identity a refresh must keep.
 
 import type { Handoff, Message, Preview } from "@/shared/api";
-import { messageFiles } from "@/shared/lib/chat";
+import { messageFiles, viewCardSummary } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
-import { viewCardSummary } from "@/shared/ui/ViewCard";
 
 export { unpackMessagePage } from "@/shared/api";
 export { messageFiles } from "@/shared/lib/chat";

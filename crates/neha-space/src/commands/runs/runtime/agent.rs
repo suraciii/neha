@@ -1,6 +1,6 @@
 //! The trait adapters that hand a Run to this runtime and the Handoff tool.
 
-use super::redaction::hide_workspace_paths;
+use super::redaction::{ViewCardScrubContext, scrub_view_card_for_run};
 use super::*;
 
 /// Records a Handoff from this Run to another Bot in the same Thread.
@@ -148,9 +148,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     }
 
     fn may_finish_silently(&self) -> bool {
-        self.state
-            .read()
-            .is_ok_and(|state| state.run_handed_off_without_later_steer(self.run))
+        self.state.read().is_ok_and(|state| {
+            state.run_handed_off_without_later_steer(self.run)
+                || state.run_presented_view_card(self.run)
+        })
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -600,7 +601,7 @@ impl RedactingRuntime<'_> {
         action: Id,
         arguments: neha::record::ViewCardInput,
     ) -> ActionResult {
-        let run_seq = {
+        let (run_seq, run_thread, run_automation) = {
             let Ok(state) = plane.state.read() else {
                 return ActionResult::failed("the Space state is locked".to_owned());
             };
@@ -615,94 +616,71 @@ impl RedactingRuntime<'_> {
                     "this Run cannot present a Card for another Bot or User".to_owned(),
                 );
             }
-            run.seq
+            let thread = state
+                .is_threaded_container(log.chat)
+                .then(|| state.run_thread_id(run))
+                .flatten();
+            (run.seq, thread, state.automation_of(run))
         };
-        let selection = match self.vault_scrubber_selection().await {
-            Ok(selection) => selection,
-            Err(error) => return ActionResult::failed(error),
-        };
-        if let Some(unreadable) = selection.unreadable.first() {
-            tracing::warn!(
-                target: "neha::vault",
-                event = "vault.fail",
-                entry = %unreadable.entry,
-                name = %unreadable.name,
-                "an unreadable Vault entry stops a view Card"
-            );
-            return ActionResult::failed(
-                "the Space could not verify this Card against its Vault".to_owned(),
-            );
-        }
-        let mut computers = vec![self.computer];
-        {
-            let Ok(state) = self.state.read() else {
-                return ActionResult::failed("the Space state is locked".to_owned());
-            };
-            for computer in state.granted_computers(self.bot) {
-                if !computers.contains(&computer) {
-                    computers.push(computer);
-                }
-            }
-        }
-        {
+        // Snapshot granted Computers and pinned workspaces before acquiring the
+        // State read lock so we never hold `granted` and `state` simultaneously.
+        let (extra_computers, pinned_candidates) = {
             let Ok(granted) = self.granted.lock() else {
                 return ActionResult::failed("granted computer lock".to_owned());
             };
-            for &computer in granted.keys() {
-                if !computers.contains(&computer) {
-                    computers.push(computer);
+            let mut computers = Vec::with_capacity(granted.len());
+            let mut candidates = Vec::with_capacity(granted.len() + 1);
+            if let Some(pinned) = self.inner.pinned_workspace() {
+                candidates.push((self.computer, pinned));
+            }
+            for (&computer, (_, runtime)) in granted.iter() {
+                computers.push(computer);
+                if let Some(pinned) = runtime.pinned_workspace() {
+                    candidates.push((computer, pinned));
                 }
             }
-        }
-        let mut values = Vec::new();
-        let mut prefixes = Vec::new();
-        for computer in computers {
-            let Some(computer_values) = redaction_values(
-                self.state,
-                self.store,
-                bot_secrets(self.secrets),
-                self.acting,
-                computer,
-                &selection,
-            )
-            .await
-            else {
-                return ActionResult::failed(
-                    "the Space could not verify this Card against its Vault".to_owned(),
-                );
-            };
-            values.extend(computer_values);
-            prefixes.extend(self.hidden_workspace_prefixes(computer));
-        }
-        let secrets = neha::redact::run(self.secret.as_deref(), &values);
-
-        let mut input = arguments.normalized();
-        let raw_json = match serde_json::to_value(&input) {
-            Ok(value) => value,
-            Err(error) => return ActionResult::failed(error.to_string()),
+            (computers, candidates)
         };
-        if secrets.contains_in_json_base64(&raw_json) {
-            return ActionResult::failed("a view Card cannot carry a credential".to_owned());
-        }
-        input.scrub_text(|text| {
-            let scrubbed = secrets.scrub_text(text);
-            if prefixes.is_empty() {
-                scrubbed
-            } else {
-                hide_workspace_paths(&scrubbed, &prefixes)
-            }
-        });
-        let input = input.normalized();
-        if let Err(error) = input.validate() {
-            return ActionResult::failed(error.to_string());
-        }
+        let extra_prefixes = {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let shared_container = state.is_threaded_container(log.chat);
+            pinned_candidates
+                .into_iter()
+                .filter_map(|(computer, pinned)| {
+                    let hide = state.computers.get(&computer).is_none_or(|comp| {
+                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
+                    });
+                    hide.then_some(pinned)
+                })
+                .collect()
+        };
+        let input = match scrub_view_card_for_run(
+            ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers,
+                extra_prefixes,
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            },
+            arguments,
+        )
+        .await
+        {
+            Ok(scrubbed) => scrubbed,
+            Err(error) => return ActionResult::failed(error),
+        };
         let scrubbed_json = match serde_json::to_value(&input) {
             Ok(value) => value,
             Err(error) => return ActionResult::failed(error.to_string()),
         };
-        if secrets.contains_unredacted_in_json(&scrubbed_json) {
-            return ActionResult::failed("a view Card cannot carry a credential".to_owned());
-        }
         let card = neha::record::CardData {
             kind: neha::record::VIEW_CARD_KIND.to_owned(),
             file: None,
@@ -718,10 +696,11 @@ impl RedactingRuntime<'_> {
             return ActionResult::failed(error.to_string());
         }
 
-        let recorded = match recorded_view_cards(plane, log.chat, log.run, run_seq).await {
-            Ok(count) => count,
-            Err(error) => return ActionResult::failed(error),
-        };
+        let recorded =
+            match recorded_view_cards(plane, log.chat, run_thread, log.run, run_seq).await {
+                Ok(count) => count,
+                Err(error) => return ActionResult::failed(error),
+            };
         let draft = neha_record::conversation::drafts::MessageDraft::bot_card(
             log.bot,
             log.acting,
@@ -731,6 +710,7 @@ impl RedactingRuntime<'_> {
             Some(log.run),
             card,
         )
+        .automation(run_automation)
         .into_draft();
         let Ok(mut cards) = log.cards.lock() else {
             return ActionResult::failed("card lock".to_owned());
@@ -762,6 +742,7 @@ impl RedactingRuntime<'_> {
 async fn recorded_view_cards(
     plane: &CommandPlane,
     chat: Id,
+    thread: Option<Id>,
     run: Id,
     run_seq: neha::seq::Seq,
 ) -> Result<usize, String> {
@@ -772,7 +753,7 @@ async fn recorded_view_cards(
         let Ok(page) = reader
             .message_page(neha_record_sql::store::read::MessagePageQuery {
                 chat,
-                thread: None,
+                thread,
                 roots_only: false,
                 after: Some(cursor),
                 before: None,
