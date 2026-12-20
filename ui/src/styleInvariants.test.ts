@@ -945,8 +945,8 @@ const S2_SPACING_TARGETS: {
   props: RegExp;
 }[] = [
   // S2 migrates the linear menu, standard fields/forms, and the dialog gaps.
-  // Special shells (the roster launcher, auth's compact form, settings' own
-  // dialog chrome) stay outside this list. DialogShell body overrides
+  // Special shells (auth's compact form, settings' own dialog chrome) stay
+  // outside this list. DialogShell body overrides
   // `.process-dialog__body` (dense terminal chrome) and
   // `.credential-dialog__body` (a secure credential form with its own 14px
   // rhythm) are explicit opt-outs, not accidental gaps; `.dialog__stack` is a
@@ -1826,22 +1826,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     value: "44px",
     media: [""],
     reason: "screen drag handle keeps its 44px round target",
-  },
-  {
-    path: "app/shell/Roster.css",
-    selector: ".roster__launcher .roster__plugins, .roster__launcher .roster__work",
-    prop: "min-height",
-    value: "72px",
-    media: [""],
-    reason: "launcher shortcut tile hit area",
-  },
-  {
-    path: "app/shell/Roster.css",
-    selector: ".roster__launcher .roster__plugins, .roster__launcher .roster__work",
-    prop: "min-height",
-    value: "76px",
-    media: ["(max-width: 900px)"],
-    reason: "launcher shortcut tile hit area on a phone",
   },
   {
     path: "pages/settings/ui/SettingsDialog.css",

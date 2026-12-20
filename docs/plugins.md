@@ -591,7 +591,7 @@ client commands.
 
 ## In the browser client
 
-Choose **Space navigation → Plugins** beside your name in the roster.
+Choose **Workspace → Plugins** beside your name in the roster.
 On a computer it opens over the workspace as a
 centered dialog. Expand it to work in the main area beside the roster, or
 collapse it back to the dialog; either way you keep your place. On a phone it

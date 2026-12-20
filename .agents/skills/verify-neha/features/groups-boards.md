@@ -9,7 +9,7 @@
 
 ## How to get to it (user POV)
 
-- **Space navigation** beside the account opens **Boards**, **All Tasks**, **Automations**, or **Plugins**. A Group or active Board can also be opened directly from its roster row.
+- **Workspace** beside the account opens one single-column menu: **Boards**, **All Tasks**, **Automations**, or **Plugins**. The entry wears the stacked-layers mark and every row has its own icon; Arrow keys move one row at a time, Home and End reach the first and last row, and Escape returns to the entry. A Group or active Board can also be opened directly from its roster row.
 - A compact **Waiting for you** entry appears at the top of the roster only while the Space holds waiting requests or unread finished Board Tasks, and opens the Space-wide waiting sheet over Chats, Groups, and Boards. The Board head keeps its own request list; choosing a Board request lands in its Task when the Thread relation is known. On a wide screen the Task list stays visible beside the Thread.
 - Group rows open the Group conversation; Thread roots promote to Tasks shown on the Group's attached Board (`ui/src/pages/boards/ui/BoardsPage.tsx`).
 - In a personal Local Space (one Member), **New Group** offers the name, description, and Bots only, and the members sheet lists Bots only; **New Board** and **Board settings** keep name, description, labels, Bots, and claimants while hiding Users, Everyone, and the public checkbox, and the Board header action reads **Board settings** instead of **Share**. A multi-member Local Space and every Hosted Deployment keep the full collaboration sharing surfaces.

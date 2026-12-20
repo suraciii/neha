@@ -1,7 +1,5 @@
 @layer shell {
   .roster__row,
-  .roster__plugins,
-  .roster__work,
   .roster__apps,
   .roster__search,
   .roster__new,
@@ -651,8 +649,10 @@
   }
 
   /* The account row is the roster's last line: the account on the left and one
-     Workspace entry on the right. The entry opens a light 2×2 launcher for the
-     views beside the Chat; it carries no count. */
+     Workspace entry on the right. The entry is a quiet text button like the
+     account beside it, named in words next to its stacked-layers mark, and
+     opens one single-column menu for the views beside the Chat; it carries no
+     count. */
 
   .roster__foot {
     display: flex;
@@ -668,79 +668,66 @@
   }
 
   .roster__apps-wrap {
-    position: relative;
     flex: none;
   }
 
   .roster__apps {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: var(--raised);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: var(--h-composer);
+    padding-inline: var(--sp-2);
+    border-radius: var(--r-md);
     color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    white-space: nowrap;
   }
 
-  .roster__apps .icon {
+  /* The mark is one step larger than a menu row's icon: 18px on the desktop
+     and the 20px navigation size on a phone. */
+  .roster__apps-mark {
     width: 18px;
     height: 18px;
   }
 
+  .roster__apps-caret {
+    color: var(--ink-4);
+  }
+
   .roster__apps:hover,
   .roster__apps[aria-expanded="true"] {
-    background: var(--sunken);
-    color: var(--ink);
-  }
-
-  .roster__apps.is-active {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
-  .roster__launcher {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
-    width: 212px;
-    padding: 6px;
-  }
-
-  .roster__launcher .roster__plugins,
-  .roster__launcher .roster__work {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: 100%;
-    min-width: 0;
-    min-height: 72px;
-    padding: 8px 4px;
-    border-radius: var(--r-md);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    text-align: center;
-  }
-
-  .roster__launcher .roster__plugins .icon,
-  .roster__launcher .roster__work .icon {
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .roster__launcher .roster__plugins:hover:not(:disabled),
-  .roster__launcher .roster__work:hover:not(:disabled),
-  .roster__launcher .roster__plugins:focus-visible,
-  .roster__launcher .roster__work:focus-visible {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .roster__launcher .roster__plugins.is-active,
-  .roster__launcher .roster__work.is-active {
+  /* The Workspace view on screen keeps a light selected ground on its entry.
+     The keyboard focus is the shared ring, so selection never relies on it. */
+  .roster__apps.is-active {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  /* The Workspace menu is the shared action menu in one column: each row is
+     an icon and its name, with the whole row as its hit area. The row on
+     screen keeps the same light selected ground as the roster's selected row,
+     while the keyboard focus stays the shared ring, so the two states never
+     share one cue. */
+  .roster__launcher .action-menu__item {
+    min-height: var(--h-ctl-md);
+  }
+
+  .roster__launcher .action-menu__item > .icon {
+    width: 18px;
+    height: 18px;
+    color: var(--ink-3);
+  }
+
+  .roster__launcher .action-menu__item:is(:disabled, [aria-disabled="true"]) > .icon {
+    color: inherit;
+  }
+
+  .roster__launcher .action-menu__item.is-active {
     background: var(--accent-soft);
     color: var(--ink);
   }
@@ -994,8 +981,6 @@
     .app--library .roster {
       display: none;
     }
-    .roster__plugins,
-    .roster__work,
     .roster__apps,
     .roster__new,
     .roster__search,
@@ -1003,13 +988,18 @@
       min-height: var(--h-ctl-lg);
     }
     .roster__search,
-    .roster__new,
-    .roster__apps {
+    .roster__new {
       width: var(--h-ctl-lg);
     }
-    .roster__launcher .roster__plugins,
-    .roster__launcher .roster__work {
-      min-height: 76px;
+    /* The phone reads the Workspace menu as full 44px rows and draws the
+       navigation icons at the 20px size. */
+    .roster__launcher .action-menu__item {
+      min-height: var(--h-ctl-lg);
+    }
+    .roster__launcher .action-menu__item > .icon,
+    .roster__apps-mark {
+      width: 20px;
+      height: 20px;
     }
 
     .roster {
@@ -1078,11 +1068,6 @@
     .roster__row.is-active .member-pictures {
       --mp-ground: var(--accent-soft);
     }
-    .roster__launcher .roster__plugins,
-    .roster__launcher .roster__work {
-      padding: 9px 12px;
-      border-radius: var(--r-lg);
-    }
     .roster__foot {
       padding-bottom: calc(var(--sp-2) + var(--safe-bottom));
     }
@@ -1099,8 +1084,6 @@
   .roster__row:active,
   .roster__search:active,
   .roster__new:active,
-  .roster__plugins:active,
-  .roster__work:active,
   .roster__account:active {
     transform: translateY(1px);
   }
@@ -1393,8 +1376,17 @@
     }
 
     .roster--collapsed .roster__apps {
+      justify-content: center;
       width: 44px;
       height: var(--h-composer);
+      padding: 0;
+    }
+
+    /* The folded rail paints the Workspace entry as its mark alone; the
+       trigger keeps the aria-label that names it. */
+    .roster--collapsed .roster__apps-label,
+    .roster--collapsed .roster__apps-caret {
+      display: none;
     }
   }
 }
