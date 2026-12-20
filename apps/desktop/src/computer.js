@@ -569,7 +569,11 @@ function createComputer({ ctx, electron, lib }) {
       // clearing it must still refresh the menu.
       ctx.installMenu();
     }
-    if (status === "Online") flushPendingRestart(controller);
+    // A cancelled Action owns a delayed flush for one idle window; an Online
+    // report inside that window must not restart the daemon ahead of it.
+    if (status === "Online" && controller.idleRestartTimer === undefined) {
+      flushPendingRestart(controller);
+    }
   }
 
   /**
