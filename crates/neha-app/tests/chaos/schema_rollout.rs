@@ -122,12 +122,9 @@ impl Rollout {
         sqlx::query("DROP TABLE IF EXISTS approval_exceptions")
             .execute(&admin)
             .await?;
-        if space_version < SCHEMA_VERSION - 1 {
-            // An unexpanded N-2 database predates the schema 58 pin table too.
-            sqlx::query("DROP TABLE IF EXISTS library_pins")
-                .execute(&admin)
-                .await?;
-        }
+        // The pinned N-1 schema 58 binary needs the schema 58 pin table even
+        // on the oldest expanded baseline, so only the new schema 59 table is
+        // rewound here.
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
         for table in RETIRED_V39_TABLES {
             setup_sql.push_str(&format!(
@@ -598,7 +595,7 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     );
     assert!(
         rollout.v58_objects_present().await?,
-        "expand must install the schema 58 pin table on the oldest supported baseline"
+        "the oldest supported baseline must keep the schema 58 pin table for the real N-1 binary"
     );
     assert!(
         rollout.v59_objects_present().await?,
