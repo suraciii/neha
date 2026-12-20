@@ -118,12 +118,14 @@ describe("Local Computer screen viewing", () => {
     const view = await openChat();
     openComputerPanel(view);
 
-    // This machine's own screen is status-only and its Chat is idle: one quiet
-    // line, with the reason kept in the details.
+    // This machine's own screen is status-only and its Chat is idle: one row,
+    // with the same reason in the row and the details.
     await waitFor(() => {
-      const machine = element(view, ".computer__screen");
-      expect(machine.className).toContain("computer__screen--quiet");
-      expect(machine.textContent).toContain("Workstation");
+      const row = element(view, ".computer__machine-row");
+      expect(row.textContent).toContain("Workstation");
+      expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+        "This computer's screen stays on this device.",
+      );
     });
     expect(element(view, ".computer__facts").textContent).toContain(
       "This computer's screen stays on this device.",
@@ -284,9 +286,11 @@ describe("Local Computer screen viewing", () => {
     const view = await openChat();
     openComputerPanel(view);
     await waitFor(() => {
-      const machine = element(view, ".computer__screen");
-      expect(machine.className).toContain("computer__screen--quiet");
-      expect(machine.textContent).toContain("Workstation");
+      const row = element(view, ".computer__machine-row");
+      expect(row.textContent).toContain("Workstation");
+      expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+        "This computer's screen stays on this device.",
+      );
     });
     expect(element(view, ".computer__facts").textContent).toContain(
       "This computer's screen stays on this device.",

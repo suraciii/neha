@@ -7,6 +7,7 @@ import type {
   RunItemDetail,
   RunItemDetailResult,
   RunListItem,
+  RunStatus,
   RunTrace,
   RunTraceResult,
   StepReasoningDetail,
@@ -126,8 +127,8 @@ function setup(
   onOpenRun?: (run: string, trigger: HTMLElement) => void,
   onOpenSettingsModels?: () => void,
   known: Computer[] = [],
-  homeComputer: string | null = null,
   focusAction: string | null = null,
+  bots: { id: string; name: string }[] = [],
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -153,7 +154,7 @@ function setup(
       focusAction={focusAction}
       commands={commands}
       computers={known}
-      homeComputer={homeComputer}
+      bots={bots}
       onClose={onClose}
       onOpenRun={onOpenRun}
       onOpenSettingsModels={onOpenSettingsModels}
@@ -215,9 +216,9 @@ describe("RunDetailsView", () => {
     });
     const { view } = setup(initial);
     await waitFor(() =>
-      expect(element(view.baseElement, ".run-details__meta").textContent).toContain("未定价"),
+      expect(element(view.baseElement, ".run-details__tech").textContent).toContain("未定价"),
     );
-    expect(element(view.baseElement, ".run-details__meta").textContent).not.toContain("未知");
+    expect(element(view.baseElement, ".run-details__tech").textContent).not.toContain("未知");
     expect(view.baseElement.textContent).not.toContain("$0.00");
   });
 
@@ -236,7 +237,7 @@ describe("RunDetailsView", () => {
     });
     const { view } = setup(initial);
     await waitFor(() =>
-      expect(element(view.baseElement, ".run-details__meta").textContent).toContain("$0.00"),
+      expect(element(view.baseElement, ".run-details__tech").textContent).toContain("$0.00"),
     );
   });
 
@@ -294,11 +295,13 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
     expect(h.view.baseElement.textContent).toContain("Shell command");
     expect(h.view.baseElement.textContent).toContain("printf tail");
-    expect(h.view.baseElement.textContent).toContain("12,480 tokens");
-    expect(h.view.baseElement.querySelector("button.run-details__tokens")).toBeNull();
-    expect(element(h.view.baseElement, ".run-details__tokens--static").textContent).toBe(
+    expect(element(h.view.baseElement, ".run-details__tech-total").textContent).toBe(
       "12,480 tokens",
     );
+    expect(element(h.view.baseElement, ".run-details__tech-fold").tagName).toBe("DETAILS");
+    expect(
+      element(h.view.baseElement, ".run-details__tech .run-details__missing").textContent,
+    ).toBe("No per-counter token usage was recorded.");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
     // The Step's chevron is drawn at every width: the phone used to hide it.
@@ -312,7 +315,7 @@ describe("RunDetailsView", () => {
     expect(row.textContent).toContain("128 B");
   });
 
-  it("labels each Action with the Computer it ran on", async () => {
+  it("groups contiguous Actions by Computer once and keeps each call's machine accessible", async () => {
     const initial = trace({
       steps: [
         step({
@@ -320,22 +323,41 @@ describe("RunDetailsView", () => {
             action({ action: "a1", computer: "c1" }),
             action({ action: "a2", computer: "c2" }),
             action({ action: "a3" }),
+            action({ action: "a4", computer: "c2" }),
           ],
         }),
+        step({ step: 2, actions: [action({ action: "a5", computer: "c2" })] }),
       ],
     });
-    const h = setup(initial, undefined, undefined, undefined, computers, "c1");
+    const h = setup(initial, undefined, undefined, undefined, computers);
     await waitFor(() =>
       expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
     );
 
-    const home = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
-    expect(home.querySelector(".run-details__computer")).toBeNull();
-    const local = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
-    expect(element(local, ".run-details__computer").textContent).toBe("on My MacBook");
+    // One heading opens each contiguous group: the two calls on My MacBook
+    // share one heading even across a Step, and the second call on the Home
+    // Computer opens a fresh group after the record operation.
+    const headings = [
+      ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group"),
+    ].map((group) => group.querySelector(".run-details__computer-heading")?.textContent);
+    expect(headings).toEqual(["On Default Computer", "On My MacBook", "On My MacBook"]);
+    // The group heading is not a call, so it stays out of the ordered list.
+    expect(
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group")].every(
+        (group) => group.getAttribute("role") === "presentation",
+      ),
+    ).toBe(true);
+    const row = (id: string) => element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`);
+    expect(row("a1").querySelector(".run-details__computer-sr")?.textContent).toBe(
+      "On Default Computer",
+    );
+    expect(row("a2").querySelector(".run-details__computer-sr")?.textContent).toBe("On My MacBook");
     // An MCP call or record operation runs on no Computer, so it claims none.
-    const record = element<HTMLElement>(h.view.baseElement, '[data-action="a3"]');
-    expect(record.querySelector(".run-details__computer")).toBeNull();
+    expect(row("a3").querySelector(".run-details__computer-sr")).toBeNull();
+    // The heading belongs to the call that opens its group, not to every call.
+    expect(
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group")].length,
+    ).toBe(3);
   });
 
   it("shows a running action only while in_progress is true", async () => {
@@ -364,6 +386,23 @@ describe("RunDetailsView", () => {
     expect(status("a3")).toBe("Failed");
     expect(status("a4")).toBe("Succeeded");
     expect(status("a5")).toBe("Unknown");
+    const mark = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"] .run-status-mark`).dataset
+        .status;
+    expect(mark("a1")).toBe("running");
+    expect(mark("a2")).toBe("unknown");
+    expect(mark("a3")).toBe("failed");
+    expect(mark("a4")).toBe("succeeded");
+    expect(mark("a5")).toBe("unknown");
+    expect(
+      h.view.baseElement.querySelector('[data-action="a1"] .run-status-mark .spinner'),
+    ).toBeTruthy();
+    expect(
+      element<HTMLElement>(
+        h.view.baseElement,
+        '[data-action="a3"] .run-status-mark .icon use',
+      ).getAttribute("href"),
+    ).toBe("/sprite.svg#i-alert");
   });
 
   it("localizes an in-progress action as Running in Chinese", async () => {
@@ -961,7 +1000,7 @@ describe("RunDetailsView", () => {
     );
     await waitFor(() =>
       expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
-        "test-model · 关闭",
+        "失败",
       ),
     );
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__title").textContent).toBe(
@@ -969,6 +1008,12 @@ describe("RunDetailsView", () => {
     );
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
       "2 s",
+    );
+    expect(element<HTMLElement>(h.view.baseElement, ".run-details__tech").textContent).toContain(
+      "test-model",
+    );
+    expect(element<HTMLElement>(h.view.baseElement, ".run-details__tech").textContent).toContain(
+      "关闭",
     );
     const back = element<HTMLButtonElement>(h.view.baseElement, ".run-details__back");
     expect(back.getAttribute("aria-label")).toBe("返回");
@@ -978,6 +1023,65 @@ describe("RunDetailsView", () => {
     expect(h.onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(h.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a real Run title and names the Bot, start time, and status shape in the meta", async () => {
+    const h = setup(
+      trace({
+        run: runItem({
+          title: "Audit logs",
+          status: "running",
+          started_at: "2026-01-01T00:00:00.000Z",
+          duration_ms: 1_000,
+          bot: "b1",
+        }),
+      }),
+      undefined,
+      undefined,
+      undefined,
+      [],
+      null,
+      [{ id: "b1", name: "Scout" }],
+    );
+    await waitFor(() =>
+      expect(element<HTMLElement>(h.view.baseElement, ".run-details__title").textContent).toBe(
+        "Audit logs",
+      ),
+    );
+    const meta = element<HTMLElement>(h.view.baseElement, ".run-details__meta");
+    expect(meta.textContent).toContain("Running");
+    expect(meta.textContent).toContain("Scout");
+    expect(meta.textContent).toContain("Started ");
+    expect(meta.textContent).toContain("1 s");
+    const mark = element<HTMLElement>(meta, ".run-details__run-mark");
+    expect(mark.dataset.status).toBe("running");
+    expect(mark.querySelector(".spinner")).toBeTruthy();
+  });
+
+  it("draws one shape per Run status beside its short word", async () => {
+    const cases: [RunStatus, string, string][] = [
+      ["queued", "Queued", "clock"],
+      ["running", "Running", ""],
+      ["waiting", "Waiting", "pause"],
+      ["succeeded", "Succeeded", "check"],
+      ["failed", "Failed", "alert"],
+      ["cancelled", "Canceled", "stop"],
+    ];
+    for (const [status, label, icon] of cases) {
+      const h = setup(trace({ run: runItem({ status }) }));
+      await waitFor(() => expect(element(h.view.baseElement, ".run-details__meta")).toBeTruthy());
+      expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
+        label,
+      );
+      const mark = element<HTMLElement>(h.view.baseElement, ".run-details__run-mark");
+      expect(mark.dataset.status).toBe(status);
+      if (icon === "") {
+        expect(mark.querySelector(".spinner")).toBeTruthy();
+      } else {
+        expect(mark.querySelector("use")?.getAttribute("href")).toBe(`/sprite.svg#i-${icon}`);
+      }
+      cleanup();
+    }
   });
 
   it("opens the action a live row asked for and loads its details", async () => {
@@ -1014,7 +1118,6 @@ describe("RunDetailsView", () => {
       undefined,
       undefined,
       [],
-      null,
       "a2",
     );
     await waitFor(() => expect(h.view.baseElement.textContent).toContain("focused output"));
@@ -1068,7 +1171,6 @@ describe("RunDetailsView", () => {
       undefined,
       undefined,
       [],
-      null,
       "a1",
     );
     await waitFor(() => expect(h.view.baseElement.textContent).toContain("earlier output"));
@@ -1100,7 +1202,6 @@ describe("RunDetailsView", () => {
       undefined,
       undefined,
       [],
-      null,
       "missing",
     );
     await waitFor(() =>
@@ -1112,7 +1213,7 @@ describe("RunDetailsView", () => {
     expect(detailCalls(h.calls)).toEqual([]);
   });
 
-  it("folds the Run's five Usage counters behind the total Token control", async () => {
+  it("puts Model, thinking, token counters, and cost in one Model and usage fold", async () => {
     const usage: Usage = {
       uncached_input: 1_234,
       cache_read: 0,
@@ -1120,35 +1221,45 @@ describe("RunDetailsView", () => {
       output: 7,
       reasoning: 0,
     };
-    const h = setup(trace({ run: runItem({ total_tokens: 1_297 }), usage }));
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".run-details__tokens")).toBeTruthy(),
+    const h = setup(
+      trace({
+        run: runItem({
+          total_tokens: 1_297,
+          model: "deepseek-flash",
+          thinking: "max",
+          cost_micro_usd: 2_500_000,
+          unpriced_calls: 1,
+          provider_scope: "space",
+        }),
+        usage,
+      }),
     );
-    const head = element<HTMLElement>(h.view.baseElement, ".run-details__head");
-    const tray = element<HTMLElement>(h.view.baseElement, ".run-details__head-tray");
-    const usagePanel = element<HTMLElement>(tray, ".run-details__usage");
-    expect(head.querySelector(".run-details__usage")).toBeNull();
-    expect(h.view.baseElement.querySelector(".page__titles .run-details__usage")).toBeNull();
-    expect(tray.previousElementSibling).toBe(head);
-    expect(tray.nextElementSibling?.classList.contains("run-details__body")).toBe(true);
-    expect(h.view.baseElement.querySelectorAll(".usage-counts__row")).toHaveLength(0);
-    expect(h.view.baseElement.textContent).not.toContain("Cache read");
-    const toggle = element<HTMLButtonElement>(h.view.baseElement, ".run-details__tokens");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-controls")).toBe(usagePanel.id);
-    expect(usagePanel.id).not.toBe("");
-    expect(tray.getAttribute("data-open")).toBeNull();
-    expect(usagePanel.getAttribute("data-open")).toBeNull();
-    expect(toggle.textContent).toContain("1,297 tokens");
-    expect(toggle.querySelector(".run-details__tokens-chev")).toBeTruthy();
-    expect(toggle.querySelector(".run-details__tokens-chev use")?.getAttribute("href")).toBe(
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__tech-fold")).toBeTruthy(),
+    );
+    const fold = element<HTMLDetailsElement>(h.view.baseElement, ".run-details__tech-fold");
+    const trigger = element<HTMLElement>(fold, "summary");
+    const content = element<HTMLElement>(fold, ".disclosure__content");
+    expect(fold.open).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-controls")).toBe(content.id);
+    expect(trigger.getAttribute("aria-label")).toBeNull();
+    expect(element(h.view.baseElement, ".run-details__tech-total").textContent).toBe(
+      "1,297 tokens",
+    );
+    expect(trigger.querySelector(".disclosure__chevron use")?.getAttribute("href")).toBe(
       "/sprite.svg#i-chevron-down",
     );
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
-    expect(tray.getAttribute("data-open")).toBe("true");
-    expect(usagePanel.getAttribute("data-open")).toBe("true");
-    const rows = [...h.view.baseElement.querySelectorAll<HTMLElement>(".usage-counts__row")];
+    // The fold keeps the Model and cost rows beside the five Usage counters.
+    const techRows = [...content.querySelectorAll<HTMLElement>(".run-details__tech-row")].map(
+      (row) => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent],
+    );
+    expect(techRows).toEqual([
+      ["Model", "deepseek-flash"],
+      ["Thinking", "Max"],
+      ["Cost", "$2.50+"],
+    ]);
+    const rows = [...content.querySelectorAll<HTMLElement>(".usage-counts__row")];
     expect(rows.map((row) => row.dataset.counter)).toEqual([
       "uncached_input",
       "cache_read",
@@ -1170,12 +1281,29 @@ describe("RunDetailsView", () => {
       "7 tokens",
       "0 tokens",
     ]);
-    fireEvent.click(toggle);
+    const head = element<HTMLElement>(h.view.baseElement, ".run-details__head");
+    expect(head.querySelector(".run-details__tech")).toBeNull();
+    fireEvent.click(trigger);
+    await waitFor(() => expect(fold.open).toBe(true));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(trigger);
+    await waitFor(() => expect(fold.open).toBe(false));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the Cost row out when the Run records no cost", async () => {
+    const h = setup(trace({ run: runItem({ model: "deepseek-flash" }) }));
     await waitFor(() =>
-      expect(h.view.baseElement.querySelectorAll(".usage-counts__row")).toHaveLength(0),
+      expect(h.view.baseElement.querySelector(".run-details__tech")).toBeTruthy(),
     );
-    expect(tray.getAttribute("data-open")).toBeNull();
-    expect(usagePanel.getAttribute("data-open")).toBeNull();
+    const labels = [
+      ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__tech-row dt"),
+    ].map((label) => label.textContent);
+    expect(labels).toEqual(["Model"]);
+    const tech = element<HTMLElement>(h.view.baseElement, ".run-details__tech");
+    expect(tech.textContent).not.toContain("Cost");
+    expect(tech.textContent).not.toContain("Unpriced");
+    expect(tech.textContent).not.toContain("$0.00");
   });
 
   it("offers Stop while the Run is active and updates its state after run_stop", async () => {

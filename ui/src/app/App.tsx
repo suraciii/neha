@@ -1608,6 +1608,7 @@ export default function App() {
                                   focusAction={runDetails.focusAction()}
                                   commands={commands}
                                   computers={chatState.computers}
+                                  bots={chatState.bots}
                                   onClose={runDetails.close}
                                   onOpenRun={runDetails.open}
                                   onOpenSettingsModels={openModelsSettings}

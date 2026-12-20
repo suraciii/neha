@@ -1885,14 +1885,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "compact inline reply; phone rule raises it to --h-ctl-md",
   },
   {
-    path: "pages/chat/ui/RunDetailsView.css",
-    selector: ".run-details__tokens",
-    prop: "min-height",
-    value: "24px",
-    media: [""],
-    reason: "compact token toggle; phone rule raises it to --h-ctl-lg",
-  },
-  {
     path: "shared/ui/SearchInput/SearchInput.css",
     selector: ".search-input__clear",
     prop: "height",

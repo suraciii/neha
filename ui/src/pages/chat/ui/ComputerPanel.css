@@ -133,91 +133,8 @@
     justify-self: center;
   }
 
-  /* The selector above the Computer's card: one pill per Computer the Bot may
-   use. A pill names its machine and its online state; the Home Computer is
-   marked as such, and the machine the Run works on now keeps a pulsing mark. */
-
-  .computer__targets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-    margin: -4px 0 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .computer__target {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    min-width: 0;
-    max-width: 100%;
-    padding: 6px 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: var(--raised);
-    color: var(--ink-2);
-    text-align: start;
-    white-space: normal;
-  }
-
-  .computer__target:hover {
-    border-color: var(--control-line);
-    background: var(--accent-wash);
-    color: var(--ink);
-  }
-
-  .computer__target--selected {
-    border-color: var(--ink);
-    background: var(--accent-wash);
-  }
-
-  .computer__target--acting {
-    border-color: var(--attention-line);
-  }
-
-  .computer__target-name {
-    max-width: 100%;
-    overflow: hidden;
-    color: var(--ink);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1.3;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .computer__target-state {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.3;
-  }
-
-  .computer__target-tag {
-    color: var(--ink-3);
-  }
-
-  .computer__target-tag::before,
-  .computer__target-acting::before {
-    content: "·";
-    margin-right: 4px;
-  }
-
   /* The machine the Run works on now: a dot that breathes beside its words, so
-   the pill reads as live even when the reader has pinned another machine. */
-
-  .computer__target-acting {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--ink-2);
-  }
+   the row reads as live even when the reader is looking at another machine. */
 
   .computer__target-pulse {
     flex: none;
@@ -241,83 +158,149 @@
     }
   }
 
-  /* Grok Bot-style horizontal Computer card: computer name, state, and action
-   on the left with a 16:10 mini screen thumbnail on the right. A Computer
-   without a screen this Chat can open keeps the same card without the action. */
+  /* The Bot's Home Computer and each granted Computer share one plain row:
+   icon, name, Home marker, the connection state on the right, and the reason
+   or current use underneath. One machine never nests a card, a state bar, and
+   a selector at once. */
 
   .computer__machine {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--gap-cluster);
   }
 
-  .computer__screen {
+  .computer__machines {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    color: var(--ink-3);
-    text-align: start;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
-  /* The interactive preview card carries a 3:1 control border so the dormant
-   wake entry never looks disabled. */
+  .computer__machine-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    padding-block: var(--gap-item);
+  }
 
-  .computer__screen--button {
+  .computer__machine-row + .computer__machine-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer__machine-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(50%);
+    align-items: start;
+    gap: var(--gap-item);
     width: 100%;
-    min-height: 0;
-    border-color: var(--control-line);
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
     white-space: normal;
   }
 
-  .computer__screen--button:hover {
-    border-color: var(--ink);
-    background: var(--accent-wash);
-    color: var(--ink);
+  button.computer__machine-head {
+    cursor: pointer;
   }
 
-  .computer__screen-meta {
+  .computer__machine-head--action {
+    border-radius: var(--r-sm);
+  }
+
+  .computer__machine-icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    color: var(--ink-3);
+  }
+
+  .computer__machine-body {
     display: flex;
-    flex: 1;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-detail);
     min-width: 0;
   }
 
-  .computer__screen-title {
-    overflow: hidden;
+  .computer__machine-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .computer__machine-name {
     color: var(--ink);
     font-size: var(--text-md);
-    font-weight: 500;
-    line-height: 1.3;
-    text-overflow: ellipsis;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .computer__machine-tag {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
     white-space: nowrap;
   }
 
-  .computer__screen-state {
+  .computer__machine-acting {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    flex: none;
+    gap: var(--gap-detail);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .computer__machine-note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  .computer__machine-state {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
     min-width: 0;
+    margin-top: 2px;
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 400;
     line-height: 1.4;
+    text-align: end;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
-  .computer__screen-state--failed {
-    color: var(--danger);
+  .computer__machine-state-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
-  .computer__screen-action {
+  .computer__machine-chev {
+    color: var(--ink-4);
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .computer__machine-head--action:hover .computer__machine-chev {
+    color: var(--ink);
+  }
+
+  .computer__machine-head--action:hover .computer__machine-note {
     color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1.4;
   }
 
   .computer__status-dot {
@@ -336,74 +319,7 @@
     background: var(--danger);
   }
 
-  .computer__thumb {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 76px;
-    aspect-ratio: 16 / 10;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink-3);
-    transition: color var(--dur-fast) var(--ease-soft);
-  }
-
-  .computer__screen--button:hover .computer__thumb {
-    color: var(--ink);
-  }
-
-  /* A Computer without a screen this Chat can open keeps the card's quiet
-   surface: the same name and state, and the reason its screen stays out. */
-
-  .computer__screen--compact {
-    background: var(--raised);
-    border-color: var(--line);
-  }
-
-  .computer__screen--compact .icon {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .computer__screen--compact .computer__screen-title {
-    color: var(--ink-2);
-  }
-
-  /* A normal, idle machine the reader can neither watch nor work on is one
-   quiet line: its name and state, with no card surface to draw the eye. The
-   details below keep the record and the reason its screen stays out. */
-
-  .computer__screen--quiet {
-    padding: 2px 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-  }
-
-  .computer__screen--quiet .computer__screen-meta {
-    flex-direction: row;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-3);
-  }
-
-  .computer__screen--quiet .computer__screen-title {
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-  }
-
-  .computer__screen--quiet .computer__screen-state {
-    flex: none;
-  }
-
-  .computer__screen-text {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    text-wrap: pretty;
-  }
-
-  /* Quiet note beneath the screen card: left-aligned with balanced wrapping so
+  /* Quiet note beneath the facts: left-aligned with balanced wrapping so
    Chinese copy never orphans a half-word. */
 
   .computer__note {
@@ -555,6 +471,12 @@
     padding: var(--sp-2) 0 0;
   }
 
+  .computer__target-details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-group);
+  }
+
   .computer__workspace {
     display: inline-flex;
     align-items: center;
@@ -586,6 +508,78 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
+  }
+
+  /* The current-work row: one quiet tinted surface that opens the Run it
+   describes. Its status shape, title, and subline read as one row whether the
+   Run is working, waiting, or failed; an idle Bot shows its last Run here. */
+
+  .computer__ongoing {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) * 2);
+    padding: var(--gap-item);
+    border: 0;
+    border-radius: var(--r-lg);
+    background: var(--sunken);
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    white-space: normal;
+  }
+
+  button.computer__ongoing {
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  button.computer__ongoing:hover {
+    background: var(--accent-soft);
+  }
+
+  .computer__ongoing-mark {
+    width: 24px;
+    height: 24px;
+  }
+
+  .computer__ongoing-mark .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .computer__ongoing-mark .spinner {
+    width: 18px;
+    height: 18px;
+  }
+
+  .computer__ongoing-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computer__ongoing-title {
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .computer__ongoing-sub {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .computer__ongoing-chev {
+    flex: none;
+    color: var(--ink-4);
   }
 
   .computer__progress {
@@ -802,6 +796,41 @@
   .computer__schedule-action :where(.icon) {
     flex: none;
     color: var(--ink-4);
+  }
+
+  /* The low-frequency entry beside the scheduled tasks: the same quiet row
+   geometry as the prototype's Manage memory link, after the real state. */
+
+  .computer__memory {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    text-align: start;
+    white-space: normal;
+  }
+
+  .computer__memory:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .computer__memory :where(.icon) {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .computer__memory-label {
+    flex: 1;
+    min-width: 0;
   }
 
   /* Hosted Compute stays quiet beside the Computer card: the rate is a fact,

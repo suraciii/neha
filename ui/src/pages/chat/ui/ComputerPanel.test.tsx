@@ -8,11 +8,12 @@ import type {
   Commands,
   Computer,
   RunActivity,
+  RunListItem,
   StandingWorkView,
   ToolAction,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf, runListItem } from "@/test/fakeSpace";
 import type { StandingWorkState } from "../model/standing";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";
@@ -133,8 +134,12 @@ function activityAt(computerId: string | null): RunActivity {
   };
 }
 
-function targetPills(container: HTMLElement): HTMLButtonElement[] {
-  return [...container.querySelectorAll<HTMLButtonElement>(".computer__target")];
+function machineRows(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(".computer__machine-row")];
+}
+
+function machineRow(container: HTMLElement, id: string): HTMLElement {
+  return element<HTMLElement>(container, `.computer__machine-row[data-computer="${id}"]`);
 }
 
 function view(
@@ -150,6 +155,8 @@ function view(
     activity?: RunActivity | null;
     computers?: Computer[];
     schedule?: SidebarScheduleProps;
+    onOpenRun?: (run: string, trigger: HTMLElement) => void;
+    groupIds?: string[];
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -173,6 +180,8 @@ function view(
       screenOpen={options.screenOpen}
       schedule={options.schedule}
       onWatch={onWatch}
+      onOpenRun={options.onOpenRun}
+      groupIds={options.groupIds}
     />
   ));
   return { ...rendered, onWatch, commands };
@@ -226,42 +235,45 @@ beforeEach(() => {
 });
 
 describe("ComputerPanel screen capability", () => {
-  it("keeps the Hosted screen frame and its Chat entry copy", () => {
+  it("shows the Hosted screen row and its Chat entry copy", () => {
     const screen = view({ kind: "hosted", screen: true });
-    const frame = screen.container.querySelector(".computer__screen");
-    expect(frame?.className).not.toContain("computer__screen--compact");
-    expect(frame?.textContent).toContain("Open screen");
+    const row = machineRow(screen.container, "p1");
+    const action = element<HTMLButtonElement>(row, "button.computer__machine-head--action");
+    expect(action.textContent).toContain("Open screen");
+    expect(action.textContent).toContain("Studio Laptop");
+    expect(action.textContent).toContain("Awake");
     expect(screen.container.querySelector(".computer__permissions")).toBeNull();
   });
 
-  it("opens the Screen from the 16:10 preview and collapses the preview while it is open", () => {
+  it("opens the Screen from the machine row and drops the action while it is open", () => {
     const preview = view({ kind: "hosted", screen: true });
-    const frame = preview.container.querySelector<HTMLButtonElement>(
-      "button.computer__screen--button",
+    const action = element<HTMLButtonElement>(
+      preview.container,
+      "button.computer__machine-head--action",
     );
-    if (!frame) throw new Error("no clickable screen preview");
-    expect(frame.querySelector(".icon")).toBeTruthy();
-    fireEvent.click(frame);
+    expect(action.querySelector(".icon")).toBeTruthy();
+    fireEvent.click(action);
     expect(preview.onWatch).toHaveBeenCalledTimes(1);
 
     // One Computer shows one screen: with the Screen open, the static preview
     // is gone instead of sitting beside it.
     const open = view({ kind: "hosted", screen: true }, undefined, bot, { screenOpen: true });
-    expect(open.container.querySelector(".computer__screen")).toBeNull();
+    expect(open.container.querySelector("button.computer__machine-head--action")).toBeNull();
+    expect(
+      machineRow(open.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("Screen is open");
     expect(open.container.querySelector(".computer__note")).toBeNull();
   });
 
   it("shows a Local screen capability without offering remote screen sharing", () => {
     const screen = view({ kind: "local", screen: true, supports_local_viewing: true });
-    const frame = screen.container.querySelector(".computer__screen");
-    expect(frame?.className).toContain("computer__screen--compact");
-    // Nothing on this machine can be watched or worked on now, so the machine
-    // is one quiet line instead of a card.
-    expect(frame?.className).toContain("computer__screen--quiet");
-    expect(frame?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
-    expect(frame?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
-    expect(frame?.querySelector(".computer__screen-text")).toBeNull();
-    expect(frame?.querySelector(".computer__thumb")).toBeNull();
+    const row = machineRow(screen.container, "p1");
+    expect(row.querySelector(".computer__machine-name")?.textContent).toBe("Studio Laptop");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain("Online");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "This Computer reports a local screen.",
+    );
+    expect(row.querySelector(".computer__watch")).toBeNull();
     // Details keep the record and why the screen stays out of this Chat.
     expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
       "This Computer reports a local screen.",
@@ -270,7 +282,6 @@ describe("ComputerPanel screen capability", () => {
       "Screen viewing is read-only",
     );
     expect(screen.container.textContent).not.toContain("Take control");
-    expect(screen.container.querySelector(".computer__watch")).toBeNull();
   });
 
   it("keeps this machine's Local screen status-only and names its viewers", () => {
@@ -278,11 +289,12 @@ describe("ComputerPanel screen capability", () => {
       { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 2 },
       "p1",
     );
-    const machine = screen.container.querySelector(".computer__screen");
-    expect(machine?.className).toContain("computer__screen--quiet");
-    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
-    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
-    // The reason lives in the details the quiet line leads to.
+    const row = machineRow(screen.container, "p1");
+    expect(row.querySelector(".computer__machine-name")?.textContent).toBe("Studio Laptop");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain("Online");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "This computer's screen stays on this device.",
+    );
     expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
       "This computer's screen stays on this device.",
     );
@@ -301,14 +313,11 @@ describe("ComputerPanel screen capability", () => {
       { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 1 },
       null,
     );
-    // A screen this browser can open keeps the card's explanation: it is an
-    // action, not idle chrome.
-    expect(screen.container.querySelector(".computer__screen")?.className).not.toContain(
-      "computer__screen--quiet",
-    );
-    expect(screen.container.querySelector(".computer__screen-text")?.textContent).toBe(
-      "This Computer reports a local screen.",
-    );
+    // A screen this browser can open keeps the row's explanation and the
+    // Watch control beneath it.
+    expect(
+      machineRow(screen.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("This Computer reports a local screen.");
     const watch = screen.container.querySelector<HTMLButtonElement>(".computer__watch");
     expect(watch?.textContent).toContain("Watch");
     expect(screen.container.querySelector(".computer__viewers")?.textContent).toBe(
@@ -340,12 +349,14 @@ describe("ComputerPanel screen capability", () => {
     expect(offline.container.querySelector(".computer__watch")).toBeNull();
   });
 
-  it("keeps an unavailable Local screen to one quiet line and explains it in Details", () => {
+  it("shows an unavailable Local screen in the row and explains it in Details", () => {
     const screen = view({ kind: "local", screen: false });
-    const machine = screen.container.querySelector(".computer__screen");
-    expect(machine?.className).toContain("computer__screen--quiet");
-    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Studio Laptop");
-    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain("Online");
+    const row = machineRow(screen.container, "p1");
+    expect(row.querySelector(".computer__machine-name")?.textContent).toBe("Studio Laptop");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain("Online");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
     expect(screen.container.querySelector(".computer__facts")?.textContent).toContain(
       "The local screen is unavailable",
     );
@@ -507,7 +518,10 @@ describe("ComputerPanel screen capability", () => {
 describe("ComputerPanel screen preload", () => {
   it("warms the chunk from the preview card's pointer and focus", () => {
     const preview = view({ kind: "hosted", screen: true });
-    const frame = element<HTMLButtonElement>(preview.container, "button.computer__screen--button");
+    const frame = element<HTMLButtonElement>(
+      preview.container,
+      "button.computer__machine-head--action",
+    );
     fireEvent(frame, new Event("pointerenter"));
     expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
     frame.focus();
@@ -531,7 +545,7 @@ describe("ComputerPanel screen preload", () => {
 
   it("offers nothing to warm for this device's own Local screen", () => {
     const here = view({ kind: "local", screen: true, supports_local_viewing: true }, "p1");
-    expect(here.container.querySelector(".computer__screen--button")).toBeNull();
+    expect(here.container.querySelector(".computer__machine-head--action")).toBeNull();
     expect(here.container.querySelector(".computer__watch")).toBeNull();
     expect(preloadScreenPanel).not.toHaveBeenCalled();
 
@@ -543,7 +557,7 @@ describe("ComputerPanel screen preload", () => {
 });
 
 describe("ComputerPanel activity and details", () => {
-  it("shows work before the computer only while the Chat has work", () => {
+  it("shows current work before the computers only while the Chat has work", () => {
     const idle = view();
     expect(idle.container.querySelector(".computer__work")).toBeNull();
 
@@ -553,28 +567,29 @@ describe("ComputerPanel activity and details", () => {
     });
     const work = element<HTMLElement>(working.container, ".computer__work");
     const machine = element(working.container, ".computer__machine");
-    expect(work.textContent).toContain("Working");
+    expect(element(work, ".computer__ongoing-title").textContent).toBe("Working");
+    expect(element(work, ".computer__ongoing-sub").textContent).toBe("Working on Studio Laptop…");
     expect(work.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("collapses an idle Computer to one line and unfolds it for a live Run", () => {
+  it("keeps one machine row for an idle Computer and the same row while a Run works", () => {
     const idle = view();
-    const row = element<HTMLElement>(idle.container, ".computer__screen--quiet");
-    expect(row.textContent).toContain("Studio Laptop");
-    expect(row.textContent).toContain("Online");
-    expect(row.querySelector(".computer__screen-text")).toBeNull();
-    expect(row.querySelector(".computer__thumb")).toBeNull();
-    // The details the quiet line leads to keep the record.
-    expect(element(idle.container, ".computer__facts").textContent).toContain("Workspace");
-
-    // A live Run is not idle chrome: the card keeps its reason and thumbnail.
-    const working = view({}, null, bot, { status: "working", activity: activityAt("p1") });
-    const card = element<HTMLElement>(working.container, ".computer__screen--compact");
-    expect(card.className).not.toContain("computer__screen--quiet");
-    expect(card.querySelector(".computer__screen-text")?.textContent).toBe(
+    const row = machineRow(idle.container, "p1");
+    expect(row.querySelector(".computer__machine-name")?.textContent).toBe("Studio Laptop");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain("Online");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
       "The local screen is unavailable.",
     );
-    expect(card.querySelector(".computer__thumb")).toBeTruthy();
+    // The details the row leads to keep the record.
+    expect(element(idle.container, ".computer__facts").textContent).toContain("Workspace");
+
+    // A live Run adds the work row above the same machine row.
+    const working = view({}, null, bot, { status: "working", activity: activityAt("p1") });
+    const workingRow = machineRow(working.container, "p1");
+    expect(workingRow.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
+    expect(working.container.querySelector(".computer__work")).toBeTruthy();
   });
 
   it("keeps only unfinished plan steps in the work section, without tool logs", () => {
@@ -605,7 +620,8 @@ describe("ComputerPanel activity and details", () => {
       },
     });
     const work = element<HTMLElement>(working.container, ".computer__work");
-    expect(element(work, ".computer__state").textContent).toBe("Working");
+    expect(element(work, ".computer__ongoing-title").textContent).toBe("Summarize the interviews");
+    expect(element(work, ".computer__ongoing-sub").textContent).toBe("Working on Studio Laptop…");
     expect(element(work, ".computer__count").textContent).toBe("1 / 3");
     expect(
       [...work.querySelectorAll(".computer__plan-title")].map((entry) => entry.textContent),
@@ -618,12 +634,16 @@ describe("ComputerPanel activity and details", () => {
     expect(work.textContent).not.toContain("Step");
   });
 
-  it("places scheduled tasks between the background work and the Computer", () => {
+  it("places scheduled tasks after the computers and before the low-frequency details", () => {
     const panel = view({}, null, bot, { schedule: scheduleProps() });
     const schedule = element(panel.container, ".computer__schedule");
     const machine = element(panel.container, ".computer__machine");
+    const details = element(panel.container, "details.computer__more");
     expect(
-      schedule.compareDocumentPosition(machine) & Node.DOCUMENT_POSITION_FOLLOWING,
+      machine.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      schedule.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(schedule.textContent).toContain("New scheduled task");
 
@@ -666,11 +686,248 @@ describe("ComputerPanel activity and details", () => {
     expect(element(details, "summary").textContent).toContain("Details");
     expect(element(details, ".computer__facts").textContent).toContain("Workspace");
     expect(element(details, ".computer__copy")).toBeTruthy();
-    // The card above the fold already names the machine and its real state.
-    expect(element(panel.container, ".computer__screen-state").textContent).toContain("Online");
+    // The row above the fold already names the machine and its real state.
+    expect(element(panel.container, ".computer__machine-state").textContent).toContain("Online");
     fireEvent.click(element(details, "summary"));
     flush();
     expect(details.open).toBe(true);
+  });
+
+  it("opens the Run from the current-work row", () => {
+    const onOpenRun = vi.fn();
+    const activity: RunActivity = {
+      ...activityAt("p1"),
+      run: "r9",
+      plan: [{ title: "Search mail", state: "doing" }],
+    };
+    const panel = view({}, null, bot, { status: "working", activity, onOpenRun });
+    const row = element<HTMLButtonElement>(panel.container, "button.computer__ongoing");
+    expect(element(row, ".computer__ongoing-title").textContent).toBe("Search mail");
+    expect(row.querySelector(".computer__ongoing-mark")?.getAttribute("data-status")).toBe(
+      "running",
+    );
+    fireEvent.click(row);
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(onOpenRun.mock.calls[0]?.[0]).toBe("r9");
+    expect(onOpenRun.mock.calls[0]?.[1]).toBe(row);
+
+    // Without an opener the row states the work without claiming an action.
+    const closed = view({}, null, bot, { status: "working", activity });
+    expect(closed.container.querySelector("button.computer__ongoing")).toBeNull();
+    expect(element(closed.container, ".computer__ongoing-title").textContent).toBe("Search mail");
+  });
+
+  it("shows the Bot's last Run while idle and opens it", async () => {
+    const onOpenRun = vi.fn();
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return {
+          runs: [
+            runListItem({
+              run: "r7",
+              title: "Weekly report",
+              status: "succeeded",
+              started_at: "2026-12-20T01:19:00.000Z",
+            }),
+          ],
+        };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, {
+      commands: { command } as unknown as Commands,
+      onOpenRun,
+    });
+    const row = await waitFor(() => {
+      const found = panel.container.querySelector<HTMLButtonElement>("button.computer__ongoing");
+      if (!found) throw new Error("no last-Run row");
+      return found;
+    });
+    expect(element(panel.container, ".computer__work-title").textContent).toBe("Last run");
+    expect(row.querySelector(".computer__ongoing-title")?.textContent).toBe("Weekly report");
+    expect(row.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+      /^Chat · Succeeded · 1 s · /,
+    );
+    expect(row.querySelector(".run-status-mark")?.getAttribute("data-status")).toBe("succeeded");
+    fireEvent.click(row);
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(onOpenRun.mock.calls[0]?.[0]).toBe("r7");
+    expect(onOpenRun.mock.calls[0]?.[1]).toBe(row);
+    expect(command).toHaveBeenCalledWith("run_list", { bot: "b1", limit: 1 });
+  });
+
+  it("uses the last Run's status and time when the record names no title", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return { runs: [runListItem({ run: "r8", status: "failed", title: undefined })] };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__ongoing-title")?.textContent).toBe("Failed"),
+    );
+    const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
+    expect(sub).not.toContain("Failed");
+    expect(sub).toMatch(/^Chat · 1 s · /);
+  });
+
+  it("names the last Run's origin, status, duration, and failure reason", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return {
+          runs: [
+            runListItem({
+              run: "r9",
+              bot: "b1",
+              title: "Nightly check",
+              origin: "standing_work",
+              status: "failed",
+              duration_ms: 2_000,
+              started_at: "2026-12-20T01:19:00.000Z",
+              error: "the Provider rejected the credential",
+            }),
+          ],
+        };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+        /^Automatic task · Failed · 2 s · /,
+      ),
+    );
+    const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
+    expect(sub).toContain("the Provider rejected the credential");
+  });
+
+  it("names a Group as the last Run's origin", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return {
+          runs: [
+            runListItem({
+              run: "r10",
+              bot: "b1",
+              chat: "g1",
+              title: "Group check",
+              origin: "user",
+              status: "succeeded",
+            }),
+          ],
+        };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, {
+      commands: { command } as unknown as Commands,
+      groupIds: ["g1"],
+    });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+        /^Group · Succeeded · /,
+      ),
+    );
+  });
+
+  it("renders one row per Computer even when two share a name", () => {
+    const twin: Computer = {
+      ...grantedComputer,
+      id: "p2",
+      name: "Studio Laptop",
+      online: false,
+    };
+    const panel = view(
+      {},
+      null,
+      { ...bot, granted_computers: ["p2"] },
+      {
+        computers: [computer, twin],
+      },
+    );
+    const rows = machineRows(panel.container);
+    expect(rows.map((row) => row.dataset.computer)).toEqual(["p1", "p2"]);
+    expect(rows[0]?.querySelector(".computer__machine-tag")?.textContent).toBe("Home");
+    expect(rows[1]?.querySelector(".computer__machine-tag")).toBeNull();
+    // The connection word and the screen reason stay separate facts.
+    expect(rows[0]?.querySelector(".computer__machine-state")?.textContent).toContain("Online");
+    expect(rows[1]?.querySelector(".computer__machine-state")?.textContent).toContain("Offline");
+    expect(rows[0]?.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
+    expect(rows[1]?.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
+    expect(panel.container.querySelector(".computer__targets")).toBeNull();
+  });
+
+  it("offers Manage memory after the schedule when the schedule lists tasks", () => {
+    const work: StandingWorkView = {
+      work: "w1",
+      bot: "b1",
+      conversation: "h1",
+      creator: "u1",
+      name: "Collect interviews",
+      trigger: { kind: "schedule", weekly: { weekdays: ["fri"], time: "17:00" } },
+      prompt: "Collect the interviews",
+      time_zone: "UTC",
+      paused: false,
+      done: false,
+      next_due: "2026-12-18T17:00:00.000Z",
+      failures: 0,
+      seq: "1",
+    };
+    const schedule = scheduleProps({ rows: [work] });
+    const panel = view({}, null, bot, { schedule });
+    const machine = element(panel.container, ".computer__machine");
+    const memory = element<HTMLButtonElement>(panel.container, ".computer__memory");
+    expect(machine.compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(memory.textContent).toBe("Manage memory");
+    fireEvent.click(memory);
+    expect(schedule.onBot).toHaveBeenCalledWith("memory");
+
+    // An empty schedule already offers the same entry, so the panel adds none.
+    const empty = view({}, null, bot, { schedule: scheduleProps() });
+    expect(empty.container.querySelector(".computer__memory")).toBeNull();
+    expect(empty.container.textContent).toContain("Manage memory");
+  });
+
+  it("drops a late last-Run answer after switching Bots", async () => {
+    let releaseFirst: (answer: { runs: RunListItem[] }) => void = () => {};
+    const first = new Promise<{ runs: RunListItem[] }>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const command = vi.fn(async (name: string, args?: { bot?: string }) => {
+      if (name === "run_list") {
+        if (args?.bot === "b1") return await first;
+        return { runs: [runListItem({ run: "r2", bot: "b2", title: "Quill work" })] };
+      }
+      return { subagents: [] };
+    });
+    const [shown, setShown] = createSignal<Bot>(bot);
+    const panel = render(() => (
+      <ComputerPanel
+        bot={shown()}
+        computer={computer}
+        accountId="u1"
+        commands={{ command } as unknown as Commands}
+        conversationId="h1"
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(command).toHaveBeenCalledWith("run_list", { bot: "b1", limit: 1 }));
+    flush(() => setShown({ ...bot, id: "b2", name: "Quill" }));
+    await waitFor(() =>
+      expect(element(panel.container, ".computer__ongoing-title").textContent).toBe("Quill work"),
+    );
+    releaseFirst({ runs: [runListItem({ run: "r1", title: "Scout work" })] });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(element(panel.container, ".computer__ongoing-title").textContent).toBe("Quill work");
   });
 
   it("copies the Workspace from the disclosure", async () => {
@@ -1015,9 +1272,9 @@ describe("ComputerPanel Hosted Compute controls", () => {
 
   it("names the built-in Space Computer in the reader's language", () => {
     const panel = view({ kind: "hosted", screen: true, space: true, name: "Space Computer" });
-    expect(panel.container.querySelector(".computer__screen-title")?.textContent).toBe(
-      "Default Computer",
-    );
+    expect(
+      machineRow(panel.container, "p1").querySelector(".computer__machine-name")?.textContent,
+    ).toBe("Default Computer");
     expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
       "Default Computer",
     );
@@ -1065,64 +1322,60 @@ describe("ComputerPanel Hosted Compute controls", () => {
   });
 });
 
-// A Bot whose owner granted it another Local Computer gets one pill per
-// machine above the panel's details. The panel follows the Run's own target
-// until the reader picks one, and a pick stays picked while the Run moves.
+// A Bot whose owner granted it another Local Computer shows one row per
+// machine. The Run's live mark follows the machine its newest action names.
 describe("ComputerPanel Computer targets", () => {
   function commands(): Commands {
     return { command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands;
   }
 
-  it("keeps the single-Computer panel free of the target row", () => {
+  it("shows one row for a single Computer with its Home marker", () => {
     const panel = view({}, null, bot);
+    const rows = machineRows(panel.container);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.dataset.computer).toBe("p1");
+    expect(rows[0]?.querySelector(".computer__machine-tag")?.textContent).toBe("Home");
     expect(panel.container.querySelector(".computer__targets")).toBeNull();
-    expect(panel.container.querySelector(".computer__screen--compact")).toBeTruthy();
   });
 
   it("shows the Home Computer and each granted Local Computer with its state", () => {
     const panel = view({}, null, grantedBot, {
       computers: [computer, grantedComputer, otherGrantedComputer],
     });
-    const pills = targetPills(panel.container);
-    expect(pills.map((pill) => pill.querySelector(".computer__target-name")?.textContent)).toEqual([
+    const rows = machineRows(panel.container);
+    expect(rows.map((row) => row.dataset.computer)).toEqual(["p1", "p2", "p3"]);
+    expect(rows.map((row) => row.querySelector(".computer__machine-name")?.textContent)).toEqual([
       "Studio Laptop",
       "Kitchen PC",
       "Lab Box",
     ]);
-    expect(pills[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(pills[1]?.getAttribute("aria-pressed")).toBe("false");
-    expect(pills[0]?.textContent).toContain("Online");
-    expect(pills[0]?.querySelector(".computer__target-tag")?.textContent).toBe("Home");
-    expect(pills[1]?.textContent).toContain("Offline");
-    expect(pills[2]?.textContent).toContain("Online");
-    // No Run is in flight: the Home Computer stays the one the panel shows.
-    expect(panel.container.querySelector(".computer__screen-title")?.textContent).toBe(
-      "Studio Laptop",
-    );
+    expect(rows[0]?.textContent).toContain("Online");
+    expect(rows[0]?.querySelector(".computer__machine-tag")?.textContent).toBe("Home");
+    expect(rows[1]?.textContent).toContain("Offline");
+    expect(rows[2]?.textContent).toContain("Online");
+    expect(panel.container.querySelector(".computer__targets")).toBeNull();
   });
 
-  it("follows the in-flight Run's newest action to a granted Computer", () => {
+  it("marks the granted Computer the in-flight Run acts on", () => {
     const panel = view({}, null, grantedBot, {
       computers: [computer, grantedComputer, otherGrantedComputer],
       status: "working",
       activity: activityAt("p2"),
     });
-    const pills = targetPills(panel.container);
-    expect(pills[0]?.getAttribute("aria-pressed")).toBe("false");
-    expect(pills[1]?.getAttribute("aria-pressed")).toBe("true");
-    expect(pills[1]?.textContent).toContain("Working here");
-    expect(pills[1]?.querySelector(".computer__target-pulse")).toBeTruthy();
-    // The chosen machine's summary replaces the Home Computer's card, and the
-    // Chat's own Screen controls are not offered for it.
-    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p2']");
-    expect(machine?.textContent).toContain("Kitchen PC");
-    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
-      "Local Computer",
+    const home = machineRow(panel.container, "p1");
+    const acting = machineRow(panel.container, "p2");
+    expect(acting.querySelector(".computer__machine-acting")?.textContent).toContain(
+      "Working here",
+    );
+    expect(acting.querySelector(".computer__target-pulse")).toBeTruthy();
+    expect(home.querySelector(".computer__machine-acting")).toBeNull();
+    expect(acting.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
     );
     expect(panel.container.querySelector(".computer__watch")).toBeNull();
   });
 
-  it("returns to Home when the newest Computer action ran there", () => {
+  it("moves the live mark back to Home when the newest Computer action ran there", () => {
     const activity = activityAt("p2");
     activity.actions.push({
       action: "a2",
@@ -1139,13 +1392,13 @@ describe("ComputerPanel Computer targets", () => {
       status: "working",
       activity,
     });
-    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
     expect(
-      panel.container.querySelector(".computer__screen--compact[data-computer='p1']"),
-    ).toBeTruthy();
+      machineRow(panel.container, "p1").querySelector(".computer__machine-acting"),
+    ).not.toBeNull();
+    expect(machineRow(panel.container, "p2").querySelector(".computer__machine-acting")).toBeNull();
   });
 
-  it("keeps the reader's pick when the Run moves, and marks the machine it works on", () => {
+  it("moves the live mark when the Run moves between Computers", () => {
     const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p2"));
     const panel = render(() => (
       <ComputerPanel
@@ -1161,28 +1414,18 @@ describe("ComputerPanel Computer targets", () => {
         onWatch={vi.fn()}
       />
     ));
-    // The Run started on the granted Computer, so the panel followed it.
-    expect(targetPills(panel.container)[1]?.getAttribute("aria-pressed")).toBe("true");
-    // Choosing the Home Computer pins it.
-    flush(() => fireEvent.click(targetPills(panel.container)[0] as HTMLButtonElement));
-    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
     expect(
-      panel.container.querySelector(".computer__screen--compact[data-computer='p1']"),
-    ).toBeTruthy();
-    // The next action moves to another granted Computer: the pick stays, while
-    // the machine now working keeps its live mark.
+      machineRow(panel.container, "p2").querySelector(".computer__machine-acting"),
+    ).not.toBeNull();
+    expect(machineRow(panel.container, "p1").querySelector(".computer__machine-acting")).toBeNull();
+    // The next action moves to another granted Computer: the live mark moves
+    // with it and the other rows keep their own state.
     flush(() => setActivity(activityAt("p3")));
-    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
-    const working = targetPills(panel.container)[2];
-    expect(working?.getAttribute("aria-pressed")).toBe("false");
-    expect(working?.textContent).toContain("Working here");
-    expect(working?.querySelector(".computer__target-pulse")).toBeTruthy();
-    // Choosing the working machine switches the summary to it.
-    flush(() => fireEvent.click(working as HTMLButtonElement));
-    expect(targetPills(panel.container)[2]?.getAttribute("aria-pressed")).toBe("true");
     expect(
-      panel.container.querySelector(".computer__screen--compact[data-computer='p3']")?.textContent,
-    ).toContain("Lab Box");
+      machineRow(panel.container, "p3").querySelector(".computer__machine-acting"),
+    ).not.toBeNull();
+    expect(machineRow(panel.container, "p2").querySelector(".computer__machine-acting")).toBeNull();
+    expect(machineRows(panel.container)).toHaveLength(3);
   });
 
   it("explains why a granted Computer's own screen stays out of this Chat", () => {
@@ -1197,11 +1440,14 @@ describe("ComputerPanel Computer targets", () => {
       status: "working",
       activity: activityAt("p2"),
     });
-    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p2']");
-    expect(machine?.querySelector(".computer__screen-text")?.textContent).toBe(
+    const row = machineRow(panel.container, "p2");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
       "This Chat cannot show this Computer's screen.",
     );
-    expect(panel.container.querySelector(".computer__note")?.textContent).toBe(
+    expect(
+      element(panel.container, '.computer__target-details[data-computer="p2"] .computer__note')
+        .textContent,
+    ).toBe(
       "The Screen in this Chat belongs to the Bot's Home Computer, so this Computer's screen is not shown here.",
     );
   });
@@ -1217,14 +1463,16 @@ describe("ComputerPanel SSH Computers", () => {
   it("names an SSH Computer's own state and never reads as loading", () => {
     const panel = view(sshComputer);
     expect(panel.container.textContent).not.toContain(t("chat.loading"));
-    // The quiet line names the SSH Computer and its real state; the details
-    // give the reason it has no Screen, and the note explains that.
-    const machine = panel.container.querySelector(".computer__screen--compact");
-    expect(machine?.querySelector(".computer__screen-title")?.textContent).toBe("Build Box");
-    expect(machine?.querySelector(".computer__screen-state")?.textContent).toContain(
+    // The row names the SSH Computer and its real state; the details give the
+    // reason it has no Screen, and the note explains that.
+    const row = machineRow(panel.container, "p4");
+    expect(row.querySelector(".computer__machine-name")?.textContent).toBe("Build Box");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain(
       t("computer.state.sshReady"),
     );
-    expect(machine?.querySelector(".computer__screen-text")).toBeNull();
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      t("computer.panel.sshNoScreen"),
+    );
     expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
       t("computer.panel.sshNoScreen"),
     );
@@ -1245,20 +1493,21 @@ describe("ComputerPanel SSH Computers", () => {
     };
     const grantedSsh = { ...bot, granted_computers: ["p5"] };
     const panel = view({}, null, grantedSsh, { computers: [computer, sshGranted] });
-    const pill = targetPills(panel.container)[1];
-    expect(pill?.textContent).toContain(t("computer.state.sshUnreachable"));
-    flush(() => fireEvent.click(pill as HTMLButtonElement));
-    const machine = panel.container.querySelector(".computer__screen--compact[data-computer='p5']");
-    expect(panel.container.querySelector(".computer__facts")?.textContent).toContain(
-      t("chat.sshComputer"),
+    const row = machineRow(panel.container, "p5");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain(
+      t("computer.state.sshUnreachable"),
     );
-    expect(machine?.textContent).toContain(
+    expect(row.textContent).toContain(
       t("computer.state.sshUnreachableWithReason", { reason: "connection refused" }),
     );
     // An unreachable machine still shows its explanation without opening Details.
-    expect(machine?.querySelector(".computer__screen-text")?.textContent).toContain(
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
       t("computer.panel.sshNoScreen"),
     );
+    expect(
+      element(panel.container, '.computer__target-details[data-computer="p5"] .computer__facts')
+        .textContent,
+    ).toContain(t("chat.sshComputer"));
   });
 });
 
@@ -1291,13 +1540,14 @@ describe("ComputerPanel Hosted start failure", () => {
         onWatch={onWatch}
       />
     ));
-    const card = panel.container.querySelector<HTMLButtonElement>(".computer__screen--button");
-    expect(card).not.toBeNull();
-    expect(card?.className).not.toContain("computer__screen--quiet");
-    expect(card?.textContent).toContain(t("computer.state.startFailed"));
-    expect(card?.textContent).toContain(t("computer.panel.retryWakeAction"));
-    expect(card?.querySelector(".computer__status-dot--danger")).not.toBeNull();
-    fireEvent.click(card as HTMLButtonElement);
+    const action = panel.container.querySelector<HTMLButtonElement>(
+      "button.computer__machine-head--action",
+    );
+    expect(action).not.toBeNull();
+    expect(action?.textContent).toContain(t("computer.state.startFailed"));
+    expect(action?.textContent).toContain(t("computer.panel.retryWakeAction"));
+    expect(action?.querySelector(".computer__status-dot--danger")).not.toBeNull();
+    fireEvent.click(action as HTMLButtonElement);
     expect(onWatch).toHaveBeenCalledOnce();
   });
 
@@ -1700,28 +1950,19 @@ describe("ComputerPanel background processes", () => {
     await waitFor(() => expect(panel.container.querySelector(".inline-confirm")).toBeNull());
   });
 
-  it("closes the open process terminal when the shown Computer changes", async () => {
+  it("renders each Computer's processes under its own row", async () => {
     const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "process_session_list") {
-        return { sessions: args?.computer === "p1" ? [session()] : [] };
-      }
-      if (name === "process_session_inspect") {
-        return {
-          session_id: "session-1",
-          computer: "p1",
-          bot: "b1",
-          status: "running",
-          pty: true,
-          can_stop: true,
-          screen: {
-            columns: 80,
-            rows: 24,
-            cursor_row: 1,
-            cursor_col: 0,
-            content: "$ bun dev\nready on :4000",
-          },
-        };
+        if (args?.computer === "p1") {
+          return { sessions: [session({ session_id: "home-1", label: "Dev server" })] };
+        }
+        if (args?.computer === "p3") {
+          return {
+            sessions: [session({ session_id: "lab-1", computer: "p3", label: "Lab build" })],
+          };
+        }
+        return { sessions: [] };
       }
       throw new Error(`unexpected command ${name}`);
     });
@@ -1729,16 +1970,20 @@ describe("ComputerPanel background processes", () => {
       computers: [computer, grantedComputer, otherGrantedComputer],
       commands: { command } as unknown as Commands,
     });
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-dialog-open")),
+    await waitFor(() =>
+      expect(
+        machineRow(panel.container, "p1").querySelector('[data-session="home-1"]'),
+      ).toBeTruthy(),
     );
-    await waitFor(() => expect(document.querySelector(".dialog")).not.toBeNull());
-
-    const lab = targetPills(panel.container).find((pill) => pill.textContent?.includes("Lab Box"));
-    if (!lab) throw new Error("no Lab Box target");
-    fireEvent.click(lab);
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
-    expect(panel.container.querySelectorAll(".process-row")).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        machineRow(panel.container, "p3").querySelector('[data-session="lab-1"]'),
+      ).toBeTruthy(),
+    );
+    expect(machineRow(panel.container, "p2").querySelector(".computer__processes")).toBeNull();
+    // Each row keeps only its own machine's processes.
+    expect(machineRow(panel.container, "p1").textContent).not.toContain("Lab build");
+    expect(machineRow(panel.container, "p3").textContent).not.toContain("Dev server");
   });
 
   it("keeps an open process terminal when an activity update stays on the same Computer", async () => {

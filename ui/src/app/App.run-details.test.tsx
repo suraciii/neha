@@ -7,12 +7,15 @@ import type { Group, Message } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import {
+  desktop,
   element,
   mobile,
   openBotPanel,
   openBotTab,
   openChat,
+  openComputerPanel,
   openSettingsSection,
+  record,
   renderApp,
   rosterRow,
   useView,
@@ -92,7 +95,10 @@ describe("App Run details", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
-    expect(inspectionFrames()).toEqual([{ name: "run_list", args: { bot: "b1", limit: 20 } }]);
+    expect(inspectionFrames()).toEqual([
+      { name: "run_list", args: { bot: "b1", limit: 1 } },
+      { name: "run_list", args: { bot: "b1", limit: 20 } },
+    ]);
   });
 
   it("shows a reply entry only when its Run has something to read", async () => {
@@ -168,7 +174,10 @@ describe("App Run details", () => {
       view.baseElement.querySelectorAll(".bot-panel .bot-section > h2"),
     ).map((heading) => heading.textContent);
     expect(headings).toEqual(["Run", "Recent runs", "Usage"]);
-    expect(inspectionFrames()).toEqual([{ name: "run_list", args: { bot: "b1", limit: 20 } }]);
+    expect(inspectionFrames()).toEqual([
+      { name: "run_list", args: { bot: "b1", limit: 1 } },
+      { name: "run_list", args: { bot: "b1", limit: 20 } },
+    ]);
     const rows = Array.from(view.baseElement.querySelectorAll(".bot-recent-runs__row"));
     expect(rows.map((row) => row.querySelector(".bot-recent-runs__origin")?.textContent)).toEqual([
       "Chat",
@@ -208,30 +217,35 @@ describe("App Run details", () => {
       expect(view.baseElement.querySelectorAll(".bot-recent-runs__row")).toHaveLength(2),
     );
     expect(inspectionFrames()).toEqual([
+      { name: "run_list", args: { bot: "b1", limit: 1 } },
       { name: "run_list", args: { bot: "b1", limit: 20 } },
       { name: "run_list", args: { bot: "b1", limit: 20, before_seq: "older" } },
     ]);
   });
 
   it("reads Recent runs only when Usage & runs is opened", async () => {
+    const recentFrames = () =>
+      inspectionFrames().filter(
+        (frame) => (frame.args as { limit?: number } | undefined)?.limit === 20,
+      );
     space.runList = [runListItem()];
     const view = await openChat();
-    expect(inspectionFrames()).toEqual([]);
+    expect(recentFrames()).toEqual([]);
     await openBotPanel(view);
-    expect(inspectionFrames()).toEqual([]);
+    expect(recentFrames()).toEqual([]);
     await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
-    expect(inspectionFrames()).toHaveLength(1);
+    expect(recentFrames()).toHaveLength(1);
     await openBotTab(view, "info");
     expect(view.baseElement.querySelector(".bot-recent-runs")).toBeNull();
-    expect(inspectionFrames()).toHaveLength(1);
+    expect(recentFrames()).toHaveLength(1);
     await openBotTab(view, "activity");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
     );
-    expect(inspectionFrames()).toHaveLength(2);
+    expect(recentFrames()).toHaveLength(2);
   });
 
   it("keeps a failed Recent runs read recoverable with Retry", async () => {
@@ -410,5 +424,90 @@ describe("App Run details", () => {
       expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近运行"),
     );
     expect(element(view, ".bot-recent-runs .rows__empty").textContent).toBe("暂无运行。");
+  });
+
+  it("opens the current work from the activity panel and returns with its position and draft", async () => {
+    desktop();
+    space.messages = [
+      {
+        id: "m1",
+        chat: space.chat.id,
+        author: { kind: "user", id: space.account.id },
+        acting: null,
+        text: "please work",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: null,
+        file: null,
+      },
+    ];
+    space.runTraces.r1 = runTraceResult(runListItem({ run: "r1", status: "running" }));
+    const view = await openChat();
+    openComputerPanel(view);
+    record("neha.run.started", {
+      chat: "h1",
+      run: "r1",
+      bot: "b1",
+      command: "c1",
+      message: "m1",
+    });
+    const trigger = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLButtonElement>("button.computer__ongoing");
+      if (!found) throw new Error("no current-work row");
+      return found;
+    });
+    expect(trigger.querySelector(".computer__ongoing-title")?.textContent).toBe("Working");
+
+    const sidebar = element<HTMLElement>(view, ".computer");
+    sidebar.scrollTop = 120;
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Keep this draft" } }));
+    trigger.focus();
+    const historyLength = history.length;
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
+    expect(element(view, ".run-details").getAttribute("data-run-details")).toBe("r1");
+    expect(history.length).toBe(historyLength);
+
+    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
+    expect(view.baseElement.querySelector(".computer")).toBe(sidebar);
+    expect(view.baseElement.querySelector(".computer__ongoing")).toBeTruthy();
+    expect(sidebar.scrollTop).toBe(120);
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("Keep this draft");
+    expect(element(view, '.computer [role="tab"][aria-selected="true"]').textContent).toBe(
+      "Activity",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("drops a late last-Run answer when the roster moves to another Bot", async () => {
+    desktop();
+    space.extraBots.push(space.otherBot);
+    space.runList = [
+      runListItem({ run: "r1", bot: "b1", title: "Scout work" }),
+      runListItem({ run: "r2", bot: "b2", chat: "h2", message: "m9", title: "Quill work" }),
+    ];
+    const release = space.holdCommand("run_list");
+    const view = await openChat();
+    openComputerPanel(view);
+    await waitFor(() => expect(space.holds.run_list).toHaveLength(0));
+
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+    await waitFor(() =>
+      expect(element(view, ".computer__ongoing-title").textContent).toBe("Quill work"),
+    );
+    expect(space.frames.filter((frame) => frame.name === "run_list")).toEqual([
+      { name: "run_list", args: { bot: "b2", limit: 1 } },
+    ]);
+
+    release();
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "run_list")).toHaveLength(2),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    expect(element(view, ".computer__ongoing-title").textContent).toBe("Quill work");
   });
 });
