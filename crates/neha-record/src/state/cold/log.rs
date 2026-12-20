@@ -146,6 +146,57 @@ impl<T: HistoryEntity> HistoryDelta<T> {
         state.apply(self);
         state
     }
+
+    /// Returns the earliest entity with one identity in one scope from the
+    /// pending writes or the base.
+    pub(crate) fn value_by_id_scope<'a>(
+        &'a self,
+        base: &'a HistoryLog<T>,
+        id: Id,
+        scope: Id,
+    ) -> Option<&'a T> {
+        value_by_id_scope_in(&self.changes, base, id, scope)
+    }
+}
+
+/// Returns the earliest entity with one identity in one scope from pending
+/// changes or the base log, matching [`HistoryLog::get_first`].
+fn value_by_id_scope_in<'a, T: HistoryEntity>(
+    changes: &'a BTreeMap<T::Key, HistoryChange<T>>,
+    base: &'a HistoryLog<T>,
+    id: Id,
+    scope: Id,
+) -> Option<&'a T> {
+    let mut best: Option<(HistoryOrder, &T)> = None;
+    if let Some(orders) = base.by_id.get(&(id, scope)) {
+        for order in orders {
+            let key = base.by_order[order];
+            match changes.get(&key) {
+                Some(HistoryChange::Delete) => continue,
+                Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
+                    best = Some((*order, value));
+                    break;
+                }
+                None => {
+                    best = Some((*order, &base.by_key[&key].value));
+                    break;
+                }
+            }
+        }
+    }
+    for change in changes.values() {
+        let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
+            continue;
+        };
+        if value.history_id() != id || value.history_scope() != scope {
+            continue;
+        }
+        let order = value.history_order();
+        if best.is_none_or(|(known, _)| order < known) {
+            best = Some((order, value));
+        }
+    }
+    best.map(|(_, value)| value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -567,42 +618,13 @@ impl<T: HistoryEntity> LogWrites<T> {
 
     /// Returns the earliest entity with one identity in one scope from the
     /// pending writes or the base.
-    pub(super) fn value_by_id_scope<'a>(
+    pub(crate) fn value_by_id_scope<'a>(
         &'a self,
         base: &'a HistoryLog<T>,
         id: Id,
         scope: Id,
     ) -> Option<&'a T> {
-        let mut best: Option<(HistoryOrder, &T)> = None;
-        if let Some(orders) = base.by_id.get(&(id, scope)) {
-            for order in orders {
-                let key = base.by_order[order];
-                match self.changes.get(&key) {
-                    Some(HistoryChange::Delete) => continue,
-                    Some(HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) => {
-                        best = Some((*order, value));
-                        break;
-                    }
-                    None => {
-                        best = Some((*order, &base.by_key[&key].value));
-                        break;
-                    }
-                }
-            }
-        }
-        for change in self.changes.values() {
-            let (HistoryChange::Upsert(value) | HistoryChange::Recreate(value)) = change else {
-                continue;
-            };
-            if value.history_id() != id || value.history_scope() != scope {
-                continue;
-            }
-            let order = value.history_order();
-            if best.is_none_or(|(known, _)| order < known) {
-                best = Some((order, value));
-            }
-        }
-        best.map(|(_, value)| value)
+        value_by_id_scope_in(&self.changes, base, id, scope)
     }
 
     /// Returns every base and pending entity in cursor order.

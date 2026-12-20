@@ -824,9 +824,6 @@ pub async fn read_projection_snapshot(
         ReadRequest::BotAffectedGroups { bot } => Ok(ReadResponse::BotAffectedGroups(
             read_bot_affected_groups(exec, bot).await?,
         )),
-        ReadRequest::CompletionTasks { run } => Ok(ReadResponse::CompletionTasks(
-            read_completion_tasks(exec, run).await?,
-        )),
         ReadRequest::PendingQuestionIds { chat } => {
             let mut q = exec.sql();
             q.push("SELECT question_id FROM questions")

@@ -1602,7 +1602,7 @@ impl ProjectedStoreInner {
                         events.to_vec(),
                         &cache.wakeup,
                         now,
-                        cold_read_batch.clone(),
+                        cold_read_batch,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),

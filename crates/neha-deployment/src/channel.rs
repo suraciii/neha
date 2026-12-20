@@ -221,7 +221,9 @@ impl Manager {
         // keeps the poll tasks it already had: a transient database failure or
         // timeout is not proof that its connections disappeared.
         let mut unresolved: HashSet<Id> = HashSet::new();
-        // One connection whose token could not be read keeps its running task
+        // One connection whose running task already matches this Pod and token
+        // generation keeps its task without re-reading the sealed token; a
+        // connection whose token could not be read also keeps its running task
         // while the row still names the same generation and Pod.
         let mut preserved: HashSet<(Id, Id)> = HashSet::new();
         for space in &spaces {
@@ -296,6 +298,18 @@ impl Manager {
                     continue;
                 }
                 if !this_pod_polls(&pod_id, &pods, row.id, &row, db_now) {
+                    continue;
+                }
+                // An already-running poll task whose token generation and Pod
+                // identity still match the row needs no fresh secret read or
+                // AEAD open: its token is unchanged and the task keeps polling
+                // under this Pod.
+                if self
+                    .tasks
+                    .get(&(space.id, row.id))
+                    .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
+                {
+                    preserved.insert((space.id, row.id));
                     continue;
                 }
                 match tokio::time::timeout(
@@ -1372,31 +1386,29 @@ pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<Strin
     let Some(pool) = hosting.cp.store.control_pool() else {
         return (Vec::new(), None);
     };
-    let pods = tokio::time::timeout(
+    // One statement returns both the elected Pods and the database clock, so
+    // a reconcile pass opens one control-pool connection instead of two.
+    let row: Option<(Vec<String>, i64)> = tokio::time::timeout(
         neha_host::types::BACKGROUND_STEP_TIMEOUT,
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT pod_id::text FROM cluster_nodes \
-              WHERE compute_pool = $1 \
-                AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-                AND NOT draining AND pod_addr <> '' \
-              ORDER BY pod_id"
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT COALESCE( \
+                 (SELECT array_agg(pod_id::text ORDER BY pod_id) FROM cluster_nodes \
+                   WHERE compute_pool = $1 \
+                     AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                     AND NOT draining AND pod_addr <> ''), \
+                 ARRAY[]::text[]) AS pods, \
+                 (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT AS now"
         )))
         .bind(hosting.compute_pool.as_str())
-        .fetch_all(&pool),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or_default();
-    let now = tokio::time::timeout(
-        neha_host::types::BACKGROUND_STEP_TIMEOUT,
-        sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
-            .fetch_one(&pool),
+        .fetch_one(&pool),
     )
     .await
     .ok()
     .and_then(Result::ok);
-    (pods, now)
+    match row {
+        Some((pods, now)) => (pods, Some(now)),
+        None => (Vec::new(), None),
+    }
 }
 
 /// A Local or Standalone deployment has one poller and no election.
@@ -2109,6 +2121,117 @@ mod tests {
             !super::poll_task_matches(&poll, 7, "new-pod"),
             "the same generation under a rejoined Pod identity is stale"
         );
+    }
+
+    #[tokio::test]
+    async fn a_running_poll_task_keeps_its_connection_without_re_reading_the_sealed_token() {
+        use neha_record_sql::store::RecordBackend as _;
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "channel-running", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state.users.keys().next().expect("the Space has a User")
+        };
+        let connection = Id::new();
+        let now = neha_space::channel::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@external.example".to_owned(),
+                external_user_id: "user@external.example".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: "active".to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("the connection is seeded");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+
+        let (cancel, task) = cancellable_task(Arc::new(AtomicBool::new(false)), Duration::ZERO);
+        let mut manager = Manager {
+            hosting: Arc::downgrade(&hosting),
+            tasks: HashMap::new(),
+            offline: HashMap::new(),
+        };
+        manager.tasks.insert(
+            (space.id, connection),
+            PollTask {
+                generation: 1,
+                pod_id: "local".to_owned(),
+                cancel,
+                task,
+            },
+        );
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("the reconcile succeeds");
+        assert!(
+            manager.tasks.contains_key(&(space.id, connection)),
+            "a running poller with a matching generation keeps polling without re-opening its absent token"
+        );
+        if let Some(poll) = manager.tasks.remove(&(space.id, connection)) {
+            let _ = poll.cancel.send(true);
+            let _ = poll.task.await;
+        }
     }
 
     #[tokio::test]

@@ -2730,8 +2730,7 @@ mod runtime_read_tests {
     use super::{ReadRequest, read_projection};
     use crate::schema;
     use crate::store::read::{
-        CompletionTaskIds, DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery,
-        QueuePlaceQuery,
+        DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery,
     };
 
     async fn pool() -> sqlx::SqlitePool {
@@ -3630,64 +3629,6 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
-    async fn completion_tasks_name_the_active_task_and_the_dependents_it_readies() {
-        let pool = pool().await;
-        let (run, group, other_group) = (Id::new(), Id::new(), Id::new());
-        let (task, completed, waiting) = (Id::new(), Id::new(), Id::new());
-        let ready = Id::new();
-        let blocked_by_waiting = Id::new();
-        let other_group_task = Id::new();
-        let not_waiting = Id::new();
-        insert_task(&pool, task, group, "running", Some(run), &[], 1).await;
-        insert_task(&pool, completed, group, "completed", None, &[], 2).await;
-        insert_task(&pool, waiting, group, "waiting", None, &[], 3).await;
-        insert_task(&pool, ready, group, "waiting", None, &[task], 4).await;
-        insert_task(
-            &pool,
-            blocked_by_waiting,
-            group,
-            "waiting",
-            None,
-            &[task, waiting],
-            5,
-        )
-        .await;
-        insert_task(
-            &pool,
-            other_group_task,
-            other_group,
-            "waiting",
-            None,
-            &[task],
-            6,
-        )
-        .await;
-        insert_task(&pool, not_waiting, group, "completed", None, &[task], 7).await;
-
-        let ids = read_projection(&pool, ReadRequest::CompletionTasks { run })
-            .await
-            .unwrap()
-            .completion_tasks()
-            .unwrap();
-        assert_eq!(ids.active, Some(task));
-        let mut expected = vec![ready];
-        expected.sort_unstable();
-        let mut found = ids.dependents.clone();
-        found.sort_unstable();
-        assert_eq!(found, expected);
-
-        let missing = read_projection(&pool, ReadRequest::CompletionTasks { run: Id::new() })
-            .await
-            .unwrap()
-            .completion_tasks()
-            .unwrap();
-        assert_eq!(missing.active, None);
-        assert!(missing.dependents.is_empty());
-        assert_eq!(CompletionTaskIds::default().active, None);
-        pool.close().await;
-    }
-
-    #[tokio::test]
     async fn pending_questions_ignore_terminal_and_foreign_rows() {
         let pool = pool().await;
         let (chat, other_chat) = (Id::new(), Id::new());
@@ -3836,15 +3777,6 @@ mod runtime_read_tests {
                 .unwrap(),
             1,
             "the queued Run is the only active place under finished noise"
-        );
-        assert!(
-            read_projection(&pool, ReadRequest::CompletionTasks { run: Id::new() },)
-                .await
-                .unwrap()
-                .completion_tasks()
-                .unwrap()
-                .active
-                .is_none()
         );
         assert_eq!(
             read_projection(&pool, ReadRequest::PendingQuestionIds { chat })

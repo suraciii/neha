@@ -29,7 +29,7 @@ use neha::record::{
 use serde_json::Value;
 
 use super::continuation::{self, Batch, QueuedRun, Step};
-use neha_record::state::{SharedState, State, TaskChain, TaskView};
+use neha_record::state::{SharedState, State, StateAccess, TaskChain, TaskView};
 use neha_record_sql::store::{CommitReactor, StoreError};
 
 /// Returns the Space's Board commit reactor for [`neha_record_sql::store::ProjectedStore`].
@@ -344,8 +344,19 @@ async fn affected_tasks(
         .collect();
     run_ids.sort_unstable();
     run_ids.dedup();
-    let mut thread_pairs: Vec<(Id, Id)> = {
+    let (run_ids, mut thread_pairs): (Vec<Id>, Vec<(Id, Id)>) = {
         let state = awaitless_state(state)?;
+        // A Task, its bound Run, and every Subagent or delivery Run live in a
+        // threaded container; a Run in a 1:1 private Chat reaches no Task, so
+        // its lifecycle commit skips both SQL reads. A Run already evicted
+        // from Hot keeps its binding lookup: absence from Hot is not proof
+        // that its Chat is private.
+        run_ids.retain(|run| {
+            !state
+                .runs
+                .get(run)
+                .is_some_and(|view| !state.is_threaded_container(view.chat))
+        });
         let mut pairs: Vec<(Id, Id)> = run_ids
             .iter()
             .filter_map(|run| {
@@ -356,12 +367,17 @@ async fn affected_tasks(
             })
             .collect();
         for queued in &batch.queued {
-            pairs.push((queued.chat, queued.thread));
+            if state.is_threaded_container(queued.chat) {
+                pairs.push((queued.chat, queued.thread));
+            }
         }
-        pairs
+        (run_ids, pairs)
     };
     thread_pairs.sort_unstable();
     thread_pairs.dedup();
+    if run_ids.is_empty() && thread_pairs.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let reader = store.reader();
     let by_binding = reader.tasks_for_active_runs(&run_ids).await?;

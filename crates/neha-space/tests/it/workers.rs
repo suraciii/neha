@@ -904,6 +904,25 @@ async fn wait_worker_online(socket: &mut Socket, computer: Id) {
     .expect("the Worker channel is online");
 }
 
+async fn wait_worker_offline(socket: &mut Socket, computer: Id) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let listed = command(socket, CommandCall::ComputerList).await;
+            if listed.as_array().is_some_and(|computers| {
+                computers.iter().any(|computer_view| {
+                    computer_view["id"] == json!(computer)
+                        && computer_view["online"] == json!(false)
+                })
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the Worker channel is offline");
+}
+
 fn worker_home(directory: &tempfile::TempDir) -> Home {
     neha_space::test_support::server::open_home_with_ticket_directory(
         directory.path(),
@@ -5977,8 +5996,11 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
     let waiting = wait_for_run(&mut socket, run, "waiting").await;
     assert_eq!(waiting["status"], "waiting", "{waiting}");
     // The channel keeps the Computer view online; closing it lets the accepted
-    // Stop show the Desktop asleep.
+    // Stop show the Desktop asleep. Wait for the disconnect to land before
+    // asking, so the Stop never races the channel's own close.
     device.close(None).await.ok();
+    drop(device);
+    wait_worker_offline(&mut socket, computer).await;
 
     // `has_run_demand` is crate-private; `ComputerStop` re-reads it under the
     // lifecycle lock and refuses while the Run still holds any. The guard drops

@@ -306,7 +306,7 @@ impl CommitPlan {
             }
         }
 
-        let cold_read_batch = match cold_read {
+        let (has_cold_read, cold_snapshot, read_set) = match cold_read {
             Some(batch) => {
                 // A stale snapshot is refused on every base. Comparing only the
                 // observed watermark would let a request built at seq 5 be
@@ -318,15 +318,11 @@ impl CommitPlan {
                         cold_read: batch.watermark,
                     });
                 }
-                Some(batch)
+                (true, Some(batch.cold), batch.read_set)
             }
-            None => None,
+            None => (false, snapshot, ReadSet::all()),
         };
-        let cold_snapshot = match cold_read_batch.as_ref() {
-            Some(batch) => Some(batch.cold.clone()),
-            None => snapshot,
-        };
-        if cold_read_batch.is_none()
+        if !has_cold_read
             && let Some(snapshot) = &cold_snapshot
             && snapshot.watermark != expected_seq
         {
@@ -336,11 +332,7 @@ impl CommitPlan {
             });
         }
         let mut overlay = OverlayState::new(base);
-        let read_set = cold_read_batch
-            .as_ref()
-            .map(|batch| batch.read_set.clone())
-            .unwrap_or_else(ReadSet::all);
-        let mut cold = match (cold_read_batch.is_some(), cold_snapshot) {
+        let mut cold = match (has_cold_read, cold_snapshot) {
             (true, Some(snapshot)) => ColdStore::from_cold_read_snapshot(snapshot, read_set),
             (false, Some(snapshot)) => ColdStore::from_snapshot(snapshot, read_set),
             (_, None) => ColdStore::complete(),
@@ -3033,6 +3025,161 @@ mod tests {
             question_row(&loaded_plan),
             decide_row,
             "decide+finish must keep the context of a loaded answer Message"
+        );
+    }
+
+    #[test]
+    fn same_batch_answer_id_reuse_keeps_the_earliest_message_in_the_questions_chat() {
+        let owner = Id::new();
+        let (computer, home, bot, chat, other_chat) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let (run, question, card, answer) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            computer_created(owner, computer, 2),
+            bot_created(owner, bot, computer, home, 3),
+            chat_created(owner, chat, owner, bot, 4),
+            run_queued(bot, owner, chat, run, 5),
+            run_started(bot, owner, chat, run, 6),
+            acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                owner,
+                7,
+                serde_json::json!({
+                    "message": card,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            ),
+            acted_event(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                owner,
+                8,
+                serde_json::json!({
+                    "question": question,
+                    "message": card,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "question-call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+            ),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        // A second private Chat with the same Bot is refused; reuse the
+        // Message identity in a Group instead.
+        replay
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                9,
+                serde_json::json!({
+                    "group": other_chat,
+                    "owner": owner,
+                    "name": "Other",
+                }),
+            ))
+            .unwrap();
+        let expected = at(9);
+        let wakeup = WakeupState::from_state(replay.hot(), replay.cold()).unwrap();
+
+        let answer_message = |at: i64, chat: Id, text: &str| {
+            acted_event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                owner,
+                at,
+                serde_json::json!({
+                    "message": answer,
+                    "chat": chat,
+                    "text": "yes",
+                    "run": run,
+                    "app_context": [{"message": card, "text": text}],
+                }),
+            )
+        };
+        let question_row = |events: Vec<Event>| {
+            let plan = CommitPlan::build_with_snapshot(
+                replay.hot(),
+                expected,
+                events,
+                &wakeup,
+                Timestamp::UNIX_EPOCH,
+                Some(replay.cold_snapshot()),
+            )
+            .unwrap();
+            plan.projection_mutations()
+                .iter()
+                .find_map(|mutation| match mutation {
+                    ProjectionMutation::QuestionUpsert(row)
+                        if row.question_id == question.to_string() =>
+                    {
+                        Some((**row).clone())
+                    }
+                    _ => None,
+                })
+                .expect("the decided Question writes a row")
+        };
+        let decide = acted_event(
+            EventKind::QuestionDecided,
+            Author::User(owner),
+            owner,
+            12,
+            serde_json::json!({
+                "question": question,
+                "run": run,
+                "user": owner,
+                "message": answer,
+                "decision": {"kind": "answered", "text": "yes"},
+            }),
+        );
+
+        // The same Message identity appears twice in the Question's Chat in
+        // one batch: the row reads the earliest cursor, like ColdStore.
+        let duplicate = question_row(vec![
+            answer_message(10, chat, "first-answer"),
+            answer_message(11, chat, "second-answer"),
+            decide.clone(),
+            run_finished(bot, owner, run, 13),
+        ]);
+        assert_eq!(duplicate.answer_app_context_seq, Some(at(10).as_i64()));
+        let duplicate_context = duplicate
+            .answer_app_context_json
+            .as_deref()
+            .expect("the duplicate answer keeps its context");
+        assert!(duplicate_context.contains("first-answer"));
+        assert!(!duplicate_context.contains("second-answer"));
+
+        // The identity also appears in another Chat later in the same batch:
+        // the Question still reads the Message in its own Chat.
+        let cross_chat = question_row(vec![
+            answer_message(10, chat, "question-chat-answer"),
+            answer_message(11, other_chat, "other-chat-answer"),
+            decide,
+            run_finished(bot, owner, run, 13),
+        ]);
+        assert_eq!(cross_chat.answer_app_context_seq, Some(at(10).as_i64()));
+        assert!(
+            cross_chat
+                .answer_app_context_json
+                .as_deref()
+                .is_some_and(|context| context.contains("question-chat-answer")),
+            "the cross-Chat duplicate must not hide the answer's own context: {cross_chat:?}"
         );
     }
 }

@@ -531,13 +531,15 @@ fn question_row(
             // A same-batch `QuestionDecided` + `RunFinished` has no committed
             // steer context yet: the answer Message carries the same sequence
             // and app context the reducer copied before releasing it.
-            let message = match cold_delta.messages.projection.get(&answer_id) {
-                Some(change) => change
-                    .value
-                    .as_ref()
-                    .filter(|message| message.chat == question.chat),
-                None => cold_base.messages.get_first(answer_id, question.chat),
-            }?;
+            // Read the earliest Message with this identity in the Question's
+            // Conversation: one batch may reuse the ID in another Chat or at
+            // several cursors, and the live reducer and replay both pick that
+            // earliest scoped row.
+            let message = cold_delta.messages.value_by_id_scope(
+                &cold_base.messages,
+                answer_id,
+                question.chat,
+            )?;
             (!message.app_context.is_empty()).then(|| (message.seq, message.app_context.clone()))
         })
     });

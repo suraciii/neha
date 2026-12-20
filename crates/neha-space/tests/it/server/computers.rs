@@ -3908,3 +3908,159 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     member.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_members_rules_leave_with_the_user_and_their_local_computer() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, owner_token) = admin(&running, &invite).await;
+    let owner = neha_space::test_support::server::authenticated(&running, &owner_token)
+        .await
+        .account;
+    // Ensure the Owner's Primary Bot exists so a surviving Bot can hold rules.
+    command(&mut owner_socket, Id::new(), CommandCall::BotList).await;
+    let owner_bot = {
+        let state = running.test_fields().state.read().unwrap();
+        state
+            .bots
+            .values()
+            .find(|bot| bot.owner == owner.id)
+            .expect("the Owner's Primary Bot")
+            .id
+    };
+    owner_socket.close(None).await.unwrap();
+
+    let session = join(&running, &invite, "Eve", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let member = neha_space::test_support::server::authenticated(&running, &token)
+        .await
+        .account;
+    let local_computer = Id::new();
+    let (rule_by_member, rule_computer, rule_app, other_rule) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "member-leave-rules".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(member.id),
+                    json!({
+                        "computer": local_computer,
+                        "owner": member.id,
+                        "kind": "local",
+                        "workspace": "/tmp/eve",
+                        "name": "Eve's Mac",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(member.id),
+                    json!({
+                        "rule": rule_by_member,
+                        "bot": owner_bot,
+                        "user": member.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                    }),
+                )
+                .acting(member.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "rule": rule_computer,
+                        "bot": owner_bot,
+                        "user": owner.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                        "computer": local_computer,
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "rule": rule_app,
+                        "bot": owner_bot,
+                        "user": owner.id,
+                        "effect": "allow",
+                        "tool": "computer_click",
+                        "app_computer": local_computer,
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "rule": other_rule,
+                        "bot": owner_bot,
+                        "user": owner.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                    }),
+                )
+                .acting(owner.id),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    neha_space::test_support::server::remove_account(&running, &member, 1)
+        .await
+        .unwrap();
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let removed: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RuleRemoved)
+        .collect();
+    let removed_rules: Vec<Id> = removed
+        .iter()
+        .map(|event| serde_json::from_value(event.data["rule"].clone()).unwrap())
+        .collect();
+    assert_eq!(
+        removed_rules,
+        [rule_by_member, rule_computer, rule_app],
+        "the Member's rule and both rules naming their Local Computer leave"
+    );
+    let user_removed = events
+        .iter()
+        .position(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure records UserRemoved");
+    for index in events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event.kind == EventKind::RuleRemoved)
+        .map(|(index, _)| index)
+    {
+        assert!(
+            index < user_removed,
+            "every RuleRemoved precedes the UserRemoved that drops the rules' roster entries"
+        );
+    }
+    for event in removed {
+        assert_eq!(event.data["user"], json!(member.id));
+        assert_eq!(event.acting, Some(member.id));
+        assert!(matches!(event.author, Author::User(user) if user == member.id));
+        assert_eq!(event.data["bot"], json!(owner_bot));
+    }
+    let state = running.test_fields().state.read().unwrap();
+    assert_eq!(
+        state.rules.iter().map(|rule| rule.rule).collect::<Vec<_>>(),
+        [other_rule],
+        "the rule on the surviving Bot that names no departing resource stays"
+    );
+    assert!(
+        !state.computers.contains_key(&local_computer),
+        "the departing Member's Local Computer leaves the roster with them"
+    );
+}

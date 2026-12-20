@@ -1,6 +1,5 @@
 //! Durable-first cross-Pod control requests and their convergence retries.
 
-#[cfg(feature = "postgres")]
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -175,6 +174,18 @@ impl ControlRequest {
     fn retry_when_cold(&self) -> bool {
         !matches!(self, Self::ComputePolicyChanged { .. })
     }
+
+    /// The eviction priority of a retry advisory enough to drop under queue
+    /// pressure: lower values are evicted first. High-sensitivity and durably
+    /// persisted revocations return `None` and are never evicted.
+    fn advisory_priority(&self) -> Option<u8> {
+        match self {
+            Self::InvitationRefresh { .. } => Some(0),
+            Self::ComputePolicyChanged { .. } => Some(1),
+            Self::SessionRevoke { .. } => Some(2),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a cold Space made the control action unnecessary.
@@ -203,6 +214,14 @@ const CONTROL_RETRY_TTL_SECONDS: i64 = 60 * 60;
 /// The retry bound for a notification that never finds a live Owner.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
+/// The hard bound on Pod-local control retries.
+///
+/// The queue is Pod-local memory, so a flood of advisory notifications must
+/// never grow it without bound. When full, expired non-fenced entries go
+/// first, then advisory entries by priority; protected actions stay and an
+/// incoming retry is dropped if no advisory entry can make room.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(super) const MAX_CONTROL_RETRIES: usize = 4_096;
 /// How long one retry round may spend before leaving the rest queued, so a
 /// flapping Owner Pod or Supervisor cannot stall the Cluster task.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -912,18 +931,17 @@ impl Hosting {
 
     async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {
         let mut queue = self.control_retries.lock().await;
-        if !queue
-            .iter()
-            .any(|pending| pending.request == request && pending.target == target)
-        {
-            queue.push_back(PendingControl {
+        let now = neha::auth_state::unix_micros_now();
+        push_control(
+            &mut queue,
+            PendingControl {
                 request,
                 target,
                 attempts: 0,
-                expires_at: neha::auth_state::unix_micros_now()
-                    + CONTROL_RETRY_TTL_SECONDS * 1_000_000,
-            });
-        }
+                expires_at: now + CONTROL_RETRY_TTL_SECONDS * 1_000_000,
+            },
+            now,
+        );
     }
 
     /// Retries this Pod's durable-first notifications within one round budget.
@@ -1020,13 +1038,9 @@ impl Hosting {
             }
         }
         let mut queue = self.control_retries.lock().await;
+        let now = neha::auth_state::unix_micros_now();
         for pending in skipped.into_iter().chain(failed) {
-            if !queue
-                .iter()
-                .any(|queued| queued.request == pending.request && queued.target == pending.target)
-            {
-                queue.push_back(pending);
-            }
+            push_control(&mut queue, pending, now);
         }
         Ok(())
     }
@@ -1245,6 +1259,224 @@ impl Hosting {
                 Ok(self.apply_control(&control, epoch).await?.into_response())
             }
         }
+    }
+}
+
+/// Inserts one control retry under [`MAX_CONTROL_RETRIES`].
+///
+/// A duplicate request and target is a no-op. A full queue first drops expired
+/// non-fenced entries, then evicts the lowest-priority advisory entry when the
+/// incoming request is at least as important; a queue full of protected
+/// actions drops the incoming retry. Every eviction and drop warns so an
+/// operator can see the bound being reached.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+fn push_control(queue: &mut VecDeque<PendingControl>, pending: PendingControl, now: i64) {
+    if queue
+        .iter()
+        .any(|queued| queued.request == pending.request && queued.target == pending.target)
+    {
+        return;
+    }
+    if queue.len() >= MAX_CONTROL_RETRIES {
+        let before = queue.len();
+        queue.retain(|queued| queued.request.fenced_epoch().is_some() || queued.expires_at > now);
+        if queue.len() != before {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.control.retry_expired_dropped",
+                dropped = before - queue.len(),
+                "expired control retries were dropped at the queue capacity"
+            );
+        }
+        while queue.len() >= MAX_CONTROL_RETRIES {
+            let lowest = queue
+                .iter()
+                .enumerate()
+                .filter_map(|(index, queued)| {
+                    queued
+                        .request
+                        .advisory_priority()
+                        .map(|priority| (priority, index))
+                })
+                .min_by_key(|(priority, index)| (*priority, *index));
+            let Some((priority, index)) = lowest else {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.control.retry_dropped",
+                    action = pending.request.action(),
+                    space = %pending.request.space_id(),
+                    "the control retry queue is full of protected actions; the new retry was dropped"
+                );
+                return;
+            };
+            if pending
+                .request
+                .advisory_priority()
+                .is_some_and(|incoming| incoming < priority)
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.control.retry_dropped",
+                    action = pending.request.action(),
+                    space = %pending.request.space_id(),
+                    "the incoming advisory control retry outranks no queued advisory entry and was dropped"
+                );
+                return;
+            }
+            let evicted = queue.remove(index).expect("the advisory index exists");
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.control.retry_evicted",
+                action = evicted.request.action(),
+                space = %evicted.request.space_id(),
+                "an advisory control retry was evicted at the queue capacity"
+            );
+        }
+    }
+    queue.push_back(pending);
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn entry(request: ControlRequest, expires_at: i64) -> PendingControl {
+        PendingControl {
+            request,
+            target: None,
+            attempts: 0,
+            expires_at,
+        }
+    }
+
+    fn protected_queue(space: Id, now: i64, count: usize) -> VecDeque<PendingControl> {
+        (0..count)
+            .map(|index| {
+                entry(
+                    ControlRequest::Freeze {
+                        space_id: space,
+                        epoch: index as u64,
+                    },
+                    now + 1,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn expired_non_fenced_entries_go_before_advisory_eviction() {
+        let now = 10_000;
+        let space = Id::new();
+        let mut queue = protected_queue(space, now, MAX_CONTROL_RETRIES - 2);
+        let expired_advisory = ControlRequest::InvitationRefresh { space_id: space };
+        queue.push_back(entry(expired_advisory.clone(), now - 1));
+        let expired_fenced = ControlRequest::Delete {
+            space_id: space,
+            epoch: 9,
+        };
+        queue.push_back(entry(expired_fenced.clone(), now - 1));
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+
+        let incoming = ControlRequest::AccountFreeze {
+            space_id: space,
+            account_id: Id::new(),
+        };
+        push_control(&mut queue, entry(incoming.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(queue.iter().any(|pending| pending.request == incoming));
+        assert!(
+            !queue
+                .iter()
+                .any(|pending| pending.request == expired_advisory),
+            "an expired advisory entry makes room before a live one is evicted"
+        );
+        assert!(
+            queue
+                .iter()
+                .any(|pending| pending.request == expired_fenced),
+            "a fenced durable deletion stays for the durable cleanup path"
+        );
+    }
+
+    #[test]
+    fn advisory_entries_are_evicted_by_priority_and_lower_ones_are_dropped() {
+        let now = 10_000;
+        let space = Id::new();
+        let mut queue = protected_queue(space, now, MAX_CONTROL_RETRIES - 3);
+        let invitation = ControlRequest::InvitationRefresh { space_id: space };
+        let compute = ControlRequest::ComputePolicyChanged { space_id: space };
+        let session = ControlRequest::SessionRevoke {
+            space_id: space,
+            account_id: Id::new(),
+            session_id: Id::new(),
+            stop_work: false,
+        };
+        queue.push_back(entry(invitation.clone(), now + 1));
+        queue.push_back(entry(compute.clone(), now + 1));
+        queue.push_back(entry(session.clone(), now + 1));
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+
+        let cleanup = ControlRequest::MemberCleanup {
+            space_id: space,
+            account_id: Id::new(),
+            generation: 1,
+        };
+        push_control(&mut queue, entry(cleanup.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(!queue.iter().any(|pending| pending.request == invitation));
+        assert!(queue.iter().any(|pending| pending.request == compute));
+        assert!(queue.iter().any(|pending| pending.request == session));
+        assert!(queue.iter().any(|pending| pending.request == cleanup));
+
+        let provision = ControlRequest::MemberProvision {
+            space_id: space,
+            account_id: Id::new(),
+            display_name: "X".to_owned(),
+            invitation_id: None,
+            landing_kind: None,
+            landing_id: None,
+            inviter_subject: None,
+        };
+        push_control(&mut queue, entry(provision.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(!queue.iter().any(|pending| pending.request == compute));
+        assert!(queue.iter().any(|pending| pending.request == session));
+        assert!(queue.iter().any(|pending| pending.request == provision));
+
+        // The incoming advisory ranks below the queued Session revocation, so
+        // it is dropped instead of displacing the more important entry.
+        push_control(&mut queue, entry(invitation.clone(), now + 1), now);
+        assert!(!queue.iter().any(|pending| pending.request == invitation));
+        assert!(queue.iter().any(|pending| pending.request == session));
+
+        let freeze = ControlRequest::AccountFreeze {
+            space_id: space,
+            account_id: Id::new(),
+        };
+        push_control(&mut queue, entry(freeze.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(!queue.iter().any(|pending| pending.request == session));
+        assert!(queue.iter().any(|pending| pending.request == freeze));
+    }
+
+    #[test]
+    fn a_queue_full_of_protected_entries_drops_the_incoming_retry() {
+        let now = 10_000;
+        let space = Id::new();
+        let mut queue = protected_queue(space, now, MAX_CONTROL_RETRIES);
+
+        let advisory = ControlRequest::InvitationRefresh { space_id: space };
+        push_control(&mut queue, entry(advisory.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(!queue.iter().any(|pending| pending.request == advisory));
+
+        let protected = ControlRequest::AccountFreeze {
+            space_id: space,
+            account_id: Id::new(),
+        };
+        push_control(&mut queue, entry(protected.clone(), now + 1), now);
+        assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
+        assert!(!queue.iter().any(|pending| pending.request == protected));
     }
 }
 
