@@ -298,7 +298,19 @@ describe("the Board route's return view", () => {
   }
 
   function boardBack(view: ReturnType<typeof renderApp>): HTMLButtonElement {
-    return element<HTMLButtonElement>(view, ".board-view__head .page__back");
+    return element<HTMLButtonElement>(view, ".board-view .page__back");
+  }
+
+  async function openBoardFromScopeMenu(view: ReturnType<typeof renderApp>): Promise<void> {
+    flush(() => fireEvent.click(element(view, ".all-tasks [data-board-scope-trigger]")));
+    const item = await waitFor(() => {
+      const found = [
+        ...document.querySelectorAll<HTMLButtonElement>("[data-board-scope-item]"),
+      ].find((candidate) => candidate.textContent?.includes("Launch Board"));
+      if (!found) throw new Error("the Board scope menu has no Launch Board item");
+      return found;
+    });
+    flush(() => fireEvent.click(item));
   }
 
   it("returns a closed Board to the surface that opened it on a wide window", async () => {
@@ -309,41 +321,36 @@ describe("the Board route's return view", () => {
     // Opened from Chats through the Roster: Back returns to Chats instead of
     // forcing the Boards list.
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, ".board-view__head .page__titles h1")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
     flush(() => fireEvent.click(boardBack(view)));
     await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
     expect(view.container.querySelector(".boards-page")).toBeNull();
+    expect(view.container.querySelector(".chat__head, .select-chat")).toBeTruthy();
 
-    // Opened from All Tasks: Back returns to All Tasks.
+    // Opened from All Tasks through its scope menu: Back returns to All Tasks.
     await chooseWorkspace(view, "All Tasks");
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
-    await waitFor(() => expect(element(view, ".board-view__head .page__titles h1")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".all-tasks")).toBeTruthy());
+    await openBoardFromScopeMenu(view);
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
     flush(() => fireEvent.click(boardBack(view)));
-    await waitFor(() => expect(element(view, ".task-list")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".all-tasks")).toBeTruthy());
     expect(view.container.querySelector(".board-view")).toBeNull();
   });
 
   it("steps a phone's Board Back through the history entry it came from", async () => {
+    history.replaceState(null, "");
     mobile();
     openTaskBoard();
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-    await chooseWorkspace(view, "All Tasks");
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
-    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
-    expect(history.state?.boardTask).toBe("t1");
-
-    // The Thread is its own step over the Board; Back returns to the Board.
-    history.back();
-    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
-    await waitFor(() => expect(element(view, ".board-view__tabs")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
     expect(history.state?.view).toBe("board");
     const before = history.length;
     flush(() => fireEvent.click(boardBack(view)));
-    await waitFor(() => expect(element(view, ".task-list")).toBeTruthy());
-    expect(history.state?.view).toBe("all-tasks");
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+    expect(view.container.querySelector(".chat__head, .select-chat")).toBeTruthy();
+    expect(view.container.querySelector(".all-tasks")).toBeNull();
     expect(history.length).toBe(before);
   });
 });
