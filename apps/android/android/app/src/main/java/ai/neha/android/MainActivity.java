@@ -141,6 +141,8 @@ public class MainActivity extends BridgeActivity {
     private ActivityResultLauncher<String[]> mediaPermissionLauncher;
     private PermissionRequest pendingMediaPermission;
     private String[] pendingMediaResources;
+    private PermissionRequest awaitingMediaPermission;
+    private String[] awaitingMediaResources;
     private AlertDialog mediaPermissionDialog;
 
     private String pendingDownloadUrl;
@@ -233,7 +235,7 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         openGeneration++;
         cancelPendingFileChooser();
-        denyPendingMediaPermission();
+        denyAllMediaPermissions();
         closeRoot();
         closeAuth();
         if (space != null) {
@@ -804,7 +806,7 @@ public class MainActivity extends BridgeActivity {
 
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
-        denyPendingMediaPermission();
+        denyAllMediaPermissions();
         spaceRequested = false;
         pendingSpaceUrl = null;
         spaceCommitted = false;
@@ -947,21 +949,14 @@ public class MainActivity extends BridgeActivity {
                     Insets bars = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                     );
-                    Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-                    container.setPadding(
-                        bars.left,
-                        bars.top,
-                        bars.right,
-                        Math.max(bars.bottom, ime.bottom)
-                    );
-                    // The layer pads the navigation bar and keyboard itself, so
-                    // clearing those insets keeps the WebView from applying the
-                    // same bottom space a second time.
+                    container.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    // Capacitor's SystemBars listener on the DecorView already
+                    // insets the keyboard and leaves IME insets flowing; this
+                    // layer only takes the system bars and cutout, so the IME
+                    // stays untouched instead of being padded twice.
                     return new WindowInsetsCompat.Builder(insets)
                         .setInsets(
-                            WindowInsetsCompat.Type.systemBars() |
-                                WindowInsetsCompat.Type.displayCutout() |
-                                WindowInsetsCompat.Type.ime(),
+                            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
                             Insets.of(0, 0, 0, 0)
                         )
                         .build();
@@ -1089,8 +1084,10 @@ public class MainActivity extends BridgeActivity {
         pendingFileChooserCapture = false;
         pendingCaptureUri = null;
         pendingCaptureFile = null;
-        if (success && capture != null) {
-            if (callback != null) callback.onReceiveValue(new Uri[] { capture });
+        boolean hasPhoto =
+            captureFile != null && captureFile.exists() && captureFile.length() > 0;
+        if (callback != null && capture != null && (success || hasPhoto)) {
+            callback.onReceiveValue(new Uri[] { capture });
             return;
         }
         deleteCaptureFile(captureFile);
@@ -1219,6 +1216,12 @@ public class MainActivity extends BridgeActivity {
             denyPermission(request);
             return;
         }
+        if (awaitingMediaPermission != null) {
+            // Android's system prompt belongs to the earlier request; a new
+            // request must not inherit its result.
+            denyPermission(request);
+            return;
+        }
         denyPendingMediaPermission();
         pendingMediaPermission = request;
         pendingMediaResources = resources;
@@ -1228,8 +1231,12 @@ public class MainActivity extends BridgeActivity {
     void cancelMediaPermissionRequest(PermissionRequest request) {
         runOnUiThread(
             () -> {
-                if (request == null || request != pendingMediaPermission) return;
-                denyPendingMediaPermission();
+                if (request == null) return;
+                if (request == pendingMediaPermission) {
+                    denyPendingMediaPermission();
+                } else if (request == awaitingMediaPermission) {
+                    denyAwaitingMediaPermission();
+                }
             }
         );
     }
@@ -1297,24 +1304,24 @@ public class MainActivity extends BridgeActivity {
             grantAllowedMediaResources(request, resources);
             return;
         }
-        pendingMediaPermission = request;
-        pendingMediaResources = resources;
+        awaitingMediaPermission = request;
+        awaitingMediaResources = resources;
         if (mediaPermissionLauncher == null) {
-            denyPendingMediaPermission();
+            denyAwaitingMediaPermission();
             return;
         }
         try {
             mediaPermissionLauncher.launch(missing.toArray(new String[0]));
         } catch (RuntimeException refused) {
-            denyPendingMediaPermission();
+            denyAwaitingMediaPermission();
         }
     }
 
     private void onMediaSystemPermissionsResult() {
-        PermissionRequest request = pendingMediaPermission;
-        String[] resources = pendingMediaResources;
-        pendingMediaPermission = null;
-        pendingMediaResources = null;
+        PermissionRequest request = awaitingMediaPermission;
+        String[] resources = awaitingMediaResources;
+        awaitingMediaPermission = null;
+        awaitingMediaResources = null;
         if (request == null || resources == null) return;
         grantAllowedMediaResources(request, resources);
     }
@@ -1358,6 +1365,18 @@ public class MainActivity extends BridgeActivity {
         pendingMediaResources = null;
         dismissMediaPermissionDialog();
         if (request != null) denyPermission(request);
+    }
+
+    private void denyAwaitingMediaPermission() {
+        PermissionRequest request = awaitingMediaPermission;
+        awaitingMediaPermission = null;
+        awaitingMediaResources = null;
+        if (request != null) denyPermission(request);
+    }
+
+    private void denyAllMediaPermissions() {
+        denyAwaitingMediaPermission();
+        denyPendingMediaPermission();
     }
 
     private void dismissMediaPermissionDialog() {
