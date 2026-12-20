@@ -145,6 +145,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
     } else {
         Some(text(&files)?)
     };
+    let searchable = crate::state::chats::searchable_message_text(message);
     Ok(MessageRow {
         message_id: message.id.to_string(),
         chat_id: message.chat.to_string(),
@@ -153,7 +154,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
         author: text(&message.author)?,
         acting_id: id(message.acting),
         text: message.text.clone(),
-        text_folded: folded(&message.text),
+        text_folded: folded(&searchable),
         file_id: id(message.file),
         card_json: optional_text(&message.card)?,
         at: message.at.as_microseconds(),

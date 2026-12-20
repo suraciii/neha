@@ -428,6 +428,7 @@ impl FromDbRow for PushRun {
             subagent: optional_id(row.get_opt_str("subagent")?)?,
             subagent_parent: optional_id(row.get_opt_str("subagent_parent")?)?,
             reply: optional_id(row.get_opt_str("reply_id")?)?,
+            presented_view_card: boolean(row.get_int("presented_view_card")?)?,
         })
     }
 }

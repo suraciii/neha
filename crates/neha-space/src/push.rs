@@ -1484,6 +1484,7 @@ fn projections_from_state(state: &neha_record::state::ReplayState) -> PushNotifi
                 subagent: run.subagent,
                 subagent_parent: run.subagent_parent,
                 reply: run.reply,
+                presented_view_card: State::view_presented_view_card(run),
             },
         );
     }
@@ -1528,7 +1529,7 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // renewed a watch or kept waiting. Only a real reply reaches the User's
     // notifications, or every quiet poll would buzz a phone.
     let process_event = run.origin == RunOrigin::ProcessEvent;
-    if process_event && data.reply.or(run.reply).is_none() {
+    if process_event && data.reply.or(run.reply).is_none() && !run.presented_view_card {
         return None;
     }
     // A Subagent's finish is the parent's data, not a User-facing event: the

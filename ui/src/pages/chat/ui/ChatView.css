@@ -1426,9 +1426,14 @@
     justify-content: flex-end;
   }
 
+  .chat__body > .chat__bubble-row--card-only {
+    max-width: 560px;
+  }
+
   .chat__bot-actions[data-compact],
   .chat__bubble-row:hover .chat__bot-actions,
-  .chat__bot-actions:has(:focus-visible) {
+  .chat__bot-actions:has(:focus-visible),
+  .chat__body:hover .chat__bubble-row--card-only .chat__bot-actions {
     opacity: 1;
     pointer-events: auto;
   }

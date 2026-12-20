@@ -16,7 +16,7 @@ use neha::record::{
 };
 use neha_loop::{LoopError, RecordedCall as LoopCall};
 use neha_record::state::ApprovalView;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::run::auto_review::{self, ApprovalGate, ReviewDecision};
 use crate::run::redaction::{Scrubbed, sanitize_summary};
@@ -57,15 +57,28 @@ pub trait ReasoningRedactor: Send + Sync {
         text: &'a str,
         limit: usize,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+
+    /// Scrubs `present_card` arguments before they are written to `RunReply`,
+    /// `ActionStarted`, or `run_actions`.
+    ///
+    /// Fails closed to `{"redacted": true}` whenever Vault verification fails,
+    /// an unreadable secret exists, or the payload carries a credential.
+    fn scrub_present_card<'a>(
+        &'a self,
+        _arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async { json!({"redacted": true}) })
+    }
 }
 
-/// Sanitizes one free-text display field for the event copy of a call.
+/// Sanitizes one free-text display field (or `present_card` payload) for the
+/// event copy of a call.
 ///
-/// Only a built-in call's `summary` (on the tools that accept it) and
-/// `process_start.label` are touched. An MCP server owns its arguments, so
-/// they are returned unchanged. A value that cannot be kept is dropped from
-/// the copy so readers fall back to the deterministic rule summary; the
-/// loop's own call arguments keep their original semantics.
+/// Built-in `present_card` arguments are scrubbed fail-closed before `RunReply`
+/// or `ActionStarted` hits the record so no unredacted Vault secret or hidden
+/// Local Workspace path ever persists or streams to clients. On other built-in
+/// tools only `summary` and `process_start.label` are touched. An MCP server
+/// owns its arguments, so they are returned unchanged.
 pub(super) async fn record_arguments<'a>(
     redactor: Option<&dyn ReasoningRedactor>,
     server: Option<Id>,
@@ -74,6 +87,13 @@ pub(super) async fn record_arguments<'a>(
 ) -> Cow<'a, Value> {
     if server.is_some() {
         return Cow::Borrowed(arguments);
+    }
+    if neha_loop::tools::is_present_card(tool) {
+        let scrubbed = match redactor {
+            Some(redactor) => redactor.scrub_present_card(arguments).await,
+            None => json!({"redacted": true}),
+        };
+        return Cow::Owned(scrubbed);
     }
     let summary = neha_loop::tools::takes_summary(tool);
     let label = tool == neha_loop::tools::PROCESS_START;

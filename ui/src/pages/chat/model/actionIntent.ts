@@ -306,6 +306,8 @@ export function liveActionSummary(
       );
     case "skill":
       return singleLineSummary(argumentString(argumentsValue, "name"));
+    case "present_card":
+      return singleLineSummary(argumentString(argumentsValue, "title"));
     case "shell":
       return shellSummary(argumentString(argumentsValue, "command"));
     case "screen_act":

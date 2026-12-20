@@ -307,7 +307,8 @@ pub(crate) async fn finish_quiet_run(
         pending.bot.id,
         pending.acting,
         pending.run,
-    );
+    )
+    .with_plane(plane);
     let runtime = RedactingRuntime {
         inner: Arc::new(inner),
         secret,
@@ -1149,7 +1150,8 @@ pub(crate) async fn finish_run_with(
         pending.bot.id,
         pending.acting,
         pending.run,
-    );
+    )
+    .with_plane(plane);
     let runtime = RedactingRuntime {
         inner: Arc::new(runtime),
         secret,

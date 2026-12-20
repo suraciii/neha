@@ -357,6 +357,28 @@ impl ViewCardInput {
         Ok(input)
     }
 
+    /// Parses tool-call JSON with forgiving LLM normalization (dropping `null`
+    /// and blank optional fields, coercing numeric `metric`/`detail` values to
+    /// strings and numeric strings on `meter`, tolerating `"label"` on `fold`
+    /// and `"kind": "tab"` on tab entries, and dropping incompatible `tone`
+    /// values), then strictly deserializes and validates the canonical Card.
+    ///
+    /// Deserialization failures return a fixed structural error without echoing
+    /// raw field names, variant tags, or string values (which may contain
+    /// secrets in `RunReply.calls[].refused`).
+    pub fn parse_and_normalize_tool(value: &Value) -> Result<Self, EventDataError> {
+        let cleaned = sanitize_tool_card_json(value);
+        let input: Self = serde_json::from_value(cleaned).map_err(|_| {
+            EventDataError::Data(
+                "invalid view Card payload: check title, body node kinds, field types, and allowed properties"
+                    .to_owned(),
+            )
+        })?;
+        let input = input.normalized();
+        input.validate()?;
+        Ok(input)
+    }
+
     /// Parses strict tool-call JSON, normalizes whitespace and line endings,
     /// and validates the resulting Card.
     pub fn parse_and_normalize(value: &Value) -> Result<Self, EventDataError> {
@@ -418,6 +440,40 @@ impl ViewCardInput {
         }
     }
 
+    /// Returns whether any user-authored text field in this Card satisfies `predicate`.
+    ///
+    /// Inspects only user/Bot-authored strings (never fixed JSON keys, enum tags,
+    /// or booleans), preventing false positives from short Vault secrets matching
+    /// schema tokens such as `"body"`, `"copy"`, `"max"`, or `"true"`.
+    pub fn any_text(&self, mut predicate: impl FnMut(&str) -> bool) -> bool {
+        if predicate(&self.title) {
+            return true;
+        }
+        if let Some(subtitle) = &self.subtitle
+            && predicate(subtitle)
+        {
+            return true;
+        }
+        if self
+            .body
+            .iter()
+            .any(|node| any_node_text(node, &mut predicate))
+        {
+            return true;
+        }
+        self.actions.iter().any(|action| match action {
+            ViewCardAction::Prompt { text } => predicate(text),
+            ViewCardAction::Copy { label, text } => predicate(label) || predicate(text),
+        })
+    }
+
+    /// Returns whether any numeric `Meter` reading (`value` or `max`) satisfies `predicate`.
+    pub fn any_meter_number(&self, mut predicate: impl FnMut(f64) -> bool) -> bool {
+        self.body
+            .iter()
+            .any(|node| any_node_meter_number(node, &mut predicate))
+    }
+
     /// Validates all structural, nesting, numeric, character, and size bounds.
     pub fn validate(&self) -> Result<(), EventDataError> {
         check_single_line(&self.title, MAX_VIEW_CARD_TITLE_CHARS, "a view Card title")?;
@@ -443,8 +499,9 @@ impl ViewCardInput {
         for node in &self.body {
             validate_node(node, 1, ancestors, &mut count)?;
         }
+        let visible_plain = self.plain_text();
         for action in &self.actions {
-            validate_action(action)?;
+            validate_action(action, self, &visible_plain)?;
         }
         let bytes = serde_json::to_vec(self)
             .map_err(|error| EventDataError::Data(error.to_string()))?
@@ -706,7 +763,13 @@ fn validate_node(
                 validate_node(item, depth + 1, next, count)?;
             }
         }
-        ViewCardNode::Divider => {}
+        ViewCardNode::Divider => {
+            if ancestors.in_row {
+                return Err(EventDataError::Data(
+                    "a view Card divider cannot sit inside a row".to_owned(),
+                ));
+            }
+        }
         ViewCardNode::Text { text, .. } => {
             check_multiline(text, MAX_VIEW_CARD_TEXT_CHARS, "a view Card text node")?;
         }
@@ -812,16 +875,278 @@ fn validate_node(
     Ok(())
 }
 
-fn validate_action(action: &ViewCardAction) -> Result<(), EventDataError> {
+fn validate_action(
+    action: &ViewCardAction,
+    card: &ViewCardInput,
+    visible_plain: &str,
+) -> Result<(), EventDataError> {
     match action {
         ViewCardAction::Prompt { text } => {
             check_single_line(text, MAX_VIEW_CARD_PROMPT_CHARS, "a prompt action text")
         }
         ViewCardAction::Copy { label, text } => {
             check_single_line(label, MAX_VIEW_CARD_LABEL_CHARS, "a copy action label")?;
-            check_multiline(text, MAX_VIEW_CARD_TEXT_CHARS, "a copy action text")
+            check_multiline(text, MAX_VIEW_CARD_TEXT_CHARS, "a copy action text")?;
+            // Prevent hidden multiline payloads (pastejacking) behind a benign
+            // button label: multiline copy text must appear verbatim in the
+            // Card's visible content (either in rendered plain text or directly
+            // in a body text node, which may be indented inside tabs/folds).
+            if text.contains('\n') && !contains_visible_multiline(card, visible_plain, text) {
+                return Err(EventDataError::Data(
+                    "multiline copy action text must appear verbatim in the view Card body"
+                        .to_owned(),
+                ));
+            }
+            Ok(())
         }
     }
+}
+
+fn contains_visible_multiline(card: &ViewCardInput, visible_plain: &str, needle: &str) -> bool {
+    strip_markdown_definitions(visible_plain).contains(needle)
+        || card.body.iter().any(|node| {
+            any_node_text(node, &mut |text| {
+                strip_markdown_definitions(text).contains(needle)
+            })
+        })
+}
+
+/// Drops Markdown reference link definition blocks (`[label]: url "title"`) so
+/// invisible link-definition titles cannot satisfy the multiline `copy` guard.
+fn strip_markdown_definitions(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut skip_continuation = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[')
+            && let Some(close) = trimmed.find("]:")
+            && close > 1
+        {
+            skip_continuation = true;
+            continue;
+        }
+        if skip_continuation {
+            if trimmed.is_empty() {
+                skip_continuation = false;
+                kept.push(line);
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+fn any_node_meter_number(node: &ViewCardNode, predicate: &mut impl FnMut(f64) -> bool) -> bool {
+    match node {
+        ViewCardNode::Row { items } => items
+            .iter()
+            .any(|item| any_node_meter_number(item, predicate)),
+        ViewCardNode::Meter { value, max, .. } => predicate(*value) || predicate(*max),
+        ViewCardNode::Tabs { items } => items.iter().any(|tab| {
+            tab.body
+                .iter()
+                .any(|child| any_node_meter_number(child, predicate))
+        }),
+        ViewCardNode::Fold { body, .. } => body
+            .iter()
+            .any(|child| any_node_meter_number(child, predicate)),
+        ViewCardNode::Divider
+        | ViewCardNode::Text { .. }
+        | ViewCardNode::Metric { .. }
+        | ViewCardNode::Detail { .. }
+        | ViewCardNode::Badge { .. } => false,
+    }
+}
+
+fn any_node_text(node: &ViewCardNode, predicate: &mut impl FnMut(&str) -> bool) -> bool {
+    match node {
+        ViewCardNode::Row { items } => items.iter().any(|item| any_node_text(item, predicate)),
+        ViewCardNode::Divider => false,
+        ViewCardNode::Text { text, .. } => predicate(text),
+        ViewCardNode::Metric {
+            label, value, note, ..
+        }
+        | ViewCardNode::Detail { label, value, note } => {
+            predicate(label) || predicate(value) || note.as_deref().is_some_and(predicate)
+        }
+        ViewCardNode::Badge { label, .. } => predicate(label),
+        ViewCardNode::Meter {
+            label, value_text, ..
+        } => predicate(label) || value_text.as_deref().is_some_and(predicate),
+        ViewCardNode::Tabs { items } => items.iter().any(|tab| {
+            predicate(&tab.label) || tab.body.iter().any(|child| any_node_text(child, predicate))
+        }),
+        ViewCardNode::Fold { title, body, .. } => {
+            predicate(title) || body.iter().any(|child| any_node_text(child, predicate))
+        }
+    }
+}
+
+fn sanitize_tool_card_json(value: &Value) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (key, entry) in map {
+        if entry.is_null() {
+            continue;
+        }
+        if key == "subtitle" && entry.as_str().is_some_and(|s| s.trim().is_empty()) {
+            continue;
+        }
+        let cleaned = match key.as_str() {
+            "body" => match entry {
+                Value::Array(items) => Value::Array(items.iter().map(sanitize_tool_node).collect()),
+                other => other.clone(),
+            },
+            "actions" => match entry {
+                Value::Array(items) => {
+                    Value::Array(items.iter().map(sanitize_tool_action).collect())
+                }
+                other => other.clone(),
+            },
+            _ => entry.clone(),
+        };
+        out.insert(key.clone(), cleaned);
+    }
+    Value::Object(out)
+}
+
+fn sanitize_tool_node(value: &Value) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let kind = map.get("kind").and_then(Value::as_str);
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (key, entry) in map {
+        if entry.is_null() {
+            continue;
+        }
+        if matches!(key.as_str(), "note" | "value_text" | "tone")
+            && entry.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            continue;
+        }
+        match (kind, key.as_str()) {
+            (Some("metric" | "detail"), "value") => {
+                let coerced = match entry {
+                    Value::Number(num) => Value::String(num.to_string()),
+                    other => other.clone(),
+                };
+                out.insert(key.clone(), coerced);
+            }
+            (Some("meter"), "value" | "max") => {
+                let coerced = match entry {
+                    Value::String(text) => text
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .map(|n| if n == 0.0 { 0.0 } else { n })
+                        .and_then(serde_json::Number::from_f64)
+                        .map_or_else(|| entry.clone(), Value::Number),
+                    Value::Number(num) if num.as_f64() == Some(0.0) => {
+                        serde_json::Number::from_f64(0.0)
+                            .map_or_else(|| entry.clone(), Value::Number)
+                    }
+                    other => other.clone(),
+                };
+                out.insert(key.clone(), coerced);
+            }
+            (Some("metric"), "tone") => {
+                if let Some(tone) = entry.as_str()
+                    && matches!(tone, "neutral" | "success" | "danger")
+                {
+                    out.insert(key.clone(), entry.clone());
+                }
+            }
+            (Some("meter"), "tone") => {
+                if let Some(tone) = entry.as_str()
+                    && matches!(tone, "accent" | "success" | "danger")
+                {
+                    out.insert(key.clone(), entry.clone());
+                }
+            }
+            (Some("fold"), "label")
+                if !map
+                    .get("title")
+                    .is_some_and(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+            {
+                out.insert("title".to_owned(), entry.clone());
+            }
+            (Some("row"), "items") => {
+                let cleaned = match entry {
+                    Value::Array(items) => {
+                        Value::Array(items.iter().map(sanitize_tool_node).collect())
+                    }
+                    other => other.clone(),
+                };
+                out.insert(key.clone(), cleaned);
+            }
+            (Some("tabs"), "items") => {
+                let cleaned = match entry {
+                    Value::Array(items) => {
+                        Value::Array(items.iter().map(sanitize_tool_tab).collect())
+                    }
+                    other => other.clone(),
+                };
+                out.insert(key.clone(), cleaned);
+            }
+            (Some("fold"), "body") => {
+                let cleaned = match entry {
+                    Value::Array(items) => {
+                        Value::Array(items.iter().map(sanitize_tool_node).collect())
+                    }
+                    other => other.clone(),
+                };
+                out.insert(key.clone(), cleaned);
+            }
+            _ => {
+                out.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn sanitize_tool_tab(value: &Value) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (key, entry) in map {
+        if entry.is_null() {
+            continue;
+        }
+        if key == "kind" && entry.as_str() == Some("tab") {
+            continue;
+        }
+        if key == "body" {
+            let cleaned = match entry {
+                Value::Array(items) => Value::Array(items.iter().map(sanitize_tool_node).collect()),
+                other => other.clone(),
+            };
+            out.insert(key.clone(), cleaned);
+        } else {
+            out.insert(key.clone(), entry.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn sanitize_tool_action(value: &Value) -> Value {
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (key, entry) in map {
+        if entry.is_null() {
+            continue;
+        }
+        out.insert(key.clone(), entry.clone());
+    }
+    Value::Object(out)
 }
 
 fn render_nodes_plain(nodes: &[ViewCardNode], indent: usize, out: &mut Vec<String>) {
@@ -958,13 +1283,20 @@ fn check_multiline(value: &str, max_chars: usize, what: &str) -> Result<(), Even
 }
 
 fn is_bidi_or_zero_width(character: char) -> bool {
+    // Reject bidi overrides/isolates, Unicode line/paragraph separators, and
+    // invisible zero-width spaces while allowing ZWNJ (U+200C) and ZWJ (U+200D)
+    // for compound emojis and RTL/Indic scripts.
     matches!(
         character,
-        '\u{200B}'..='\u{200F}'
+        '\u{061C}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
-            | '\u{061C}'
     )
 }
 

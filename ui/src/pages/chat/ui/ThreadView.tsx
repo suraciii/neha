@@ -14,6 +14,7 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
+import { viewCardSummary } from "@/shared/lib/chat";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
@@ -100,12 +101,13 @@ export default function ThreadView(props: ThreadViewProps) {
     if (edited) setFallbackEdits((count) => count + 1);
   }
 
-  const title = () =>
-    summary()?.thread.preview ??
-    messages()
-      .find((message) => message.id === props.thread)
-      ?.text.split("\n")[0] ??
-    t("group.threads.label");
+  const title = () => {
+    const preview = summary()?.thread.preview?.trim();
+    if (preview) return preview;
+    const root = messages().find((message) => message.id === props.thread);
+    const rootLine = root ? root.text.split("\n")[0]?.trim() || viewCardSummary(root.card) : "";
+    return rootLine || t("group.threads.label");
+  };
   async function load(thread: string, conversation = props.group.id, commands = props.commands) {
     const current = ++generation;
     setLoading(true);
@@ -639,11 +641,16 @@ export default function ThreadView(props: ThreadViewProps) {
         onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}
         onSuggest={
-          !questionWait() && canPostGroup(props.group, props.account)
+          threadReady() && !questionWait() && canPostGroup(props.group, props.account)
             ? (text) => {
                 composer.edit(text);
                 composer.focus();
               }
+            : undefined
+        }
+        onPrompt={
+          threadReady() && !questionWait() && canPostGroup(props.group, props.account)
+            ? composer.appendPrompt
             : undefined
         }
         onReply={composer.replyTo}

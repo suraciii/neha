@@ -299,10 +299,16 @@ async fn enrich_outcomes(
             .await
             .ok();
         let messages = page.map(|page| page.messages).unwrap_or_default();
+        let message_line = |message: &neha_record::state::MessageView, limit: usize| {
+            short_field(&message.text, limit).or_else(|| {
+                neha_record::state::chats::view_card_summary(message.card.as_ref())
+                    .and_then(|summary| short_field(&summary, limit))
+            })
+        };
         let mut title = messages
             .iter()
             .find(|message| message.id == candidate.root_message)
-            .and_then(|message| short_field(&message.text, OUTCOME_TITLE_CHARS));
+            .and_then(|message| message_line(message, OUTCOME_TITLE_CHARS));
         // A Thread longer than the page keeps its title by point-reading the
         // root Message that fell outside the tail.
         if title.is_none() {
@@ -311,14 +317,14 @@ async fn enrich_outcomes(
                 .await
                 .ok()
                 .flatten()
-                .and_then(|message| short_field(&message.text, OUTCOME_TITLE_CHARS));
+                .and_then(|message| message_line(&message, OUTCOME_TITLE_CHARS));
         }
         let result_hint = if full {
             messages
                 .iter()
                 .rev()
                 .filter(|message| matches!(message.author, Author::Bot(_)))
-                .find_map(|message| short_field(&message.text, OUTCOME_HINT_CHARS))
+                .find_map(|message| message_line(message, OUTCOME_HINT_CHARS))
         } else {
             None
         };
