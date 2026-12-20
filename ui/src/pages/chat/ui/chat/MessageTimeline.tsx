@@ -543,6 +543,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       <CredentialCard
         request={request}
         botName={bot()?.name ?? props.identity.botNameOf(request.bot)}
+        botPicture={bot()?.picture}
         group={!!props.group}
         entries={props.vaultEntries}
         pending={props.answering === request.request}
@@ -1622,6 +1623,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   <CredentialDialog
                     request={request()}
                     botName={bot()?.name ?? props.identity.botNameOf(request().bot)}
+                    botPicture={bot()?.picture}
                     entries={props.vaultEntries}
                     pending={props.answering === requestId}
                     readOnly={unavailable() || props.retiring === true}

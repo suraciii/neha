@@ -81,7 +81,7 @@ describe("App with credential requests", () => {
     openForm(view);
     fireEvent.input(field(view), { target: { value: "secret" } });
     flush();
-    fireEvent.click(button(view, "Save and continue"));
+    fireEvent.click(button(view, "Save and provide"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     await drain();
     expect(card(view)).not.toContain("Saved");
@@ -109,7 +109,7 @@ describe("App with credential requests", () => {
     openForm(view);
     fireEvent.input(field(view), { target: { value: "late-secret" } });
     flush();
-    fireEvent.click(button(view, "Save and continue"));
+    fireEvent.click(button(view, "Save and provide"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
 
     space.statuses.h1 = "idle";
@@ -169,14 +169,14 @@ describe("App with credential requests", () => {
     flush();
     expect(space.vaultSubmits).toHaveLength(0);
     space.holdVault();
-    fireEvent.click(button(view, "Save and continue"));
+    fireEvent.click(button(view, "Save and provide"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     expect(space.vaultSubmits[0]).toEqual({
       request: "v1",
       value: "s3cret-value",
     });
     expect(field(view).value).toBe("");
-    await waitFor(() => expect(button(view, "Not now").disabled).toBe(true));
+    await waitFor(() => expect(button(view, "Decline").disabled).toBe(true));
     space.releaseVault();
     await waitFor(() => expect(card(view)).toContain("Saved"));
     expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
@@ -189,14 +189,14 @@ describe("App with credential requests", () => {
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
-  it("declines with Not now and the Run keeps going", async () => {
+  it("declines with Decline and the Run keeps going", async () => {
     waitingFor();
     const view = await openChat();
     space.statuses.h1 = "working";
     space.runs.r1 = { status: "running" };
 
     openForm(view);
-    fireEvent.click(button(view, "Not now"));
+    fireEvent.click(button(view, "Decline"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
@@ -254,7 +254,7 @@ describe("App with credential requests", () => {
     openForm(view);
     fireEvent.input(field(view), { target: { value: "s3cret-value" } });
     flush();
-    fireEvent.click(button(view, "Save and continue"));
+    fireEvent.click(button(view, "Save and provide"));
     await waitFor(() => expect(card(view)).toContain("Saved"));
     expect(space.vaultRequests[0]?.saved).toBe(true);
 
@@ -281,7 +281,7 @@ describe("App with credential requests", () => {
     const view = await openChat();
 
     openForm(view);
-    fireEvent.click(button(view, "Not now"));
+    fireEvent.click(button(view, "Decline"));
     await waitFor(() => expect(card(view)).toContain("Declined"));
     expect(space.vaultRequests[0]?.declined).toBe(true);
 
@@ -434,7 +434,7 @@ describe("App with credential requests", () => {
         target: { value: "-----BEGIN KEY-----" },
       }),
     );
-    flush(() => fireEvent.click(button(view, "Save and continue")));
+    flush(() => fireEvent.click(button(view, "Save and provide")));
 
     await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
     expect(space.vaultSubmits).toHaveLength(0);
@@ -487,7 +487,7 @@ describe("App with credential requests", () => {
     flush(() => fireEvent.click(button(view, "Use an existing entry")));
     expect(element<HTMLInputElement>(view, 'input[name="vault_entry"]').checked).toBe(true);
 
-    flush(() => fireEvent.click(button(view, "Grant and continue")));
+    flush(() => fireEvent.click(button(view, "Allow for this Run")));
     await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
     expect(space.vaultSubmits).toHaveLength(0);
     expect(space.vaultScopedSubmits[0]).toEqual({
@@ -510,7 +510,7 @@ describe("App with credential requests", () => {
     openForm(view);
     flush(() => fireEvent.input(field(view), { target: { value: "one-run-secret" } }));
     flush(() => fireEvent.click(element(view, 'input[name="vault_save"]')));
-    flush(() => fireEvent.click(button(view, "Submit")));
+    flush(() => fireEvent.click(button(view, "Provide once")));
 
     await waitFor(() => expect(space.vaultScopedSubmits).toHaveLength(1));
     expect(space.vaultSubmits).toHaveLength(0);
@@ -538,7 +538,7 @@ describe("App with credential requests", () => {
         target: { value: "-----BEGIN KEY-----" },
       }),
     );
-    flush(() => fireEvent.click(button(view, "Save and continue")));
+    flush(() => fireEvent.click(button(view, "Save and provide")));
 
     await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
     await waitFor(() => expect(view.baseElement.querySelector(".credential-dialog")).toBeNull());

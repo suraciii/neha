@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { VaultEntry, VaultRequest } from "@/shared/api";
+import type { VaultEntry, VaultFieldSpec, VaultRequest, VaultSchema } from "@/shared/api";
 import {
   hasStrongReuseMatch,
   isOneTimeCodeField,
   vaultEntryPreview,
   vaultFillEntries,
   vaultFillFields,
+  vaultRequestTarget,
   vaultReuseCandidates,
 } from "./vault";
 
@@ -171,6 +172,56 @@ describe("vault UI helpers", () => {
         "x-secret": true,
       }),
     ).toBe(false);
+  });
+
+  it("reads the site a request names from its readable fields only", () => {
+    const field = (key: string, secret = false): VaultFieldSpec => ({
+      key,
+      title: key,
+      type: "string",
+      format: null,
+      "x-secret": secret,
+    });
+    const schema = (fields: VaultFieldSpec[]): VaultSchema => ({
+      type: "object",
+      fields,
+      required: [],
+    });
+    const login = schema([field("url"), field("username"), field("password", true)]);
+    const ssh = schema([field("host"), field("password", true)]);
+
+    // The host is the address's hostname; the address is shown as given.
+    expect(
+      vaultRequestTarget({ schema: login, defaults: { url: "https://Cloud.Example.com/billing" } }),
+    ).toEqual({ host: "cloud.example.com", url: "https://Cloud.Example.com/billing" });
+    // A bare host names no address to unfold, and a port stays part of it.
+    expect(vaultRequestTarget({ schema: ssh, defaults: { host: "10.0.1.5:2222" } })).toEqual({
+      host: "10.0.1.5:2222",
+      url: null,
+    });
+    // A host field that carries user information is reduced to its hostname.
+    expect(
+      vaultRequestTarget({ schema: ssh, defaults: { host: "ada:s3cret@bastion.example" } }),
+    ).toEqual({ host: "bastion.example", url: null });
+    // Credentials in the address and a fragment that may carry a token never
+    // reach the page.
+    expect(
+      vaultRequestTarget({
+        schema: login,
+        defaults: { url: "https://ada:s3cret@cloud.example.com/cb#token=abc" },
+      }),
+    ).toEqual({ host: "cloud.example.com", url: "https://cloud.example.com/cb" });
+    // A value the request wrote under a secret field is never a site, and a
+    // request that names no readable site has no target.
+    expect(
+      vaultRequestTarget({
+        schema: schema([field("url", true)]),
+        defaults: { url: "https://x.example" },
+      }),
+    ).toBeNull();
+    expect(vaultRequestTarget({ schema: null, defaults: null })).toBeNull();
+    expect(vaultRequestTarget({ schema: login, defaults: { url: "not a url" } })).toBeNull();
+    expect(vaultRequestTarget({ schema: login, defaults: { url: "" } })).toBeNull();
   });
 });
 

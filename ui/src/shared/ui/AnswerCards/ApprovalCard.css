@@ -536,11 +536,83 @@
     color: var(--ink-3);
   }
 
-  /* Secure form modal body layout inside DialogShell. */
+  /* Secure form modal body inside DialogShell: three groups, each one
+     decision, separated by the group step. The groups scroll with the body
+     while the Decline and primary actions stay in the shell's foot. */
 
   .credential-dialog__body {
     display: grid;
-    gap: 14px;
+    gap: var(--gap-group);
+  }
+
+  /* Who asks, where the credential goes, and why: the Bot's picture beside the
+     one line that names it, the Bot's own purpose under that line, and the
+     full address folded behind the line when the request names one. */
+
+  .credential__request {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--gap-cluster);
+    row-gap: var(--gap-detail);
+    align-items: center;
+    min-width: 0;
+    padding-bottom: var(--gap-group);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .credential__request-avatar {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .credential__request-head {
+    display: flex;
+    align-items: center;
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+  }
+
+  .credential__requester {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .credential__requester b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  /* The site line is the fold's trigger: it keeps the row's own track so the
+     text under it starts where the line starts. */
+
+  .credential__address {
+    width: 100%;
+  }
+
+  .credential__address .disclosure__trigger {
+    padding-inline: 0;
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    font-weight: 400;
+  }
+
+  .credential__address .disclosure__content {
+    padding-inline: 0;
+  }
+
+  .credential__address-url {
+    margin: 0;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   .credential__purpose {
@@ -552,10 +624,17 @@
   }
 
   .credential__purpose--card {
-    margin-top: 10px;
-    padding-top: 10px;
+    margin-top: var(--gap-item);
+    padding-top: var(--gap-item);
     border-top: 1px solid var(--line-soft);
     font-size: var(--text-sm);
+  }
+
+  /* Inside the request group the purpose sits under the site line, on the
+     text's own track. */
+  .credential__request .credential__purpose {
+    grid-column: 2;
+    grid-row: 2;
   }
 
   .credential__entry {
@@ -603,12 +682,36 @@
     margin: 0;
   }
 
-  /* The saved entries a request may reuse: one radio row per entry, then the
-     choice between this Run and every later one. */
+  .credential__fields {
+    display: grid;
+    gap: var(--gap-item);
+  }
+
+  /* Saving to the Vault: the choice, then the line that says what the current
+     choice means. The line starts under the choice's text, past its box. */
+
+  .credential__save {
+    display: grid;
+    gap: var(--gap-detail);
+  }
+
+  .credential__save-hint,
+  .credential__grant-hint {
+    margin-inline-start: var(--sp-6);
+  }
+
+  /* An existing entry: which one, for how long, and what that reach means.
+     One radio row per entry, then the choice between this Run and every
+     later one. */
+
+  .credential__grant {
+    display: grid;
+    gap: var(--gap-group);
+  }
 
   .credential__entries {
     display: grid;
-    gap: 8px;
+    gap: var(--gap-cluster);
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -653,7 +756,7 @@
     width: 100%;
     align-items: flex-start;
     min-height: var(--h-ctl-sm);
-    padding-block: 4px;
+    padding-block: var(--sp-1);
   }
 
   /* A notification opens the Chat at its Card, which takes focus: the ring says
@@ -681,6 +784,24 @@
     .credential__trailing .btn {
       min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
+    }
+
+    /* The phone sheet floats its title as a pill beside the close circle.
+       A credential request is a form the User reads before answering, so its
+       title stays a plain heading that wraps instead of truncating; the
+       other sheets keep the pill. */
+    .credential-dialog .dialog__title {
+      display: block;
+      height: auto;
+      padding: 0;
+      overflow: visible;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      line-height: 1.3;
+      text-overflow: clip;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 
