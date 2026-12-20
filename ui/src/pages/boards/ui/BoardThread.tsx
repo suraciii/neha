@@ -68,6 +68,7 @@ import PageViewer, { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
+import { VIEW_CARD_KIND, ViewCard } from "@/shared/ui/ViewCard";
 import { boardCommandError } from "../model/errors";
 import { createBoardPageOverlay } from "../model/pageOverlay";
 import "./BoardThread.css";
@@ -134,6 +135,7 @@ export default function BoardThread(props: BoardThreadProps) {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [draft, setDraft] = createSignal("");
+  let replyInput: HTMLTextAreaElement | undefined;
   const [sending, setSending] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
   // The Cards that wait on this Task's Thread.
@@ -1225,6 +1227,19 @@ export default function BoardThread(props: BoardThreadProps) {
                               onOpen={(target) => props.onOpenAction?.(target) ?? null}
                             />
                           </Match>
+                          <Match when={card().kind === VIEW_CARD_KIND}>
+                            <ViewCard
+                              card={card()}
+                              onPrompt={
+                                canPost()
+                                  ? (text) => {
+                                      setDraft(text);
+                                      replyInput?.focus();
+                                    }
+                                  : undefined
+                              }
+                            />
+                          </Match>
                           <Match when={card().kind === "page"}>
                             <PageCard
                               card={card()}
@@ -1272,6 +1287,9 @@ export default function BoardThread(props: BoardThreadProps) {
           >
             <Field label={t("boards.threadReply")} error={sendError() ?? undefined}>
               <Textarea
+                ref={(element) => {
+                  replyInput = element;
+                }}
                 class="board-thread__input"
                 name="board_reply"
                 rows={3}

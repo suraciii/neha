@@ -2772,6 +2772,7 @@ const app: Record<AppKey, string> = {
   "tool.spaceCreateInvite": "创建空间邀请",
   "tool.spaceListMembers": "列出空间成员",
   "tool.presentAction": "打开直达入口",
+  "tool.presentCard": "展示卡片",
   "tool.spaceDeleteBoard": "删除看板",
   "tool.spaceDeleteBot": "删除 Bot",
   "tool.spaceGrantComputer": "授予电脑访问权限",

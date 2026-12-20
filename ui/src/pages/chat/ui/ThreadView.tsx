@@ -638,6 +638,14 @@ export default function ThreadView(props: ThreadViewProps) {
         onEditTask={props.onEditTask}
         onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}
+        onSuggest={
+          !questionWait() && canPostGroup(props.group, props.account)
+            ? (text) => {
+                composer.edit(text);
+                composer.focus();
+              }
+            : undefined
+        }
         onReply={composer.replyTo}
         hideReply={questionWait()}
       />

@@ -126,6 +126,17 @@ pub use card::{
     SettingsSection,
 };
 
+#[path = "record/data/view_card.rs"]
+mod view_card;
+pub use view_card::{
+    MAX_VIEW_CARD_ACTIONS, MAX_VIEW_CARD_BYTES, MAX_VIEW_CARD_DEPTH, MAX_VIEW_CARD_LABEL_CHARS,
+    MAX_VIEW_CARD_NODES, MAX_VIEW_CARD_NOTE_CHARS, MAX_VIEW_CARD_PROMPT_CHARS,
+    MAX_VIEW_CARD_ROW_ITEMS, MAX_VIEW_CARD_SUBTITLE_CHARS, MAX_VIEW_CARD_TABS,
+    MAX_VIEW_CARD_TEXT_CHARS, MAX_VIEW_CARD_TITLE_CHARS, MAX_VIEW_CARD_VALUE_CHARS,
+    MIN_VIEW_CARD_ROW_ITEMS, MIN_VIEW_CARD_TABS, VIEW_CARD_KIND, ViewCardAction, ViewCardBadgeTone,
+    ViewCardInput, ViewCardMeterTone, ViewCardNode, ViewCardTab, ViewCardTone,
+};
+
 mod kinds;
 pub use kinds::{EventData, EventKind};
 
@@ -2879,6 +2890,23 @@ impl CardData {
                 ));
             };
             ActionCardInput::from_json_value(input)?;
+        } else if self.kind == VIEW_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+                || self.task.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a view Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a view Card must carry its input".to_owned(),
+                ));
+            };
+            ViewCardInput::from_json_value(input)?;
         } else if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
                 return Err(EventDataError::Data(

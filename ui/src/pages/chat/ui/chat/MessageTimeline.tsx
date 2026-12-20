@@ -59,6 +59,7 @@ import MemberPictures from "@/shared/ui/MemberPictures";
 import MessageFiles from "@/shared/ui/MessageFiles";
 import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
 import TaskCard from "@/shared/ui/TaskCard";
+import { VIEW_CARD_KIND, ViewCard } from "@/shared/ui/ViewCard";
 import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
@@ -1407,6 +1408,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <ActionBarCard
                                 card={card()}
                                 onOpen={(target) => props.onOpenAction?.(target) ?? null}
+                              />
+                            </Match>
+                            <Match when={card().kind === VIEW_CARD_KIND}>
+                              <ViewCard
+                                card={card()}
+                                onPrompt={
+                                  props.onSuggest &&
+                                  !unavailable() &&
+                                  (props.group
+                                    ? canPostGroup(props.group, props.account) &&
+                                      !props.activeThread
+                                    : props.modelReadiness === undefined ||
+                                      props.modelReadiness === "ready")
+                                    ? props.onSuggest
+                                    : undefined
+                                }
                               />
                             </Match>
                             <Match

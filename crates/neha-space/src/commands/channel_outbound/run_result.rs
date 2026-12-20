@@ -19,6 +19,8 @@ pub(super) struct FinishedRun {
     action: Option<ActionCardInput>,
     /// The last invitation Card the Run's reply Messages carried, when one did.
     invitation: Option<Id>,
+    /// Any declarative view Cards the Run's reply Messages carried, in order.
+    view_cards: Vec<ViewCardInput>,
 }
 
 /// One Page Card a finished Run's reply showed.
@@ -336,14 +338,7 @@ async fn deliver_finished_result(
             truncate_error(data.error.as_deref().unwrap_or_default())
         )
     } else {
-        match run
-            .reply_text
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-        {
-            Some(text) => text.to_owned(),
-            None => "任务已完成。".to_owned(),
-        }
+        compose_finished_reply_text(run.reply_text.as_deref(), &run.view_cards)
     };
     // A Run whose Bot is not the connection's target still answers, marked so
     // the User knows which Bot replied after a target switch.
@@ -435,7 +430,12 @@ pub(super) async fn finished_run(
         Some(file) => reader.file_by_id(file).await.ok().flatten(),
         None => None,
     };
-    let (page, action, invitation) = finished_run_cards(server, &run, upper).await;
+    let FinishedRunCards {
+        page,
+        action,
+        invitation,
+        view_cards,
+    } = finished_run_cards(server, &run, upper).await;
     Some(FinishedRun {
         chat: run.chat,
         bot: run.bot,
@@ -447,5 +447,28 @@ pub(super) async fn finished_run(
         page,
         action,
         invitation,
+        view_cards,
     })
+}
+
+/// Composes one succeeded Run's outbound channel text from its prose reply and
+/// any declarative view Cards it presented.
+pub(super) fn compose_finished_reply_text(
+    reply_text: Option<&str>,
+    view_cards: &[ViewCardInput],
+) -> String {
+    let card_blocks: Vec<String> = view_cards
+        .iter()
+        .map(ViewCardInput::plain_text)
+        .filter(|block| !block.trim().is_empty())
+        .collect();
+    match (
+        reply_text.map(str::trim).filter(|text| !text.is_empty()),
+        card_blocks.is_empty(),
+    ) {
+        (Some(reply), true) => reply.to_owned(),
+        (Some(reply), false) => format!("{reply}\n\n{}", card_blocks.join("\n\n")),
+        (None, false) => card_blocks.join("\n\n"),
+        (None, true) => "任务已完成。".to_owned(),
+    }
 }

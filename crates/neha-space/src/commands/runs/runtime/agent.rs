@@ -1,5 +1,6 @@
 //! The trait adapters that hand a Run to this runtime and the Handoff tool.
 
+use super::redaction::hide_workspace_paths;
 use super::*;
 
 /// Records a Handoff from this Run to another Bot in the same Thread.
@@ -379,6 +380,19 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Err(error) => Ok(ActionResult::failed(error.to_string())),
                     }
                 }
+                SpaceCall::PresentCard(arguments) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation run is gone".to_owned(),
+                        ));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation command plane is gone".to_owned(),
+                        ));
+                    };
+                    Ok(self.present_view_card(plane, log, action, arguments).await)
+                }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.
@@ -567,4 +581,227 @@ impl RunActionRuntime for RedactingRuntime<'_> {
     fn scrubbed(&self, values: &[SecretString]) -> Scrubbed {
         RedactingRuntime::scrubbed(self, values)
     }
+}
+
+/// The most declarative view Cards one Run may present.
+const MAX_VIEW_CARDS_PER_RUN: usize = 2;
+
+impl RedactingRuntime<'_> {
+    /// Stages one validated, secret-scrubbed declarative view Card for this Run.
+    ///
+    /// Available to every non-Subagent Bot across Chats, Groups, and Boards;
+    /// fails closed if the Run's Vault scrubber cannot open exposed entries,
+    /// scrubs every text field, refuses residual or base64-smuggled secrets,
+    /// and caps each Run at [`MAX_VIEW_CARDS_PER_RUN`] view Cards.
+    async fn present_view_card(
+        &self,
+        plane: &CommandPlane,
+        log: &RunLog<'_>,
+        action: Id,
+        arguments: neha::record::ViewCardInput,
+    ) -> ActionResult {
+        let run_seq = {
+            let Ok(state) = plane.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let Some(run) = state.runs.get(&log.run) else {
+                return ActionResult::failed("the run is gone".to_owned());
+            };
+            if run.subagent.is_some() {
+                return ActionResult::failed("a Subagent cannot present a Card".to_owned());
+            }
+            if run.bot != log.bot || run.acting != log.acting {
+                return ActionResult::failed(
+                    "this Run cannot present a Card for another Bot or User".to_owned(),
+                );
+            }
+            run.seq
+        };
+        let selection = match self.vault_scrubber_selection().await {
+            Ok(selection) => selection,
+            Err(error) => return ActionResult::failed(error),
+        };
+        if let Some(unreadable) = selection.unreadable.first() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %unreadable.entry,
+                name = %unreadable.name,
+                "an unreadable Vault entry stops a view Card"
+            );
+            return ActionResult::failed(
+                "the Space could not verify this Card against its Vault".to_owned(),
+            );
+        }
+        let mut computers = vec![self.computer];
+        {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            for computer in state.granted_computers(self.bot) {
+                if !computers.contains(&computer) {
+                    computers.push(computer);
+                }
+            }
+        }
+        {
+            let Ok(granted) = self.granted.lock() else {
+                return ActionResult::failed("granted computer lock".to_owned());
+            };
+            for &computer in granted.keys() {
+                if !computers.contains(&computer) {
+                    computers.push(computer);
+                }
+            }
+        }
+        let mut values = Vec::new();
+        let mut prefixes = Vec::new();
+        for computer in computers {
+            let Some(computer_values) = redaction_values(
+                self.state,
+                self.store,
+                bot_secrets(self.secrets),
+                self.acting,
+                computer,
+                &selection,
+            )
+            .await
+            else {
+                return ActionResult::failed(
+                    "the Space could not verify this Card against its Vault".to_owned(),
+                );
+            };
+            values.extend(computer_values);
+            prefixes.extend(self.hidden_workspace_prefixes(computer));
+        }
+        let secrets = neha::redact::run(self.secret.as_deref(), &values);
+
+        let mut input = arguments.normalized();
+        let raw_json = match serde_json::to_value(&input) {
+            Ok(value) => value,
+            Err(error) => return ActionResult::failed(error.to_string()),
+        };
+        if secrets.contains_in_json_base64(&raw_json) {
+            return ActionResult::failed("a view Card cannot carry a credential".to_owned());
+        }
+        input.scrub_text(|text| {
+            let scrubbed = secrets.scrub_text(text);
+            if prefixes.is_empty() {
+                scrubbed
+            } else {
+                hide_workspace_paths(&scrubbed, &prefixes)
+            }
+        });
+        let input = input.normalized();
+        if let Err(error) = input.validate() {
+            return ActionResult::failed(error.to_string());
+        }
+        let scrubbed_json = match serde_json::to_value(&input) {
+            Ok(value) => value,
+            Err(error) => return ActionResult::failed(error.to_string()),
+        };
+        if secrets.contains_unredacted_in_json(&scrubbed_json) {
+            return ActionResult::failed("a view Card cannot carry a credential".to_owned());
+        }
+        let card = neha::record::CardData {
+            kind: neha::record::VIEW_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(scrubbed_json),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        };
+        if let Err(error) = card.validate() {
+            return ActionResult::failed(error.to_string());
+        }
+
+        let recorded = match recorded_view_cards(plane, log.chat, log.run, run_seq).await {
+            Ok(count) => count,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let draft = neha_record::conversation::drafts::MessageDraft::bot_card(
+            log.bot,
+            log.acting,
+            log.chat,
+            Id::new(),
+            String::new(),
+            Some(log.run),
+            card,
+        )
+        .into_draft();
+        let Ok(mut cards) = log.cards.lock() else {
+            return ActionResult::failed("card lock".to_owned());
+        };
+        let staged = cards
+            .values()
+            .flatten()
+            .filter(|entry| {
+                entry.kind == neha::record::EventKind::MessageAdded
+                    && entry
+                        .data
+                        .get("card")
+                        .and_then(|card| card.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some(neha::record::VIEW_CARD_KIND)
+            })
+            .count();
+        if recorded.saturating_add(staged) >= MAX_VIEW_CARDS_PER_RUN {
+            return ActionResult::failed(
+                "at most two view cards may be presented in one Run".to_owned(),
+            );
+        }
+        cards.insert(action, vec![draft]);
+        ActionResult::succeeded(ToolOutput::full(r#"{"presented":true}"#))
+    }
+}
+
+/// Counts the view Cards a Run's committed Messages already carry.
+async fn recorded_view_cards(
+    plane: &CommandPlane,
+    chat: Id,
+    run: Id,
+    run_seq: neha::seq::Seq,
+) -> Result<usize, String> {
+    let reader = plane.store.reader();
+    let mut recorded = 0usize;
+    let mut cursor = run_seq;
+    loop {
+        let Ok(page) = reader
+            .message_page(neha_record_sql::store::read::MessagePageQuery {
+                chat,
+                thread: None,
+                roots_only: false,
+                after: Some(cursor),
+                before: None,
+                message: None,
+                limit: 256,
+            })
+            .await
+        else {
+            return Err("the record could not be read".to_owned());
+        };
+        if page.messages.is_empty() {
+            break;
+        }
+        let mut last = cursor;
+        for message in &page.messages {
+            last = message.seq;
+            if message.run == Some(run)
+                && message
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card.kind == neha::record::VIEW_CARD_KIND)
+            {
+                recorded += 1;
+            }
+        }
+        if !page.has_more || last <= cursor {
+            break;
+        }
+        cursor = last;
+    }
+    Ok(recorded)
 }

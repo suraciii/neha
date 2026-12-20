@@ -268,7 +268,9 @@ fn normalize_rule(
         && script.is_none()
         && (neha_loop::tools::is_memory(&tool)
             || neha_loop::tools::is_plan(&tool)
-            || neha_loop::tools::is_credential(&tool))
+            || neha_loop::tools::is_credential(&tool)
+            || neha_loop::tools::is_present_action(&tool)
+            || neha_loop::tools::is_present_card(&tool))
     {
         return Err(ApiError::invalid_argument(
             "a lasting rule names a Computer action, not a record tool",

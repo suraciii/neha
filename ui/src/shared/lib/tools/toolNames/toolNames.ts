@@ -72,6 +72,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_list_members: "tool.spaceListMembers",
   space_create_invite: "tool.spaceCreateInvite",
   present_action: "tool.presentAction",
+  present_card: "tool.presentCard",
   app_windows: "tool.appWindows",
   app_observe: "tool.appObserve",
   app_act: "tool.appAct",

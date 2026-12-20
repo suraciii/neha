@@ -3,11 +3,11 @@
 
 import type { Handoff, Message, Preview } from "@/shared/api";
 import { messageFiles } from "@/shared/lib/chat";
+import { compareSeq, sameJson } from "@/shared/lib/primitives";
+import { viewCardSummary } from "@/shared/ui/ViewCard";
 
 export { unpackMessagePage } from "@/shared/api";
 export { messageFiles } from "@/shared/lib/chat";
-
-import { compareSeq, sameJson } from "@/shared/lib/primitives";
 
 // Reads the handoff projection carried by a Bot Message. A malformed chain is
 // ignored rather than rendered as a route the Space never recorded.
@@ -118,8 +118,9 @@ export function prependEarlierMessages(previous: Message[], earlier: Message[]):
 
 // What the roster shows for a Chat's last Message.
 export function previewOf(message: Message): Preview {
+  const text = message.text.trim() === "" ? viewCardSummary(message.card) : message.text;
   return {
-    text: message.text,
+    text,
     file: messageFiles(message).length > 0,
     card: message.card != null,
     at: message.at,

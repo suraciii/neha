@@ -162,9 +162,20 @@ pub async fn read_projection_snapshot(
                         .get_str("chat_id")?
                         .parse::<Id>()
                         .map_err(|_| corrupt("invalid chat_id in last_message_previews"))?;
-                    let text = truncate_preview_text(&row.get_str("text")?);
+                    let raw_text = row.get_str("text")?;
+                    let card_json = row.get_opt_str("card_json")?;
+                    let mut text = truncate_preview_text(&raw_text);
+                    if text.trim().is_empty()
+                        && let Some(raw_card) = card_json.as_deref()
+                        && let Ok(parsed_card) =
+                            serde_json::from_str::<neha::record::CardData>(raw_card)
+                        && let Some(summary) =
+                            neha_record::state::chats::view_card_summary(Some(&parsed_card))
+                    {
+                        text = truncate_preview_text(&summary);
+                    }
                     let file = row.get_opt_str("file_id")?.is_some();
-                    let card = row.get_opt_str("card_json")?.is_some();
+                    let card = card_json.is_some();
                     let at = Timestamp::from_microseconds(row.get_i64("at")?)
                         .ok_or_else(|| corrupt("invalid timestamp in last_message_previews"))?;
                     previews.insert(

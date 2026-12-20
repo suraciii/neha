@@ -19,7 +19,8 @@ use neha::record::{
     ApprovalScope, Author, BoardOpen, Caution, Event, EventKind, GroupOpen, INVITATION_CARD_KIND,
     InvitationCardReference, NotificationScope, PAGE_CARD_KIND, PageCardReference, PluginsTab,
     QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason, RunWaiting,
-    SettingsSection, StandingTrigger, TaskState, TaskStateChanged, VaultRequested,
+    SettingsSection, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
+    ViewCardInput,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -68,8 +69,8 @@ use self::delivery::{
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{
-    action_delivery_text, deep_link_origin, deliver_file, deliver_invitation, deliver_page,
-    finished_run_cards, skip_reason,
+    FinishedRunCards, action_delivery_text, deep_link_origin, deliver_file, deliver_invitation,
+    deliver_page, finished_run_cards, skip_reason,
 };
 use self::outbound::send_text_inner;
 #[cfg(feature = "test-support")]

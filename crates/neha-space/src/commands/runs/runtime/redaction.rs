@@ -4,7 +4,7 @@ use super::*;
 
 /// Replaces each Workspace directory in a tool result with the redaction
 /// marker, so a non-owner acting on a Local Computer never reads its path.
-fn hide_workspace_paths(text: &str, prefixes: &[String]) -> String {
+pub(super) fn hide_workspace_paths(text: &str, prefixes: &[String]) -> String {
     let mut hidden = text.to_owned();
     for prefix in prefixes {
         let prefix = prefix.trim_end_matches(['/', '\\']);
@@ -322,7 +322,7 @@ impl RedactingRuntime<'_> {
 
     /// Returns the Local Computer Workspace directories a non-owner acting for
     /// this Run must not see in a tool result.
-    fn hidden_workspace_prefixes(&self, target: Id) -> Vec<String> {
+    pub(super) fn hidden_workspace_prefixes(&self, target: Id) -> Vec<String> {
         let computer = self
             .state
             .read()

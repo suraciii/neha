@@ -411,7 +411,13 @@ impl ColdStore {
     /// Returns what the Model reads for one Message.
     #[must_use]
     pub fn model_text(&self, message: &MessageView) -> String {
-        let mut text = self.message_text(message.chat, &message.text, &message.file_ids());
+        let file_ids = message.file_ids();
+        let mut text = crate::state::chats::format_message_for_model(
+            message,
+            file_ids
+                .iter()
+                .filter_map(|file| self.file_value(message.chat, *file)),
+        );
         text.push_str(&crate::state::app_context_prompt(&message.app_context));
         text
     }

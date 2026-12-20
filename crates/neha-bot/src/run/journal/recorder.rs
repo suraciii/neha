@@ -734,9 +734,13 @@ impl Recorder for RunRecorder<'_> {
                 .approve_space_management(step, call, action, skipped, handoff)
                 .await;
         }
-        // Presenting a navigation-only action bar changes nothing and asks
-        // nobody; the Space still validates its target when the call runs.
-        if neha_loop::tools::is_present_action(&call.tool) {
+        // Presenting a navigation-only action bar or declarative view Card
+        // changes nothing and asks nobody; the Space still validates and
+        // redacts its input when the call runs.
+        if call.server.is_none()
+            && (neha_loop::tools::is_present_action(&call.tool)
+                || neha_loop::tools::is_present_card(&call.tool))
+        {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));

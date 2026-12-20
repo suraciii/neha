@@ -19,7 +19,9 @@ use neha::computer::{
 };
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{ActionCardInput, MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState, QuestionInput};
+use neha::record::{
+    ActionCardInput, MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState, QuestionInput, ViewCardInput,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
@@ -30,10 +32,12 @@ use crate::model::ToolSpec;
 
 mod browser;
 mod present_action;
+mod present_card;
 mod space_management;
 
 pub use browser::MAX_BROWSER_ACTIONS;
 pub use present_action::{PRESENT_ACTION, present_action_spec};
+pub use present_card::{PRESENT_CARD, present_card_spec};
 pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, CreateInviteArguments,
@@ -189,7 +193,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 79] = [
+pub const NAMES: [&str; 80] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -227,6 +231,7 @@ pub const NAMES: [&str; 79] = [
     PROCESS_WRITE,
     PROCESS_STOP,
     PROCESS_LIST,
+    PRESENT_CARD,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -342,6 +347,12 @@ pub fn is_plan(name: &str) -> bool {
 #[must_use]
 pub fn is_present_action(name: &str) -> bool {
     name == PRESENT_ACTION
+}
+
+/// Returns whether a tool is the declarative presentational Card tool.
+#[must_use]
+pub fn is_present_card(name: &str) -> bool {
+    name == PRESENT_CARD
 }
 
 /// Returns whether a tool is a credential tool, which runs no Computer action.
@@ -1128,6 +1139,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     ];
     tools.extend(automation_specs());
     tools.extend(process_specs(shell));
+    tools.push(present_card_spec());
     tools
 }
 
@@ -2272,6 +2284,8 @@ pub enum SpaceCall {
     SpaceManagement(SpaceManagementCall),
     /// Presents a navigation-only action bar in the conversation.
     PresentAction(ActionCardInput),
+    /// Presents a declarative presentational Card in the conversation.
+    PresentCard(ViewCardInput),
 }
 
 /// One step inside a `screen_act` batch.
@@ -2708,6 +2722,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
         PRESENT_ACTION => present_action::parse(arguments)
             .map(|input| Call::Space(SpaceCall::PresentAction(input))),
+        PRESENT_CARD => {
+            present_card::parse(arguments).map(|input| Call::Space(SpaceCall::PresentCard(input)))
+        }
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -4203,10 +4220,11 @@ mod tests {
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
         action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_tools, is_memory, is_plan, is_present_action, is_question, is_screen,
-        is_space_management, is_takeover, list_output, load_tools_spec, multi_computer_specs,
-        observes_screen, observes_screen_result, parse, plan_output, present_action_spec,
-        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
+        is_load_tools, is_memory, is_plan, is_present_action, is_present_card, is_question,
+        is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
+        multi_computer_specs, observes_screen, observes_screen_result, parse, plan_output,
+        present_action_spec, request_output, screen_specs, space_management_specs, specs,
+        takeover_spec, vault,
     };
 
     #[test]
@@ -4260,6 +4278,7 @@ mod tests {
                 is_automation(name),
                 is_space_management(name),
                 is_present_action(name),
+                is_present_card(name),
                 is_load_tools(name),
                 matches!(
                     name,
@@ -4544,19 +4563,41 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         use super::{ShellTarget, specs_for};
 
-        assert_eq!(specs().len(), 37);
+        assert_eq!(specs().len(), 38);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
         let present = present_action_spec();
         assert_eq!(present.parameters["additionalProperties"], false);
         assert!(present.description.len() < 300, "{}", present.name);
+        fn assert_arrays_define_items(name: &str, schema: &serde_json::Value) {
+            match schema {
+                serde_json::Value::Object(map) => {
+                    if map.get("type").and_then(serde_json::Value::as_str) == Some("array") {
+                        assert!(
+                            map.contains_key("items"),
+                            "{name}: array schema must define `items`: {schema}"
+                        );
+                    }
+                    for value in map.values() {
+                        assert_arrays_define_items(name, value);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for value in items {
+                        assert_arrays_define_items(name, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_arrays_define_items(&present.name, &present.parameters);
         for target in [
             ShellTarget::Posix,
             ShellTarget::PowerShell,
             ShellTarget::Mixed,
         ] {
             let declared = specs_for(target);
-            assert_eq!(declared.len(), 37);
+            assert_eq!(declared.len(), 38);
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
@@ -4569,6 +4610,7 @@ mod tests {
                     spec.name
                 );
                 assert!(spec.description.len() < 300, "{}", spec.name);
+                assert_arrays_define_items(&spec.name, &spec.parameters);
             }
             let process_cost: usize = declared
                 .iter()
@@ -5380,8 +5422,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            79,
-            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, and library_search leaves 79 built-in slots"
+            80,
+            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, and library_search leaves 80 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
