@@ -2790,7 +2790,6 @@ mod tests {
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "DROP TABLE IF EXISTS library_pins".to_owned(),
             "DROP TABLE IF EXISTS approval_exceptions".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
         ] {
