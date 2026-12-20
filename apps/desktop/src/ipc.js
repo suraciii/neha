@@ -942,10 +942,17 @@ function createIpc({ ctx, electron, lib }) {
    * saves the Space. Shared by the launcher and the Spaces picker so both wait
    * on the same remote-login flow.
    * @param {string} target
+   * @param {(() => boolean) | null} [stillWanted]
    */
-  async function connectRemoteSpace(target) {
+  async function connectRemoteSpace(target, stillWanted = null) {
     try {
       const began = await ctx.beginRemoteConnect(target);
+      if (stillWanted !== null && !stillWanted()) {
+        // The caller went away while the Space was probed: stop any browser
+        // wait it just opened and never switch to the Space it would add.
+        if (began.status === "waiting") ctx.cancelRemoteLogin();
+        return { ok: false };
+      }
       if (began.status === "waiting") {
         return { ok: false, waiting: true, host: began.host };
       }
@@ -1132,8 +1139,20 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.spacesAdd,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
         if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-        const result = await connectRemoteSpace(String(url));
-        if (result.ok) {
+        // A request from the picker belongs to that open picker; one from the
+        // launcher page keeps the shared path without picker ownership.
+        const picker =
+          ctx.pickerView && ctx.pickerView.webContents === event.sender ? ctx.pickerView : null;
+        const pickerGeneration = ctx.pickerGeneration;
+        const ownsPicker =
+          picker === null
+            ? null
+            : () =>
+                ctx.pickerOpen &&
+                ctx.pickerView === picker &&
+                ctx.pickerGeneration === pickerGeneration;
+        const result = await connectRemoteSpace(String(url), ownsPicker);
+        if (result.ok && (ownsPicker === null || ownsPicker())) {
           ctx.closePicker();
           ctx.installMenu();
         }

@@ -74,6 +74,9 @@ export default function SpacesMenu() {
   const [waiting, setWaiting] = createSignal<{ host: string } | null>(null);
   // One browser sign-in at a time: an older wait must not clear a newer one.
   let waitGeneration = 0;
+  // Identifies the in-flight add request; closing the picker or cancelling it
+  // invalidates late responses.
+  let addGeneration = 0;
   const [startingLocal, setStartingLocal] = createSignal(false);
   const [syncing, setSyncing] = createSignal(false);
   const [syncNote, setSyncNote] = createSignal<string | null>(null);
@@ -98,6 +101,7 @@ export default function SpacesMenu() {
   let cancelWaitButton: HTMLButtonElement | undefined;
 
   function close() {
+    addGeneration += 1;
     if (waiting() !== null) void cancelWaiting();
     api?.close();
   }
@@ -184,6 +188,10 @@ export default function SpacesMenu() {
       }
       if (waiting() !== null) {
         void cancelWaiting();
+        return;
+      }
+      if (connecting()) {
+        close();
         return;
       }
       if (adding()) {
@@ -351,15 +359,19 @@ export default function SpacesMenu() {
     queueMicrotask(() => addInput?.focus());
   }
 
-  async function cancelWaiting() {
-    waitGeneration += 1;
-    setWaiting(null);
-    setAddError(null);
+  async function cancelBrowserLogin() {
     try {
       await launcher?.cancelRemoteLogin?.();
     } catch {
       // The request expires on its own even when the shell cannot be told.
     }
+  }
+
+  async function cancelWaiting() {
+    waitGeneration += 1;
+    setWaiting(null);
+    setAddError(null);
+    await cancelBrowserLogin();
     queueMicrotask(() => addInput?.focus());
   }
 
@@ -374,9 +386,16 @@ export default function SpacesMenu() {
       return;
     }
     setAddError(null);
+    const generation = ++addGeneration;
     setConnecting(true);
     try {
       const result = await api.add(value);
+      if (generation !== addGeneration) {
+        // The picker closed while the shell was still probing the Space: stop
+        // any browser sign-in it just opened instead of showing a hidden wait.
+        if (result.waiting === true) await cancelBrowserLogin();
+        return;
+      }
       if (!result.ok) {
         if (result.waiting === true) {
           setWaiting({ host: result.host ?? "" });
@@ -391,7 +410,7 @@ export default function SpacesMenu() {
       setAdding(false);
       await load();
     } catch {
-      setAddError(t("spaces.add.failed"));
+      if (generation === addGeneration) setAddError(t("spaces.add.failed"));
     } finally {
       setConnecting(false);
     }

@@ -1604,6 +1604,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     }
     ctx.pickerAnchor = anchor ?? null;
     ctx.pickerOpen = true;
+    ctx.pickerGeneration += 1;
     const [width, height] = ctx.mainWindow.getContentSize();
     const bounds = ctx.pickerBounds(width, height);
     const base = ctx.activeView() ?? ctx.launcherView;
@@ -1618,6 +1619,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   function closePicker() {
     if (!ctx.pickerOpen) return;
     ctx.pickerOpen = false;
+    ctx.pickerGeneration += 1;
     ctx.pickerAnchor = null;
     ctx.removeView(ctx.pickerView);
     const active = ctx.activeView();

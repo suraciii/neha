@@ -368,6 +368,48 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
   });
 
+  it.each(["close", "backdrop", "Escape"] as const)(
+    "cancels a late browser wait when %s closes the picker during the Space add",
+    async (way) => {
+      const api = picker();
+      let resolveAdd!: (result: { ok: false; waiting: true; host: string }) => void;
+      api.add.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveAdd = resolve;
+          }),
+      );
+      const shell = launcher();
+      const view = render(() => <SpacesMenu />);
+      await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+      flush(() => fireEvent.click(button(view, "Add a Space…")));
+      const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+      if (!field) throw new Error("no Space address field in the picker");
+      flush(() => fireEvent.input(field, { target: { value: "https://acme.example" } }));
+      flush(() => fireEvent.click(button(view, "Connect")));
+      await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://acme.example"));
+
+      if (way === "close") {
+        flush(() => fireEvent.click(action(view, t("spaces.close"))));
+      } else if (way === "backdrop") {
+        const backdrop = view.container.querySelector<HTMLElement>(".spaces-backdrop");
+        if (!backdrop) throw new Error("missing spaces backdrop");
+        flush(() => fireEvent.pointerDown(backdrop));
+      } else {
+        flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      }
+      expect(api.close).toHaveBeenCalledTimes(1);
+      field.blur();
+
+      resolveAdd({ ok: false, waiting: true, host: "acme.example" });
+      await waitFor(() => expect(shell.cancelRemoteLogin).toHaveBeenCalledTimes(1));
+      expect(view.container.querySelector(".spaces__waiting")).toBeNull();
+      expect(shell.waitRemoteLogin).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(field);
+    },
+  );
+
   it("waits in the browser for a remote Space sign-in and keeps the address on Escape", async () => {
     const api = picker();
     api.add.mockResolvedValue({ ok: false, waiting: true, host: "acme.example" });
