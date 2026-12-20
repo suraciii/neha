@@ -1,0 +1,105 @@
+@layer pages {
+  /* The same-level Bot assignment page: one heading with Enable all, an
+     optional search for long rosters, and one quiet row per owned Bot. */
+  .package-bots {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .package-bots__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: 56px;
+    padding-bottom: var(--sp-2);
+  }
+
+  .package-bots__head h1 {
+    margin: 0;
+    font-size: 20px;
+    line-height: 1.35;
+    font-weight: 600;
+    letter-spacing: var(--tracking-heading);
+  }
+
+  .package-bots__all {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .package-bots__search {
+    padding: 2px 0 10px;
+  }
+
+  .package-bots__search .search-input {
+    width: 100%;
+  }
+
+  .package-bots__list {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .package-bot {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-3));
+    padding: 8px 0;
+    cursor: pointer;
+  }
+
+  .package-bot__name {
+    flex: 1;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    padding-block: 10px;
+  }
+
+  .package-bot__switch {
+    flex: none;
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    justify-content: flex-end;
+  }
+
+  .package-bots__none {
+    display: grid;
+    gap: 8px;
+    padding: 72px 0 16px;
+    text-align: center;
+  }
+
+  .package-bots__none-title {
+    margin: 0;
+    font-weight: 500;
+  }
+
+  .package-bots__none p {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--ink-4);
+  }
+
+  .package-bots__empty {
+    margin-top: var(--sp-4);
+  }
+
+  @media (max-width: 900px) {
+    .package-bots__head h1 {
+      font-size: 19px;
+    }
+
+    .package-bot {
+      min-height: calc(var(--h-ctl-lg) + var(--sp-3));
+    }
+  }
+}

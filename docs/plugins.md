@@ -592,50 +592,89 @@ client commands.
 ## In the browser client
 
 Choose **Workspace → Plugins** beside your name in the roster.
-On a computer it opens over the Chat as a
-centered dialog. Expand it to work in the main area beside the roster, or
-collapse it back to the dialog; either way you keep your place. On a phone it
-fills the screen.
+On a computer it opens over the Chat as a centered dialog. Expand it to work
+in the main area beside the roster, or collapse it back to the dialog; either
+way you keep your place. On a phone it fills the screen.
 
-Discover is the default. It searches Plugin names, descriptions, keywords, and
-categories, and lists the built-in official index before configured external
-indexes. Category chips narrow the list, and the categories that do not fit sit
-under **More**. Press `/` to focus the search field. Built-in category names
-follow the interface language. When the Space reads an external index, a source
-filter narrows the list by source.
+The page opens on **Discover**. A full-width search covers Plugin names,
+descriptions, keywords, and categories. Below it, the **Discover** and
+**Installed** tabs share one row with that tab's filter: categories on
+Discover, and **All Bots** on Installed, which also offers **Not enabled**.
+Press `/` to focus the search field. Built-in category names follow the
+interface language. The **More actions** menu holds **Manual add** and
+**Refresh list**; Refresh list reads the directory and installed lists again.
 
-**Refresh** reads the indexes again, and **Manual add** sits beside search.
+Discover lists the Plugins the Space can add, with an **Install** action on
+each row. A Plugin already installed without an update leaves Discover. One
+with an update stays so an Admin can update it, and a filter or search also
+shows matching installed entries under an **Installed** heading in Discover.
+Those rows open their installed details and carry no second Install action.
+When the Space reads an external index, a source filter narrows the list by
+source.
 
-If a Plugin's details cannot be read, the error stays above Discover with
-**Try again**; the Added summary keeps its rows.
-
-Discover lists the Plugins you can add. A Plugin you already have appears in the
-Added summary; one with an update also stays in Discover so an Admin can update
-it. The summary lists the entries in the Space, with their connection state and
-the Bots that use them. Choose **Manage** to open Added.
-
-Added lists installed Plugins and any custom MCP servers or Skills. Search
-narrows the list, and a Bot filter shows what one Bot uses or what no Bot uses.
-A Plugin row opens its details. Back returns to Discover.
+Installed lists installed Plugins and any custom MCP servers or Skills. The
+search and Bot filter narrow that whole list. A Plugin row opens its details;
+a custom server or Skill opens its management controls in place, with its
+connection and removal and, for a Space Skill or the owner's Bot Skill,
+**Edit Skill**. Back returns to the Installed list you came from.
 
 An icon beside an installed Plugin is read back from its stored package. One
 list reads at most 32 packages' archives and 2 MiB of icon bytes; rows past
 either budget keep their facts and show the placeholder glyph instead.
 
 Every signed-in User can browse Discover and read installed Plugin details. An
-Admin sees Add or Update; another User sees “Added by an Admin.”
+Admin sees **Install** and **Update**; another User sees no install action.
+Only an Admin installs, updates, removes, or enables a package. In a preview,
+another User sees “Added by an Admin.”
 
-Version appears in Plugin details, not in Discover or Added. Plugin details also
-offer Update to an Admin when the same source has a newer version. Plugin
-details list the Tools of each connected MCP server by name and description. A
-long description shows two lines and expands in place. Before connection, the
-view asks you to connect the server to view its tools. Back returns to the list.
+Installing a Plugin asks for confirmation in place, whether it starts from a
+row or from the Plugin's preview page: **Install “Name” in this Space?** states
+that installing does not run the Plugin's code; if it needs an account, connect
+it first, then choose which Bots can use it; with one Bot it is enabled once
+automatically and that can be undone. **Cancel** writes nothing; confirming
+once installs once. Built-in and trusted index packages go straight to this
+confirmation. An untrusted index, a repository, a manual URL, or a public
+directory result previews first: the preview states the package's real source
+and content digest before you confirm, and the install pins them. When the
+installed-package list could not be read, install is blocked: the list carries
+the error and a **Try again** action, and a preview says the installed packages
+could not be confirmed instead of offering **Install**.
 
-The Skills section shows each Skill's body, reference and asset file names, and
-script contents as read-only content. Plugin Skills stay read-only.
+A Plugin's page is the same before and after installation. The top of the page
+shows the package icon, name, author · version, and either **Install** or **✓
+Installed**. **Features** lists what the Plugin does as a flat set of icon,
+short title, and one sentence; built-in packages use Neha's own copy for those
+features, and another package falls back to the Skills, servers, or description
+it really carries. The homepage is one line. Source, identifier, servers,
+Skills, skipped lines, and content digest sit in the collapsed **Technical
+details**; the Skills inside stay read-only. A preview keeps the real source
+and digest visible above that fold.
 
-In Added, a custom Skill offers Edit Skill to an Admin for a Space Skill or to
-the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
+An installed Plugin's page lists its connections, including OAuth client
+settings for an Admin, and the Tools of each connected server by name and
+description. Tools read from a server stay separate from the static Features.
+A long tool description shows two lines and expands in place. Before
+connection, the view asks you to connect the server to view its tools.
+
+Installing a Plugin in the Space does not connect it or enable it for a Bot.
+When the Plugin needs a connection, the page offers the connection entry below
+Features. Once every package server is connected, or at once when it brings no
+server, the page shows one **Available Bots** row: its summary names one or two
+Bots, shows up to three stacked pictures and a count for more, says **All N**
+when every owned Bot already has it, or says **Choose Bots** when none does.
+With no Bot of your own, the row leads to the next step. Choosing the row opens
+the same-level **Available Bots** page, which lists only your own Bots; each
+switch enables or disables the whole package for that Bot immediately, with no
+separate save. **Enable all** appears only when you own more than one Bot and
+some Bot is still missing the package; it hides once all are on or while a
+search filters the list. Search appears past seven Bots. A fresh install that
+becomes ready while you own exactly one Bot enables it once and offers
+**Undo**; undoing does not turn it back on. When a write fails or only part
+succeeds, the page rereads the Space state, keeps the components that
+succeeded, and offers **Try again**.
+
+In Installed, a custom Skill offers Edit Skill to an Admin for a Space Skill or
+to the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
 enablement.
 
 Manual add offers a custom MCP server and a custom Skill. An Admin adds a Space
@@ -650,8 +689,8 @@ When the Deployment disables custom MCP URLs, the form is hidden with a note
 that directory and index packages remain available.
 
 Only an Admin sees installation from a repository or URL. Members can connect
-their own credentials and enable components for Bots they own from Added or
-Plugin details.
+their own credentials and enable components for Bots they own from Installed
+or Plugin details.
 
 When the Deployment enables a public MCP directory, Discover shows **Search
 public MCP directory**. The search asks for at least three characters and runs
@@ -659,8 +698,9 @@ only when submitted. Results carry their verification label; choosing one
 previews the live server and, for an Admin, adds the package after
 confirmation.
 
-Adding a Plugin continues to connection when needed, then to Bot enablement. A
-public server skips sign-in.
+A public server skips sign-in. Removing an installed Plugin from the More
+actions menu names the package and asks for confirmation; when it brought
+servers, the confirmation says that its saved credentials are cleared.
 
 An OAuth server opens the browser once and then refreshes its credential in the
 background. If the provider refuses the refresh, the row shows Sign-in required

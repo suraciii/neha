@@ -1,47 +1,41 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, Show } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import Button from "@/shared/ui/Button";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
+import "./LibraryPage.css";
 
 // One modal shell for Plugins: the shared DialogShell owns the portal, the
 // focus trap, the inert background, the mobile sheet, and Escape. This frame
-// only names the page's own head controls and keeps the scroll column focused
-// as a plugin detail, Manual add, or the install flow replaces the list.
-export default function LibraryFrame(props: {
+// names the page's own head controls: the list's title, a drill-down's parent
+// Back, and the caller's trailing actions. The page itself owns scroll and
+// focus restoration between its same-level surfaces.
+export interface LibraryFrameProps {
+  /** Accessible name of the dialog; names the surface actually on screen. */
   title: string;
-  nested: boolean;
-  added: boolean;
+  /** The list's visible title. Absent on a drill-down. */
+  heading?: string;
+  /** The parent a drill-down goes back to, shown beside the back chevron. */
+  backLabel?: string;
+  onBack?: () => void;
+  /** Trailing header actions, such as the list's More menu. */
+  menu?: { label: string; items: ActionMenuItem[] };
+  nested?: boolean;
   mobile: boolean;
-  onManualAdd: () => void;
-  onBack: () => void;
   onClose: () => void;
+  onEscape?: () => boolean;
+  scrollRef?: (element: HTMLDivElement) => void;
   children: JSX.Element;
-}) {
-  let panel: HTMLDivElement | undefined;
-  let scroll: HTMLDivElement | undefined;
+}
 
-  createEffect(
-    () => [props.nested, props.added] as const,
-    ([nested, added]) => {
-      if (scroll) scroll.scrollTop = 0;
-      queueMicrotask(() => {
-        if (!panel?.isConnected || panel.contains(document.activeElement)) return;
-        const target =
-          nested || added
-            ? panel.querySelector<HTMLElement>("[data-plugins-back]")
-            : panel.querySelector<HTMLElement>('input[type="search"]');
-        (props.mobile ? panel : (target ?? panel)).focus({ preventScroll: true });
-      });
-    },
-  );
+export default function LibraryFrame(props: LibraryFrameProps) {
+  let panel: HTMLDivElement | undefined;
 
   const initialFocus = () => {
     if (props.mobile) return panel;
     const target =
-      props.nested || props.added
+      props.backLabel !== undefined
         ? panel?.querySelector<HTMLElement>("[data-plugins-back]")
         : panel?.querySelector<HTMLElement>('input[type="search"]');
     return target ?? panel;
@@ -57,28 +51,35 @@ export default function LibraryFrame(props: {
       collapseLabel={t("plugins.collapse")}
       inertSiblings
       class={`library-frame${props.nested ? " library-frame--read" : ""}`}
-      headerStart={
-        <Show when={props.nested || props.added}>
-          <IconButton
-            icon="chevron-left"
-            label={t("common.back")}
-            class="library__back"
-            onClick={props.onBack}
-            data-plugins-back=""
-          />
-        </Show>
-      }
       headerContent={() => (
         <div class="library__head">
-          <h1>{props.title}</h1>
+          <Show when={props.backLabel}>
+            {(label) => (
+              <button
+                type="button"
+                class="library__return"
+                data-plugins-back=""
+                aria-label={label()}
+                onClick={() => props.onBack?.()}
+              >
+                <Icon name="chevron-left" size="lg" />
+                <span>{label()}</span>
+              </button>
+            )}
+          </Show>
+          <Show when={props.heading}>{(heading) => <h1>{heading()}</h1>}</Show>
         </div>
       )}
       headerActions={
-        <Show when={props.added && !props.nested}>
-          <Button variant="ghost" size="sm" data-plugins-manual-add="" onClick={props.onManualAdd}>
-            <Icon name="plus" size="sm" />
-            {t("plugins.manual.add")}
-          </Button>
+        <Show when={props.menu}>
+          {(menu) => (
+            <ActionMenu
+              label={menu().label}
+              actionClass="library__more"
+              items={menu().items}
+              onTrigger={(element) => element.setAttribute("data-plugins-more", "")}
+            />
+          )}
         </Show>
       }
       panelRef={(element) => {
@@ -87,18 +88,15 @@ export default function LibraryFrame(props: {
       closeRef={(element) => element.setAttribute("data-plugins-close", "")}
       expandRef={(element) => element.setAttribute("data-plugins-resize", "")}
       initialFocus={initialFocus}
-      onEscape={() => {
-        // A step back inside Plugins leaves this surface open for the next
-        // press; the list itself closes on Escape.
-        if (props.nested || props.added) {
-          props.onBack();
-          return false;
-        }
-        return true;
-      }}
+      onEscape={() => props.onEscape?.() ?? true}
       onClose={props.onClose}
     >
-      <div ref={scroll} class="library-scroll">
+      <div
+        ref={(element) => {
+          props.scrollRef?.(element);
+        }}
+        class="library-scroll"
+      >
         <div class="library-scroll__column">{props.children}</div>
       </div>
     </DialogShell>

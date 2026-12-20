@@ -1,0 +1,140 @@
+import type { Accessor } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
+import type { Bot, McpServer, PackageView } from "@/shared/api";
+import { packageHasEnableable, packageReady } from "./botAccess";
+import { botUsesWholePackage, ownedBots, packageComponents } from "./selectors";
+
+export interface DetailSessionDeps {
+  accountId: Accessor<string>;
+  bots: Accessor<Bot[]>;
+  servers: Accessor<McpServer[]>;
+  packageView: Accessor<PackageView | null>;
+  libraryBusy: Accessor<boolean>;
+  setBot: (
+    bot: string,
+    serverIds: string[],
+    skillIds: string[],
+    enabled: boolean,
+  ) => Promise<boolean>;
+  setBots: (
+    bots: string[],
+    serverIds: string[],
+    skillIds: string[],
+    enabled: boolean,
+  ) => Promise<boolean>;
+}
+
+// One detail visit's Bot assignment state. A fresh install that becomes ready
+// while the reader owns exactly one Bot enables that Bot once, and the Undo
+// action can take it back. A later switch or reopening the details never
+// turns the automatic choice back on: the automatic attempt is spent.
+export function createDetailSession(deps: DetailSessionDeps) {
+  const [pendingAuto, setPendingAuto] = createSignal<string | null>(null);
+  const [automaticBot, setAutomaticBot] = createSignal<string | null>(null);
+  let autoAttempted = false;
+  let generation = 0;
+
+  const owned = () => ownedBots(deps.bots(), deps.accountId());
+  const automaticBotName = () => {
+    const id = automaticBot();
+    if (id === null) return null;
+    return owned().find((bot) => bot.id === id)?.name ?? null;
+  };
+
+  function reset(): void {
+    generation += 1;
+    autoAttempted = false;
+    setAutomaticBot(null);
+    setPendingAuto(null);
+  }
+
+  // Called after an install succeeded: the next ready moment may auto-enable.
+  function startInstalled(view: PackageView): void {
+    reset();
+    setPendingAuto(view.plugin);
+  }
+
+  // Opening an existing installed package never assigns it to a Bot by itself.
+  function openDetail(): void {
+    reset();
+  }
+
+  function finish(): void {
+    reset();
+  }
+
+  async function attemptAutoEnable(bot: Bot, page: PackageView, token: number): Promise<void> {
+    const { servers, skills } = packageComponents(page);
+    const saved = await deps.setBot(bot.id, servers, skills, true);
+    if (saved && token === generation) setAutomaticBot(bot.id);
+  }
+
+  createEffect(
+    () => {
+      const plugin = pendingAuto();
+      const page = deps.packageView();
+      const ownedNow = owned();
+      const servers = deps.servers();
+      const busy = deps.libraryBusy();
+      return { plugin, page, ownedNow, servers, busy };
+    },
+    ({ plugin, page, ownedNow, servers, busy }) => {
+      if (plugin === null || page === null || page.plugin !== plugin) return;
+      if (busy || autoAttempted) return;
+      if (ownedNow.length !== 1) return;
+      const sole = ownedNow[0];
+      if (sole === undefined) return;
+      if (!packageHasEnableable(page) || !packageReady(servers, page)) return;
+      autoAttempted = true;
+      const token = generation;
+      // The write starts outside the reactive read so its own signals do not
+      // re-enter this effect.
+      queueMicrotask(() => {
+        if (token !== generation) return;
+        void attemptAutoEnable(sole, page, token).catch(() => undefined);
+      });
+    },
+  );
+
+  async function undoAutomatic(): Promise<boolean> {
+    const id = automaticBot();
+    const page = deps.packageView();
+    if (id === null || page === null || deps.libraryBusy()) return false;
+    const { servers, skills } = packageComponents(page);
+    const saved = await deps.setBot(id, servers, skills, false);
+    if (saved) setAutomaticBot(null);
+    return saved;
+  }
+
+  async function setBot(bot: string, enabled: boolean): Promise<boolean> {
+    const page = deps.packageView();
+    if (page === null || deps.libraryBusy()) return false;
+    const { servers, skills } = packageComponents(page);
+    const saved = await deps.setBot(bot, servers, skills, enabled);
+    if (saved && !enabled && automaticBot() === bot) setAutomaticBot(null);
+    return saved;
+  }
+
+  // Enable the package for every owned Bot that does not hold it yet, in one
+  // batch; a Bot that already holds it is never written again.
+  async function enableAll(): Promise<boolean> {
+    const page = deps.packageView();
+    if (page === null || deps.libraryBusy()) return false;
+    if (!packageHasEnableable(page)) return true;
+    const targets = owned().filter((bot) => !botUsesWholePackage(bot, page));
+    if (targets.length === 0) return true;
+    const { servers, skills } = packageComponents(page);
+    return deps.setBots(
+      targets.map((bot) => bot.id),
+      servers,
+      skills,
+      true,
+    );
+  }
+
+  return {
+    automaticBot,
+    automaticBotName,
+    actions: { startInstalled, openDetail, finish, undoAutomatic, setBot, enableAll },
+  };
+}

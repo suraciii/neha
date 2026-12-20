@@ -665,8 +665,17 @@ export function createLibrary(deps: LibraryDeps) {
     } finally {
       endLibraryWork();
     }
-    if (accepted) queueLibraryRefresh();
-    return accepted;
+    if (accepted) {
+      queueLibraryRefresh();
+      return true;
+    }
+    // A refused or partial write leaves the Space in a state only the Space
+    // can state: reread the lists so a succeeded component stays on and the
+    // failed one can be retried from the authoritative answer.
+    const failure = libraryError();
+    await refreshLibraries();
+    if (failure !== null) setLibraryError(failure);
+    return false;
   }
 
   async function readPackage(plugin: string): Promise<PackageView | null> {
@@ -705,6 +714,16 @@ export function createLibrary(deps: LibraryDeps) {
     setPackageDetail(null);
     packageDetailList = null;
     setLibraryError(null);
+  }
+
+  // An install already answered with the package's own page. Show that page
+  // without another read, keeping the same "a listed package opened it" guard
+  // that closes the page when its record leaves the list.
+  function showPackageDetail(view: PackageView): void {
+    packageDetailToken += 1;
+    packageDetailList = packages();
+    setLibraryError(null);
+    setPackageDetail(view);
   }
 
   createEffect(
@@ -1321,6 +1340,7 @@ export function createLibrary(deps: LibraryDeps) {
       removePackage,
       openPackageDetail,
       closePackageDetail,
+      showPackageDetail,
       readPackage,
       selectTab,
       openBrowsePreview,

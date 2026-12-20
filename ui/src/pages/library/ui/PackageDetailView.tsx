@@ -1,22 +1,25 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { Bot, McpServer, PackageView, UrlToolView } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
-import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Icon from "@/shared/ui/Icon";
 import StatePill from "@/shared/ui/StatePill";
+import { botAccessSummary, packageHasEnableable, packageReady } from "../model/botAccess";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import {
   type DirectoryMeta,
   directoryVerification,
   directoryVerificationKey,
 } from "../model/directory";
+import { featuresForPackage } from "../model/features";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { displayPackageDescription, displayPackageName } from "../model/text";
-import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
 
@@ -34,9 +37,12 @@ export interface PackageDetailViewProps {
   updateAvailable: boolean;
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
-  onEnabled?: (enabled: boolean) => Promise<boolean>;
-  onRemove?: (plugin: string) => Promise<boolean>;
   onUpdate?: (plugin: string) => Promise<boolean>;
+  /** Open the same-level Bot assignment page for this package. */
+  onBots?: () => void;
+  /** The Bot the fresh install enabled automatically, when one did. */
+  autoBotName?: string | null;
+  onUndoAutomatic?: () => Promise<boolean>;
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
@@ -50,8 +56,7 @@ export interface PackageDetailViewProps {
     sendResource: boolean,
   ) => Promise<boolean>;
   onOAuthClientClear: (server: string) => Promise<boolean>;
-  onBot: (bot: string, enabled: boolean) => Promise<boolean>;
-  onInstall?: () => Promise<void>;
+  onInstall?: () => void;
   installBusy?: boolean;
   installNote?: string;
   /** Public tools a URL probe read, when this page previews a URL. */
@@ -76,6 +81,15 @@ function webAddress(address: string | null | undefined): string | null {
   if (address === null || address === undefined) return null;
   const trimmed = address.trim();
   return /^https?:\/\/[^\s]+$/i.test(trimmed) ? trimmed : null;
+}
+
+function homepageLabel(address: string): string {
+  try {
+    const host = new URL(address).hostname.replace(/^www\./, "");
+    return host === "github.com" ? "GitHub" : host;
+  } catch {
+    return address;
+  }
 }
 
 function run(action: () => Promise<unknown>) {
@@ -121,8 +135,10 @@ function ToolDescription(props: { text: string }) {
   );
 }
 
-// Installed packages and previews share one readable page. Connection and Bot
-// controls precede the package's contents; machine facts stay collapsed.
+// Installed packages and previews share one readable page. The same features
+// and homepage lead every package; connection and a one-line Bot summary
+// follow only for an installed package, and machine facts plus Skill contents
+// stay folded under Technical details.
 export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PackageView => props.package;
   const enabled = (): boolean | null => view().enabled;
@@ -139,19 +155,25 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       label: t(directoryVerificationKey(meta)),
     };
   };
-  const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
-  const bots = () => ownedBots(props.bots, props.accountId);
-  const [confirming, setConfirming] = createSignal(false);
-  let installButton: HTMLButtonElement | undefined;
-  const [removeArmed, setRemoveArmed] = createSignal(false);
-  // Tools stay collapsed per server: the first screen names each server and
-  // what it brought, and a reader opens the list when they need it.
-  const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
+  const features = () => featuresForPackage(view());
+  const owned = () => ownedBots(props.bots, props.accountId);
+  const access = () => botAccessSummary(owned(), view());
+  const ready = () => packageReady(props.servers, view());
+  const hasEnableable = () => packageHasEnableable(view());
+  const accessLabel = () => {
+    const current = access();
+    if (current.kind === "none") return t("plugins.bots.noneOwned");
+    if (current.kind === "choose") return t("plugins.bots.choose");
+    if (current.kind === "all") return t("plugins.bots.all", { count: current.count });
+    if (current.kind === "names") {
+      return current.enabled
+        .map((bot) => botDisplayName(bot, props.bots, []))
+        .join(locale() === "zh-CN" ? "、" : ", ");
+    }
+    return t("plugins.bots.some", { count: current.count });
+  };
   const shownName = () => displayPackageName(view().name, view().source);
-  const removeHint = () =>
-    t(view().servers.length > 0 ? "plugins.remove.hint" : "plugins.remove.hintNoServers", {
-      name: shownName(),
-    });
+  const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
 
   function toggleTools(server: string) {
     setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
@@ -182,24 +204,6 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     },
   );
 
-  function toggle() {
-    const current = enabled();
-    const action = props.onEnabled;
-    if (props.busy || current === null || action === undefined) return;
-    run(() => action(!current));
-  }
-
-  function askInstall() {
-    if (props.installBusy || props.onInstall === undefined) return;
-    setConfirming(true);
-  }
-
-  async function confirmInstall() {
-    if (props.installBusy || props.onInstall === undefined) return;
-    setConfirming(false);
-    await props.onInstall?.();
-  }
-
   return (
     <div
       class="library package-detail"
@@ -213,14 +217,26 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       </Show>
 
       <header class="package-detail__intro">
-        <Show when={view().icon}>
+        <Show
+          when={view().icon}
+          fallback={
+            <span class="package-detail__glyph" aria-hidden="true">
+              <Icon name="server" />
+            </span>
+          }
+        >
           {(icon) => <img class="package-detail__icon" src={icon()} alt={t("package.iconAlt")} />}
         </Show>
         <div class="package-detail__title">
-          {/* The page head already names the package; the body states its
-              version, description, and marks without repeating the title. */}
-          <Show when={view().version}>
-            {(version) => <p class="muted package-detail__version">{version()}</p>}
+          <h1 class="package-detail__name" data-package-name>
+            {shownName()}
+          </h1>
+          <Show when={view().author !== null || view().version !== null}>
+            <p class="package-detail__subtitle">
+              {[view().author, view().version]
+                .filter((part): part is string => part !== null)
+                .join(" · ")}
+            </p>
           </Show>
           <Show when={view().description}>
             {(description) => (
@@ -247,29 +263,28 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
           </div>
         </div>
-        <Show when={preview() ? props.onInstall !== undefined : props.isAdmin}>
-          <div class="library__actions">
-            <Show when={preview() && !confirming()}>
+        <div class="package-detail__identity-action">
+          <Show when={preview() && props.onInstall !== undefined}>
+            <Button
+              variant="primary"
+              loading={props.installBusy}
+              disabled={props.installBusy}
+              onClick={() => props.onInstall?.()}
+            >
+              {props.installBusy ? t("package.installing") : t("package.install")}
+            </Button>
+          </Show>
+          <Show when={preview() && props.onInstall === undefined && !props.isAdmin}>
+            <span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>
+          </Show>
+          <Show when={!preview()}>
+            <span class="package-detail__installed" data-package-installed>
+              <Icon name="check" size="sm" />
+              {t("browse.installed")}
+            </span>
+            <Show when={props.isAdmin && props.updateAvailable && props.onUpdate}>
               <Button
-                ref={(element) => {
-                  installButton = element;
-                }}
-                variant="primary"
-                loading={props.installBusy}
-                disabled={props.installBusy}
-                onClick={askInstall}
-              >
-                {props.installBusy ? t("package.installing") : t("package.install")}
-              </Button>
-            </Show>
-            <Show when={!preview() && props.onEnabled}>
-              <Button variant="quiet" size="sm" disabled={props.busy} onClick={toggle}>
-                {enabled() ? t("integrations.disable") : t("integrations.enable")}
-              </Button>
-            </Show>
-            <Show when={!preview() && props.isAdmin && props.updateAvailable && props.onUpdate}>
-              <Button
-                variant="primary"
+                variant="soft"
                 size="sm"
                 disabled={props.busy}
                 onClick={() => {
@@ -281,61 +296,47 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 {t("plugins.update")}
               </Button>
             </Show>
-          </div>
-        </Show>
-        <Show when={preview() && !props.isAdmin}>
-          <span class="plugin-row__member-note">{t("plugins.memberAdd")}</span>
-        </Show>
-        <Show when={preview() && props.installNote}>
-          {(note) => <p class="library__description">{note()}</p>}
-        </Show>
+          </Show>
+        </div>
       </header>
 
-      <Show when={props.onInstall !== undefined}>
-        <InlineConfirm
-          armed={confirming()}
-          hiddenTrigger
-          tone="neutral"
-          class="package-detail__confirm"
-          label={t("package.install")}
-          hint={t("package.install.trust")}
-          cancelLabel={t("package.install.cancel")}
-          confirmLabel={props.installBusy ? t("package.installing") : t("package.install.confirm")}
-          working={props.installBusy}
-          disabled={props.installBusy}
-          fallback={() => installButton}
-          onArm={askInstall}
-          onCancel={() => setConfirming(false)}
-          onConfirm={confirmInstall}
-        />
+      <Show when={preview() && props.installNote}>
+        {(note) => <p class="library__description package-detail__note">{note()}</p>}
       </Show>
 
-      <div class="facts package-detail__facts">
-        <Show when={view().author}>
-          {(author) => (
-            <div class="fact">
-              <span class="fact__label">{t("package.author")}</span>
-              <span class="fact__value">{author()}</span>
-            </div>
-          )}
-        </Show>
-        <Show when={homepageAddress()}>
-          {(address) => (
-            <div class="fact">
-              <span class="fact__label">{t("package.homepage")}</span>
-              <span class="fact__value mono">
-                <a href={address()} target="_blank" rel="noopener noreferrer">
-                  {address()}
-                </a>
-              </span>
-            </div>
-          )}
-        </Show>
-      </div>
+      <Show when={features().length > 0}>
+        <section
+          class="library__group package-detail__features"
+          data-group="features"
+          aria-label={t("plugins.features.title")}
+        >
+          <div class="library-section__head">
+            <h2>{t("plugins.features.title")}</h2>
+          </div>
+          <ul class="package-detail__feature-list">
+            <For each={features()}>
+              {(feature) => (
+                <li class="package-detail__feature">
+                  <Icon name={feature.icon} class="package-detail__feature-icon" />
+                  <div class="package-detail__feature-text">
+                    <h3>{feature.title}</h3>
+                    <p>{feature.description}</p>
+                  </div>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
+      <Show when={!preview() && !hasEnableable()}>
+        <p class="muted package-detail__nothing" data-nothing-to-enable>
+          {t("plugins.add.nothingToEnable")}
+        </p>
+      </Show>
 
       {/* A URL preview states what the live server said: whether its tools need
-          a sign-in and the public tools the probe could list. The package facts
-          above stay the same shape every preview uses. */}
+          a sign-in and the public tools the probe could list. */}
       <Show
         when={
           props.urlTools !== undefined ||
@@ -438,6 +439,23 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         )}
       </Show>
 
+      <Show when={preview()}>
+        <section
+          class="package-detail__safety facts"
+          data-preview-safety
+          aria-label={t("plugins.preview.safety")}
+        >
+          <div class="fact">
+            <span class="fact__label">{t("package.source")}</span>
+            <span class="fact__value mono">{view().source}</span>
+          </div>
+          <div class="fact">
+            <span class="fact__label">{t("package.digest")}</span>
+            <span class="fact__value mono">{view().digest}</span>
+          </div>
+        </section>
+      </Show>
+
       <Show when={!preview() && props.servers.length > 0}>
         <section
           class="library__group"
@@ -466,17 +484,47 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <Show when={!preview() && hasContents() && bots().length > 0}>
-        <section class="library__group" data-group="bots" aria-label={t("plugins.bots.title")}>
-          <div class="library-section__head">
-            <h2>{t("plugins.bots.title")}</h2>
-          </div>
-          <PluginBotControls
-            contents={view()}
-            bots={bots()}
-            busy={props.busy}
-            onSet={props.onBot}
-          />
+      <Show when={!preview() && ready() && hasEnableable()}>
+        <section
+          class="library__group package-detail__access-wrap"
+          data-group="bots"
+          aria-label={t("plugins.bots.access")}
+        >
+          <button
+            type="button"
+            class="package-detail__access"
+            data-bots-summary
+            disabled={props.onBots === undefined}
+            onClick={() => props.onBots?.()}
+          >
+            <span class="package-detail__access-title">{t("plugins.bots.access")}</span>
+            <span class="package-detail__access-target">
+              <Show when={access().avatars.length > 0}>
+                <span class="package-detail__bot-stack" aria-hidden="true">
+                  <For each={access().avatars}>
+                    {(bot) => <BotAvatar name={bot.name} picture={bot.picture} size="sm" />}
+                  </For>
+                </span>
+              </Show>
+              <span class="package-detail__access-label">{accessLabel()}</span>
+              <Icon name="chevron-right" size="sm" />
+            </span>
+          </button>
+          <Show when={props.autoBotName}>
+            {(bot) => (
+              <div class="package-detail__auto" role="status">
+                <span>{t("plugins.add.enabledFor", { bot: bot() })}</span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  disabled={props.busy}
+                  onClick={() => void props.onUndoAutomatic?.()}
+                >
+                  {t("plugins.add.undo")}
+                </Button>
+              </div>
+            )}
+          </Show>
         </section>
       </Show>
 
@@ -642,156 +690,22 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <Show when={!preview() && view().skills.length > 0}>
-        <section class="library__group" data-group="skills" aria-label={t("plugins.skills.title")}>
-          <div class="library-section__head">
-            <h2>{t("plugins.skills.title")}</h2>
-          </div>
-          <For each={view().skills}>
-            {(skill) => {
-              const skillId = skill.skill;
-              const read = () => (skillId === null ? undefined : props.skillDetails[skillId]);
-              const detail = () => read()?.detail ?? null;
-              function retry() {
-                if (skillId !== null) void props.onLoadSkill(skillId, true);
-              }
-              return (
-                <div class="library__row" data-package-skill-detail={skill.skill ?? skill.name}>
-                  <div class="library__server">
-                    <h3>{skill.name}</h3>
-                    <Show when={skill.description}>
-                      {(description) => <p class="library__description">{description()}</p>}
-                    </Show>
-                    <Switch>
-                      <Match when={read() === undefined || read()?.status === "loading"}>
-                        <p class="muted" role="status">
-                          {t("plugins.skills.loading")}
-                        </p>
-                      </Match>
-                      <Match when={read()?.status === "error"}>
-                        <Banner
-                          tone="error"
-                          role="alert"
-                          action={
-                            <Show when={skill.skill !== null}>
-                              <Button variant="quiet" size="sm" onClick={retry}>
-                                {t("common.retry")}
-                              </Button>
-                            </Show>
-                          }
-                        >
-                          {read()?.error ?? t("plugins.skills.failed")}
-                        </Banner>
-                      </Match>
-                      <Match when={detail()}>
-                        {(held) => (
-                          <Disclosure
-                            class="package-detail__skill"
-                            title={t("plugins.skills.details")}
-                          >
-                            <p class="package-detail__body">{held().body}</p>
-                            <Show when={held().references.length > 0}>
-                              <div class="fact">
-                                <span class="fact__label">{t("plugins.skills.references")}</span>
-                                <ul class="package-detail__files">
-                                  <For each={held().references}>
-                                    {(file) => <li class="mono">{file.name}</li>}
-                                  </For>
-                                </ul>
-                              </div>
-                            </Show>
-                            <Show when={held().assets.length > 0}>
-                              <div class="fact">
-                                <span class="fact__label">{t("plugins.skills.assets")}</span>
-                                <ul class="package-detail__files">
-                                  <For each={held().assets}>
-                                    {(file) => <li class="mono">{file.name}</li>}
-                                  </For>
-                                </ul>
-                              </div>
-                            </Show>
-                            <Show when={held().scripts.length > 0}>
-                              <div class="package-detail__scripts">
-                                <span class="field__label">{t("plugins.skills.scripts")}</span>
-                                <Show when={held().truncated}>
-                                  <p class="muted">{t("plugins.skills.truncated")}</p>
-                                </Show>
-                                <For each={held().scripts}>
-                                  {(script) => (
-                                    <SkillScriptView
-                                      skill={held().skill}
-                                      script={script}
-                                      onLoad={props.onLoadScript}
-                                    />
-                                  )}
-                                </For>
-                              </div>
-                            </Show>
-                          </Disclosure>
-                        )}
-                      </Match>
-                    </Switch>
-                  </div>
-                </div>
-              );
-            }}
-          </For>
-        </section>
-      </Show>
-
-      {/* An installed package already lists its connection, Bots, tools, and
-          skills above; the Contents recap belongs to the preview only. */}
-      <Show when={preview()}>
-        <section class="library__group" data-group="contents" aria-label={t("package.contents")}>
-          <div class="library-section__head">
-            <h2>{t("package.contents")}</h2>
-          </div>
-          <Show when={hasContents()} fallback={<p class="muted">{t("package.empty")}</p>}>
-            <For each={view().servers}>
-              {(server) => (
-                <div class="library__row" data-package-server={server.server ?? server.name}>
-                  <div class="library__server">
-                    <div class="facts">
-                      <div class="fact">
-                        <span class="fact__label">{t("package.servers")}</span>
-                        <span class="fact__value">{server.name}</span>
-                      </div>
-                      <Show
-                        when={server.transport === "stdio"}
-                        fallback={
-                          <div class="fact">
-                            <span class="fact__label">{t("integrations.address")}</span>
-                            <span class="fact__value mono">{server.url}</span>
-                          </div>
-                        }
-                      >
-                        <div class="fact">
-                          <span class="fact__label">{t("integrations.command")}</span>
-                          <span class="fact__value mono">{server.command}</span>
-                        </div>
-                      </Show>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </For>
-            <For each={view().skills}>
-              {(skill) => (
-                <div class="library__row" data-package-skill={skill.skill ?? skill.name}>
-                  <div class="library__server">
-                    <div class="fact">
-                      <span class="fact__label">{t("package.skills")}</span>
-                      <span class="fact__value">{skill.name}</span>
-                    </div>
-                    <Show when={skill.description}>
-                      {(description) => <p class="library__description">{description()}</p>}
-                    </Show>
-                  </div>
-                </div>
-              )}
-            </For>
-          </Show>
-        </section>
+      <Show when={homepageAddress()}>
+        {(address) => (
+          <a
+            class="package-detail__homepage"
+            href={address()}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={address()}
+          >
+            <span>{t("package.homepage")}</span>
+            <span class="package-detail__homepage-link">
+              {homepageLabel(address())}
+              <Icon name="external" size="sm" />
+            </span>
+          </a>
+        )}
       </Show>
 
       <Disclosure
@@ -805,8 +719,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             <span class="fact__value mono">{view().source}</span>
           </div>
           <div class="fact">
-            <span class="fact__label">{t("package.digest")}</span>
-            <span class="fact__value mono">{view().digest}</span>
+            <span class="fact__label">{t("package.identifier")}</span>
+            <span class="fact__value mono">{view().name}</span>
           </div>
           <Show when={view().commit}>
             {(commit) => (
@@ -830,6 +744,40 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               </div>
             )}
           </Show>
+          <Show when={view().servers.length > 0}>
+            <div class="fact">
+              <span class="fact__label">{t("package.servers")}</span>
+              <ul class="package-detail__files">
+                <For each={view().servers}>
+                  {(server) => (
+                    <li>
+                      <span class="package-detail__fact-name">{server.name}</span>{" "}
+                      <span class="mono muted">
+                        {server.transport === "stdio" ? server.command : server.url}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
+          </Show>
+          <Show when={view().skills.length > 0}>
+            <div class="fact">
+              <span class="fact__label">{t("package.skills")}</span>
+              <ul class="package-detail__files">
+                <For each={view().skills}>
+                  {(skill) => (
+                    <li>
+                      <span class="package-detail__fact-name">{skill.name}</span>
+                      <Show when={skill.description}>
+                        {(description) => <span class="muted"> {description()}</span>}
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
+          </Show>
           <Show when={view().skipped.length > 0}>
             <div class="fact">
               <span class="fact__label">{t("package.skipped")}</span>
@@ -838,32 +786,113 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               </ul>
             </div>
           </Show>
+          <div class="fact">
+            <span class="fact__label">{t("package.digest")}</span>
+            <span class="fact__value mono">{view().digest}</span>
+          </div>
         </div>
-      </Disclosure>
 
-      <Show when={!preview() && props.isAdmin && props.onRemove}>
-        <div class="package-detail__admin">
-          <InlineConfirm
-            armed={removeArmed()}
-            label={t("common.remove")}
-            ariaLabel={t("plugins.remove.named", { name: shownName() })}
-            confirmLabel={t("plugins.remove.confirm", { name: shownName() })}
-            hint={removeHint()}
-            disabled={props.busy}
-            actionVariant="danger"
-            actionSize="sm"
-            onArm={() => setRemoveArmed(true)}
-            onCancel={() => setRemoveArmed(false)}
-            onConfirm={async () => {
-              const plugin = view().plugin;
-              const action = props.onRemove;
-              if (plugin === null || action === undefined) return;
-              const removed = await action(plugin);
-              if (removed) setRemoveArmed(false);
-            }}
-          />
-        </div>
-      </Show>
+        <Show when={!preview() && view().skills.length > 0}>
+          <section
+            class="library__group"
+            data-group="skills"
+            aria-label={t("plugins.skills.title")}
+          >
+            <div class="library-section__head">
+              <h2>{t("plugins.skills.title")}</h2>
+            </div>
+            <For each={view().skills}>
+              {(skill) => {
+                const skillId = skill.skill;
+                const read = () => (skillId === null ? undefined : props.skillDetails[skillId]);
+                const detail = () => read()?.detail ?? null;
+                function retry() {
+                  if (skillId !== null) void props.onLoadSkill(skillId, true);
+                }
+                return (
+                  <div class="library__row" data-package-skill-detail={skill.skill ?? skill.name}>
+                    <div class="library__server">
+                      <h3>{skill.name}</h3>
+                      <Show when={skill.description}>
+                        {(description) => <p class="library__description">{description()}</p>}
+                      </Show>
+                      <Switch>
+                        <Match when={read() === undefined || read()?.status === "loading"}>
+                          <p class="muted" role="status">
+                            {t("plugins.skills.loading")}
+                          </p>
+                        </Match>
+                        <Match when={read()?.status === "error"}>
+                          <Banner
+                            tone="error"
+                            role="alert"
+                            action={
+                              <Show when={skill.skill !== null}>
+                                <Button variant="quiet" size="sm" onClick={retry}>
+                                  {t("common.retry")}
+                                </Button>
+                              </Show>
+                            }
+                          >
+                            {read()?.error ?? t("plugins.skills.failed")}
+                          </Banner>
+                        </Match>
+                        <Match when={detail()}>
+                          {(held) => (
+                            <Disclosure
+                              class="package-detail__skill"
+                              title={t("plugins.skills.details")}
+                            >
+                              <p class="package-detail__body">{held().body}</p>
+                              <Show when={held().references.length > 0}>
+                                <div class="fact">
+                                  <span class="fact__label">{t("plugins.skills.references")}</span>
+                                  <ul class="package-detail__files">
+                                    <For each={held().references}>
+                                      {(file) => <li class="mono">{file.name}</li>}
+                                    </For>
+                                  </ul>
+                                </div>
+                              </Show>
+                              <Show when={held().assets.length > 0}>
+                                <div class="fact">
+                                  <span class="fact__label">{t("plugins.skills.assets")}</span>
+                                  <ul class="package-detail__files">
+                                    <For each={held().assets}>
+                                      {(file) => <li class="mono">{file.name}</li>}
+                                    </For>
+                                  </ul>
+                                </div>
+                              </Show>
+                              <Show when={held().scripts.length > 0}>
+                                <div class="package-detail__scripts">
+                                  <span class="field__label">{t("plugins.skills.scripts")}</span>
+                                  <Show when={held().truncated}>
+                                    <p class="muted">{t("plugins.skills.truncated")}</p>
+                                  </Show>
+                                  <For each={held().scripts}>
+                                    {(script) => (
+                                      <SkillScriptView
+                                        skill={held().skill}
+                                        script={script}
+                                        onLoad={props.onLoadScript}
+                                      />
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </Disclosure>
+                          )}
+                        </Match>
+                      </Switch>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </section>
+        </Show>
+      </Disclosure>
     </div>
   );
 }

@@ -11,17 +11,16 @@ afterEach(() => {
 });
 
 function renderFrame(overrides: Partial<Parameters<typeof LibraryFrame>[0]> = {}) {
-  const onManualAdd = vi.fn();
   const onBack = vi.fn();
   const onClose = vi.fn();
+  const scrollRef = vi.fn();
   const props = {
     title: "Plugins",
-    nested: false,
-    added: false,
+    heading: "Plugins",
     mobile: false,
-    onManualAdd,
     onBack,
     onClose,
+    scrollRef,
     ...overrides,
   };
   const view = render(() => (
@@ -29,12 +28,12 @@ function renderFrame(overrides: Partial<Parameters<typeof LibraryFrame>[0]> = {}
       <p>Body</p>
     </LibraryFrame>
   ));
-  return { view, onManualAdd, onBack, onClose };
+  return { view, onBack, onClose, scrollRef };
 }
 
 describe("LibraryFrame", () => {
-  it("uses the shared DialogShell with the Plugins hooks and expand control", () => {
-    const { view } = renderFrame();
+  it("uses the shared DialogShell with the Plugins hooks, account title, and expand control", () => {
+    const { view, scrollRef } = renderFrame();
     const dialog = document.querySelector<HTMLElement>(".dialog");
     if (!dialog) throw new Error("no dialog");
     expect(dialog.className).toContain("dialog--lg");
@@ -43,6 +42,7 @@ describe("LibraryFrame", () => {
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(document.querySelector(".library__head h1")?.textContent).toBe("Plugins");
     expect(document.querySelector("[data-plugins-close]")).toBeTruthy();
+    expect(scrollRef).toHaveBeenCalled();
     const resize = document.querySelector<HTMLButtonElement>("[data-plugins-resize]");
     if (!resize) throw new Error("no resize control");
     flush(() => fireEvent.click(resize));
@@ -53,26 +53,36 @@ describe("LibraryFrame", () => {
     view.unmount();
   });
 
-  it("shows Back for a nested view and steps back on Escape before closing", () => {
+  it("shows the parent Back on a drill-down and lets Escape step back before closing", () => {
     const [nested, setNested] = createSignal(true);
     const onBack = vi.fn(() => setNested(false));
     const onClose = vi.fn();
     const view = render(() => (
       <LibraryFrame
-        title="Plugins"
+        title="Reports"
+        backLabel={nested() ? "Plugins" : undefined}
+        heading={nested() ? undefined : "Reports"}
         nested={nested()}
-        added={false}
         mobile={false}
-        onManualAdd={() => undefined}
         onBack={onBack}
+        onEscape={() => {
+          if (nested()) {
+            onBack();
+            return false;
+          }
+          return true;
+        }}
         onClose={onClose}
       >
         <p>Body</p>
       </LibraryFrame>
     ));
-    expect(document.querySelector("[data-plugins-back]")).toBeTruthy();
-    expect(document.querySelector("[data-plugins-manual-add]")).toBeNull();
-    expect(flush(() => closeShortcutLayer())).toBe(true);
+    const back = document.querySelector<HTMLButtonElement>("[data-plugins-back]");
+    if (!back) throw new Error("no back control");
+    expect(back.textContent).toBe("Plugins");
+    expect(back.getAttribute("aria-label")).toBe("Plugins");
+    expect(document.querySelector(".library__head h1")).toBeNull();
+    flush(() => closeShortcutLayer());
     expect(onBack).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
     // The same surface still owns the next Escape after a step back.
@@ -81,24 +91,21 @@ describe("LibraryFrame", () => {
     view.unmount();
   });
 
-  it("shows the Added controls only on the Added list and keeps mobile a sheet", () => {
-    const first = renderFrame({ added: true });
-    expect(document.querySelector("[data-plugins-back]")).toBeTruthy();
-    expect(document.querySelector("[data-plugins-manual-add]")).toBeTruthy();
+  it("puts the caller's More actions beside close and keeps phone as a sheet", () => {
+    const first = renderFrame({
+      menu: {
+        label: "More actions",
+        items: [{ label: "Manual add", onSelect: () => undefined }],
+      },
+    });
+    expect(document.querySelector("[data-plugins-more]")).toBeTruthy();
+    expect(document.querySelector("[data-plugins-resize]")).toBeTruthy();
     first.view.unmount();
 
-    const second = renderFrame({ added: true, nested: true });
-    expect(document.querySelector("[data-plugins-manual-add]")).toBeNull();
-    second.view.unmount();
-
-    const third = renderFrame({ mobile: true });
+    const second = renderFrame({ mobile: true, heading: "Plugins" });
     expect(document.querySelector("[data-plugins-back]")).toBeNull();
     expect(document.querySelector("[data-plugins-close]")).toBeTruthy();
     expect(document.querySelector("[data-plugins-resize]")).toBeNull();
-    third.view.unmount();
-
-    const fourth = renderFrame({ mobile: true, nested: true });
-    expect(document.querySelector("[data-plugins-back]")).toBeTruthy();
-    fourth.view.unmount();
+    second.view.unmount();
   });
 });

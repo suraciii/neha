@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type {
   Account,
   Bot,
@@ -11,20 +11,24 @@ import type {
   UrlPreviewView,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computers";
+import type { ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Banner from "@/shared/ui/Banner";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
+import { createDetailSession } from "../model/detailSession";
 import type { DirectoryMeta } from "../model/directory";
-import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
-import { packageServerIds, updateEntry } from "../model/selectors";
-import { displayPackageName, packageName } from "../model/text";
+import { ownedBots, packageServerIds, updateEntry } from "../model/selectors";
+import { categoryLabel, displayPackageName, packageName } from "../model/text";
 import AddedView from "./AddedView";
-import AddFlowView from "./AddFlowView";
 import LibraryFrame from "./LibraryFrame";
 import ManualAdd, { type ManualKind } from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
+import PluginBotAccessView from "./PluginBotAccessView";
 import PluginBrowseView from "./PluginBrowseView";
+import PluginCatalogBar, { type CatalogFilterOption } from "./PluginCatalogBar";
 import "./LibraryPage.css";
 
 export interface LibraryPageProps {
@@ -47,6 +51,21 @@ export interface LibraryPageProps {
   onNavigate: (next: "chats" | "plugins") => void;
 }
 
+type InstallTarget =
+  | { kind: "directory"; entry: IndexEntryView; name: string }
+  | { kind: "browsePreview"; name: string }
+  | { kind: "sourcePreview"; name: string }
+  | { kind: "urlPreview"; name: string };
+
+type DetailOrigin = "discover" | "added" | "manual";
+type PreviewOrigin = "catalog" | "manual";
+
+interface RemoveTarget {
+  plugin: string;
+  name: string;
+  hasServers: boolean;
+}
+
 export default function LibraryPage(props: LibraryPageProps) {
   const { commands, section, account, isAdmin, bots, setBots, events, openings, onNavigate } =
     props;
@@ -61,28 +80,30 @@ export default function LibraryPage(props: LibraryPageProps) {
     openings,
   });
   const { actions } = library;
-  const flow = createInstallFlow({
-    isAdmin,
+  const session = createDetailSession({
     accountId: () => account().id,
     bots,
     servers: library.servers,
-    members: () => props.members,
-    soloLocal: () => props.soloLocal === true,
+    packageView: library.packageDetail,
     libraryBusy: library.libraryBusy,
-    error: () => library.browseError() ?? library.libraryError(),
-    previewEntry: actions.previewEntry,
-    installEntry: actions.installEntry,
-    readDetail: actions.readPackage,
-    connect: actions.connectServer,
-    signIn: actions.startServerSignIn,
-    retry: actions.retryServer,
-    setBot: (...args) => untrack(() => actions.setPackageForBot(...args)),
-    setBots: (...args) => untrack(() => actions.setPackageForBots(...args)),
+    setBot: (...args) => actions.setPackageForBot(...args),
+    setBots: (...args) => actions.setPackageForBots(...args),
   });
   const [manualOpen, setManualOpen] = createSignal(false);
   const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
   const [manualSource, setManualSource] = createSignal("");
   const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
+  const [addedQuery, setAddedQuery] = createSignal("");
+  const [addedBot, setAddedBot] = createSignal("all");
+  const [detailOrigin, setDetailOrigin] = createSignal<DetailOrigin | null>(null);
+  const [previewOrigin, setPreviewOrigin] = createSignal<PreviewOrigin>("catalog");
+  const [botsOpen, setBotsOpen] = createSignal(false);
+  const [installConfirm, setInstallConfirm] = createSignal<InstallTarget | null>(null);
+  const [installing, setInstalling] = createSignal(false);
+  const [installError, setInstallError] = createSignal<string | null>(null);
+  const [removeConfirm, setRemoveConfirm] = createSignal<RemoveTarget | null>(null);
+  const [removing, setRemoving] = createSignal(false);
+  const [removeError, setRemoveError] = createSignal<string | null>(null);
   // The package read that the list-level error belongs to. Try again repeats
   // that read instead of only rereading the lists around it.
   const [retryRead, setRetryRead] = createSignal<(() => Promise<void>) | null>(null);
@@ -92,40 +113,179 @@ export default function LibraryPage(props: LibraryPageProps) {
   const noopOAuthInfo = async () => null;
   const noopScript = async () => "";
   const noopWrite = async () => true;
-  let disposed = false;
-  let navigationGeneration = 0;
-  // A detail or preview replaces the list, so the control that opened it is
+  let scrollEl: HTMLDivElement | undefined;
+  const scrollMemory = new Map<string, number>();
+  // A detail or subpage replaces the list, so the control that opened it is
   // gone from the DOM until Back. Remember its stable selector and put focus
   // back there instead of dropping the reader on the document body.
-  let returnFocus: string | null = null;
+  const focusStack: (string | null)[] = [];
+  // Synchronous guards: two presses in one frame both read the reactive busy
+  // flag before its render lands, and only one may start the write.
+  let installSubmitting = false;
+  let removeSubmitting = false;
+  // A write keeps running when the reader leaves the page, changes tab, or
+  // opens another surface. Its answer may refresh the library, but only the
+  // navigation that started it may continue into the UI.
+  let disposed = false;
+  let navigationGeneration = 0;
   const attribute = (value: string) =>
     typeof CSS !== "undefined" && typeof CSS.escape === "function"
       ? CSS.escape(value)
       : value.replace(/["\\]/g, "\\$&");
-  const remember = (selector: string) => {
-    returnFocus = selector;
+  // The control that opened a surface can be missing while its list rerenders
+  // or disabled while the library settles a refresh. A pending focus waits for
+  // the next render and for the library to become writable before it lands.
+  let pendingFocus: string | null | undefined;
+  const fallbackFocusTarget = (): HTMLElement | null =>
+    document.querySelector<HTMLElement>('[data-plugins-tab-button][aria-selected="true"]') ??
+    document.querySelector<HTMLElement>('.library-frame input[type="search"]') ??
+    document.querySelector<HTMLElement>("[data-plugins-back]");
+  const scheduleFocus = (attempt: number) => {
+    queueMicrotask(() => {
+      if (pendingFocus === undefined) return;
+      const selector = pendingFocus;
+      const exact = selector === null ? null : document.querySelector<HTMLElement>(selector);
+      if (exact !== null) {
+        if ((exact as HTMLButtonElement).disabled) return;
+        exact.focus();
+        if (document.activeElement === exact) pendingFocus = undefined;
+        return;
+      }
+      if (selector !== null && attempt < 2) {
+        scheduleFocus(attempt + 1);
+        return;
+      }
+      const fallback = fallbackFocusTarget();
+      if (fallback === null) {
+        if (attempt < 4) scheduleFocus(attempt + 1);
+        return;
+      }
+      if ((fallback as HTMLButtonElement).disabled) return;
+      fallback.focus();
+      if (document.activeElement === fallback) pendingFocus = undefined;
+    });
+  };
+  const remember = (selector: string | null) => {
+    pendingFocus = undefined;
+    focusStack.push(selector);
+  };
+  const resetFocus = (selector: string | null) => {
+    pendingFocus = undefined;
+    focusStack.length = 0;
+    focusStack.push(selector);
   };
   const restoreFocus = () => {
-    const selector = returnFocus;
-    returnFocus = null;
+    pendingFocus = focusStack.pop() ?? null;
+    scheduleFocus(0);
+  };
+  createEffect(
+    () => library.libraryBusy(),
+    (busy) => {
+      if (busy) return;
+      queueMicrotask(() => {
+        if (pendingFocus !== undefined) scheduleFocus(0);
+      });
+    },
+  );
+  const focusHeaderBack = () => {
     queueMicrotask(() => {
-      const target =
-        (selector === null ? null : document.querySelector<HTMLElement>(selector)) ??
-        document.querySelector<HTMLElement>("[data-plugins-back]");
-      target?.focus();
+      document.querySelector<HTMLElement>(".library-frame [data-plugins-back]")?.focus();
     });
   };
 
+  const nested = () =>
+    manualOpen() ||
+    library.sourcePreview() !== null ||
+    library.browsePreview() !== null ||
+    library.urlPreview() !== null ||
+    library.packageDetail() !== null;
+  const viewKey = () => {
+    if (manualOpen()) return "manual";
+    const source = library.sourcePreview();
+    if (source !== null) return `source:${source.source}`;
+    const browse = library.browsePreview();
+    if (browse !== null) return `browse:${browse.entry.index}:${browse.entry.name}`;
+    const url = library.urlPreview();
+    if (url !== null) return `url:${url.request.url}`;
+    const page = library.packageDetail();
+    if (page !== null) {
+      return botsOpen() ? `bots:${page.plugin ?? page.name}` : `detail:${page.plugin ?? page.name}`;
+    }
+    return `list:${props.tab()}`;
+  };
+  const saveScroll = () => {
+    if (scrollEl !== undefined) scrollMemory.set(viewKey(), scrollEl.scrollTop);
+  };
+
   createEffect(
-    () => [section(), props.tab(), manualOpen(), flow.active()] as const,
+    () => viewKey(),
+    (key) => {
+      const top = scrollMemory.get(key) ?? 0;
+      if (scrollEl !== undefined) scrollEl.scrollTop = top;
+      queueMicrotask(() => {
+        if (scrollEl !== undefined) scrollEl.scrollTop = top;
+      });
+    },
+  );
+
+  onCleanup(() => {
+    disposed = true;
+    navigationGeneration += 1;
+    session.actions.finish();
+  });
+
+  createEffect(
+    () => [section(), props.tab()] as const,
     () => {
       navigationGeneration += 1;
     },
   );
-  onCleanup(() => {
-    disposed = true;
-    navigationGeneration += 1;
+  createEffect(
+    () =>
+      [
+        manualOpen(),
+        botsOpen(),
+        library.browsePreview(),
+        library.sourcePreview(),
+        library.urlPreview(),
+        library.packageDetail(),
+      ] as const,
+    () => {
+      navigationGeneration += 1;
+    },
+  );
+  createEffect(
+    () => props.tab(),
+    (tab, previous) => {
+      if (previous === undefined || previous === tab) return;
+      setInstallConfirm(null);
+      setRemoveConfirm(null);
+      setInstallError(null);
+      setRemoveError(null);
+    },
+  );
+
+  // The surfaces a pending confirmation belongs to. Comparing the snapshot
+  // after an await tells a late callback whether the reader is still where
+  // the confirmation was opened.
+  const surfaceOrigin = () => ({
+    section: section(),
+    tab: props.tab(),
+    manual: manualOpen(),
+    bots: botsOpen(),
+    browse: library.browsePreview(),
+    source: library.sourcePreview(),
+    url: library.urlPreview(),
   });
+  type SurfaceOrigin = ReturnType<typeof surfaceOrigin>;
+  const surfaceStill = (origin: SurfaceOrigin) =>
+    origin.section === section() &&
+    origin.tab === props.tab() &&
+    origin.manual === manualOpen() &&
+    origin.bots === botsOpen() &&
+    origin.browse === library.browsePreview() &&
+    origin.source === library.sourcePreview() &&
+    origin.url === library.urlPreview();
 
   createEffect(
     () => [isAdmin(), props.soloLocal === true] as const,
@@ -137,54 +297,23 @@ export default function LibraryPage(props: LibraryPageProps) {
     () => section() === null,
     (away) => {
       if (!away) return;
-      untrack(() => flow.actions.finish());
+      session.actions.finish();
       setManualOpen(false);
+      setBotsOpen(false);
+      setInstallConfirm(null);
+      setRemoveConfirm(null);
+      setDetailOrigin(null);
+    },
+  );
+  createEffect(
+    () => library.packageDetail() === null,
+    (closed) => {
+      if (!closed) return;
+      setBotsOpen(false);
+      session.actions.finish();
     },
   );
 
-  // One surface at a time. A detail, preview, add flow, or Manual add replaces
-  // the list, so the page-level Back leaves that surface before it leaves the
-  // page and the list's tabs do not compete with it.
-  const nested = () =>
-    library.sourcePreview() !== null ||
-    library.browsePreview() !== null ||
-    library.urlPreview() !== null ||
-    library.packageDetail() !== null ||
-    flow.active() ||
-    manualOpen();
-  const closeNested = () => {
-    const source = library.sourcePreview();
-    if (source !== null) {
-      actions.closeSourcePreview();
-      setManualOpen(true);
-      restoreFocus();
-      return;
-    }
-    if (library.browsePreview() !== null) {
-      actions.closeBrowsePreview();
-      restoreFocus();
-      return;
-    }
-    if (library.urlPreview() !== null) {
-      actions.closeUrlPreview();
-      restoreFocus();
-      return;
-    }
-    if (library.packageDetail() !== null) {
-      actions.closePackageDetail();
-      restoreFocus();
-      return;
-    }
-    if (flow.active()) {
-      flow.actions.finish();
-      restoreFocus();
-      return;
-    }
-    if (manualOpen()) {
-      setManualOpen(false);
-      restoreFocus();
-    }
-  };
   const detailServers = (page: PackageView) => {
     const ids = new Set(packageServerIds(page));
     return library.servers().filter((server) => ids.has(server.server));
@@ -197,24 +326,92 @@ export default function LibraryPage(props: LibraryPageProps) {
   };
 
   function selectTab(next: PluginsTab) {
-    flow.actions.finish();
+    if (next === props.tab()) return;
+    navigationGeneration += 1;
+    saveScroll();
     setManualOpen(false);
+    setBotsOpen(false);
+    setInstallConfirm(null);
+    setRemoveConfirm(null);
+    focusStack.length = 0;
     actions.selectTab(next);
+    scrollMemory.delete(`list:${next}`);
   }
 
   function back() {
-    if (nested()) closeNested();
-    else if (props.tab() === "added") {
-      selectTab("discover");
-      remember('[data-plugins-tab-button="added"]');
+    navigationGeneration += 1;
+    if (botsOpen()) {
+      saveScroll();
+      setBotsOpen(false);
       restoreFocus();
-    } else onNavigate("chats");
+      return;
+    }
+    const source = library.sourcePreview();
+    if (source !== null) {
+      saveScroll();
+      actions.closeSourcePreview();
+      setPreviewOrigin("manual");
+      setManualOpen(true);
+      focusHeaderBack();
+      return;
+    }
+    const browse = library.browsePreview();
+    if (browse !== null) {
+      saveScroll();
+      actions.closeBrowsePreview();
+      setDetailOrigin(null);
+      restoreFocus();
+      return;
+    }
+    const url = library.urlPreview();
+    if (url !== null) {
+      saveScroll();
+      actions.closeUrlPreview();
+      if (previewOrigin() === "manual") {
+        setManualOpen(true);
+        focusHeaderBack();
+      } else {
+        setDetailOrigin(null);
+        restoreFocus();
+      }
+      return;
+    }
+    const page = library.packageDetail();
+    if (page !== null) {
+      saveScroll();
+      session.actions.finish();
+      actions.closePackageDetail();
+      setBotsOpen(false);
+      setDetailOrigin(null);
+      restoreFocus();
+      return;
+    }
+    if (manualOpen()) {
+      saveScroll();
+      setManualOpen(false);
+      restoreFocus();
+      return;
+    }
+    if (props.tab() === "added") {
+      saveScroll();
+      selectTab("discover");
+      restoreFocus();
+    }
+  }
+
+  function escapeSurface() {
+    if (nested() || props.tab() === "added") {
+      back();
+      return false;
+    }
+    return true;
   }
 
   function manualAdded() {
+    navigationGeneration += 1;
     setManualOpen(false);
     selectTab("added");
-    remember("[data-plugins-back]");
+    resetFocus(null);
     restoreFocus();
   }
 
@@ -223,81 +420,252 @@ export default function LibraryPage(props: LibraryPageProps) {
       setManualOpen(false);
       return;
     }
-    remember("[data-plugins-manual-add]");
-    flow.actions.finish();
+    navigationGeneration += 1;
+    saveScroll();
+    remember(null);
     actions.closePackageDetail();
     actions.closeBrowsePreview();
     actions.closeSourcePreview();
     actions.closeUrlPreview();
+    session.actions.finish();
+    setDetailOrigin(null);
+    setBotsOpen(false);
     setManualOpen(true);
+    focusHeaderBack();
   }
 
-  function installDirectoryEntry(entry: IndexEntryView): Promise<void> {
-    remember(`[data-browse-open="${attribute(entry.name)}"]`);
-    const index = library.browseView()?.indexes[entry.index];
-    // The built-in official directory and an Operator-trusted index install in
-    // one press; any other index previews and confirms first.
-    if (index !== undefined && (index.url === "builtin://official" || index.trusted === true)) {
-      return flow.actions.startEntry(entry, index.url);
-    }
-    return actions.openBrowsePreview(entry);
-  }
-
-  async function installBrowsePreview() {
-    const token = navigationGeneration;
-    const preview = library.browsePreview();
-    const installed = await actions.installBrowsePreview();
-    if (installed === null) return;
-    if (disposed || token !== navigationGeneration || library.browsePreview() !== preview) {
-      return;
-    }
-    actions.closeBrowsePreview();
-    await flow.actions.startInstalled(installed);
-  }
-
-  async function openPackage(plugin: string) {
-    remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
+  function openInstalledDetail(plugin: string, selector: string, origin: DetailOrigin) {
+    navigationGeneration += 1;
+    remember(selector);
+    saveScroll();
+    setBotsOpen(false);
+    setDetailOrigin(origin);
+    session.actions.openDetail();
     const retry = async () => {
       await actions.openPackageDetail(plugin);
       if (library.libraryError() === null) setRetryRead(null);
     };
     setRetryRead(() => retry);
-    await retry();
+    return retry().then(() => {
+      if (library.packageDetail() !== null) focusHeaderBack();
+    });
   }
 
-  async function installSourcePreview() {
-    const token = navigationGeneration;
-    const preview = library.sourcePreview();
-    const installed = await actions.installSourcePreview();
-    if (installed === null) return;
-    if (disposed || token !== navigationGeneration || library.sourcePreview() !== preview) {
+  async function openEntry(entry: IndexEntryView) {
+    const selector = `[data-browse-open="${attribute(entry.name)}"]`;
+    const installed = library.packages().find((pkg) => pkg.name === entry.name);
+    if (installed !== undefined) {
+      await openInstalledDetail(installed.plugin, selector, "discover");
       return;
     }
-    actions.closeSourcePreview();
-    await flow.actions.startInstalled(installed);
+    navigationGeneration += 1;
+    remember(selector);
+    setPreviewOrigin("catalog");
+    setDetailOrigin("discover");
+    saveScroll();
+    await actions.openBrowsePreview(entry);
+    if (library.browsePreview() !== null) focusHeaderBack();
+  }
+
+  async function installDirectoryEntry(entry: IndexEntryView) {
+    const index = library.browseView()?.indexes[entry.index];
+    const trusted =
+      index !== undefined && (index.url === "builtin://official" || index.trusted === true);
+    if (trusted) {
+      setInstallError(null);
+      setInstallConfirm({
+        kind: "directory",
+        entry,
+        name: isBuiltinBrowseEntry(entry, library.browseView())
+          ? packageName(entry.name)
+          : entry.name,
+      });
+      return;
+    }
+    navigationGeneration += 1;
+    remember(`[data-browse-open="${attribute(entry.name)}"]`);
+    setPreviewOrigin("catalog");
+    setDetailOrigin("discover");
+    saveScroll();
+    await actions.openBrowsePreview(entry);
+    if (library.browsePreview() !== null) focusHeaderBack();
+  }
+
+  function openPreviewInstall(
+    kind: "browsePreview" | "sourcePreview" | "urlPreview",
+    name: string,
+  ) {
+    setInstallError(null);
+    setInstallConfirm({ kind, name });
+  }
+
+  async function confirmInstall() {
+    const target = installConfirm();
+    if (target === null || installSubmitting) return;
+    const token = navigationGeneration;
+    const surfaces = surfaceOrigin();
+    const detail = library.packageDetail();
+    installSubmitting = true;
+    setInstalling(true);
+    setInstallError(null);
+    let installed: PackageView | null = null;
+    try {
+      if (target.kind === "directory") {
+        const preview = await actions.previewEntry(target.entry);
+        if (preview !== null) installed = await actions.installEntry(target.entry, preview);
+      } else if (target.kind === "browsePreview") {
+        if (library.browsePreview() !== null) installed = await actions.installBrowsePreview();
+      } else if (target.kind === "sourcePreview") {
+        if (library.sourcePreview() !== null) installed = await actions.installSourcePreview();
+      } else if (library.urlPreview() !== null) {
+        installed = await actions.installUrlPreview();
+      }
+    } finally {
+      installSubmitting = false;
+      setInstalling(false);
+    }
+    // The install itself already refreshed the library. If the reader moved
+    // while it ran, keep that result but do not close a newer preview, replace
+    // its page, or enable the package for a Bot.
+    if (
+      disposed ||
+      token !== navigationGeneration ||
+      !surfaceStill(surfaces) ||
+      library.packageDetail() !== detail
+    ) {
+      return;
+    }
+    if (installed === null) {
+      setInstallError(library.browseError() ?? library.libraryError() ?? t("error.generic"));
+      return;
+    }
+    setInstallConfirm(null);
+    if (target.kind === "browsePreview") actions.closeBrowsePreview();
+    else if (target.kind === "sourcePreview") actions.closeSourcePreview();
+    else if (target.kind === "urlPreview") actions.closeUrlPreview();
+    setManualOpen(false);
+    setPreviewOrigin("catalog");
+    setBotsOpen(false);
+    const origin: DetailOrigin = props.tab() === "added" ? "added" : "discover";
+    setDetailOrigin(origin);
+    actions.showPackageDetail(installed);
+    session.actions.startInstalled(installed);
+    resetFocus(null);
+    focusHeaderBack();
+  }
+
+  function cancelInstall() {
+    if (installing()) return;
+    setInstallConfirm(null);
+    setInstallError(null);
+  }
+
+  function openBots() {
+    navigationGeneration += 1;
+    saveScroll();
+    remember("[data-bots-summary]");
+    setBotsOpen(true);
+    focusHeaderBack();
+  }
+
+  function openRemove(page: PackageView) {
+    if (page.plugin === null) return;
+    setRemoveError(null);
+    setRemoveConfirm({
+      plugin: page.plugin,
+      name: displayPackageName(page.name, page.source),
+      hasServers: page.servers.length > 0,
+    });
+  }
+
+  async function confirmRemove() {
+    const target = removeConfirm();
+    if (target === null || removeSubmitting) return;
+    const token = navigationGeneration;
+    const origin = surfaceOrigin();
+    const page = library.packageDetail();
+    removeSubmitting = true;
+    setRemoving(true);
+    setRemoveError(null);
+    let removed = false;
+    try {
+      removed = await actions.removePackage(target.plugin);
+    } finally {
+      removeSubmitting = false;
+      setRemoving(false);
+    }
+    if (!removed) {
+      if (disposed || token !== navigationGeneration || !surfaceStill(origin)) return;
+      setRemoveError(library.libraryError() ?? t("error.generic"));
+      return;
+    }
+    // Removing the open Plugin closes its detail, which is this action's own
+    // result rather than a navigation away. Any other surface change still
+    // discards the continuation.
+    if (disposed || !surfaceStill(origin)) return;
+    const current = library.packageDetail();
+    if (current !== null && current !== page) return;
+    setRemoveConfirm(null);
+    setBotsOpen(false);
+    setDetailOrigin(null);
+    session.actions.finish();
+    restoreFocus();
+  }
+
+  function cancelRemove() {
+    if (removing()) return;
+    setRemoveConfirm(null);
+    setRemoveError(null);
+  }
+
+  async function updateDetail(plugin: string): Promise<boolean> {
+    const installed = library.packages().find((pkg) => pkg.plugin === plugin);
+    if (installed === undefined) return false;
+    const entry = updateEntry(installed, library.browseView());
+    if (entry === null || !entry.installed || !entry.update_available) return false;
+    return (await actions.updateEntry(entry)) !== null;
   }
 
   async function previewSource(source: string) {
+    navigationGeneration += 1;
+    saveScroll();
+    setPreviewOrigin("manual");
+    setDetailOrigin("manual");
     const opened = await actions.openSourcePreview(source);
-    if (opened) setManualOpen(false);
+    if (opened) {
+      setManualOpen(false);
+      focusHeaderBack();
+    }
     return opened;
   }
 
   async function openUrlPreview(
     request: UrlPreviewRequest,
-    directory: DirectoryMeta | null = null,
+    directory: DirectoryMeta | null,
+    origin: PreviewOrigin,
   ): Promise<boolean> {
+    navigationGeneration += 1;
+    saveScroll();
+    setPreviewOrigin(origin);
+    setDetailOrigin(origin === "manual" ? "manual" : "discover");
     const opened = await actions.openUrlPreview(request, directory);
-    if (opened) setManualOpen(false);
+    if (opened) {
+      setManualOpen(false);
+      focusHeaderBack();
+    }
     return opened;
   }
 
   function previewManualUrl(input: { url: string; name?: string }): Promise<boolean> {
-    return openUrlPreview({
-      url: input.url,
-      ...(input.name === undefined ? {} : { name: input.name }),
-      from_public_directory: false,
-    });
+    return openUrlPreview(
+      {
+        url: input.url,
+        ...(input.name === undefined ? {} : { name: input.name }),
+        from_public_directory: false,
+      },
+      null,
+      "manual",
+    );
   }
 
   // A directory result previews with the directory's published facts as hints;
@@ -318,39 +686,15 @@ export default function LibraryPage(props: LibraryPageProps) {
         ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
       },
       { first_party: entry.first_party, official: entry.official },
+      "catalog",
     );
   }
 
-  async function installUrlPreview() {
-    const token = navigationGeneration;
-    const preview = library.urlPreview();
-    const installed = await actions.installUrlPreview();
-    if (installed === null) return;
-    if (disposed || token !== navigationGeneration || library.urlPreview() !== preview) {
-      return;
-    }
-    actions.closeUrlPreview();
-    await flow.actions.startInstalled(installed);
-  }
-
-  function viewFlowDetails(plugin: string) {
-    flow.actions.finish();
-    void actions.openPackageDetail(plugin);
-  }
-
-  async function updateDetail(plugin: string): Promise<boolean> {
-    const installed = library.packages().find((pkg) => pkg.plugin === plugin);
-    if (installed === undefined) return false;
-    const entry = updateEntry(installed, library.browseView());
-    if (entry === null || !entry.installed || !entry.update_available) return false;
-    return (await actions.updateEntry(entry)) !== null;
-  }
-
-  function detailView(page: PackageView) {
+  function detailView(page: Accessor<PackageView>) {
     return (
       <PackageDetailView
-        package={page}
-        servers={detailServers(page)}
+        package={page()}
+        servers={detailServers(page())}
         bots={bots()}
         accountId={account().id}
         isAdmin={isAdmin()}
@@ -358,16 +702,13 @@ export default function LibraryPage(props: LibraryPageProps) {
         soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.libraryError()}
-        updateAvailable={detailUpdateAvailable(page)}
+        updateAvailable={detailUpdateAvailable(page())}
         scope={scope()}
         onScopeChange={setScope}
-        onEnabled={(enabled) =>
-          page.plugin === null
-            ? Promise.resolve(false)
-            : actions.setPackageEnabled(page.plugin, enabled)
-        }
-        onRemove={actions.removePackage}
         onUpdate={updateDetail}
+        onBots={openBots}
+        autoBotName={session.automaticBotName()}
+        onUndoAutomatic={session.actions.undoAutomatic}
         onConnect={async (server, token, scope) => {
           await actions.connectServer(server, token, scope);
         }}
@@ -378,12 +719,6 @@ export default function LibraryPage(props: LibraryPageProps) {
         onOAuthInfo={actions.serverOAuthInfo}
         onOAuthClientSet={actions.setServerOAuthClient}
         onOAuthClientClear={actions.clearServerOAuthClient}
-        onBot={async (bot, enabled) => {
-          const skills = page.skills.flatMap((skill) =>
-            skill.skill === null ? [] : [skill.skill],
-          );
-          return actions.setPackageForBot(bot, packageServerIds(page), skills, enabled);
-        }}
         serverTools={library.serverTools()}
         skillDetails={library.skillDetails()}
         capabilityRevision={library.capabilityRevision()}
@@ -394,25 +729,44 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
-  function previewView(preview: { source?: string; view: PackageView }, source: boolean) {
-    const installed = library.packages().find((pkg) => pkg.name === preview.view.name);
-    const updateAvailable = installed
-      ? (updateEntry(installed, library.browseView())?.update_available ?? false)
-      : false;
-    const installNote = !library.packagesLoaded()
-      ? t("plugins.install.unconfirmed")
-      : installed
-        ? source
-          ? updateAvailable
-            ? t("plugins.manual.source.exists")
-            : t("plugins.manual.source.installed")
-          : updateAvailable
-            ? t("plugins.updateAvailable")
-            : t("browse.installed")
-        : undefined;
+  function botsView(page: Accessor<PackageView>) {
+    const owned = () => ownedBots(bots(), account().id);
+    return (
+      <PluginBotAccessView
+        package={page()}
+        bots={owned()}
+        allBots={bots()}
+        busy={library.libraryBusy()}
+        error={library.libraryError()}
+        onSet={session.actions.setBot}
+        onEnableAll={session.actions.enableAll}
+      />
+    );
+  }
+
+  function previewView(page: Accessor<PackageView>, source: boolean) {
+    const installed = () => library.packages().find((pkg) => pkg.name === page().name);
+    const updateAvailable = () => {
+      const held = installed();
+      return held === undefined
+        ? false
+        : (updateEntry(held, library.browseView())?.update_available ?? false);
+    };
+    const name = () => displayPackageName(page().name, page().source);
+    const installNote = () => {
+      if (!library.packagesLoaded()) return t("plugins.install.unconfirmed");
+      const held = installed();
+      if (held === undefined) return undefined;
+      if (source) {
+        return updateAvailable()
+          ? t("plugins.manual.source.exists")
+          : t("plugins.manual.source.installed");
+      }
+      return updateAvailable() ? t("plugins.updateAvailable") : t("browse.installed");
+    };
     return (
       <PackageDetailView
-        package={preview.view}
+        package={page()}
         servers={[]}
         bots={bots()}
         accountId={account().id}
@@ -421,7 +775,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.browseError()}
-        updateAvailable={updateAvailable}
+        updateAvailable={updateAvailable()}
         scope={scope()}
         onScopeChange={setScope}
         onConnect={noop}
@@ -430,16 +784,13 @@ export default function LibraryPage(props: LibraryPageProps) {
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}
         onOAuthClientClear={noopWrite}
-        onBot={noopWrite}
         onInstall={
-          isAdmin() && library.packagesLoaded() && installed === undefined
-            ? source
-              ? installSourcePreview
-              : installBrowsePreview
+          isAdmin() && library.packagesLoaded() && installed() === undefined
+            ? () => openPreviewInstall(source ? "sourcePreview" : "browsePreview", name())
             : undefined
         }
         installBusy={library.libraryBusy()}
-        installNote={installNote}
+        installNote={installNote()}
         serverTools={{}}
         skillDetails={{}}
         capabilityRevision={library.capabilityRevision()}
@@ -452,21 +803,24 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   // A URL confirmation page reuses the package page and adds what the live
   // probe read: whether the server needs a sign-in and its public tools.
-  function urlPreviewView(preview: {
-    request: UrlPreviewRequest;
-    view: UrlPreviewView;
-    directory: DirectoryMeta | null;
-  }) {
-    const view = preview.view;
-    const installed = library.packages().find((pkg) => pkg.name === view.package.name);
-    const installNote = !library.packagesLoaded()
-      ? t("plugins.install.unconfirmed")
-      : installed !== undefined
-        ? t("plugins.manual.source.installed")
-        : undefined;
+  function urlPreviewView(
+    preview: Accessor<{
+      request: UrlPreviewRequest;
+      view: UrlPreviewView;
+      directory: DirectoryMeta | null;
+    }>,
+  ) {
+    const view = () => preview().view;
+    const installed = () => library.packages().find((pkg) => pkg.name === view().package.name);
+    const name = () => displayPackageName(view().package.name, view().package.source);
+    const installNote = () => {
+      if (!library.packagesLoaded()) return t("plugins.install.unconfirmed");
+      return installed() === undefined ? undefined : t("plugins.manual.source.installed");
+    };
+    const urlTools = () => ({ tools: view().tools, total: view().tool_count });
     return (
       <PackageDetailView
-        package={view.package}
+        package={view().package}
         servers={[]}
         bots={bots()}
         accountId={account().id}
@@ -484,19 +838,18 @@ export default function LibraryPage(props: LibraryPageProps) {
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}
         onOAuthClientClear={noopWrite}
-        onBot={noopWrite}
         onInstall={
-          isAdmin() && library.packagesLoaded() && installed === undefined
-            ? installUrlPreview
+          isAdmin() && library.packagesLoaded() && installed() === undefined
+            ? () => openPreviewInstall("urlPreview", name())
             : undefined
         }
         installBusy={library.libraryBusy()}
-        installNote={installNote}
-        urlTools={{ tools: view.tools, total: view.tool_count }}
-        signInRequired={view.plugin.auth_required}
-        resourceName={view.resource_name}
-        resourceDocumentation={view.resource_documentation}
-        directoryMeta={preview.directory}
+        installNote={installNote()}
+        urlTools={urlTools()}
+        signInRequired={view().plugin.auth_required}
+        resourceName={view().resource_name}
+        resourceDocumentation={view().resource_documentation}
+        directoryMeta={preview().directory}
         serverTools={{}}
         skillDetails={{}}
         capabilityRevision={library.capabilityRevision()}
@@ -507,184 +860,63 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
-  function content() {
-    const source = library.sourcePreview();
-    if (source !== null) return previewView(source, true);
-    const browse = library.browsePreview();
-    if (browse !== null) return previewView(browse, false);
-    const urlPreview = library.urlPreview();
-    if (urlPreview !== null) return urlPreviewView(urlPreview);
-    const page = library.packageDetail();
-    if (page !== null) return detailView(page);
-    if (flow.active()) {
-      return (
-        <AddFlowView
-          flow={flow}
-          accountId={account().id}
-          isAdmin={isAdmin()}
-          members={props.members}
-          soloLocal={props.soloLocal === true}
-          busy={flow.busy() || library.libraryBusy()}
-          onOAuthInfo={actions.serverOAuthInfo}
-          onOAuthClientSet={actions.setServerOAuthClient}
-          onOAuthClientClear={actions.clearServerOAuthClient}
-          onViewDetails={viewFlowDetails}
-        />
-      );
+  const categoryOptions = (): CatalogFilterOption[] => {
+    const seen = new Map<string, string>();
+    for (const entry of library.browseView()?.packages ?? []) {
+      const value = entry.category?.trim() ?? "";
+      if (value !== "" && !seen.has(value)) seen.set(value, categoryLabel(value));
     }
-    if (manualOpen()) {
-      return (
-        <>
-          <Show when={library.libraryError() ?? library.browseError()}>
-            {(error) => (
-              <Banner tone="error" role="alert">
-                {error()}
-              </Banner>
-            )}
-          </Show>
-          <ManualAdd
-            accountId={account().id}
-            isAdmin={isAdmin()}
-            members={props.members}
-            soloLocal={props.soloLocal === true}
-            allowCustomMcpUrls={allowCustomMcpUrls()}
-            bots={bots()}
-            busy={library.libraryBusy()}
-            onAddIntegration={async (input) => {
-              const added = await actions.addIntegration(input);
-              if (added) manualAdded();
-              return added;
-            }}
-            onSignIn={actions.startSignIn}
-            onAddSkill={async (input) => {
-              const added = await actions.addSkill(input);
-              if (added) manualAdded();
-              return added;
-            }}
-            onPreviewSource={previewSource}
-            onPreviewUrl={previewManualUrl}
-            kind={manualKind()}
-            onKind={setManualKind}
-            source={manualSource()}
-            onSource={setManualSource}
-          />
-        </>
-      );
+    return [
+      { value: "all", label: t("plugins.category.all") },
+      ...[...seen].map(([value, label]) => ({ value, label })),
+    ];
+  };
+
+  const botOptions = (): CatalogFilterOption[] => [
+    { value: "all", label: t("plugins.added.filter.all") },
+    ...bots().map((bot) => ({ value: bot.id, label: botDisplayName(bot, bots(), []) })),
+    { value: "none", label: t("plugins.added.filter.none") },
+  ];
+
+  const catalogQuery = () => (props.tab() === "added" ? addedQuery() : browseFilter().query);
+  const setCatalogQuery = (query: string) => {
+    if (props.tab() === "added") setAddedQuery(query);
+    else setBrowseFilter({ ...browseFilter(), query });
+  };
+  const filterLabel = () =>
+    props.tab() === "added" ? t("plugins.added.filterBot") : t("plugins.filters.category");
+  const filterValue = () => (props.tab() === "added" ? addedBot() : browseFilter().category);
+  const filterOptions = () => (props.tab() === "added" ? botOptions() : categoryOptions());
+  const filterButtonLabel = () => {
+    if (props.tab() === "added") {
+      const value = addedBot();
+      if (value === "all") return t("plugins.added.filter.all");
+      if (value === "none") return t("plugins.added.filter.none");
+      const bot = bots().find((candidate) => candidate.id === value);
+      return bot === undefined ? t("plugins.added.filter.all") : botDisplayName(bot, bots(), []);
     }
-    const discover = () => props.tab() === "discover";
-    return (
-      <>
-        <Show when={discover() && !nested() ? library.libraryError() : null}>
-          {(error) => (
-            <Banner
-              tone="error"
-              role="alert"
-              class="library__error"
-              retryLabel={t("common.retry")}
-              retryDisabled={library.libraryBusy()}
-              onRetry={() => {
-                const retry = retryRead();
-                actions.clearError();
-                if (retry !== null) void retry();
-                else void actions.reloadLibraries();
-              }}
-            >
-              {error()}
-            </Banner>
-          )}
-        </Show>
-        <Show when={discover()}>{directory()}</Show>
-        <AddedView
-          overview={discover() ? browseFilter() : undefined}
-          onManage={() => selectTab("added")}
-          accountId={account().id}
-          isAdmin={isAdmin()}
-          members={props.members}
-          soloLocal={props.soloLocal === true}
-          bots={bots()}
-          packages={library.packages()}
-          servers={library.servers()}
-          skills={library.skills()}
-          browse={library.browseView()}
-          busy={library.libraryBusy()}
-          error={library.libraryError()}
-          scope={scope()}
-          onScopeChange={setScope}
-          onPackageOpen={openPackage}
-          onServerConnect={async (server, token, scope) => {
-            await actions.connectServer(server, token, scope);
-          }}
-          onServerSignIn={actions.startServerSignIn}
-          onServerRetry={async (server) => {
-            await actions.retryServer(server);
-          }}
-          onServerRemove={actions.removeIntegration}
-          onServerOAuthInfo={actions.serverOAuthInfo}
-          onServerOAuthClientSet={actions.setServerOAuthClient}
-          onServerOAuthClientClear={actions.clearServerOAuthClient}
-          onBotServer={async (bot, server, enabled) => {
-            return actions.setBotIntegration(bot, server, enabled);
-          }}
-          onSkillRemove={actions.removeSkill}
-          onBotSkill={async (bot, skill, enabled) => {
-            return actions.setBotSkill(bot, skill, enabled);
-          }}
-          skillDetails={library.skillDetails()}
-          skillUpdates={library.skillUpdates()}
-          capabilityRevision={library.capabilityRevision()}
-          onLoadSkill={actions.loadSkillDetail}
-          onLoadScript={actions.loadSkillScript}
-          onUpdateSkill={actions.updateSkill}
-        />
-      </>
-    );
-  }
+    const category = browseFilter().category;
+    return category === "all" ? t("plugins.category.all") : categoryLabel(category);
+  };
+  const setFilterValue = (value: string) => {
+    if (props.tab() === "added") setAddedBot(value);
+    else setBrowseFilter({ ...browseFilter(), category: value });
+  };
+  const clearFilters = () => {
+    if (props.tab() === "added") {
+      setAddedQuery("");
+      setAddedBot("all");
+    } else {
+      setBrowseFilter({ ...browseFilterStart });
+    }
+    queueMicrotask(() => {
+      document.querySelector<HTMLInputElement>(".library-frame .catalog__search input")?.focus();
+    });
+  };
 
-  function directory() {
-    return (
-      <PluginBrowseView
-        installed={library.packages()}
-        hasAddedResults={hasAddedResults(
-          library.packages(),
-          library.servers(),
-          library.skills(),
-          library.browseView(),
-          browseFilter(),
-        )}
-        onManualAdd={openManual}
-        data={library.browseView()}
-        loading={library.browseLoading()}
-        busy={library.libraryBusy()}
-        error={library.browseError()}
-        isAdmin={isAdmin()}
-        packagesLoaded={library.packagesLoaded()}
-        onRefresh={() => actions.loadBrowse(true)}
-        onDetails={async (entry) => {
-          remember(`[data-browse-open="${attribute(entry.name)}"]`);
-          await actions.openBrowsePreview(entry);
-        }}
-        onInstall={installDirectoryEntry}
-        directory={library.directorySearch()}
-        directoryBusy={library.directorySearchBusy()}
-        directoryError={library.directorySearchError()}
-        onDirectorySearch={actions.searchDirectory}
-        onDirectoryOpen={async (entry) => {
-          await previewDirectoryEntry(entry);
-        }}
-        onUpdate={async (entry) => {
-          await actions.updateEntry(entry);
-        }}
-        filter={browseFilter()}
-        onFilter={setBrowseFilter}
-      />
-    );
-  }
-
-  // The page head names the surface that is actually on screen: the list keeps
-  // Plugins, while a detail, Manual add, or install flow names its own subject.
-  function title(): string {
+  function surfaceTitle(): string {
     const source = library.sourcePreview();
-    if (source !== null) return source.view.name;
+    if (source !== null) return displayPackageName(source.view.name, source.view.source);
     const browse = library.browsePreview();
     if (browse !== null) {
       return isBuiltinBrowseEntry(browse.entry, library.browseView())
@@ -697,23 +929,88 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     const page = library.packageDetail();
     if (page !== null) return displayPackageName(page.name, page.source);
-    if (flow.active()) {
-      return flow.displayName() || t("plugins.title");
-    }
     if (manualOpen()) return t("plugins.manual.title");
-    return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
+    return t("plugins.title");
+  }
+
+  function heading(): string | undefined {
+    if (manualOpen()) return t("plugins.manual.title");
+    if (nested()) return undefined;
+    return t("plugins.title");
+  }
+
+  function backLabel(): string | undefined {
+    if (manualOpen()) {
+      return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
+    }
+    if (library.sourcePreview() !== null) {
+      return previewOrigin() === "manual" ? t("plugins.manual.title") : t("plugins.title");
+    }
+    if (library.browsePreview() !== null) return t("plugins.title");
+    if (library.urlPreview() !== null) {
+      return previewOrigin() === "manual" ? t("plugins.manual.title") : t("plugins.title");
+    }
+    const page = library.packageDetail();
+    if (page !== null) {
+      if (botsOpen()) return displayPackageName(page.name, page.source);
+      if (detailOrigin() === "added") return t("plugins.tab.added");
+      if (detailOrigin() === "manual") return t("plugins.manual.title");
+      return t("plugins.title");
+    }
+    return undefined;
+  }
+
+  function headerMenu(): { label: string; items: ActionMenuItem[] } | undefined {
+    if (!nested()) {
+      return {
+        label: t("plugins.more"),
+        items: [
+          { label: t("plugins.manual.add"), icon: "plus", onSelect: openManual },
+          {
+            label: t("plugins.refreshList"),
+            icon: "repeat",
+            disabled: library.libraryBusy(),
+            onSelect: () => void actions.reloadLibraries(),
+          },
+        ],
+      };
+    }
+    const page = library.packageDetail();
+    if (page === null || botsOpen() || !isAdmin() || page.plugin === null) return undefined;
+    const items: ActionMenuItem[] = [];
+    if (page.enabled !== null) {
+      items.push({
+        label: page.enabled ? t("integrations.disable") : t("integrations.enable"),
+        icon: page.enabled ? "pause" : "play",
+        disabled: library.libraryBusy(),
+        onSelect: () => void actions.setPackageEnabled(page.plugin as string, !page.enabled),
+      });
+    }
+    items.push({
+      label: t("plugins.remove.menu"),
+      icon: "trash",
+      danger: true,
+      disabled: library.libraryBusy(),
+      onSelect: () => openRemove(page),
+    });
+    return { label: t("plugins.more"), items };
   }
 
   return (
     <Show when={section() !== null}>
       <LibraryFrame
-        title={title()}
-        nested={nested()}
-        added={props.tab() === "added"}
-        mobile={props.mobile}
-        onManualAdd={openManual}
+        title={surfaceTitle()}
+        heading={heading()}
+        backLabel={backLabel()}
         onBack={back}
+        menu={headerMenu()}
+        nested={nested()}
+        mobile={props.mobile}
         onClose={() => onNavigate("chats")}
+        onEscape={escapeSurface}
+        scrollRef={(element) => {
+          scrollEl = element;
+        }}
       >
         <Show when={library.signInFallback()}>
           {(address) => (
@@ -728,8 +1025,225 @@ export default function LibraryPage(props: LibraryPageProps) {
           )}
         </Show>
 
-        {content()}
+        <Show when={library.sourcePreview()}>
+          {(preview) => previewView(() => preview().view, true)}
+        </Show>
+
+        <Show when={library.browsePreview()}>
+          {(browse) => previewView(() => browse().view, false)}
+        </Show>
+
+        <Show when={library.urlPreview()}>{(url) => urlPreviewView(url)}</Show>
+
+        <Show when={botsOpen() ? null : library.packageDetail()}>{(page) => detailView(page)}</Show>
+
+        <Show when={botsOpen() ? library.packageDetail() : null}>{(page) => botsView(page)}</Show>
+
+        <Show when={manualOpen()}>
+          {(_open) => (
+            <>
+              <Show when={library.libraryError() ?? library.browseError()}>
+                {(error) => (
+                  <Banner tone="error" role="alert">
+                    {error()}
+                  </Banner>
+                )}
+              </Show>
+              <ManualAdd
+                accountId={account().id}
+                isAdmin={isAdmin()}
+                members={props.members}
+                soloLocal={props.soloLocal === true}
+                allowCustomMcpUrls={allowCustomMcpUrls()}
+                bots={bots()}
+                busy={library.libraryBusy()}
+                onAddIntegration={async (input) => {
+                  const added = await actions.addIntegration(input);
+                  if (added) manualAdded();
+                  return added;
+                }}
+                onSignIn={actions.startSignIn}
+                onAddSkill={async (input) => {
+                  const added = await actions.addSkill(input);
+                  if (added) manualAdded();
+                  return added;
+                }}
+                onPreviewSource={previewSource}
+                onPreviewUrl={previewManualUrl}
+                kind={manualKind()}
+                onKind={setManualKind}
+                source={manualSource()}
+                onSource={setManualSource}
+              />
+            </>
+          )}
+        </Show>
+
+        <Show when={!nested()}>
+          {(_open) => (
+            <>
+              <Show when={library.libraryError()}>
+                {(error) => (
+                  <Banner
+                    tone="error"
+                    role="alert"
+                    class="library__error"
+                    retryLabel={t("common.retry")}
+                    retryDisabled={library.libraryBusy()}
+                    onRetry={() => {
+                      const retry = retryRead();
+                      actions.clearError();
+                      if (retry !== null) void retry();
+                      else void actions.reloadLibraries();
+                    }}
+                  >
+                    {error()}
+                  </Banner>
+                )}
+              </Show>
+              <PluginCatalogBar
+                tab={props.tab()}
+                onTab={selectTab}
+                query={catalogQuery()}
+                onQuery={setCatalogQuery}
+                searchName={props.tab() === "added" ? "added_search" : "browse_search"}
+                searchPlaceholder={
+                  props.tab() === "added"
+                    ? t("plugins.added.search")
+                    : t("browse.search.placeholder")
+                }
+                filterLabel={filterLabel()}
+                filterValue={filterValue()}
+                filterOptions={filterOptions()}
+                onFilterValue={setFilterValue}
+                filterButtonLabel={filterButtonLabel()}
+              />
+              <Show
+                when={props.tab() === "discover"}
+                fallback={
+                  <AddedView
+                    accountId={account().id}
+                    isAdmin={isAdmin()}
+                    members={props.members}
+                    soloLocal={props.soloLocal === true}
+                    bots={bots()}
+                    packages={library.packages()}
+                    servers={library.servers()}
+                    skills={library.skills()}
+                    browse={library.browseView()}
+                    busy={library.libraryBusy()}
+                    error={library.libraryError()}
+                    scope={scope()}
+                    onScopeChange={setScope}
+                    onPackageOpen={(plugin) =>
+                      openInstalledDetail(
+                        plugin,
+                        `[data-package="${attribute(plugin)}"] .plugin-row__action`,
+                        "added",
+                      )
+                    }
+                    onServerConnect={async (server, token, scope) => {
+                      await actions.connectServer(server, token, scope);
+                    }}
+                    onServerSignIn={actions.startServerSignIn}
+                    onServerRetry={async (server) => {
+                      await actions.retryServer(server);
+                    }}
+                    onServerRemove={actions.removeIntegration}
+                    onServerOAuthInfo={actions.serverOAuthInfo}
+                    onServerOAuthClientSet={actions.setServerOAuthClient}
+                    onServerOAuthClientClear={actions.clearServerOAuthClient}
+                    onBotServer={async (bot, server, enabled) => {
+                      return actions.setBotIntegration(bot, server, enabled);
+                    }}
+                    onSkillRemove={actions.removeSkill}
+                    onBotSkill={async (bot, skill, enabled) => {
+                      return actions.setBotSkill(bot, skill, enabled);
+                    }}
+                    skillDetails={library.skillDetails()}
+                    skillUpdates={library.skillUpdates()}
+                    capabilityRevision={library.capabilityRevision()}
+                    onLoadSkill={actions.loadSkillDetail}
+                    onLoadScript={actions.loadSkillScript}
+                    onUpdateSkill={actions.updateSkill}
+                    query={addedQuery()}
+                    botFilter={addedBot()}
+                    onClearFilters={clearFilters}
+                    onDiscover={() => selectTab("discover")}
+                  />
+                }
+              >
+                <PluginBrowseView
+                  data={library.browseView()}
+                  loading={library.browseLoading()}
+                  busy={library.libraryBusy()}
+                  error={library.browseError()}
+                  isAdmin={isAdmin()}
+                  packagesLoaded={library.packagesLoaded()}
+                  installed={library.packages()}
+                  hasAddedResults={hasAddedResults(
+                    library.packages(),
+                    library.servers(),
+                    library.skills(),
+                    library.browseView(),
+                    browseFilter(),
+                  )}
+                  onDetails={openEntry}
+                  onInstall={installDirectoryEntry}
+                  onUpdate={async (entry) => {
+                    await actions.updateEntry(entry);
+                  }}
+                  directory={library.directorySearch()}
+                  directoryBusy={library.directorySearchBusy()}
+                  directoryError={library.directorySearchError()}
+                  onDirectorySearch={actions.searchDirectory}
+                  onDirectoryOpen={async (entry) => {
+                    await previewDirectoryEntry(entry);
+                  }}
+                  filter={browseFilter()}
+                  onSource={(source) => setBrowseFilter({ ...browseFilter(), source })}
+                  onClearFilters={clearFilters}
+                />
+              </Show>
+            </>
+          )}
+        </Show>
       </LibraryFrame>
+
+      <Show when={installConfirm()}>
+        {(target) => (
+          <ConfirmDialog
+            title={t("plugins.install.confirmTitle", { name: target().name })}
+            message={t("plugins.install.confirmMessage")}
+            confirmLabel={installing() ? t("package.installing") : t("package.install.confirm")}
+            cancelLabel={t("common.cancel")}
+            busy={installing()}
+            error={installError() ?? undefined}
+            onConfirm={() => void confirmInstall()}
+            onCancel={cancelInstall}
+          />
+        )}
+      </Show>
+
+      <Show when={removeConfirm()}>
+        {(target) => (
+          <ConfirmDialog
+            title={t("plugins.remove.confirmTitle", { name: target().name })}
+            message={
+              target().hasServers
+                ? t("plugins.remove.confirmMessageServers")
+                : t("plugins.remove.confirmMessage")
+            }
+            confirmLabel={t("plugins.remove.confirmAction")}
+            cancelLabel={t("common.cancel")}
+            tone="danger"
+            busy={removing()}
+            error={removeError() ?? undefined}
+            onConfirm={() => void confirmRemove()}
+            onCancel={cancelRemove}
+          />
+        )}
+      </Show>
     </Show>
   );
 }

@@ -822,7 +822,7 @@ describe("the mobile client", () => {
     history.replaceState({ chat: null, view: "skills", section: null, bot: null }, "");
     mobile();
     const skills = renderApp();
-    await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Added"));
+    await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Plugins"));
     await waitFor(() =>
       expect(skills.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
@@ -847,7 +847,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );

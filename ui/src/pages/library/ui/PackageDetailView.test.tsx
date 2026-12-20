@@ -1,12 +1,12 @@
-// One package page: readable facts and contents, User-facing connection state,
-// Admin controls, and collapsed machine details.
+// One package page: the shared feature and homepage sections, connection and
+// Bot summary for an installed package, and collapsed machine details.
 import { fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { McpServer, McpToolsResult, PackageView, SkillDetail } from "@/shared/api";
+import type { Bot, McpServer, McpToolsResult, PackageView, SkillDetail } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { botUsageOf, space, stdioServer } from "@/test/fakeSpace";
+import { space, stdioServer } from "@/test/fakeSpace";
 import { button, element, maybeButton, useView, type View } from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";
 
@@ -55,6 +55,17 @@ const server: McpServer = {
   reason: "auth_required",
 };
 
+const connectedServer: McpServer = {
+  ...server,
+  connected: true,
+  credential: "space",
+  reason: undefined,
+};
+
+function ownedBot(id: string, mcps: string[] = [], skills: string[] = []): Bot {
+  return { id, name: id, owner: "u1", mcps, skills } as Bot;
+}
+
 const skillDetail: SkillDetail = {
   skill: "k1",
   library: "space",
@@ -62,13 +73,7 @@ const skillDetail: SkillDetail = {
   name: "Weekly report",
   description: "Writes the week's report.",
   body: "Write the week's report.",
-  scripts: [
-    {
-      name: "report.py",
-      sha256: "sha256:report",
-      content: 'print("Weekly report")',
-    },
-  ],
+  scripts: [{ name: "report.py", sha256: "sha256:report", content: 'print("Weekly report")' }],
   references: [{ name: "schema.json", sha256: "sha256:schema" }],
   assets: [{ name: "template.md", sha256: "sha256:template" }],
   by: "u1",
@@ -83,12 +88,12 @@ const localTools: McpToolsResult = {
 };
 
 function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
-  const onEnabled = vi.fn(async () => true);
-  const onRemove = vi.fn(async () => true);
+  const onUpdate = vi.fn(async () => true);
+  const onBots = vi.fn();
+  const onUndoAutomatic = vi.fn(async () => true);
   const onConnect = vi.fn(async () => {});
   const onSignIn = vi.fn(async () => {});
   const onRetry = vi.fn(async () => {});
-  const onBot = vi.fn(async () => true);
   const onLoadTools = vi.fn(async () => {});
   const onLoadSkill = vi.fn(async () => {});
   const onLoadScript = vi.fn(async () => 'print("loaded")');
@@ -104,15 +109,15 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     updateAvailable: false,
     scope: "space",
     onScopeChange: vi.fn(),
-    onEnabled,
-    onRemove,
+    onUpdate,
+    onBots,
+    onUndoAutomatic,
     onConnect,
     onSignIn,
     onRetry,
     onOAuthInfo: vi.fn(async () => null),
     onOAuthClientSet: vi.fn(async () => true),
     onOAuthClientClear: vi.fn(async () => true),
-    onBot,
     serverTools: {
       s2: {
         status: "ready",
@@ -121,9 +126,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
       },
       s3: { status: "ready", result: localTools, error: null },
     },
-    skillDetails: {
-      k1: { status: "ready", detail: skillDetail, error: null },
-    },
+    skillDetails: { k1: { status: "ready", detail: skillDetail, error: null } },
     capabilityRevision: 0,
     onLoadTools,
     onLoadSkill,
@@ -133,16 +136,20 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const view = render(() => <PackageDetailView {...props} />);
   return {
     view,
-    onEnabled,
-    onRemove,
+    onUpdate,
+    onBots,
+    onUndoAutomatic,
     onConnect,
     onSignIn,
     onRetry,
-    onBot,
     onLoadTools,
     onLoadSkill,
     onLoadScript,
   };
+}
+
+function openTechnical(view: View) {
+  flush(() => fireEvent.click(element(view, "[data-technical-details] summary")));
 }
 
 afterEach(() => {
@@ -150,33 +157,49 @@ afterEach(() => {
 });
 
 describe("PackageDetailView", () => {
-  it("states the package's facts and contents while machine details stay collapsed", () => {
+  it("states the identity, features, homepage, and folded machine details", () => {
     const { view } = renderPage();
     const text = view.container.textContent ?? "";
 
-    // The page head names the package; the body starts with its version.
-    expect(text).toContain("1.2.0");
+    expect(element(view, "[data-package-name]").textContent).toBe("reports");
+    expect(text).toContain("Acme · 1.2.0");
     expect(text).toContain("Writes the weekly report from the record.");
-    expect(text).toContain("Acme");
-    expect(text).toContain("https://example.com/reports");
-    expect(text).toContain("Reports");
-    expect(text).toContain("Weekly report");
-    expect(text).toContain("Sign-in required");
-    expect(text).not.toContain("Connected by");
-    // An installed package already lists its tools and skills above, so the
-    // preview-only recap stays out of the page.
-    expect(view.container.querySelector('[data-group="contents"]')).toBeNull();
+    expect(text).toContain("Writes the weekly report from the record.");
+    expect(maybeButton(view, "Remove")).toBeNull();
+    expect(element(view, "[data-package-installed]").textContent).toBe("Installed");
 
-    const details = element<HTMLDetailsElement>(
-      view as unknown as View,
-      "[data-technical-details]",
-    );
+    // The static features are real package content here, and the homepage is
+    // one line with its short domain label.
+    const features = element(view, '[data-group="features"]');
+    expect(features.textContent).toContain("Weekly report");
+    expect(features.textContent).toContain("Reports");
+    expect(features.textContent).toContain("https://mcp.example.com/reports");
+    const homepage = element<HTMLAnchorElement>(view, ".package-detail__homepage");
+    expect(homepage.getAttribute("href")).toBe("https://example.com/reports");
+    expect(homepage.textContent).toContain("Plugin homepage");
+    expect(homepage.textContent).toContain("example.com");
+    expect(homepage.querySelector(".icon")).toBeTruthy();
+
+    // Machine facts are folded by default and no preview safety block leaks
+    // onto an installed page.
+    expect(view.container.querySelector("[data-preview-safety]")).toBeNull();
+    expect(view.container.querySelector('[data-group="contents"]')).toBeNull();
+    const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
     expect(details.open).toBe(false);
-    flush(() => fireEvent.click(element(view, "[data-technical-details] summary")));
-    expect(details.open).toBe(true);
     expect(details.textContent).toContain("Content digest");
     expect(details.textContent).toContain("https://github.com/example/reports");
+    expect(details.textContent).toContain("Identifier");
     expect(details.textContent).toContain("mcp.json: the server");
+    openTechnical(view);
+    expect(details.open).toBe(true);
+    const skills = details.querySelector('[data-group="skills"]');
+    if (!skills) throw new Error("no skills group in technical details");
+    expect(skills.textContent).toContain("Write the week's report.");
+    expect(skills.textContent).toContain("schema.json");
+    expect(skills.textContent).toContain("template.md");
+    expect(skills.textContent).toContain("report.py");
+    expect(skills.textContent).toContain('print("Weekly report")');
+    expect(maybeButton(view, "Edit Skill")).toBeNull();
   });
 
   it("does not turn a homepage the browser may not open into a link", () => {
@@ -184,9 +207,24 @@ describe("PackageDetailView", () => {
     expect(view.container.querySelector(".package-detail a")).toBeNull();
   });
 
+  it("shows the real source and digest before installation and keeps contents verbose only in technical details", () => {
+    const preview = renderPage({
+      package: { ...page, enabled: null, plugin: null },
+      onInstall: vi.fn(),
+    });
+    const safety = element(preview.view, "[data-preview-safety]");
+    expect(safety.textContent).toContain("https://github.com/example/reports");
+    expect(safety.textContent).toContain("a".repeat(64));
+    expect(preview.view.container.querySelector('[data-group="contents"]')).toBeNull();
+    const details = element<HTMLDetailsElement>(preview.view, "[data-technical-details]");
+    expect(details.open).toBe(false);
+    expect(maybeButton(preview.view, "Install")).toBeTruthy();
+  });
+
   it("shows a directory preview's publisher badge and documentation link", () => {
     const { view } = renderPage({
       package: { ...page, enabled: null },
+      onInstall: vi.fn(),
       directoryMeta: { first_party: true, official: true },
       resourceDocumentation: "https://mcp.example.com/docs",
     });
@@ -201,6 +239,7 @@ describe("PackageDetailView", () => {
   it("distinguishes official and community publishers and leaves a manual preview unbadged", () => {
     const official = renderPage({
       package: { ...page, enabled: null },
+      onInstall: vi.fn(),
       directoryMeta: { first_party: false, official: true },
     });
     expect(element(official.view, '[data-directory-badge="official"]').textContent).toContain(
@@ -208,6 +247,7 @@ describe("PackageDetailView", () => {
     );
     const community = renderPage({
       package: { ...page, enabled: null },
+      onInstall: vi.fn(),
       directoryMeta: { first_party: false, official: false },
     });
     expect(element(community.view, '[data-directory-badge="community"]').textContent).toContain(
@@ -215,6 +255,7 @@ describe("PackageDetailView", () => {
     );
     const manual = renderPage({
       package: { ...page, enabled: null },
+      onInstall: vi.fn(),
       signInRequired: false,
       resourceDocumentation: "javascript:alert(1)",
     });
@@ -222,20 +263,53 @@ describe("PackageDetailView", () => {
     expect(manual.view.container.querySelector("[data-url-preview-documentation]")).toBeNull();
   });
 
-  it("shows what a package brings in the pre-install preview", () => {
-    const { view } = renderPage({ package: { ...page, enabled: null } });
-    const contents = element(view, '[data-group="contents"]');
-    expect(contents.textContent).toContain("What it brings");
-    expect(contents.textContent).toContain("Reports");
-    expect(contents.textContent).toContain("Weekly report");
+  it("shows built-in Email's features before and after installation identically", () => {
+    const email: PackageView = {
+      ...page,
+      plugin: null,
+      enabled: null,
+      name: "email",
+      version: "1.0.0",
+      description: "Read, search, and send mail from your mailbox.",
+      author: "Neha",
+      homepage: "https://github.com/pimalaya/himalaya",
+      source: "builtin://official",
+      servers: [],
+      skills: [{ skill: null, name: "email", description: "Mail skill." }],
+    };
+    flush(() => setLocale("zh-CN"));
+    const preview = renderPage({ package: email, servers: [], onInstall: vi.fn() });
+    const installed = renderPage({
+      package: {
+        ...email,
+        plugin: "g-email",
+        enabled: true,
+        skills: [{ skill: "k1", name: "email", description: "Mail skill." }],
+      },
+      servers: [],
+    });
+    const previewFeatures = [
+      ...element(preview.view, '[data-group="features"]').querySelectorAll(
+        ".package-detail__feature",
+      ),
+    ].map((row) => row.textContent);
+    const installedFeatures = [
+      ...element(installed.view, '[data-group="features"]').querySelectorAll(
+        ".package-detail__feature",
+      ),
+    ].map((row) => row.textContent);
+    expect(previewFeatures).toEqual(installedFeatures);
+    expect(previewFeatures.join("\n")).toContain("查找邮件");
+    expect(previewFeatures.join("\n")).toContain("只有你确认草稿后，Bot 才会发送。");
+    expect(element(installed.view, ".package-detail__homepage").textContent).toContain("插件主页");
+    expect(element(installed.view, ".package-detail__homepage").textContent).toContain("GitHub");
   });
 
-  it("offers the state action and quiet update availability to an Admin", () => {
-    const { view, onEnabled } = renderPage({ updateAvailable: true });
-    flush(() => fireEvent.click(button(view, "Disable")));
-    expect(onEnabled).toHaveBeenCalledWith(false);
+  it("offers Update to an Admin when the source has a newer version", () => {
+    const { view, onUpdate } = renderPage({ updateAvailable: true });
     expect(view.container.textContent).toContain("Update available");
-    expect(maybeButton(view, "Update")).toBeNull();
+    flush(() => fireEvent.click(button(view, "Update")));
+    expect(onUpdate).toHaveBeenCalledWith("g1");
   });
 
   it("reads tools on demand and separates connected, disconnected, and empty servers", () => {
@@ -246,11 +320,7 @@ describe("PackageDetailView", () => {
           result: { server: "s2", connected: false, tools: [], reason: "auth_required" },
           error: null,
         },
-        s3: {
-          status: "ready",
-          result: { server: "s3", connected: true, tools: [] },
-          error: null,
-        },
+        s3: { status: "ready", result: { server: "s3", connected: true, tools: [] }, error: null },
       },
     });
 
@@ -306,7 +376,6 @@ describe("PackageDetailView", () => {
     const { view } = renderPage();
     const tools = element(view, '[data-group="tools"]');
     flush(() => fireEvent.click(button(view, "Show tools")));
-    // The server's list is collapsed until the reader asks for it.
     expect(tools.textContent).toContain("write_report");
     expect(tools.textContent).toContain("Write the weekly report.");
   });
@@ -317,11 +386,7 @@ describe("PackageDetailView", () => {
       serverTools: {
         s3: {
           status: "ready",
-          result: {
-            server: "s3",
-            connected: true,
-            tools: [{ name: "long_tool", description }],
-          },
+          result: { server: "s3", connected: true, tools: [{ name: "long_tool", description }] },
           error: null,
         },
       },
@@ -334,29 +399,7 @@ describe("PackageDetailView", () => {
     expect(button(view, "Show less")).toBeTruthy();
   });
 
-  it("hides the Bot section when the owner has no Bots", () => {
-    const { view } = renderPage({ bots: [] });
-    expect(view.container.querySelector('[data-group="bots"]')).toBeNull();
-  });
-
-  it("shows Skill instructions, file names, and read-only scripts without Edit", () => {
-    const { view, onLoadSkill } = renderPage();
-    const skills = element(view, '[data-group="skills"]');
-    expect(onLoadSkill).toHaveBeenCalledWith("k1", false);
-    expect(skills.textContent).toContain("Write the week's report.");
-    expect(skills.textContent).toContain("schema.json");
-    expect(skills.textContent).toContain("template.md");
-    expect(skills.textContent).toContain("report.py");
-    expect(skills.textContent).toContain('print("Weekly report")');
-    expect(maybeButton(view, "Edit Skill")).toBeNull();
-    // The Skill's details stay folded until the reader opens them.
-    const folded = element<HTMLDetailsElement>(view, ".package-detail__skill");
-    expect(folded.open).toBe(false);
-    flush(() => fireEvent.click(element(view, ".package-detail__skill summary")));
-    expect(folded.open).toBe(true);
-  });
-
-  it("keeps loading and failed reads distinct from empty contents", () => {
+  it("keeps the same loading and failed read states inside folded Skill details", () => {
     const { view } = renderPage({
       serverTools: {
         s2: { status: "loading", result: null, error: null },
@@ -366,7 +409,7 @@ describe("PackageDetailView", () => {
         k1: { status: "error", detail: null, error: "The Skill could not be read." },
       },
     });
-
+    openTechnical(view);
     expect(element(view, '[data-tool-server="s2"]').textContent).toContain("Loading tools…");
     expect(element(view, '[data-tool-server="s3"]').textContent).toContain(
       "The server could not be read.",
@@ -377,59 +420,68 @@ describe("PackageDetailView", () => {
     expect(view.container.textContent).not.toContain("This server offers no tools.");
   });
 
-  it("names the affected Bots and credentials before removal without a precise count", () => {
-    const bot = { ...space.bot, mcps: ["s2"], skills: [], usage: botUsageOf() };
-    const { view, onRemove } = renderPage({ bots: [bot] });
-    flush(() => fireEvent.click(button(view, "Remove")));
-    expect(view.container.textContent).toContain("Bots that use it");
-    expect(view.container.textContent).toContain("credentials are cleared");
-    expect(onRemove).not.toHaveBeenCalled();
-    flush(() => fireEvent.click(button(view, "Remove reports")));
-    expect(onRemove).toHaveBeenCalledWith("g1");
+  it("shows a one-line Bot summary for ready packages without listing the Bots", () => {
+    const readyServers = [connectedServer, stdioServer];
+    const one = renderPage({
+      servers: readyServers,
+      bots: [ownedBot("b1", ["s2", "s3"], ["k1"])],
+      updateAvailable: false,
+    });
+    const summary = element(one.view, "[data-bots-summary]");
+    expect(summary.textContent).toContain("Available Bots");
+    expect(summary.textContent).toContain("b1");
+    expect(one.view.container.querySelector("[data-plugin-bot]")).toBeNull();
+    flush(() => fireEvent.click(summary));
+    expect(one.onBots).toHaveBeenCalledOnce();
+
+    const none = renderPage({ servers: readyServers, bots: [] });
+    expect(element(none.view, "[data-bots-summary]").textContent).toContain("No Bots yet");
+    const unassigned = renderPage({ servers: readyServers, bots: [ownedBot("b1")] });
+    expect(element(unassigned.view, "[data-bots-summary]").textContent).toContain("Choose Bots");
+
+    const pair = renderPage({
+      servers: readyServers,
+      bots: [
+        ownedBot("b1", ["s2", "s3"], ["k1"]),
+        ownedBot("b2", ["s2", "s3"], ["k1"]),
+        ownedBot("b3", ["s2", "s3"], ["k1"]),
+        ownedBot("b4", ["s2", "s3"], ["k1"]),
+      ],
+    });
+    const pairLabel = element(pair.view, ".package-detail__access-label").textContent;
+    expect(pairLabel).toBe("All 4");
+    expect(pair.view.container.querySelectorAll(".package-detail__bot-stack .bav")).toHaveLength(3);
+
+    const partial = renderPage({
+      servers: readyServers,
+      bots: [
+        ownedBot("b1", ["s2", "s3"], ["k1"]),
+        ownedBot("b2", ["s2", "s3"], ["k1"]),
+        ownedBot("b3", ["s2", "s3"], ["k1"]),
+        ownedBot("b4"),
+      ],
+    });
+    expect(element(partial.view, ".package-detail__access-label").textContent).toBe("3 Bots");
   });
 
-  it("removes a pure Skill package without claiming saved credentials", () => {
-    const pureSkill: PackageView = {
-      ...page,
-      plugin: "g-coding",
-      name: "coding",
-      source: "builtin://official",
-      servers: [],
-      skills: [{ skill: "k1", name: "coding", description: "Build and debug software." }],
-      skipped: ["skill coding: skipped because the Space already has a Skill named coding"],
-    };
-    const { view, onRemove } = renderPage({ package: pureSkill, servers: [] });
-    const remove = button(view, "Remove");
-    expect(remove.getAttribute("aria-label")).toBe("Remove Coding");
-    flush(() => fireEvent.click(remove));
-    expect(view.container.textContent).toContain(
-      "Remove Coding? It will be removed from Bots that use it.",
-    );
-    expect(view.container.textContent).not.toContain("credentials are cleared");
-    flush(() => fireEvent.click(button(view, "Remove Coding")));
-    expect(onRemove).toHaveBeenCalledWith("g-coding");
-  });
+  it("hides the Bot summary until the package is ready and shows the automatic enable with Undo", () => {
+    const notReady = renderPage({ bots: [ownedBot("b1", ["s2", "s3"], ["k1"])] });
+    expect(notReady.view.container.querySelector("[data-bots-summary]")).toBeNull();
 
-  it("keeps another source's package name and the server removal hint", () => {
-    const external: PackageView = {
-      ...page,
-      plugin: "g-external",
-      name: "coding",
-      source: "https://example.com/coding.zip",
-    };
-    const { view } = renderPage({ package: external });
-    flush(() => fireEvent.click(button(view, "Remove")));
-    expect(view.container.textContent).toContain(
-      "Remove coding? It will be removed from Bots that use it, and its saved credentials are cleared.",
-    );
-    expect(view.container.textContent).not.toContain("Remove Coding?");
+    const ready = renderPage({
+      servers: [connectedServer, stdioServer],
+      bots: [ownedBot("b1", ["s2", "s3"], ["k1"])],
+      autoBotName: "Scout",
+    });
+    expect(element(ready.view, ".package-detail__auto").textContent).toContain("Enabled for Scout");
+    flush(() => fireEvent.click(button(ready.view, "Undo")));
+    expect(ready.onUndoAutomatic).toHaveBeenCalledOnce();
   });
 
   it("keeps connection controls but no Admin write controls for a Member", () => {
     const { view } = renderPage({ isAdmin: false, members: 3 });
     expect(button(view, "Sign in")).toBeTruthy();
     expect(button(view, "Use access token")).toBeTruthy();
-    expect(maybeButton(view, "Disable")).toBeNull();
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Remove")).toBeNull();
   });
