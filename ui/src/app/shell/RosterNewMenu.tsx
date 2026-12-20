@@ -21,8 +21,7 @@ export default function RosterNewMenu(props: {
   let reported = false;
   let trigger: HTMLButtonElement | undefined;
   const showsBotItem = () => props.canCreateBot || props.modelsLoaded === true;
-  const hasActions = () =>
-    (showsBotItem() ? 1 : 0) + (props.onCreateGroup ? 1 : 0) + (props.onCreateBoard ? 1 : 0) > 0;
+  const hasActions = () => showsBotItem();
 
   createEffect(
     () => open(),
@@ -83,12 +82,28 @@ export default function RosterNewMenu(props: {
               hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
               onSelect={props.canCreateBot ? props.onNewBot : undefined}
             />
-          </Show>
-          <Show when={props.onCreateGroup}>
-            {(action) => <MenuItem icon="users" label={t("group.new")} onSelect={action()} />}
-          </Show>
-          <Show when={props.onCreateBoard}>
-            {(action) => <MenuItem icon="columns" label={t("boards.new")} onSelect={action()} />}
+            <Show when={props.onCreateGroup}>
+              {(action) => (
+                <MenuItem
+                  icon="users"
+                  label={t("group.new")}
+                  ariaDisabled={!props.canCreateBot}
+                  hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
+                  onSelect={props.canCreateBot ? action() : undefined}
+                />
+              )}
+            </Show>
+            <Show when={props.onCreateBoard}>
+              {(action) => (
+                <MenuItem
+                  icon="columns"
+                  label={t("boards.new")}
+                  ariaDisabled={!props.canCreateBot}
+                  hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
+                  onSelect={props.canCreateBot ? action() : undefined}
+                />
+              )}
+            </Show>
           </Show>
         </MenuPanel>
       </div>

@@ -55,6 +55,13 @@
 
   .board-canvas__actions {
     display: flex;
+    align-items: center;
     gap: var(--sp-2);
+  }
+
+  .board-canvas__status {
+    margin-inline-end: auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
 }

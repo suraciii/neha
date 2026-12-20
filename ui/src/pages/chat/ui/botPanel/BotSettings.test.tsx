@@ -166,6 +166,26 @@ describe("the Bot settings home", () => {
     expect(view.container.textContent).toContain("Automations");
   });
 
+  it("keeps Advanced folded after returning from Usage & runs or Automations", async () => {
+    const view = renderPanel();
+    expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
+
+    for (const tab of ["activity", "standing"] as const) {
+      const row = view.container.querySelector<HTMLButtonElement>(`[data-bot-tab="${tab}"]`);
+      if (!row) throw new Error(`no ${tab} row`);
+      flush(() => fireEvent.click(row));
+      await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe(tab));
+      const back = view.container.querySelector<HTMLButtonElement>("[data-bot-back]");
+      if (!back) throw new Error("no back control");
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+      expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
+      expect(
+        view.container.querySelector("[data-bot-advanced]")?.getAttribute("aria-expanded"),
+      ).toBe("false");
+    }
+  });
+
   it("hides who can use it and sends the access page home in a personal Local Deployment", () => {
     const view = renderPanel({ soloLocal: true, initialTab: "share" });
     expect(panel(view).getAttribute("data-bot-section")).toBe("info");

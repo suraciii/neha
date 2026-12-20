@@ -384,26 +384,60 @@ export default function LoginView(props: LoginViewProps) {
                 fallback={
                   <>
                     <Show when={passwordLogin() || canUsePasskey() || mode() === "otp"}>
-                      <Field label={identifierLabel(props.config)}>
-                        <Input
-                          name="identifier"
-                          type={props.config?.require_email === true ? "email" : "text"}
-                          autocomplete={props.config?.require_email === true ? "email" : "username"}
-                          autocapitalize="none"
-                          spellcheck={false}
-                          maxlength={254}
-                          required
-                          disabled={pending()}
-                          value={identifier()}
-                          onInput={(event) => {
-                            setIdentifier(event.currentTarget.value);
-                            cooldown.reset();
-                            if (emailCodeSent()) {
-                              setEmailCodeSent(false);
-                              setEmailCode("");
+                      <Field
+                        label={identifierLabel(props.config)}
+                        hint={
+                          mode() === "register" && emailOtpEnabled()
+                            ? t("auth.verification.hint")
+                            : undefined
+                        }
+                      >
+                        <div class="auth__email-row">
+                          <Input
+                            class="auth__email-input"
+                            name="identifier"
+                            type={props.config?.require_email === true ? "email" : "text"}
+                            autocomplete={
+                              props.config?.require_email === true ? "email" : "username"
                             }
-                          }}
-                        />
+                            autocapitalize="none"
+                            spellcheck={false}
+                            maxlength={254}
+                            required
+                            disabled={pending()}
+                            value={identifier()}
+                            onInput={(event) => {
+                              setIdentifier(event.currentTarget.value);
+                              cooldown.reset();
+                              if (emailCodeSent()) {
+                                setEmailCodeSent(false);
+                                setEmailCode("");
+                              }
+                            }}
+                          />
+                          <Show when={mode() === "register" && emailOtpEnabled()}>
+                            <Button
+                              class="auth__email-send"
+                              variant={emailCodeSent() ? "quiet" : "soft"}
+                              type="button"
+                              disabled={
+                                pending() ||
+                                sendingCode() ||
+                                cooldown.active() ||
+                                identifier().trim() === ""
+                              }
+                              onClick={() => void sendEmailOtp()}
+                            >
+                              {sendingCode()
+                                ? t("auth.working")
+                                : withCooldown(
+                                    emailCodeSent()
+                                      ? t("auth.verification.resend")
+                                      : t("auth.verification.send"),
+                                  )}
+                            </Button>
+                          </Show>
+                        </div>
                       </Field>
                     </Show>
                     <Show when={mode() === "otp" && emailCodeSent()}>
@@ -425,46 +459,23 @@ export default function LoginView(props: LoginViewProps) {
                         />
                       </Field>
                     </Show>
-                    <Show when={mode() === "register" && emailOtpEnabled()}>
-                      <div class="auth__actions">
-                        <Button
-                          variant="quiet"
-                          type="button"
-                          disabled={
-                            pending() ||
-                            sendingCode() ||
-                            cooldown.active() ||
-                            identifier().trim() === ""
+                    <Show when={mode() === "register" && emailOtpEnabled() && emailCodeSent()}>
+                      <Field label={t("auth.verification.code")}>
+                        <Input
+                          class="mono"
+                          name="register_code"
+                          inputmode="numeric"
+                          autocomplete="one-time-code"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          required
+                          disabled={pending()}
+                          value={emailCode()}
+                          onInput={(event) =>
+                            setEmailCode(normalizeCode(event.currentTarget.value))
                           }
-                          onClick={() => void sendEmailOtp()}
-                        >
-                          {sendingCode()
-                            ? t("auth.working")
-                            : withCooldown(
-                                emailCodeSent()
-                                  ? t("auth.verification.resend")
-                                  : t("auth.verification.send"),
-                              )}
-                        </Button>
-                      </div>
-                      <Show when={emailCodeSent()}>
-                        <Field label={t("auth.verification.code")}>
-                          <Input
-                            class="mono"
-                            name="register_code"
-                            inputmode="numeric"
-                            autocomplete="one-time-code"
-                            pattern="[0-9]{6}"
-                            maxlength={6}
-                            required
-                            disabled={pending()}
-                            value={emailCode()}
-                            onInput={(event) =>
-                              setEmailCode(normalizeCode(event.currentTarget.value))
-                            }
-                          />
-                        </Field>
-                      </Show>
+                        />
+                      </Field>
                     </Show>
                     <Show when={mode() === "register"}>
                       <Field label={t("auth.register.displayName")}>

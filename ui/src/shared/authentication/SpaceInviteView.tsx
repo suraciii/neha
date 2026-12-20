@@ -37,6 +37,22 @@ export interface SpaceInviteViewProps {
 // working, and the browser stays one click away.
 const PREFERENCE_KEY = "neha.invitation.preferred";
 
+// A phone or touch-only browser cannot hand the invitation to a desktop app,
+// so it opens on continuing in the browser instead.
+function isLikelyMobileBrowser(): boolean {
+  if (
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+  ) {
+    return true;
+  }
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse) and (hover: none)").matches
+  );
+}
+
 export default function SpaceInviteView(props: SpaceInviteViewProps) {
   const [lookup, setLookup] = createSignal<SpaceInvitationLookup | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -64,7 +80,10 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     deviceCode === "" ? undefined : `/device?code=${encodeURIComponent(deviceCode)}`;
   // The preference is cosmetic and never authority: a failed write keeps the
   // first-visit desktop offer.
-  const [prefersDesktop, setPrefersDesktop] = createSignal(readPreference() !== "browser");
+  const storedPreference = readPreference();
+  const [prefersDesktop, setPrefersDesktop] = createSignal(
+    storedPreference === "desktop" || (storedPreference !== "browser" && !isLikelyMobileBrowser()),
+  );
   // Which action is in flight, so only the button the person used reports it.
   const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | null>(null);
   function readPreference(): string | null {
@@ -595,27 +614,40 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       aria-busy={pending() ? "true" : "false"}
                       onSubmit={(event) => void registerHosted(event)}
                     >
-                      <Field label={t("auth.identifier.email")}>
-                        <Input
-                          name="email"
-                          type="email"
-                          autocomplete="email"
-                          required
-                          disabled={pending()}
-                          value={identifier()}
-                          onInput={(event) => setIdentifier(event.currentTarget.value)}
-                        />
+                      <Field
+                        label={t("auth.identifier.email")}
+                        hint={
+                          props.config?.email_delivery === true
+                            ? t("auth.verification.hint")
+                            : undefined
+                        }
+                      >
+                        <div class="auth__email-row">
+                          <Input
+                            class="auth__email-input"
+                            name="email"
+                            type="email"
+                            autocomplete="email"
+                            required
+                            disabled={pending()}
+                            value={identifier()}
+                            onInput={(event) => setIdentifier(event.currentTarget.value)}
+                          />
+                          <Show when={props.config?.email_delivery === true}>
+                            <Button
+                              class="auth__email-send"
+                              variant={codeSent() ? "quiet" : "soft"}
+                              type="button"
+                              disabled={
+                                pending() || cooldown.active() || identifier().trim() === ""
+                              }
+                              onClick={() => void sendCode()}
+                            >
+                              {sendCodeLabel()}
+                            </Button>
+                          </Show>
+                        </div>
                       </Field>
-                      <Show when={props.config?.email_delivery === true}>
-                        <Button
-                          variant="quiet"
-                          type="button"
-                          disabled={pending() || cooldown.active() || identifier().trim() === ""}
-                          onClick={() => void sendCode()}
-                        >
-                          {sendCodeLabel()}
-                        </Button>
-                      </Show>
                       <Show when={codeSent()}>
                         <Field label={t("auth.verification.code")}>
                           <Input

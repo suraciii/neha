@@ -328,6 +328,63 @@ describe("LoginView email-code entry", () => {
   });
 });
 
+describe("LoginView email-code registration", () => {
+  const registerConfig: DeploymentConfig = {
+    ...baseConfig,
+    ux_mode: "single",
+    address_mode: "single_origin",
+    email_delivery: true,
+    email_otp_enabled: true,
+    registration_mode: "open",
+  };
+
+  it("keeps the verification send beside the email field and requires the code before creating the account", async () => {
+    const requestCode = vi.spyOn(api, "requestLoginCode").mockResolvedValue({ sent: true });
+    const view = render(() => <LoginView config={registerConfig} onAuthed={() => {}} />);
+
+    // Open registration with email codes leads with the code entry; move
+    // through password mode into email-code registration.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign in with password" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create an account" })));
+
+    const email = view.getByLabelText("Email") as HTMLInputElement;
+    const send = view.getByRole<HTMLButtonElement>("button", { name: "Send verification code" });
+    expect(email.closest(".auth__email-row")?.contains(send)).toBe(true);
+    expect(send.className).toContain("btn--soft");
+    expect(send.disabled).toBe(true);
+    expect(
+      view.getByText("Request a verification code for this email before creating your account."),
+    ).toBeTruthy();
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create account" }).disabled).toBe(
+      true,
+    );
+
+    flush(() => fireEvent.input(email, { target: { value: "ada@example.test" } }));
+    expect(send.disabled).toBe(false);
+    flush(() => fireEvent.click(send));
+    await waitFor(() => expect(requestCode).toHaveBeenCalledWith("ada@example.test"));
+    await waitFor(() => expect(view.getByLabelText("Verification code")).toBeTruthy());
+    const resend = view.getByRole<HTMLButtonElement>("button", {
+      name: /Resend verification code/,
+    });
+    expect(resend.className).toContain("btn--quiet");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create account" }).disabled).toBe(
+      false,
+    );
+
+    // Editing the address starts over, so the first-send emphasis returns and
+    // account creation waits for a code again.
+    flush(() => fireEvent.input(email, { target: { value: "grace@example.test" } }));
+    expect(view.queryByLabelText("Verification code")).toBeNull();
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: "Send verification code" }).className,
+    ).toContain("btn--soft");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create account" }).disabled).toBe(
+      true,
+    );
+  });
+});
+
 describe("LoginView external sign-in", () => {
   const providers = [
     { id: "google", kind: "google", display_name: "Google" },

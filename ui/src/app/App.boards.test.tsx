@@ -243,11 +243,11 @@ describe("a standalone Board", () => {
       }),
     );
 
-    // Back leaves the Board for the Boards surface, not for a Chat.
+    // Back leaves the Board for the Chats view it was opened from.
     const back = element<HTMLButtonElement>(view, ".board-view .page__back");
     flush(() => fireEvent.click(back));
-    await waitFor(() => expect(element(view, ".boards-page__list")).toBeTruthy());
-    expect(history.state?.view).toBe("boards");
+    await waitFor(() => expect(element(view, ".select-chat")).toBeTruthy());
+    expect(view.container.querySelector(".board-view")).toBeNull();
   });
 
   it("opens Tasks in working lanes, filters them, creates one, and replies in its Thread", async () => {
@@ -1257,13 +1257,17 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = renderApp();
-    // Progressive disclosure hides the Roster Boards section when there are no
-    // active Boards; archived Boards remain reachable via the Workspace menu.
     await waitFor(() => expect(workspaceTrigger(view)).toBeTruthy());
-    expect(view.container.querySelector(".roster__boards-head")).toBeNull();
+    // Only archived Boards exist: the Roster keeps the section and its filter
+    // visible instead of hiding the archived Boards.
+    await waitFor(() => expect(view.container.querySelector(".roster__boards-head")).toBeTruthy());
+    expect(view.container.querySelector(".roster__boards-filter")).toBeTruthy();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
+    const boardsPage = element<HTMLElement>(view, ".boards-page");
+    await waitFor(() =>
+      expect(within(boardsPage).getByRole("button", { name: /Archived/ })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(within(boardsPage).getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
@@ -1856,8 +1860,11 @@ describe("a standalone Board", () => {
     space.extraBots = [space.otherBot];
     const view = renderApp();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
+    const boardsPage = element<HTMLElement>(view, ".boards-page");
+    await waitFor(() =>
+      expect(within(boardsPage).getByRole("button", { name: /Archived/ })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(within(boardsPage).getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
@@ -2871,8 +2878,11 @@ describe("a standalone Board", () => {
     ];
     const view = renderApp();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
+    const boardsPage = element<HTMLElement>(view, ".boards-page");
+    await waitFor(() =>
+      expect(within(boardsPage).getByRole("button", { name: /Archived/ })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(within(boardsPage).getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());

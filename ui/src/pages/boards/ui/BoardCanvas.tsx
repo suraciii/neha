@@ -24,6 +24,26 @@ interface BoardCanvasProps {
   onCanvasSaved?: (canvas: CanvasView) => void;
 }
 
+interface CanvasDraft {
+  draft: string;
+  baseRevision: number;
+}
+
+// Unsaved Canvas text survives a tab switch or remount for the page session.
+// The key keeps each Account's drafts apart from every other Account's, and
+// each Board's from every other Board's. Saves still name the revision the
+// reader saw, so a stale draft never overwrites a newer Canvas.
+const drafts = new Map<string, CanvasDraft>();
+
+function draftKey(account: string, board: string): string {
+  return `${account}\u0000${board}`;
+}
+
+/** Forgets every in-memory Canvas draft; tests use this between cases. */
+export function clearBoardCanvasDrafts(): void {
+  drafts.clear();
+}
+
 export default function BoardCanvas(props: BoardCanvasProps) {
   const [confirmed, setConfirmed] = createSignal<CanvasView | null>(
     untrack(() => props.board.canvas ?? null),
@@ -37,7 +57,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   const [reloading, setReloading] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
 
-  let shownBoard: string | null = null;
+  let shownKey: string | null = null;
   let loadGeneration = 0;
   let saveGeneration = 0;
   let disposed = false;
@@ -46,10 +66,22 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     disposed = true;
     loadGeneration += 1;
     saveGeneration += 1;
+    if (shownKey !== null) {
+      const keep = untrack(editing) && untrack(dirty) && untrack(writable);
+      if (keep) {
+        drafts.set(shownKey, {
+          draft: untrack(draft),
+          baseRevision: untrack(baseRevision),
+        });
+      } else {
+        drafts.delete(shownKey);
+      }
+    }
   });
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
   const content = () => confirmed()?.content.trim() ?? "";
+  const dirty = () => draft() !== (confirmed()?.content ?? "");
 
   function authorName(kind: "user" | "bot", id: string): string {
     if (kind === "user") {
@@ -69,34 +101,78 @@ export default function BoardCanvas(props: BoardCanvasProps) {
     return incoming.revision >= latest.revision ? incoming : latest;
   }
 
-  // Switching to another Board resets the editor and adopts that Board's Canvas.
+  // Switching to another Board or Account resets the editor, adopts that
+  // Board's Canvas, and restores its own unsaved draft when one is waiting.
+  // A live Canvas for the same Board is adopted without interrupting an open
+  // draft; a lost race is still caught by `expected_revision` on Save.
   createEffect(
-    () => props.board.board,
-    (id) => {
-      if (id === shownBoard) return;
-      shownBoard = id;
+    () => ({
+      key: draftKey(props.account.id, props.board.board),
+      canvas: props.board.canvas ?? null,
+    }),
+    ({ key, canvas }) => {
+      if (key === shownKey) {
+        if (canvas !== null) setConfirmed(adopt(canvas));
+        return;
+      }
+      shownKey = key;
       loadGeneration += 1;
       saveGeneration += 1;
       setSaving(false);
       setReloading(false);
-      setEditing(false);
-      setDraft("");
-      setBaseRevision(0);
       setSaveError(null);
       setConflict(null);
       setLoadError(null);
-      setConfirmed(untrack(() => props.board.canvas ?? null));
+      setConfirmed(canvas);
+      const stored = drafts.get(key);
+      if (stored && untrack(writable)) {
+        setBaseRevision(stored.baseRevision);
+        setDraft(stored.draft);
+        setEditing(true);
+      } else {
+        if (stored) drafts.delete(key);
+        setBaseRevision(0);
+        setDraft("");
+        setEditing(false);
+      }
     },
   );
 
-  // Live updates re-read `board_show` in the parent and pass a newer Canvas
-  // down. Adopt it without interrupting an open draft; a lost race is still
-  // caught by `expected_revision` on Save.
+  // The draft map mirrors the editor: an unsaved change is kept for its
+  // Board, while a saved, discarded, clean, or read-only Canvas keeps none.
   createEffect(
-    () => props.board.canvas ?? null,
-    (incoming) => {
-      if (incoming === null) return;
-      setConfirmed(adopt(incoming));
+    () => ({
+      key: draftKey(props.account.id, props.board.board),
+      editing: editing(),
+      draft: draft(),
+      baseRevision: baseRevision(),
+      dirty: dirty(),
+      writable: writable(),
+    }),
+    (state) => {
+      if (state.key !== shownKey) return;
+      if (state.editing && state.dirty && state.writable) {
+        drafts.set(state.key, { draft: state.draft, baseRevision: state.baseRevision });
+      } else {
+        drafts.delete(state.key);
+      }
+    },
+  );
+
+  // Losing write access (an archived Board or a changed Grant) drops the
+  // editor and its saved draft instead of leaving text that cannot be saved.
+  createEffect(
+    () => ({
+      writable: writable(),
+      key: draftKey(props.account.id, props.board.board),
+    }),
+    (state) => {
+      if (state.writable) return;
+      drafts.delete(state.key);
+      setEditing(false);
+      setDraft("");
+      setSaveError(null);
+      setConflict(null);
     },
   );
 
@@ -111,6 +187,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   }
 
   function cancelEdit() {
+    if (shownKey !== null) drafts.delete(shownKey);
     setEditing(false);
     setDraft("");
     setSaveError(null);
@@ -118,8 +195,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
   }
 
   async function save() {
-    if (saving() || !writable()) return;
+    if (saving() || !writable() || !dirty()) return;
     const targetBoard = props.board.board;
+    const targetAccount = props.account.id;
+    const key = draftKey(targetAccount, targetBoard);
     const writeId = ++saveGeneration;
     setSaving(true);
     setSaveError(null);
@@ -130,7 +209,13 @@ export default function BoardCanvas(props: BoardCanvasProps) {
         expected_revision: baseRevision(),
         content: draft(),
       });
-      if (disposed || props.board.board !== targetBoard || writeId !== saveGeneration) return;
+      if (
+        disposed ||
+        props.board.board !== targetBoard ||
+        props.account.id !== targetAccount ||
+        writeId !== saveGeneration
+      )
+        return;
       const latest = untrack(confirmed);
       if (latest !== null && saved.revision < latest.revision) {
         setConflict(latest.revision);
@@ -139,9 +224,16 @@ export default function BoardCanvas(props: BoardCanvasProps) {
       setConfirmed(saved);
       setEditing(false);
       setDraft("");
+      drafts.delete(key);
       props.onCanvasSaved?.(saved);
     } catch (reason) {
-      if (disposed || props.board.board !== targetBoard || writeId !== saveGeneration) return;
+      if (
+        disposed ||
+        props.board.board !== targetBoard ||
+        props.account.id !== targetAccount ||
+        writeId !== saveGeneration
+      )
+        return;
       if (isCanvasConflict(reason)) {
         setConflict(canvasRevision(reason) ?? untrack(confirmed)?.revision ?? 0);
       } else {
@@ -154,21 +246,36 @@ export default function BoardCanvas(props: BoardCanvasProps) {
 
   async function reload() {
     const targetBoard = props.board.board;
+    const targetAccount = props.account.id;
+    const key = draftKey(targetAccount, targetBoard);
     const current = ++loadGeneration;
     setReloading(true);
     setLoadError(null);
     try {
       const shown = await props.commands.command("board_show", { board: targetBoard });
-      if (disposed || props.board.board !== targetBoard || current !== loadGeneration) return;
+      if (
+        disposed ||
+        props.board.board !== targetBoard ||
+        props.account.id !== targetAccount ||
+        current !== loadGeneration
+      )
+        return;
       const next = adopt(shown.canvas ?? null);
       setConfirmed(next);
       setEditing(false);
       setDraft("");
+      drafts.delete(key);
       setConflict(null);
       setSaveError(null);
       if (next) props.onCanvasSaved?.(next);
     } catch (reason) {
-      if (disposed || props.board.board !== targetBoard || current !== loadGeneration) return;
+      if (
+        disposed ||
+        props.board.board !== targetBoard ||
+        props.account.id !== targetAccount ||
+        current !== loadGeneration
+      )
+        return;
       setLoadError(boardCommandError(reason));
     } finally {
       if (!disposed && current === loadGeneration) setReloading(false);
@@ -278,12 +385,17 @@ export default function BoardCanvas(props: BoardCanvasProps) {
               )}
             </Show>
             <div class="board-canvas__actions">
+              <Show when={dirty() || saving()}>
+                <span class="board-canvas__status" role="status">
+                  {saving() ? t("canvas.saving") : t("canvas.unsaved")}
+                </span>
+              </Show>
               <Button variant="quiet" disabled={saving()} onClick={cancelEdit}>
-                {t("canvas.cancel")}
+                {dirty() ? t("canvas.discard") : t("canvas.cancel")}
               </Button>
               <Button
                 variant="primary"
-                disabled={saving() || !writable()}
+                disabled={saving() || !writable() || !dirty()}
                 onClick={() => void save()}
               >
                 {saving() ? t("canvas.saving") : t("canvas.save")}
