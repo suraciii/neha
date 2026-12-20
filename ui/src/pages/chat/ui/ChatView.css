@@ -1632,6 +1632,142 @@
     padding-top: var(--sp-1);
   }
 
+  /* The single Chat's jobline: the existing expandable activity summary with
+     the Stop control beside it, and the waiting or no-activity rows that use
+     the same geometry. The row stays the only status line above the composer;
+     no Message-area row repeats it. */
+  .chat__live .activity__summary--jobline {
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+  }
+
+  .chat__live .activity__summary--jobline > .activity__head {
+    flex: 1 1 auto;
+    align-self: center;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+  }
+
+  .activity__job-spin,
+  .activity__job-mark {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+
+  .activity__job-spin {
+    color: var(--ink-3);
+  }
+
+  .activity__job-mark {
+    color: var(--ink-3);
+  }
+
+  .chat__jobline {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding-top: var(--sp-1);
+  }
+
+  /* An ActivityCard in the single Chat's live strip joins the same row as the
+     Stop control. Its article becomes the grid's contents, so the expandable
+     panel keeps the full width under the summary while the card itself still
+     owns no Stop button. */
+  .chat__jobline--activity {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0 var(--gap-cluster);
+    padding-top: 0;
+  }
+
+  .chat__jobline--activity > .activity {
+    display: contents;
+  }
+
+  .chat__jobline--activity > .activity > .activity__summary {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .chat__jobline--activity > .activity > .activity__panel {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .chat__jobline--activity > .chat__job-pipe {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .chat__jobline--activity > .chat__job-stop {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .chat__jobline .chat__job-head {
+    flex: 1 1 auto;
+    align-self: center;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+  }
+
+  .chat__job-head .chat__job-chev {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--ink-4);
+  }
+
+  .chat__job-pipe {
+    flex: none;
+    width: 1px;
+    height: var(--sp-4);
+    background: var(--line-strong);
+  }
+
+  /* Stop on the jobline is the quiet word control the reference draws, not a
+     second pill beside the header: the shared .chat__stop rule still supplies
+     the hover and forced-colors behaviour for the Group's header control. */
+  .chat__live .chat__job-stop {
+    flex: none;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    gap: var(--sp-1);
+  }
+
+  .chat__live .chat__job-stop:hover:not(:disabled) {
+    border: 0;
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__live .chat__job-stop:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .chat__live .chat__job-stop:disabled {
+    opacity: 0.55;
+  }
+
+  .chat__live .chat__job-stop .icon {
+    width: 16px;
+    height: 16px;
+    fill: currentColor;
+  }
+
   .composer {
     position: relative;
     margin-bottom: var(--sp-5);
@@ -1667,6 +1803,63 @@
     margin: 0 var(--gap-detail) var(--gap-cluster);
   }
 
+  /* A known upload failure stays beside the draft and its Files, with the
+     retry it names. The alert is the sentence alone; the retry is its sibling. */
+  .composer__failure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__failure-text {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__failure-text .icon {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  .composer__retry {
+    flex: none;
+  }
+
+  /* A lost send receipt: the one quiet row that says the Message may have
+     arrived and asks the record again through a real read. */
+  .composer__delivery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__delivery-text {
+    flex: 1 1 12ch;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__check {
+    flex: none;
+  }
+
   /* Attach, the draft, and Send share a single floating surface at every width.
      Keep the radius fixed as the draft grows to several lines. */
 
@@ -1678,7 +1871,10 @@
     display: flex;
     align-items: flex-end;
     gap: var(--gap-detail);
-    min-height: var(--h-composer);
+    /* First measured: the pill was 44/48 with 36/40 inner controls. The
+       single-line target is 48/52, reached in the Chat scope only: the global
+       --h-composer token keeps every other surface unchanged. */
+    min-height: calc(var(--h-composer) + var(--sp-1));
     padding: var(--sp-1);
     border-radius: var(--r-pill);
     background: var(--raised);
@@ -1693,9 +1889,19 @@
     display: inline-flex;
     flex-direction: column;
     justify-content: center;
-    min-height: var(--h-ctl-md);
+    min-height: var(--h-ctl-lg);
     max-width: 34%;
     min-width: 0;
+  }
+
+  /* The chooser's capsule follows the taller composer row on the Chat's own
+     screen: the M1 picker owns its anchor, so this only sizes the trigger. */
+  .chat .composer .bot-model__trigger--capsule {
+    min-height: var(--h-ctl-lg);
+  }
+
+  .chat .composer .bot-model__trigger--capsule.bot-model__trigger--compact {
+    width: var(--h-ctl-lg);
   }
 
   .chat-model__value {
@@ -1714,8 +1920,8 @@
 
   .chat-model__value--compact {
     display: grid;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
     padding-inline: 0;
     place-items: center;
     border-radius: var(--r-pill);
@@ -1770,7 +1976,7 @@
     min-width: 0;
     min-height: 24px;
     max-height: 132px;
-    padding: 6px var(--sp-1);
+    padding: var(--sp-2) var(--sp-1);
     resize: none;
     border: 0;
     background: transparent;
@@ -1808,8 +2014,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
     padding: 3px;
     background: var(--accent-wash) content-box;
     border-radius: 50%;
@@ -1824,9 +2030,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    margin-bottom: 2px;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
     border-radius: 50%;
     color: var(--ink);
     transition:
@@ -1851,12 +2056,24 @@
 
   .btn.composer__send {
     flex: none;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    min-height: var(--h-ctl-md);
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
     border: 0;
     border-radius: 50%;
     padding: 0;
+  }
+
+  /* The send control grows into a worded pill while the current work names
+     where the draft goes, and returns to the idle arrow. */
+  .btn.composer__send.composer__send--word {
+    width: auto;
+    min-width: 0;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
+    background-clip: border-box;
+    gap: var(--sp-1);
+    font-size: var(--text-md);
   }
 
   .btn.composer__send:disabled {
@@ -2324,7 +2541,7 @@
     }
 
     .composer__input {
-      padding: 8px 2px;
+      padding: 10px 2px;
       /* The component stylesheet loads after the global floor, so the composer
        restates the phone's 16px itself or its 14px base would win. */
       font-size: 16px;
@@ -2332,15 +2549,15 @@
 
     .composer__attach,
     .composer__mention {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
       margin: 0;
     }
 
     .btn.composer__send {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
-      min-height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
       padding: 1px;
       background-clip: content-box;
     }
@@ -2500,6 +2717,12 @@
     .chat__attention-short,
     .chat__stop-label {
       display: none;
+    }
+
+    /* The Model capsule keeps the composer's taller round control on a phone;
+       the worded "Choose model" action stays a worded capsule. */
+    .chat .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
+      width: var(--h-ctl-lg);
     }
 
     .chat__bubble {

@@ -1011,6 +1011,12 @@ export default function ChatView(props: ChatViewProps) {
     undefined,
     modelChoice,
   );
+  // A single Chat shows a known upload failure beside the draft it will retry,
+  // and a lost receipt as the "may have been delivered" notice, so the top
+  // Banner stays for errors the composer does not own. A Group keeps the
+  // shared Banner path.
+  const composerOwnsError = () =>
+    !props.group && (props.error === t("error.upload") || composer.unconfirmed() !== null);
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
   // a Model to ready during the current visit, focusing the unlocked composer.
@@ -1582,6 +1588,7 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={
             !showReconnectBanner() &&
+            !composerOwnsError() &&
             ((modelReadiness() !== "needs_setup" && (shownError() || props.readFailed)) ||
               groupNotifications.errorText() ||
               tasksError())

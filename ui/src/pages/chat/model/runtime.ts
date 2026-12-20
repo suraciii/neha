@@ -692,6 +692,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return composer.sendMessage(...args);
   };
 
+  // Reads the open Conversation's record again for a caller that keeps no
+  // access to the scheduler: a Message whose send receipt was lost asks the
+  // record through this, so the composer's status check is a real read.
+  async function refreshConversation(): Promise<void> {
+    const chat = activeConversation();
+    if (!chat) return;
+    await runRuntime.refreshActive(chat, epochs.run());
+  }
+
   const bots = createBotActions({
     commands,
     epochs,
@@ -1872,6 +1881,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     botsGeneration,
     refreshBots,
     refreshComputers,
+    refreshConversation,
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,

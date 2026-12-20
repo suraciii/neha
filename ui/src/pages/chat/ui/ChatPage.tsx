@@ -93,6 +93,7 @@ export default function ChatPage(props: ChatPageProps) {
     cancelTakeover,
     refreshQuestions,
     refreshComputers,
+    refreshConversation,
     loadEarlierMessages,
   } = page.actions;
   const {
@@ -666,6 +667,7 @@ export default function ChatPage(props: ChatPageProps) {
                 readFailed={readFailed()}
                 onRetryWorkspace={onRetryWorkspace}
                 onRefreshComputers={refreshComputers}
+                onRefreshConversation={refreshConversation}
                 draft={chat.drafts[pane.id] ?? ""}
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}

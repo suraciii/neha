@@ -628,28 +628,48 @@ describe("ChatHeader unified control geometry", () => {
     expect(more.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-more");
   });
 
-  it("keeps the labeled Screen and Stop controls as capsule buttons in the header", () => {
-    const view = header({
+  it("keeps the Screen control in the header and leaves a single Chat's Stop to the jobline", () => {
+    const single = header({
       computer: screenComputer,
       status: "working",
       busy: true,
       canStop: true,
     });
-    const screen = element<HTMLButtonElement>(view.container, ".chat__screen");
+    const screen = element<HTMLButtonElement>(single.container, ".chat__screen");
     expect(screen.classList.contains("icon-btn")).toBe(false);
     expect(screen.textContent).toContain("Screen");
     expect(screen.getAttribute("aria-label")).toBe("Screen");
     expect(screen.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-monitor");
 
-    // Stop stays in the header (never moved into the composer) and is the
-    // shared quiet Button in the header's capsule geometry.
-    const stop = element<HTMLButtonElement>(view.container, ".chat__stop");
+    // A single Chat's Stop lives on the jobline above its composer, so the
+    // header keeps no second one.
+    expect(single.container.querySelector(".chat__stop")).toBeNull();
+    expect(single.container.querySelector(".chat__head--stoppable")).toBeNull();
+
+    // A Group still keeps the header Stop: several Bots' Runs share the one
+    // stream, and the group composer is not their jobline.
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "working",
+      active_runs: [],
+    };
+    const grouped = header({
+      computer: screenComputer,
+      group,
+      status: "working",
+      busy: true,
+      canStop: true,
+    });
+    const stop = element<HTMLButtonElement>(grouped.container, ".chat__stop");
     expect(stop.closest(".chat__head")).toBeTruthy();
-    expect(stop.closest(".composer")).toBeNull();
     expect(stop.classList.contains("btn")).toBe(true);
     expect(stop.classList.contains("btn--quiet")).toBe(true);
     expect(stop.textContent).toContain("Stop");
-    expect(stop.getAttribute("aria-label")).toBe("Stop Scout");
+    expect(stop.getAttribute("aria-label")).toBe("Stop Launch");
     expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
   });
 

@@ -9,7 +9,14 @@ import type { ChatViewProps } from "./props";
 type ComposerProps = Pick<
   ChatViewProps,
   "group" | "bot" | "submitting" | "draft" | "edits" | "retiring" | "onDraft" | "onEdit" | "onSend"
->;
+> & {
+  // The composer's own way to tell a known upload failure from a refused
+  // Message, and a lost receipt from a delivered Message. Views that mount the
+  // hook without them keep the shared Banner path.
+  error?: ChatViewProps["error"];
+  messages?: ChatViewProps["messages"];
+  onRefreshConversation?: ChatViewProps["onRefreshConversation"];
+};
 
 export const MAX_ATTACHMENTS = 10;
 
@@ -83,6 +90,17 @@ export interface ComposerModelChoice {
   needs: () => boolean;
   /** Opens the Model chooser. */
   open: () => void;
+}
+
+// A send whose acknowledgement was lost: the Space may have recorded the
+// Message. The text and the Message ids already seen let a real read confirm
+// it without mistaking an older identical Message for this one.
+export interface UnconfirmedDelivery {
+  text: string;
+  checking: boolean;
+  checked: boolean;
+  delivered: boolean;
+  before: Set<string>;
 }
 
 // The per-Thread context as it currently stands. Each field carries its own
@@ -190,6 +208,13 @@ export function createComposer(
   // Why the last dropped folder did not become a path, when it did not. One
   // quiet line replaces the attachment the drop would otherwise have left.
   const [dropNotice, setDropNotice] = createSignal<string | null>(null);
+  // A known upload failure stays beside the draft it will retry, instead of
+  // only in the Chat's top Banner. The Chat view reads this to leave the
+  // Banner to the composer's own line.
+  const [sendFailure, setSendFailure] = createSignal<"upload" | "send" | null>(null);
+  // A Message whose send receipt never arrived: the draft stays sent, and the
+  // reader can ask the record again instead of sending it twice.
+  const [unconfirmed, setUnconfirmed] = createSignal<UnconfirmedDelivery | null>(null);
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
@@ -333,6 +358,21 @@ export function createComposer(
       setDropNotice(null);
       setMentionOpen(false);
       setReply(null);
+      setSendFailure(null);
+      setUnconfirmed(null);
+    },
+  );
+
+  // A failure the Space replaced with another answer (or cleared on the next
+  // send) no longer belongs beside the composer.
+  createEffect(
+    () => [props.error, sendFailure(), t("error.upload")] as const,
+    ([error, failure, uploadError]) => {
+      if (failure === "upload" && error !== uploadError) {
+        setSendFailure(null);
+      } else if (failure === "send" && error === null) {
+        setSendFailure(null);
+      }
     },
   );
 
@@ -556,6 +596,9 @@ export function createComposer(
     const started = visit();
     const edits = props.edits;
     if (!canSend()) return;
+    const before = new Set((props.messages ?? []).map((message) => message.id));
+    setSendFailure(null);
+    setUnconfirmed(null);
     setDropNotice(null);
     // The reader joins the conversation at the foot again.
     onJoinFoot();
@@ -596,7 +639,19 @@ export function createComposer(
         }
       }
       if (!restoredAttachments) releaseAttachments(sentAttachments);
+      if (!props.group && props.edits === edits) {
+        setSendFailure(props.error === t("error.upload") ? "upload" : "send");
+      }
     } else {
+      if (outcome === "unknown" && !props.group) {
+        setUnconfirmed({
+          text: text.trim(),
+          checking: false,
+          checked: false,
+          delivered: false,
+          before,
+        });
+      }
       releaseAttachments(sentAttachments);
       // Mentions belong to the draft: clear them only while the composer holds
       // the Message this send took, never a new draft that still routes to
@@ -610,6 +665,32 @@ export function createComposer(
       if (contextState.reply === sentReply) setReply(null);
     }
     if (composer) composer.focus();
+  }
+
+  // Asks the record again through the view's real refresh and reports what it
+  // found. A Message already in the record confirms delivery; otherwise the
+  // notice stays and the reader may check once more.
+  async function checkDelivery() {
+    const pending = unconfirmed();
+    if (!pending || pending.checking) return;
+    setUnconfirmed({ ...pending, checking: true });
+    try {
+      await props.onRefreshConversation?.();
+    } catch {
+      // The read did not answer; the record still stands as it stands.
+    }
+    const latest = unconfirmed();
+    if (!latest || latest.before !== pending.before) return;
+    const delivered =
+      !props.group &&
+      (props.messages ?? []).some(
+        (message) =>
+          message.author.kind === "user" &&
+          message.text === pending.text &&
+          !pending.before.has(message.id) &&
+          !message.id.startsWith("optimistic-"),
+      );
+    setUnconfirmed({ ...latest, checking: false, checked: true, delivered });
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -729,6 +810,9 @@ export function createComposer(
     canSend,
     canSubmit,
     send,
+    sendFailure,
+    unconfirmed,
+    checkDelivery,
     onKeyDown,
     pick,
     onPaste,

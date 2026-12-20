@@ -439,7 +439,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   return (
     <header
       class={`chat__head${props.group ? " chat__head--group" : ""}${
-        props.canStop ? " chat__head--stoppable" : ""
+        props.group && props.canStop ? " chat__head--stoppable" : ""
       }${quiet() ? " chat__head--quiet" : ""}`}
     >
       <IconButton
@@ -683,7 +683,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <span class="sr-only">{screenLabel()}</span>
           </button>
         </Show>
-        <Show when={available() && props.canStop}>
+        {/* A single Chat keeps its Stop on the jobline above the composer,
+            where the work it ends is named. A Group keeps the header control:
+            its own composer is shared by several Bots' Runs. */}
+        <Show when={available() && props.group && props.canStop}>
           <Button
             class="chat__stop"
             variant="quiet"

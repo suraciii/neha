@@ -31,6 +31,12 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const waiting = createMemo(() =>
     approvalCards().filter((approval) => isWaitingApproval(approval) && approval.expired !== true),
   );
+  // A Subagent's Approval Card joins the stream, but it is not the Chat's own
+  // wait: the Chat stays idle and the composer says nothing about it.
+  const chatApprovalsWaiting = () =>
+    waiting().filter(
+      (approval) => !("subagent_title" in approval) || approval.subagent_title == null,
+    );
   const ended = createMemo(() =>
     approvalCards().filter((approval) => !isWaitingApproval(approval) || approval.expired === true),
   );
@@ -99,9 +105,19 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     if (myQuestionWaiting()) return t("chat.composer.question", { name: title() });
     if (waitingReason() === "control") return t("chat.composer.control", { name: title() });
     if (waitingReason() === "takeover") return t("chat.composer.takeover", { name: title() });
+    // An Approval waits: the separate approval notice already says that an
+    // ordinary Message queues without answering the Card.
+    if (waitingForAnswer() && chatApprovalsWaiting().length > 0) return null;
     if (waitingForAnswer()) return t("chat.composer.queued", { name: title() });
     return null;
   };
+
+  // Sending a Message while an Approval Card waits never answers that Card.
+  // The warning stays beside the queue place, which is a different fact.
+  const approvalNotice = (): string | null =>
+    waitingForAnswer() && chatApprovalsWaiting().length > 0
+      ? t("chat.composer.approvalNotice")
+      : null;
 
   // How many requests a waiting Run has ahead. A running Run shows the Bot
   // working instead, so the two never show together.
@@ -131,6 +147,8 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     attention,
     takeover,
     sendNotice,
+    approvalNotice,
+    chatApprovalsWaiting,
     queueLabel,
   };
 }

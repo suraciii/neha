@@ -27,6 +27,10 @@ type ComposerProps = Pick<
   | "draft"
   | "mobile"
   | "busy"
+  | "canStop"
+  | "inFlightMode"
+  | "error"
+  | "onRefreshConversation"
   | "onBotModel"
   | "allowPersonalProviders"
   | "onOpenModelsSettings"
@@ -83,17 +87,68 @@ export default function Composer(props: ComposerProps) {
     );
   // The visible placeholder is the field's name too, stated explicitly so the
   // control never relies on a placeholder for its accessible name.
-  const fieldLabel = () =>
-    props.modelBlockedPlaceholder ??
-    props.placeholder ??
-    (props.group
-      ? t("group.composer.newThread")
-      : props.bot
-        ? t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", { name: props.bot.name })
-        : t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty"));
+  const uploadFailure = () =>
+    !props.group && (composer.sendFailure() === "upload" || props.error === t("error.upload"));
+  // The waits that keep their own sentence: takeover, screen control, and a
+  // credential request never read as an ordinary Question answer.
+  const specialWait = () =>
+    status.takeover() !== null ||
+    status.waitingReason() === "takeover" ||
+    status.waitingReason() === "control" ||
+    (status.waitingForAnswer() && status.credentialWaiting());
+  // The send control's word follows the work the draft would join, and the
+  // recorded Sending preference, never a per-Message mode of its own.
+  const sendWord = (): string | null => {
+    if (props.group || modelBlocked() || props.modelChoice?.needs()) return null;
+    if (composer.sendFailure() !== null) return t("chat.composer.retry");
+    if (status.myQuestionWaiting()) return t("chat.composer.answer");
+    if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
+      return t("chat.composer.queue");
+    }
+    if (specialWait()) return null;
+    if (props.busy || status.waitingForAnswer()) {
+      return props.inFlightMode === "steer" && props.canStop && !status.waitingForAnswer()
+        ? t("chat.composer.add")
+        : t("chat.composer.queue");
+    }
+    return null;
+  };
+  const fieldLabel = () => {
+    if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
+    if (props.placeholder) return props.placeholder;
+    if (props.group) return t("group.composer.newThread");
+    if (!props.bot)
+      return t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty");
+    if (status.myQuestionWaiting()) return t("chat.placeholder.question", { name: props.bot.name });
+    if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
+      return t("chat.placeholder.approval");
+    }
+    if (!uploadFailure() && !specialWait() && (props.busy || status.waitingForAnswer())) {
+      return props.inFlightMode === "steer" && props.canStop && !status.waitingForAnswer()
+        ? t("chat.placeholder.steer")
+        : t("chat.placeholder.queue");
+    }
+    return t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", { name: props.bot.name });
+  };
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
   const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
+  const approvalNotice = () => (props.group ? null : status.approvalNotice());
+  const statusLine = () => {
+    if (!props.busy && approvalNotice() === null) return false;
+    return status.queueLabel() !== null || notice() !== null || approvalNotice() !== null;
+  };
+  const deliveryText = () => {
+    const pending = composer.unconfirmed();
+    if (!pending) return "";
+    if (pending.checking) return t("chat.composer.unknown.checking");
+    if (pending.checked) {
+      return t(
+        pending.delivered ? "chat.composer.unknown.delivered" : "chat.composer.unknown.pending",
+      );
+    }
+    return t("chat.composer.unknown");
+  };
   const currentModel = () => {
     const bot = props.bot;
     const models = props.models;
@@ -184,12 +239,19 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
-      <Show when={props.busy && (status.queueLabel() || notice())}>
+      <Show when={statusLine()}>
         <div class="composer__status">
           <Show when={status.queueLabel()}>
             {(label) => (
               <p class="composer__queue" role="status">
                 {label()}
+              </p>
+            )}
+          </Show>
+          <Show when={approvalNotice()}>
+            {(text) => (
+              <p class="composer__pending" role="status">
+                {text()}
               </p>
             )}
           </Show>
@@ -200,6 +262,42 @@ export default function Composer(props: ComposerProps) {
               </p>
             )}
           </Show>
+        </div>
+      </Show>
+      <Show when={!props.group && composer.unconfirmed()}>
+        {(pending) => (
+          <div class="composer__delivery" role="status">
+            <p class="composer__delivery-text">{deliveryText()}</p>
+            <Show when={props.onRefreshConversation && !pending().delivered}>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="composer__check"
+                loading={pending().checking}
+                disabled={pending().checking}
+                onClick={() => void composer.checkDelivery()}
+              >
+                {t("chat.composer.checkStatus")}
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={uploadFailure()}>
+        <div class="composer__failure">
+          <p class="composer__failure-text" role="alert">
+            <Icon name="alert" size="sm" />
+            <span>{t("error.upload")}</span>
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="composer__retry"
+            disabled={!composer.canSend()}
+            onClick={() => void composer.send()}
+          >
+            {t("fault.retry")}
+          </Button>
         </div>
       </Show>
       <Show when={modelError()}>
@@ -324,11 +422,15 @@ export default function Composer(props: ComposerProps) {
           <Button
             variant="primary"
             type="submit"
-            class="composer__send"
-            ariaLabel={t("chat.send")}
+            class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+            ariaLabel={sendWord() ?? t("chat.send")}
             disabled={!composer.canSubmit() || !canPost()}
+            icon={sendWord() ? undefined : "arrow-up"}
+            iconEnd={sendWord() ? "arrow-up" : undefined}
           >
-            <Icon name="arrow-up" size="sm" />
+            <Show when={sendWord()}>
+              {(word) => <span class="composer__send-word">{word()}</span>}
+            </Show>
           </Button>
         </div>
       </div>

@@ -257,6 +257,8 @@ interface Overrides {
   screenOpen?: boolean;
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
+  onOpenRun?: ChatViewProps["onOpenRun"];
+  onRefreshConversation?: ChatViewProps["onRefreshConversation"];
   onBot?: () => void;
   onBotSettings?: () => void;
   onSend?: ChatViewProps["onSend"];
@@ -333,6 +335,8 @@ function view(overrides: Overrides = {}) {
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
     activity: overrides.activity ?? null,
+    onOpenRun: overrides.onOpenRun,
+    onRefreshConversation: overrides.onRefreshConversation,
     stopped: null,
     focus: null,
     focusMessage: null,
@@ -1393,28 +1397,35 @@ describe("ChatView", () => {
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
     expect(screen.container.querySelector(".composer__mode")).toBeNull();
     expect(screen.container.querySelector(".composer__pending")).toBeNull();
-    // A working Run offers Stop: the one control that ends it.
-    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
+    // A working Run offers Stop on the jobline above the composer, and the
+    // header keeps no second control.
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
+    expect(stop.closest(".chat__live")).toBeTruthy();
     expect(stop.textContent).toContain("Stop");
     expect(stop.disabled).toBe(false);
   });
 
   it("shows Stop only while the followed Run can be stopped", () => {
     const idle = view({ status: "idle" });
-    expect(idle.container.querySelector(".chat__stop")).toBeNull();
+    expect(idle.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(idle.container.querySelector(".chat__live")).toBeNull();
 
     // A Run in the queue has done nothing yet, so the control it does not show
     // is the one it must not offer.
     const queued = view({ status: "working", busy: true });
-    expect(queued.container.querySelector(".chat__stop")).toBeNull();
+    expect(queued.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(queued.container.querySelector(".chat__live")).toBeNull();
 
     const running = view({ status: "working", busy: true, canStop: true });
-    expect(running.container.querySelector(".chat__stop")).toBeTruthy();
+    expect(running.container.querySelector(".chat__job-stop")).toBeTruthy();
+    expect(running.container.querySelector(".chat__head .chat__stop")).toBeNull();
     running.unmount();
 
     // A waiting Run can be stopped too, and the Stop control answers nothing.
     const waiting = view({ status: "waiting", busy: true, canStop: true });
-    expect(waiting.container.querySelector(".chat__stop")).toBeTruthy();
+    expect(waiting.container.querySelector(".chat__job-stop")).toBeTruthy();
+    expect(waiting.container.querySelector(".chat__head .chat__stop")).toBeNull();
   });
 
   it("sends the followed Run's stop once, and says it is stopping", () => {
@@ -1427,7 +1438,7 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    fireEvent.click(element(screen.container, ".chat__stop"));
+    fireEvent.click(element(screen.container, ".chat__job-stop"));
     expect(stops).toBe(1);
 
     // A stop on its way takes no second press.
@@ -1441,11 +1452,83 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    const stop = element<HTMLButtonElement>(waiting.container, ".chat__stop");
+    const stop = element<HTMLButtonElement>(waiting.container, ".chat__job-stop");
     expect(stop.textContent).toContain("Stopping");
     expect(stop.disabled).toBe(true);
     fireEvent.click(stop);
     expect(stops).toBe(1);
+  });
+
+  it("opens the waiting Run from the jobline and keeps one Stop beside it", () => {
+    let openedRun: string | null = null;
+    const request: Message = {
+      ...message("write it", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      run: "r1",
+    };
+    const screen = view({
+      status: "waiting",
+      busy: true,
+      canStop: true,
+      approvals: [firstUse],
+      messages: [request],
+      onOpenRun: (run) => {
+        openedRun = run;
+      },
+    });
+    const head = element<HTMLButtonElement>(screen.container, ".chat__job-head");
+    expect(head.textContent).toContain("Waiting for your approval");
+    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    flush(() => fireEvent.click(head));
+    expect(openedRun).toBe("r1");
+  });
+
+  it("opens Run details from the jobline's expanded work", () => {
+    let openedRun: string | null = null;
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 7,
+      actions: [],
+      plan: [{ title: "Search the inbox", state: "doing" }],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const request: Message = {
+      ...message("work", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      run: "r1",
+    };
+    const screen = view({
+      activity,
+      messages: [request],
+      busy: true,
+      status: "working",
+      canStop: true,
+      onOpenRun: (run) => {
+        openedRun = run;
+      },
+    });
+    expect(element<HTMLButtonElement>(screen.container, ".chat__job-stop")).toBeTruthy();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".activity__head")));
+    const full = element<HTMLButtonElement>(screen.container, ".activity__view-full");
+    expect(full.textContent).toContain("View full process");
+    flush(() => fireEvent.click(full));
+    expect(openedRun).toBe("r1");
+  });
+
+  it("keeps a Group's Stop in the header and adds no single-chat jobline", () => {
+    const screen = view({
+      group: testGroup(),
+      bots: [bot],
+      status: "working",
+      busy: true,
+      canStop: true,
+    });
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
+    expect(stop.closest(".chat__head")).toBeTruthy();
+    expect(screen.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(screen.container.querySelector(".chat__jobline")).toBeNull();
   });
 
   it("names the Bot and the wait in one quiet header line", () => {
@@ -1497,7 +1580,9 @@ describe("ChatView", () => {
     const disclosure = element<HTMLButtonElement>(working.container, ".activity__head");
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure.getAttribute("aria-controls")).toBeTruthy();
-    expect(disclosure.querySelector(".bav")).toBeTruthy();
+    // The single Chat's jobline names the work with a moving state mark, not
+    // a second Bot picture beside the header's identity.
+    expect(disclosure.querySelector(".activity__job-spin")).toBeTruthy();
     flush(() => fireEvent.click(disclosure));
     const panel = working.container.querySelector(".chat__live .activity__panel");
     expect(panel).toBeTruthy();

@@ -80,7 +80,7 @@ function title(view: ReturnType<typeof render>): string {
 }
 
 function stopControl(view: ReturnType<typeof render>): HTMLButtonElement | null {
-  return view.baseElement.querySelector<HTMLButtonElement>(".chat__stop");
+  return view.baseElement.querySelector<HTMLButtonElement>(".chat__job-stop");
 }
 
 describe("App live composer", () => {
@@ -413,6 +413,7 @@ describe("App live composer", () => {
     );
     // A queued Run has done nothing to stop.
     expect(stopControl(view)).toBeNull();
+    expect(view.baseElement.querySelector(".chat__live")).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
   });
 
@@ -449,6 +450,13 @@ describe("App live composer", () => {
     const view = await openChat();
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
     expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
+    const send = () => element<HTMLButtonElement>(view, ".composer__send");
+    const input = () => element<HTMLTextAreaElement>(view, "textarea");
+    // While the Run works, the send control follows the recorded preference:
+    // steering joins the current work, and the draft says so.
+    expect(send().textContent).toBe("Join");
+    expect(send().getAttribute("aria-label")).toBe("Join");
+    expect(input().placeholder).toBe("Join the current work…");
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
@@ -468,6 +476,9 @@ describe("App live composer", () => {
     // one-shot mode of its own.
     expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
+    expect(send().textContent).toBe("Queue");
+    expect(send().getAttribute("aria-label")).toBe("Queue");
+    expect(input().placeholder).toBe("Queue for later…");
     type(view, "follow the setting");
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));

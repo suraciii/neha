@@ -119,4 +119,16 @@ describe("ChatView stylesheet", () => {
     // shared .sr-only class now owns them for every such element.
     expect(rules.flatMap((rule) => [...declarationsOf(rule).keys()])).toEqual([]);
   });
+
+  it("sizes the composer pill locally from the shared height step, not a global token", () => {
+    // Measured in Chromium: the pill was 44/48 with 36/40 inner controls; the
+    // 48/52 single-line target is reached here so every other surface keeps
+    // the global --h-composer scale unchanged.
+    const [pill] = rulesWhere(
+      (rule) =>
+        rule.selectors.includes(".composer__pill") && declarationsOf(rule).has("min-height"),
+    );
+    if (!pill) throw new Error("missing composer pill rule");
+    expect(declarationsOf(pill).get("min-height")).toBe("calc(var(--h-composer) + var(--sp-1))");
+  });
 });

@@ -213,6 +213,9 @@ export interface ChatViewProps {
   // banner shows can retry that read.
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  // Reads the open Conversation's record again. A Message whose send receipt
+  // was lost asks the record through this, so "Check status" is a real read.
+  onRefreshConversation?: () => Promise<void>;
   // Re-reads the Computer list after the desktop shell reports this machine's
   // Local Computer connected, so an offline Chat updates without a reload.
   onRefreshComputers?: () => Promise<void> | void;

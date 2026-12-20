@@ -1,4 +1,5 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Group, Message, QuestionView } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
@@ -241,6 +242,32 @@ describe("App with Questions", () => {
     await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
     expect(space.questionDecisions[0]).toEqual({ question: "q1", decision: { kind: "skipped" } });
     await waitFor(() => expect(element(view, ".question").textContent).toContain("Skipped"));
+  });
+
+  it("answers a waiting Question from the composer and keeps its Card answerable", async () => {
+    ask();
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".question")).toBeTruthy());
+
+    const send = element<HTMLButtonElement>(view, ".composer__send");
+    const input = element<HTMLTextAreaElement>(view, "textarea");
+    // The reader may answer the Question by typing: the composer names that
+    // act, and the Card keeps its own options and skip.
+    expect(send.textContent).toBe("Answer");
+    expect(send.getAttribute("aria-label")).toBe("Answer");
+    expect(input.placeholder).toBe("Answer Scout…");
+    expect(element(view, ".composer__pending").textContent).toContain("answers");
+    expect(view.getByRole("button", { name: "Skip" })).toBeTruthy();
+
+    flush(() => fireEvent.input(input, { target: { value: "Staging" } }));
+    fireEvent.submit(element(view, "form.composer"));
+    await waitFor(() => expect(space.sent).toContainEqual({ chat: "h1", text: "Staging" }));
+
+    // The typed answer went through the Message route, not a Card decision,
+    // and the Card's own controls are still there.
+    expect(space.questionDecisions).toEqual([]);
+    expect(view.container.querySelector(".question")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Skip" })).toBeTruthy();
   });
 
   it("waits for the expired event when a Question response races expiry", async () => {

@@ -53,11 +53,12 @@ import {
 } from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import MessageFiles from "@/shared/ui/MessageFiles";
 import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
+import Spinner from "@/shared/ui/Spinner";
 import TaskCard from "@/shared/ui/TaskCard";
 import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
@@ -133,6 +134,10 @@ type MessageTimelineProps = Pick<
   | "onPreviewProvider"
   | "onTestProvider"
   | "conversationId"
+  | "canStop"
+  | "stopping"
+  | "onStop"
+  | "waitingRun"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -909,7 +914,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     },
   );
 
-  function activityRow(activity: Accessor<RunActivity>, stopped = false) {
+  function activityRow(activity: Accessor<RunActivity>, stopped = false, jobline = false) {
     const bot = () => (props.group ? props.identity.botOf(activity().bot ?? "") : props.bot);
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
@@ -943,6 +948,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         showBot={!!props.group}
+        jobline={jobline}
         onOpenSettingsModels={props.onOpenModelsSettings}
         onOpenRun={
           canReadRun(props.messages, props.account.id, run())
@@ -959,6 +965,144 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     <For each={activities()} keyed={(entry) => entry.run}>
       {(entry) => activityRow(entry)}
     </For>
+  );
+
+  // The single Chat's jobline: the one row above the composer that says what
+  // the work is and, when the Run can be stopped, offers Stop. A Group keeps
+  // its own header Stop and live strip.
+  const singleChat = () => !props.group;
+  const waitingOnUser = () =>
+    props.status.waitingForAnswer() ||
+    props.status.questionWaiting() ||
+    props.status.credentialWaiting() ||
+    props.status.takeover() !== null;
+  const waitJobIcon = (): IconName => {
+    const status = props.status;
+    if (status.waitingReason() === "takeover" || status.waitingReason() === "control") {
+      return "monitor";
+    }
+    if (status.questionWaiting()) return "message";
+    if (status.chatApprovalsWaiting().length > 0 || status.approvalWaiting()) return "shield";
+    if (status.credentialWaiting()) return "key";
+    return "clock";
+  };
+  const readableRun = (run: string | null | undefined): run is string =>
+    typeof run === "string" && run !== "" && canReadRun(props.messages, props.account.id, run);
+  const waitJobRun = (): string | null => {
+    const status = props.status;
+    const candidates: (string | null | undefined)[] = [props.waitingRun];
+    const takeover = status.takeover();
+    if (takeover) candidates.push(takeover.run);
+    for (const approval of status.chatApprovalsWaiting()) {
+      if ("run" in approval) candidates.push(approval.run);
+    }
+    for (const question of Object.values(props.questions)) {
+      if (
+        question.acting === props.account.id &&
+        !question.decision &&
+        !question.expired &&
+        !question.closed
+      ) {
+        candidates.push(question.run);
+      }
+    }
+    for (const request of props.credentials) {
+      if (!request.saved && !request.declined && request.expired !== true) {
+        candidates.push(request.run);
+      }
+    }
+    return candidates.find(readableRun) ?? null;
+  };
+  const workJobRun = (): string | null => {
+    const requests = [...props.messages]
+      .reverse()
+      .filter(
+        (message) => message.author.kind === "user" && message.author.id === props.account.id,
+      );
+    for (const message of requests) {
+      if (readableRun(message.run)) return message.run;
+      const runs = message.runs ?? [];
+      const run = runs.find(readableRun);
+      if (run) return run;
+    }
+    return null;
+  };
+
+  // Stop belongs to the one real Run the page can stop: its identity comes from
+  // the existing canStop/stopTarget, and it never answers an Approval or clears
+  // a queued Message.
+  const JobStop = () => (
+    <Show when={props.canStop}>
+      <span class="chat__job-pipe" aria-hidden="true" />
+      <Button
+        variant="ghost"
+        class="chat__stop chat__job-stop"
+        icon="stop"
+        ariaLabel={t("chat.stop.aria", { name: props.status.title() })}
+        title={props.stopping ? t("chat.stopping") : t("chat.stop")}
+        loading={props.stopping}
+        disabled={props.stopping}
+        onClick={() => props.onStop?.()}
+      >
+        <span class="chat__job-stop-label">
+          {props.stopping ? t("chat.stopping") : t("chat.stop")}
+        </span>
+      </Button>
+    </Show>
+  );
+
+  const WaitJobline = () => (
+    <div class="chat__jobline chat__jobline--wait" data-jobline="wait">
+      <Show
+        when={waitJobRun()}
+        fallback={
+          <div class="activity__head chat__job-head">
+            <Icon name={waitJobIcon()} size="sm" />
+            <span class="activity__title">{props.status.attention().long}</span>
+          </div>
+        }
+      >
+        {(run) => (
+          <Button
+            variant="ghost"
+            class="activity__head chat__job-head"
+            onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
+          >
+            <Icon name={waitJobIcon()} size="sm" />
+            <span class="activity__title">{props.status.attention().long}</span>
+            <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
+          </Button>
+        )}
+      </Show>
+      <JobStop />
+    </div>
+  );
+
+  const WorkJobline = () => (
+    <div class="chat__jobline chat__jobline--work" data-jobline="work">
+      <Show
+        when={workJobRun()}
+        fallback={
+          <div class="activity__head chat__job-head">
+            <Spinner size="sm" class="activity__job-spin" />
+            <span class="activity__title">{t("chat.working")}</span>
+          </div>
+        }
+      >
+        {(run) => (
+          <Button
+            variant="ghost"
+            class="activity__head chat__job-head"
+            onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
+          >
+            <Spinner size="sm" class="activity__job-spin" />
+            <span class="activity__title">{t("chat.working")}</span>
+            <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
+          </Button>
+        )}
+      </Show>
+      <JobStop />
+    </div>
   );
 
   const Stream = () => (
@@ -1670,16 +1814,48 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
+  const singleLive = () =>
+    singleChat() &&
+    (waitingOnUser() ||
+      liveActivities().length > 0 ||
+      (props.conversationLoaded && !props.status.failed() && props.canStop));
   return (
     <>
       <Stream />
       <Show
-        when={props.conversationLoaded && !props.status.failed() && liveActivities().length > 0}
+        when={
+          props.conversationLoaded &&
+          !props.status.failed() &&
+          (props.group ? liveActivities().length > 0 : singleLive())
+        }
       >
         <div class="chat__live" ref={(element) => (liveEl = element)}>
-          <For each={liveActivities()} keyed={(entry) => entry.run}>
-            {(entry) => activityRow(entry)}
-          </For>
+          <Show
+            when={singleChat()}
+            fallback={
+              <For each={liveActivities()} keyed={(entry) => entry.run}>
+                {(entry) => activityRow(entry)}
+              </For>
+            }
+          >
+            <Show
+              when={waitingOnUser()}
+              fallback={
+                <Show when={liveActivities().length > 0} fallback={<WorkJobline />}>
+                  <For each={liveActivities()} keyed={(entry) => entry.run}>
+                    {(entry) => (
+                      <div class="chat__jobline chat__jobline--activity">
+                        {activityRow(entry, false, true)}
+                        <JobStop />
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              }
+            >
+              <WaitJobline />
+            </Show>
+          </Show>
         </div>
       </Show>
     </>
