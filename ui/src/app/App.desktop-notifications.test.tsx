@@ -1,6 +1,7 @@
 import { waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Author, EventKind, RecordEvent } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { openChat, record, useView } from "@/test/view";
 
@@ -27,6 +28,24 @@ function desktop(notify: (payload: unknown) => void): void {
 
 function unmutedSpace(): void {
   space.storedNotificationMutes = [];
+}
+
+function recordFor(
+  acting: string | null,
+  kind: EventKind,
+  data: Record<string, unknown>,
+  author: Author = { kind: "bot", id: "b1" },
+): void {
+  space.seq += 1;
+  space.handlers?.onEvent?.({
+    seq: String(space.seq),
+    kind,
+    version: 1,
+    at: "2026-01-01T00:00:00.000Z",
+    author,
+    acting,
+    data,
+  } as unknown as RecordEvent);
 }
 
 afterEach(() => {
@@ -242,5 +261,165 @@ describe("desktop notifications", () => {
         message: "mr2",
       }),
     );
+  });
+
+  it("reports an unanswered takeover request once without its work content", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    unmutedSpace();
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r2",
+      chat: "h2",
+      bot: "b2",
+      message: "m2",
+      origin: "user",
+      command: "c2",
+    });
+    const waiting = {
+      run: "r2",
+      reason: "takeover",
+      text: "Type the bank code from my phone.",
+      answer: null,
+      request: "q1",
+    };
+    record("neha.run.waiting", waiting, { kind: "bot", id: "b1" });
+    record("neha.run.waiting", waiting, { kind: "bot", id: "b1" });
+
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith({
+        title: "Quill",
+        body: "Quill is waiting for you.",
+        chat: "h2",
+        message: null,
+      }),
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain("bank code");
+  });
+
+  it("names the event author when the Run's Bot was not recorded", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    unmutedSpace();
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r2",
+      chat: "h2",
+      message: "m2",
+      origin: "user",
+      command: "c2",
+    });
+    record(
+      "neha.run.waiting",
+      { run: "r2", reason: "takeover", text: null, answer: null, request: "q1" },
+      { kind: "bot", id: "b2" },
+    );
+
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith({
+        title: "Quill",
+        body: "Quill is waiting for you.",
+        chat: "h2",
+        message: null,
+      }),
+    );
+  });
+
+  it("ignores control waits, answered takeover requests, and another User's waits", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    unmutedSpace();
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r2",
+      chat: "h2",
+      bot: "b2",
+      message: "m2",
+      origin: "user",
+      command: "c2",
+    });
+    const takeover = {
+      run: "r2",
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q1",
+    };
+    record(
+      "neha.run.waiting",
+      { run: "r2", reason: "control", text: null, answer: null, request: null },
+      { kind: "bot", id: "b2" },
+    );
+    record("neha.run.waiting", { ...takeover, answer: "take_control" }, { kind: "bot", id: "b2" });
+    record("neha.run.waiting", { ...takeover, answer: "not_now" }, { kind: "bot", id: "b2" });
+    recordFor("u2", "neha.run.waiting", takeover, { kind: "bot", id: "b2" });
+    await Promise.resolve();
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("ignores takeover requests for a muted Bot, a Subagent, or without a known Chat", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    space.storedNotificationMutes = [{ scope: { kind: "bot", bot: "b2" }, muted: true }];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r2",
+      chat: "h2",
+      bot: "b2",
+      message: "m2",
+      origin: "user",
+      command: "c2",
+    });
+    record(
+      "neha.run.waiting",
+      { run: "r2", reason: "takeover", text: null, answer: null, request: "q1" },
+      { kind: "bot", id: "b2" },
+    );
+    record("neha.run.queued", {
+      run: "r3",
+      chat: "h1",
+      bot: "b1",
+      message: "m3",
+      origin: "subagent",
+      subagent: "s1",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      command: "c3",
+    });
+    record(
+      "neha.run.waiting",
+      { run: "r3", reason: "takeover", text: null, answer: null, request: "q2" },
+      { kind: "bot", id: "b1" },
+    );
+    record(
+      "neha.run.waiting",
+      { run: "unknown", reason: "takeover", text: null, answer: null, request: "q3" },
+      { kind: "bot", id: "b1" },
+    );
+    await Promise.resolve();
+
+    expect(notify).not.toHaveBeenCalled();
   });
 });
