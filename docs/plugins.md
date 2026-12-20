@@ -629,14 +629,16 @@ another User sees “Added by an Admin.”
 
 Installing a Plugin asks for confirmation in place, whether it starts from a
 row or from the Plugin's preview page: **Install “Name” in this Space?** states
-that installing does not run the Plugin's code, and that after installing you
-choose which Bots can use it. **Cancel** writes nothing; confirming once
-installs once. Built-in and trusted index packages go straight to this
+that installing does not run the Plugin's code; if it needs an account, connect
+it first, then choose which Bots can use it; with one Bot it is enabled once
+automatically and that can be undone. **Cancel** writes nothing; confirming
+once installs once. Built-in and trusted index packages go straight to this
 confirmation. An untrusted index, a repository, a manual URL, or a public
 directory result previews first: the preview states the package's real source
-and content digest before you confirm, and the install pins them. An install
-that cannot be confirmed because the installed list could not be read stays
-blocked with **Try again**.
+and content digest before you confirm, and the install pins them. When the
+installed-package list could not be read, install is blocked: the list carries
+the error and a **Try again** action, and a preview says the installed packages
+could not be confirmed instead of offering **Install**.
 
 A Plugin's page is the same before and after installation. The top of the page
 shows the package icon, name, author · version, and either **Install** or **✓

@@ -110,7 +110,7 @@ describe("Plugin install and Bot access", () => {
     let dialog = await waitForDialog(view);
     expect(dialog.textContent).toContain("Install “Email” in this Space?");
     expect(dialog.textContent).toContain(
-      "Installing does not run the plugin's code. After installing, you choose which Bots can use it.",
+      "Installing does not run the plugin's code. If it needs an account, connect it, then choose which Bots can use it. When you own one Bot, it is enabled once automatically and you can undo that.",
     );
     click(button(view, "Cancel"));
     await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());

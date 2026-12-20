@@ -229,7 +229,7 @@ describe("AddedView", () => {
 
     flush(() => setBotFilter("b2"));
     expect(view.container.querySelector('[data-server="s1"]')).toBeNull();
-    expect(element(view, '[role="status"]').textContent).toContain("No added plugins match");
+    expect(element(view, '[role="status"]').textContent).toContain("No installed plugins match");
 
     flush(() => setQuery(""));
     flush(() => setBotFilter("all"));

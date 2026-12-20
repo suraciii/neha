@@ -25,6 +25,7 @@ import {
   openPlugins,
   record,
   renderApp,
+  setViewWidth,
   useView,
   type View,
 } from "@/test/view";
@@ -263,7 +264,7 @@ describe("Plugins Discover", () => {
     const dialog = await confirmDialog(view);
     expect(dialog.textContent).toContain("Install “Context7” in this Space?");
     expect(dialog.textContent).toContain(
-      "Installing does not run the plugin's code. After installing, you choose which Bots can use it.",
+      "Installing does not run the plugin's code. If it needs an account, connect it, then choose which Bots can use it. When you own one Bot, it is enabled once automatically and you can undo that.",
     );
     expect(space.asked).not.toContain("plugin_preview_index");
     expect(space.asked).not.toContain("plugin_install_index");
@@ -762,6 +763,98 @@ describe("Plugins Discover", () => {
     } finally {
       space.releaseLists();
       space.releaseBrowse();
+    }
+  });
+
+  it("does not close a later preview when an earlier install callback arrives", async () => {
+    setViewWidth(390);
+    history.replaceState(null, "");
+    // The installed package is ready for its single Bot, so a late continuation
+    // would enable it for Scout if the navigation guard were missing.
+    space.indexServerStates["1 search Reports"] = { connected: true };
+    const view = await boot();
+    const release = space.holdCommand("plugin_detail");
+    try {
+      click(rowButton(row(view, "search"), "Install"));
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+      );
+      click(button(view, "Install"));
+      await confirmDialog(view);
+      click(button(view, "Confirm install"));
+      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
+
+      // The phone's system Back leaves Plugins while the install waits. The
+      // reader reopens Plugins and opens another preview before it lands.
+      history.back();
+      await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
+      await openPlugins(view);
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy(),
+      );
+      click(openRow(row(view, "github")));
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+          "Works with GitHub",
+        ),
+      );
+
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_detail"));
+      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));
+      await drain();
+      // The earlier install keeps its result in the library but does not close
+      // the newer preview, show its own detail, or enable anything for a Bot.
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+        "Works with GitHub",
+      );
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      expect(space.asked).not.toContain("bot_skill_enable");
+    } finally {
+      release();
+      history.replaceState(null, "");
+      setViewWidth(1024);
+    }
+  });
+
+  it("discards an install success that lands after the reader left its preview", async () => {
+    setViewWidth(390);
+    history.replaceState(null, "");
+    space.indexServerStates["1 search Reports"] = { connected: true };
+    const view = await boot();
+    const release = space.holdCommand("plugin_install_index");
+    try {
+      click(rowButton(row(view, "search"), "Install"));
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+      );
+      click(button(view, "Install"));
+      await confirmDialog(view);
+      click(button(view, "Confirm install"));
+      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
+
+      history.back();
+      await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
+      release();
+      await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));
+      await drain();
+      // The result is in the Space, but the page the reader left got no writes
+      // or continuation from it.
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      expect(space.asked).not.toContain("bot_skill_enable");
+
+      await openPlugins(view);
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy(),
+      );
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull();
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
+    } finally {
+      release();
+      history.replaceState(null, "");
+      setViewWidth(1024);
     }
   });
 

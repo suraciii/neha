@@ -580,7 +580,7 @@
     min-width: 0;
   }
 
-  .package-detail__feature h4 {
+  .package-detail__feature h3 {
     margin: 0;
     font-size: var(--text-md);
     font-weight: 500;

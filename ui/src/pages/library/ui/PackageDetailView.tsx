@@ -228,9 +228,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           {(icon) => <img class="package-detail__icon" src={icon()} alt={t("package.iconAlt")} />}
         </Show>
         <div class="package-detail__title">
-          <h2 class="package-detail__name" data-package-name>
+          <h1 class="package-detail__name" data-package-name>
             {shownName()}
-          </h2>
+          </h1>
           <Show when={view().author !== null || view().version !== null}>
             <p class="package-detail__subtitle">
               {[view().author, view().version]
@@ -319,7 +319,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 <li class="package-detail__feature">
                   <Icon name={feature.icon} class="package-detail__feature-icon" />
                   <div class="package-detail__feature-text">
-                    <h4>{feature.title}</h4>
+                    <h3>{feature.title}</h3>
                     <p>{feature.description}</p>
                   </div>
                 </li>

@@ -123,6 +123,11 @@ export default function LibraryPage(props: LibraryPageProps) {
   // flag before its render lands, and only one may start the write.
   let installSubmitting = false;
   let removeSubmitting = false;
+  // A write keeps running when the reader leaves the page, changes tab, or
+  // opens another surface. Its answer may refresh the library, but only the
+  // navigation that started it may continue into the UI.
+  let disposed = false;
+  let navigationGeneration = 0;
   const attribute = (value: string) =>
     typeof CSS !== "undefined" && typeof CSS.escape === "function"
       ? CSS.escape(value)
@@ -224,8 +229,63 @@ export default function LibraryPage(props: LibraryPageProps) {
   );
 
   onCleanup(() => {
+    disposed = true;
+    navigationGeneration += 1;
     session.actions.finish();
   });
+
+  createEffect(
+    () => [section(), props.tab()] as const,
+    () => {
+      navigationGeneration += 1;
+    },
+  );
+  createEffect(
+    () =>
+      [
+        manualOpen(),
+        botsOpen(),
+        library.browsePreview(),
+        library.sourcePreview(),
+        library.urlPreview(),
+        library.packageDetail(),
+      ] as const,
+    () => {
+      navigationGeneration += 1;
+    },
+  );
+  createEffect(
+    () => props.tab(),
+    (tab, previous) => {
+      if (previous === undefined || previous === tab) return;
+      setInstallConfirm(null);
+      setRemoveConfirm(null);
+      setInstallError(null);
+      setRemoveError(null);
+    },
+  );
+
+  // The surfaces a pending confirmation belongs to. Comparing the snapshot
+  // after an await tells a late callback whether the reader is still where
+  // the confirmation was opened.
+  const surfaceOrigin = () => ({
+    section: section(),
+    tab: props.tab(),
+    manual: manualOpen(),
+    bots: botsOpen(),
+    browse: library.browsePreview(),
+    source: library.sourcePreview(),
+    url: library.urlPreview(),
+  });
+  type SurfaceOrigin = ReturnType<typeof surfaceOrigin>;
+  const surfaceStill = (origin: SurfaceOrigin) =>
+    origin.section === section() &&
+    origin.tab === props.tab() &&
+    origin.manual === manualOpen() &&
+    origin.bots === botsOpen() &&
+    origin.browse === library.browsePreview() &&
+    origin.source === library.sourcePreview() &&
+    origin.url === library.urlPreview();
 
   createEffect(
     () => [isAdmin(), props.soloLocal === true] as const,
@@ -267,6 +327,7 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   function selectTab(next: PluginsTab) {
     if (next === props.tab()) return;
+    navigationGeneration += 1;
     saveScroll();
     setManualOpen(false);
     setBotsOpen(false);
@@ -278,6 +339,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function back() {
+    navigationGeneration += 1;
     if (botsOpen()) {
       saveScroll();
       setBotsOpen(false);
@@ -346,6 +408,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function manualAdded() {
+    navigationGeneration += 1;
     setManualOpen(false);
     selectTab("added");
     resetFocus(null);
@@ -357,6 +420,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       setManualOpen(false);
       return;
     }
+    navigationGeneration += 1;
     saveScroll();
     remember(null);
     actions.closePackageDetail();
@@ -371,6 +435,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function openInstalledDetail(plugin: string, selector: string, origin: DetailOrigin) {
+    navigationGeneration += 1;
     remember(selector);
     saveScroll();
     setBotsOpen(false);
@@ -393,6 +458,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       await openInstalledDetail(installed.plugin, selector, "discover");
       return;
     }
+    navigationGeneration += 1;
     remember(selector);
     setPreviewOrigin("catalog");
     setDetailOrigin("discover");
@@ -416,6 +482,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       });
       return;
     }
+    navigationGeneration += 1;
     remember(`[data-browse-open="${attribute(entry.name)}"]`);
     setPreviewOrigin("catalog");
     setDetailOrigin("discover");
@@ -435,6 +502,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   async function confirmInstall() {
     const target = installConfirm();
     if (target === null || installSubmitting) return;
+    const token = navigationGeneration;
+    const surfaces = surfaceOrigin();
+    const detail = library.packageDetail();
     installSubmitting = true;
     setInstalling(true);
     setInstallError(null);
@@ -453,6 +523,17 @@ export default function LibraryPage(props: LibraryPageProps) {
     } finally {
       installSubmitting = false;
       setInstalling(false);
+    }
+    // The install itself already refreshed the library. If the reader moved
+    // while it ran, keep that result but do not close a newer preview, replace
+    // its page, or enable the package for a Bot.
+    if (
+      disposed ||
+      token !== navigationGeneration ||
+      !surfaceStill(surfaces) ||
+      library.packageDetail() !== detail
+    ) {
+      return;
     }
     if (installed === null) {
       setInstallError(library.browseError() ?? library.libraryError() ?? t("error.generic"));
@@ -480,6 +561,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function openBots() {
+    navigationGeneration += 1;
     saveScroll();
     remember("[data-bots-summary]");
     setBotsOpen(true);
@@ -499,6 +581,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   async function confirmRemove() {
     const target = removeConfirm();
     if (target === null || removeSubmitting) return;
+    const token = navigationGeneration;
+    const origin = surfaceOrigin();
+    const page = library.packageDetail();
     removeSubmitting = true;
     setRemoving(true);
     setRemoveError(null);
@@ -510,9 +595,16 @@ export default function LibraryPage(props: LibraryPageProps) {
       setRemoving(false);
     }
     if (!removed) {
+      if (disposed || token !== navigationGeneration || !surfaceStill(origin)) return;
       setRemoveError(library.libraryError() ?? t("error.generic"));
       return;
     }
+    // Removing the open Plugin closes its detail, which is this action's own
+    // result rather than a navigation away. Any other surface change still
+    // discards the continuation.
+    if (disposed || !surfaceStill(origin)) return;
+    const current = library.packageDetail();
+    if (current !== null && current !== page) return;
     setRemoveConfirm(null);
     setBotsOpen(false);
     setDetailOrigin(null);
@@ -535,6 +627,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   async function previewSource(source: string) {
+    navigationGeneration += 1;
     saveScroll();
     setPreviewOrigin("manual");
     setDetailOrigin("manual");
@@ -551,6 +644,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     directory: DirectoryMeta | null,
     origin: PreviewOrigin,
   ): Promise<boolean> {
+    navigationGeneration += 1;
     saveScroll();
     setPreviewOrigin(origin);
     setDetailOrigin(origin === "manual" ? "manual" : "discover");
