@@ -651,18 +651,28 @@ impl ColdReadRequest {
 
     fn page(&mut self, page: Id, fetch_sql: bool) {
         self.read_set.insert_page(page);
+        // Every loaded Page carries its derived ACL.
+        self.read_set.insert_page_acl(page);
         if fetch_sql {
             self.sql_pages.insert(page);
         }
     }
 
     fn run(&mut self, base: &State, batch_runs: &HashMap<Id, (Id, Id, Option<Id>)>, run: Id) {
+        // Hot residents need no SQL row, but a cascade earlier in this batch
+        // can remove one; the cold fallback then reads this key, so keep it
+        // in the read set without paying for a SQL read.
+        self.read_set.insert_terminal_run(run);
         if !base.runs.contains_key(&run) && !batch_runs.contains_key(&run) {
             self.sql_runs.insert(run);
         }
     }
 
     fn question(&mut self, base: &State, batch_questions: &HashMap<Id, Id>, question: Id) {
+        // A hot Question evicted or removed earlier in this batch falls back
+        // to the cold snapshot; keep the point read available without loading
+        // a resident Question from SQL.
+        self.read_set.insert_question(question);
         if !base.questions.contains_key(&question) && !batch_questions.contains_key(&question) {
             self.sql_questions.insert(question);
         }
@@ -690,6 +700,7 @@ impl ColdReadRequest {
     }
 
     fn task(&mut self, batch_tasks: &HashSet<Id>, task: Id) {
+        self.read_set.insert_task(task);
         if !batch_tasks.contains(&task) {
             self.sql_tasks.insert(task);
         }
@@ -879,15 +890,8 @@ impl ColdReadBatch {
     }
 
     /// Assembles a batch from one projection snapshot's row set.
-    pub fn from_projection(
-        watermark: Seq,
-        request: ColdReadRequest,
-        run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-        active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-    ) -> Self {
+    pub fn from_projection(watermark: Seq, request: ColdReadRequest) -> Self {
         Self::new(watermark, request.read_set)
-            .with_run_ids(run_ids)
-            .with_active_run_ids(active_run_ids)
     }
 
     /// The empty batch reported when the projection is not at the request's
@@ -1226,12 +1230,8 @@ mod tests {
     #[test]
     fn a_requested_scope_with_no_files_stays_absent() {
         let (chat, file) = (Id::new(), Id::new());
-        let batch = ColdReadBatch::from_projection(
-            seq(3),
-            cold_read_request(3, [file], [chat], &[]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-        );
+        let batch =
+            ColdReadBatch::from_projection(seq(3), cold_read_request(3, [file], [chat], &[]));
         assert!(batch.cold.files.is_empty());
         assert!(!batch.read_set.allows_file(file, chat));
     }
@@ -1239,12 +1239,7 @@ mod tests {
     #[test]
     fn a_file_known_only_by_id_without_any_row_stays_absent() {
         let file = Id::new();
-        let batch = ColdReadBatch::from_projection(
-            seq(3),
-            cold_read_request(3, [file], [], &[]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-        );
+        let batch = ColdReadBatch::from_projection(seq(3), cold_read_request(3, [file], [], &[]));
         assert!(batch.cold.files.is_empty());
         assert!(!batch.read_set.allows_file(file, Id::new()));
     }
@@ -1259,15 +1254,10 @@ mod tests {
             [chat_a, chat_b],
             &[(file, chat_a), (file, chat_b)],
         );
-        let batch =
-            ColdReadBatch::from_projection(seq(3), request, BTreeMap::new(), BTreeMap::new())
-                .with_cold(ColdSnapshot {
-                    files: FileLog::from_complete([
-                        file_view(chat_a, file),
-                        file_view(chat_b, file),
-                    ]),
-                    ..ColdSnapshot::new(seq(3))
-                });
+        let batch = ColdReadBatch::from_projection(seq(3), request).with_cold(ColdSnapshot {
+            files: FileLog::from_complete([file_view(chat_a, file), file_view(chat_b, file)]),
+            ..ColdSnapshot::new(seq(3))
+        });
         assert_eq!(batch.cold.files.len(), 2);
         assert_eq!(
             batch.cold.files.get_keyed(&(file, chat_a)).unwrap().chat,

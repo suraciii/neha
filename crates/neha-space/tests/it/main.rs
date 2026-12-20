@@ -7,6 +7,7 @@ mod identity;
 mod multiuser;
 #[cfg(feature = "postgres")]
 mod postgres_cluster;
+mod prompt_compaction;
 mod search;
 mod server;
 mod state_public;

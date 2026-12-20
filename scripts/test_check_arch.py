@@ -385,7 +385,7 @@ def test_control_plane_isolation_including_super_and_group_imports() -> None:
         assert "control_plane/routes.rs:2: control_plane must not reference `SpaceServer`" in joined, joined
 
 
-def test_board_vault_upward_and_billing_cycle() -> None:
+def test_board_vault_upward_edges() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
@@ -395,22 +395,20 @@ def test_board_vault_upward_and_billing_cycle() -> None:
             "crates/neha-space/src/ssh.rs",
             "#[cfg(not(test))]\nuse crate::vault;\n",
         )
-        write(root, "crates/neha-space/src/billing.rs", "use crate::workers;\n")
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "Tier 2 `workers` must not import `board`" in joined, joined
         assert "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
         assert "`ssh` must not import `vault`" in joined, joined
-        assert "`billing` must not depend on `workers`" in joined, joined
 
 
 def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
-        write(root, "crates/neha-space/src/billing.rs", "use crate::workers;\n")
+        write(root, "crates/neha-space/src/billing.rs", "use crate::commands;\n")
         allow = frozenset({
-            ("crates/neha-space/src/billing.rs", "workers"),
+            ("crates/neha-space/src/billing.rs", "commands"),
             ("crates/neha-space/src/store.rs", "workers"),
         })
         problems = check_arch.run_checks(root, allow, frozenset())
@@ -829,6 +827,7 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
             '[package.metadata.arch]\nlayer = "infra"\n'
             '[dependencies]\n'
             'neha-loop = { path = "../neha-loop" }\n'
+            'neha-bot = { path = "../neha-bot" }\n'
             'neha-space = { path = "../neha-space" }\n',
         )
         write(
@@ -867,6 +866,10 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
         ), joined
         assert (
             "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-loop`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-bot`"
             in joined
         ), joined
         assert (
@@ -1544,7 +1547,7 @@ def main() -> int:
         test_forbidden_crate_deps_are_transitive_in_metadata,
         test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,
-        test_board_vault_upward_and_billing_cycle,
+        test_board_vault_upward_edges,
         test_invalid_space_tier_headers_are_rejected_without_inheriting,
         test_isolated_tier3_leaves_and_closed_vault_bot_fences,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,

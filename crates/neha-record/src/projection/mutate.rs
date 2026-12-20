@@ -185,7 +185,7 @@ impl ProjectionPlanner {
                 output.delete(ProjectionMutation::VaultRequestScopeDelete { chat_id: *board });
             }
         }
-        collect_approvals_and_questions(base, delta, cold_delta, &mut output)?;
+        collect_approvals_and_questions(base, cold_base, delta, cold_delta, &mut output)?;
         collect_compactions(cold_base, cold_delta, &mut event_rows, &mut output)?;
         collect_tasks(cold_delta, &mut output)?;
         collect_threads(cold_base, cold_delta, &mut output)?;
@@ -757,17 +757,42 @@ fn approval_row(approval: &ApprovalView) -> Result<ApprovalRow, ProjectionMateri
 
 fn question_row(
     base: &dyn ProjectionBase,
+    cold_base: &ColdSnapshot,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     question: &QuestionView,
 ) -> Result<QuestionRow, ProjectionMaterializeError> {
     let answer_context = question.answer.and_then(|answer_id| {
-        changed_value(
-            base.state()
-                .run_steer_contexts
-                .get(&(question.run, answer_id)),
-            &delta.run_steer_contexts.changes,
-            &(question.run, answer_id),
-        )
+        let key = (question.run, answer_id);
+        let steer_context = match delta
+            .run_steer_contexts
+            .changes
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. } | Change::Evict(_)) | None => {
+                // `RunFinished` releases every Run-scoped replay context in the
+                // same batch that may have decided the Question. The historical
+                // Question still records the context its answer carried, so
+                // read the committed context rather than the released delta.
+                base.state().run_steer_contexts.get(&key).cloned()
+            }
+        };
+        steer_context.or_else(|| {
+            // A same-batch `QuestionDecided` + `RunFinished` has no committed
+            // steer context yet: the answer Message carries the same sequence
+            // and app context the reducer copied before releasing it.
+            let message = match cold_delta.messages.projection.get(&answer_id) {
+                Some(change) => change
+                    .value
+                    .as_ref()
+                    .filter(|message| message.chat == question.chat),
+                None => cold_base.messages.get_first(answer_id, question.chat),
+            }?;
+            (!message.app_context.is_empty()).then(|| (message.seq, message.app_context.clone()))
+        })
     });
     let (answer_app_context_seq, answer_app_context_json) = match answer_context {
         Some((seq, entries)) if !entries.is_empty() => {
@@ -799,6 +824,7 @@ fn question_row(
 
 fn collect_approvals_and_questions(
     base: &dyn ProjectionBase,
+    cold_base: &ColdSnapshot,
     delta: &StateDelta,
     cold_delta: &ColdDelta,
     output: &mut MutationSet,
@@ -816,7 +842,10 @@ fn collect_approvals_and_questions(
     for (id, change) in &delta.questions.changes {
         match change {
             Change::Upsert(touch) => {
-                output.upsert(&question_row(base, delta, &touch.value)?, false)?;
+                output.upsert(
+                    &question_row(base, cold_base, delta, cold_delta, &touch.value)?,
+                    false,
+                )?;
             }
             Change::Delete { .. } => output.delete(ProjectionMutation::QuestionDelete(*id)),
             Change::Evict(_) => {}
@@ -840,7 +869,10 @@ fn collect_approvals_and_questions(
                 if evicted && base.state().questions.get(id) == Some(&touch.value) {
                     continue;
                 }
-                output.upsert(&question_row(base, delta, &touch.value)?, false)?;
+                output.upsert(
+                    &question_row(base, cold_base, delta, cold_delta, &touch.value)?,
+                    false,
+                )?;
             }
             Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::QuestionDelete(*id));

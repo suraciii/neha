@@ -2661,12 +2661,15 @@ impl V52BackfillAccumulator {
                     .or_default()
                     .primary_bot_initialized = true;
             }
-            EntityPayload::NotificationMute(dto) => {
+            EntityPayload::NotificationMute(dto) if dto.muted => {
                 let row = NotificationMuteRow::from_parts(dto.user, dto.scope, dto.muted)
                     .map_err(row_err)?;
                 self.mutations
                     .push(ProjectionMutation::NotificationMuteUpsert(Box::new(row)));
             }
+            // A `muted = false` row is a retired tombstone: the projection
+            // holds only muted scopes, so an upgrade must not recreate one.
+            EntityPayload::NotificationMute(_) => {}
             EntityPayload::FirstUse(dto) => {
                 self.mutations
                     .push(ProjectionMutation::FirstUseConsentUpsert(Box::new(

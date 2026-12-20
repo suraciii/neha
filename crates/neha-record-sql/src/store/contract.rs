@@ -19,7 +19,6 @@ use tempfile::TempDir;
 
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
-use crate::store::cold_read::ColdReadRequest;
 use crate::store::read::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
     HistoryWindowRequest, PushNotificationRequest, READ_BATCH_ROWS, RunListQuery,
@@ -30,6 +29,7 @@ use crate::store::{
     ReasoningRow, ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
     StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
 };
+use neha_record::state::cold_read::ColdReadRequest;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
 
 #[cfg(feature = "postgres")]
@@ -9652,6 +9652,238 @@ async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFix
     );
 }
 
+/// A VaultSaved/VaultAnswered cold read chases the Run that owns the Vault
+/// request, but only terminal Runs belong in `ColdSnapshot.terminal_runs`.
+async fn vault_cold_read_never_returns_an_active_run_as_terminal<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let root = Id::new();
+    let finished_command = Id::new();
+    let finished = Id::new();
+    let action = Id::new();
+    let waiting_command = Id::new();
+    let waiting = Id::new();
+    let finished_request = Id::new();
+    let waiting_request = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Owner", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot": bot, "owner": owner, "name": "Helper", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": root, "chat": chat, "text": "hello"}),
+        ),
+        // A finished Run with an action and a Vault request.
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": finished,
+                "chat": chat,
+                "bot": bot,
+                "command": finished_command,
+                "message": root,
+                "origin": "user",
+                "quiet": false,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": finished,
+                "chat": chat,
+                "bot": bot,
+                "command": finished_command,
+                "message": root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run": finished,
+                "step": 1,
+                "action": action,
+                "tool": "read_file",
+                "arguments": {"path": "/ws/a.txt"},
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            json!({
+                "request": finished_request,
+                "run": finished,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "call-finished",
+                "kind": "secret",
+                "name": "finished-key",
+                "label": "Finished key",
+                "purpose": "Finish the Run.",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run": finished, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+        )
+        .acting(owner),
+        // An active Waiting Run with its own Vault request.
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": waiting,
+                "chat": chat,
+                "bot": bot,
+                "command": waiting_command,
+                "message": root,
+                "origin": "user",
+                "quiet": false,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": waiting,
+                "chat": chat,
+                "bot": bot,
+                "command": waiting_command,
+                "message": root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            json!({
+                "request": waiting_request,
+                "run": waiting,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "call-waiting",
+                "kind": "secret",
+                "name": "waiting-key",
+                "label": "Waiting key",
+                "purpose": "Wait for the User.",
+            }),
+        )
+        .acting(owner),
+    ];
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "vault-cold:runs", drafts))
+        .await
+        .unwrap();
+    let (rebuilt, last_seq) = fixture.rebuild_projections().await;
+    assert_eq!(
+        rebuilt.runs.get(&waiting).map(|run| run.status),
+        Some(RunStatus::Waiting),
+        "the chasing Run stays active in Hot state"
+    );
+    assert!(
+        !rebuilt.runs.contains_key(&finished),
+        "the finished Run left Hot state"
+    );
+    let reader = fixture.store.reader();
+
+    // VaultSaved names a pre-existing request, so the cold read chases that
+    // request's Run into the terminal snapshot.
+    let by_request = reader
+        .read_cold(ColdReadRequest {
+            expected_seq: last_seq,
+            sql_vault_requests: BTreeSet::from([finished_request, waiting_request]),
+            ..ColdReadRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!by_request.stale);
+    assert!(
+        by_request.cold.terminal_runs.contains_key(&finished),
+        "the terminal Run still loads with its actions"
+    );
+    assert_eq!(
+        by_request.cold.terminal_runs[&finished].status,
+        RunStatus::Succeeded
+    );
+    assert_eq!(
+        by_request.cold.terminal_runs[&finished]
+            .actions
+            .iter()
+            .filter(|candidate| candidate.id == action)
+            .count(),
+        1
+    );
+    assert!(
+        !by_request.cold.terminal_runs.contains_key(&waiting),
+        "VaultSaved must never load an active Waiting Run as a terminal Run"
+    );
+    assert!(
+        by_request
+            .read_set
+            .contains::<neha_record::state::TerminalRuns>(&finished)
+    );
+
+    // VaultAnswered chases the same Run IDs by (run, step, call).
+    let by_call = reader
+        .read_cold(ColdReadRequest {
+            expected_seq: last_seq,
+            sql_vault_requests_by_call: BTreeSet::from([
+                (finished, 1, "call-finished".to_owned()),
+                (waiting, 1, "call-waiting".to_owned()),
+            ]),
+            ..ColdReadRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!by_call.stale);
+    assert!(by_call.cold.terminal_runs.contains_key(&finished));
+    assert!(
+        !by_call.cold.terminal_runs.contains_key(&waiting),
+        "VaultAnswered must never load an active Waiting Run as a terminal Run"
+    );
+    assert!(
+        by_call
+            .read_set
+            .contains::<neha_record::state::TerminalRuns>(&finished)
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -9776,6 +10008,8 @@ macro_rules! contract_tests {
             contract_case!(memories_and_vault_uses_read_every_row_past_one_batch);
 
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
+
+            contract_case!(vault_cold_read_never_returns_an_active_run_as_terminal);
         }
     };
 }

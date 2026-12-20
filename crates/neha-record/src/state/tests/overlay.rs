@@ -1,12 +1,12 @@
 //! Direct State and OverlayState equivalence at the reducer boundary.
 
-use neha::record::{QuestionInput, RunStatus, TaskState};
+use neha::record::{PageAccess, QuestionInput, RunStatus, TaskState};
 
 use super::*;
 use crate::commit::{CommitPlan, CommitPlanError};
 use crate::state::ColdAccess;
 use crate::state::access::StateCollections;
-use crate::state::{QuestionView, TaskView, WakeupState};
+use crate::state::{PageAcl, QuestionView, TaskView, WakeupState};
 
 fn first_difference<'a>(
     left: &'a serde_json::Value,
@@ -670,6 +670,144 @@ fn cold_read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     let materialized = overlay.materialize();
     assert_eq!(materialized.users[&owner].display_name, "Changed");
     assert!(materialized.standing_work_paused);
+}
+
+#[test]
+fn cold_read_set_gates_page_acls_tasks_terminal_runs_and_historical_questions() {
+    let (state, owner, bot, chat) = vault_state();
+    let mut replay = state;
+    let run = Id::new();
+    queue_run(&mut replay, owner, bot, chat, run, 4);
+    replay
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ))
+        .unwrap();
+    let question = Id::new();
+    let card = Id::new();
+    replay
+        .apply(&acted_event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "message": card,
+                "chat": chat,
+                "text": "Continue?",
+                "run": run,
+                "card": {
+                    "kind": "question",
+                    "question": question,
+                    "input": {"text": "Continue?"},
+                },
+            }),
+            6,
+        ))
+        .unwrap();
+    replay
+        .apply(&acted_event(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "question": question,
+                "message": card,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "question-call",
+                "input": {"text": "Continue?"},
+                "expires_at": null,
+            }),
+            7,
+        ))
+        .unwrap();
+    replay
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+            8,
+        ))
+        .unwrap();
+
+    let task = Id::new();
+    let task_view = TaskView {
+        task,
+        group: chat,
+        root_message: card,
+        thread: card,
+        owner,
+        assignee: None,
+        tags: Vec::new(),
+        needs: Vec::new(),
+        state: TaskState::Ready,
+        active_run: Some(run),
+        claimed_by: Some(bot),
+        created: Timestamp::UNIX_EPOCH,
+        changed_seq: Seq::from_i64(8).unwrap(),
+    };
+    let page = Id::new();
+    let acl = PageAcl {
+        owner,
+        access: PageAccess::OwnerOnly,
+        source_chat: chat,
+        bot,
+        read_only: false,
+    };
+    let mut snapshot = replay.cold_snapshot();
+    snapshot.tasks.insert(task, task_view.clone());
+    snapshot.page_acls.insert(page, acl.clone());
+
+    // A partial batch omits every one of these keys: each cold point read is
+    // unloaded rather than silently absent.
+    let cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
+    assert!(matches!(cold.page_acl(&page), Lookup::NotLoaded(_)));
+    assert!(matches!(cold.task(&task), Lookup::NotLoaded(_)));
+    assert!(matches!(cold.terminal_run(&run), Lookup::NotLoaded(_)));
+    assert!(matches!(cold.question(&question), Lookup::NotLoaded(_)));
+    let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
+    assert!(matches!(cold.task_mut(&task), Lookup::NotLoaded(_)));
+
+    let mut read_set = ReadSet::default();
+    read_set.insert_page_acl(page);
+    read_set.insert_task(task);
+    read_set.insert_terminal_run(run);
+    read_set.insert_question(question);
+    let mut loaded = ColdStore::from_snapshot(snapshot.clone(), read_set);
+    assert!(matches!(loaded.page_acl(&page), Lookup::Loaded(_)));
+    assert!(matches!(loaded.task(&task), Lookup::Loaded(_)));
+    assert!(matches!(loaded.task_mut(&task), Lookup::Loaded(_)));
+    assert!(matches!(loaded.terminal_run(&run), Lookup::Loaded(_)));
+    assert!(matches!(loaded.question(&question), Lookup::Loaded(_)));
+
+    // Writes in the current batch remain readable without a read-set entry.
+    let mut written = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::default());
+    written.insert_page_acl(page, acl);
+    written.insert_task(task, task_view);
+    written.insert_terminal_run(run, snapshot.terminal_runs[&run].clone());
+    written.insert_question(question, snapshot.questions[&question].clone());
+    written.push_message(snapshot.messages.get_first(card, chat).unwrap().clone());
+    assert!(matches!(written.page_acl(&page), Lookup::Loaded(_)));
+    assert!(matches!(written.task(&task), Lookup::Loaded(_)));
+    assert!(matches!(written.task_mut(&task), Lookup::Loaded(_)));
+    assert!(matches!(written.terminal_run(&run), Lookup::Loaded(_)));
+    assert!(matches!(written.question(&question), Lookup::Loaded(_)));
+    assert!(matches!(written.message(card, chat), Lookup::Loaded(_)));
 }
 
 #[test]

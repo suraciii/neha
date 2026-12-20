@@ -3,7 +3,7 @@
 //!
 //! 1. **Cluster Lease, Fencing Token, Watchdog & Kubernetes Supervisor Epoch /
 //!    Purge Tombstone** — mirrors `postgres/lease.rs`, `postgres/cluster.rs`,
-//!    and `crates/neha-supervisor-k8s/src/supervisor.rs` across arbitrary Pod
+//!    and `crates/neha-supervisor-k8s/src/supervisor/` across arbitrary Pod
 //!    partitions, delayed writes, watchdog firing, new-identity rejoin after
 //!    fencing, lease takeovers, epoch bumps, and Space purges. The Workspace
 //!    Archive/Restore model extends the same epoch and purge fencing to the
@@ -413,7 +413,7 @@ impl ClusterState {
         //    (`1..=pg_token`), including stale requests from a prior owner after takeover or re-acquire!
         for epoch in 1..=self.pg_token {
             let action = ClusterAction::SupervisorCreateOrStartWorker { epoch };
-            // Exact Supervisor checks (`supervisor.rs:137, 168, 1358-1361, 1891, 1952`):
+            // Exact Supervisor checks (`supervisor/`):
             // (a) `ensure_space_not_purged`
             // (b) `ensure_epoch_not_regressed(sup_cm_epoch, epoch)`
             // (c) `ensure_epoch_not_regressed(sup_pvc_epoch, epoch)`
@@ -748,7 +748,7 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
 // ---------------------------------------------------------------------------
 //
 // Mirrors the Space archive state machine (`space/workers/archive.rs`), the
-// Supervisor transfer endpoints (`supervisor.rs`), and the Space purge prefix
+// Supervisor transfer endpoints (`supervisor/`), and the Space purge prefix
 // deletion. The central safety invariant is that a Hosted Computer whose
 // Workspace ever held data never loses its PVC unless either a verified S3
 // archive exists or the Space itself was purged/reset/deleted deliberately.

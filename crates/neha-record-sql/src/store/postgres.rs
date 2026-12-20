@@ -42,7 +42,6 @@ use neha_record::state::{ReplayState, State, WakeupState};
 use neha_record::store::PruneEventsReport;
 
 use super::archive::WorkspaceArchiveRow;
-use super::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 #[cfg(test)]
 use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
 use super::read::{ReadRequest, ReadResponse};
@@ -55,6 +54,7 @@ use super::shared::{
     replay_events,
 };
 use super::sql_error::SqlError;
+use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
@@ -506,7 +506,7 @@ impl PostgresStore {
     /// Used when the projection-verifying checkpoint failed: the old owner is
     /// still going away, so the next owner must not wait for the lease expiry
     /// or miss the wake. The projection continuity check is skipped because it
-    /// is exactly what failed; a new owner rebuilds the projection.
+    /// is exactly what failed.
     pub async fn settle_handoff(&self, now: Timestamp) -> Result<(), SqlError> {
         let _write = self.write_lock.lock().await;
         if self.lease.node().is_fenced() {
@@ -899,7 +899,7 @@ impl PostgresStore {
         request: AppendRequest,
         planner: Option<AppendPlanner>,
     ) -> Result<PlannedAppend, SqlError> {
-        super::append_rules::validate(&request)?;
+        neha_record::store::append_rules::validate(&request)?;
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused

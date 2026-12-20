@@ -15,8 +15,9 @@ use crate::db::DbExec;
 use super::sql_error::SqlError as StoreError;
 use super::{
     AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, VaultValueWrite,
-    append_rules, auxiliary, billing,
+    auxiliary, billing,
 };
+use neha_record::store::append_rules;
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())

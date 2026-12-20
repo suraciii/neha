@@ -220,6 +220,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-space",
             "neha-space-api",
             "neha-loop",
+            "neha-bot",
             "neha-supervisor-docker",
             "neha-supervisor-k8s",
             "neha-wire",
@@ -295,9 +296,9 @@ VALID_NEHA_SPACE_TIERS = frozenset({1, 2, 3})
 # cycles and keeping `board` and `vault` mutually isolated).
 ISOLATED_T3_MODULES = frozenset({"board", "vault"})
 
-# Shrinking ratchet of existing production upward edges (and the single
-# `billing -> workers` cycle) in `crates/neha-space/src/`. Never add new entries
-# here; remove an entry in the same PR that removes the edge (stale entries fail).
+# Shrinking ratchet of existing production upward edges in
+# `crates/neha-space/src/`. Never add new entries here; remove an entry in the
+# same PR that removes the edge (stale entries fail).
 # Empty since PR 4.2: every upward edge is gone, and the empty set keeps
 # rejecting any new one.
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
@@ -1474,19 +1475,13 @@ def check_neha_space_layering(
                 )
                 continue
 
-            is_cycle = src_mod == "billing" and dst_mod == "workers"
-            if dst_tier > src_tier or is_cycle:
+            if dst_tier > src_tier:
                 if edge in allowlist:
                     seen_allowlisted.add(edge)
                 elif edge not in reported_edges:
                     reported_edges.add(edge)
-                    reason = (
-                        "`billing` must not depend on `workers` (breaks Billing Law 6)"
-                        if is_cycle
-                        else f"Tier {src_tier} `{src_mod}` must not depend upward on Tier {dst_tier} `{dst_mod}`"
-                    )
                     problems.append(
-                        f"{rel}:{lineno}: {reason} "
+                        f"{rel}:{lineno}: Tier {src_tier} `{src_mod}` must not depend upward on Tier {dst_tier} `{dst_mod}` "
                         f"(invert via a Tier <= {src_tier} seam or move coordination to Tier 3)"
                     )
 

@@ -18,13 +18,11 @@ pub use neha_record::store::{
 };
 
 pub mod append;
-pub mod append_rules;
 pub mod archive;
 pub mod auxiliary;
 pub mod background;
 pub mod billing;
 pub mod channel;
-pub mod cold_read;
 #[cfg(test)]
 mod contract;
 mod handle;
