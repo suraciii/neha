@@ -18,6 +18,8 @@ export interface DialogShellProps {
   titleId?: string;
   ariaLabel?: string;
   closeLabel: string;
+  /** Hide the corner Close: a surface that draws its own close control in the header (a palette's Cancel beside its field). */
+  hideClose?: boolean;
   /** Show the header's expand/collapse control. */
   expandable?: boolean;
   /** Accessible label of the expand control (defaults to the shared copy). */
@@ -233,17 +235,19 @@ export default function DialogShell(props: DialogShellProps) {
                 onClick={() => setExpanded((value) => !value)}
               />
             </Show>
-            <IconButton
-              ref={(element) => props.closeRef?.(element)}
-              icon="x"
-              label={props.closeLabel}
-              class="dialog__close"
-              shape="square"
-              disabled={closeDisabled()}
-              onClick={() => {
-                if (!closeDisabled()) close();
-              }}
-            />
+            <Show when={!props.hideClose}>
+              <IconButton
+                ref={(element) => props.closeRef?.(element)}
+                icon="x"
+                label={props.closeLabel}
+                class="dialog__close"
+                shape="square"
+                disabled={closeDisabled()}
+                onClick={() => {
+                  if (!closeDisabled()) close();
+                }}
+              />
+            </Show>
           </header>
           <Show when={!props.rawBody} fallback={props.children}>
             <Show

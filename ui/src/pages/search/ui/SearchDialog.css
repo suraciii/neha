@@ -2,16 +2,33 @@
   /* --------------------------------------------------------- the search --- */
 
   /* The search surface covers the client like Settings, as a command palette:
-     one field, one scope, and the grouped matches scrolling under them. It
-     sizes to its content between a comfortable floor and a viewport clamp. */
+     the field, the narrowing chips, and the grouped matches scrolling under
+     them. On a wide screen it hangs from the top of its layer at a reading
+     width; on a phone it is the sheet every dialog is. */
 
   @media (width > 900px) {
-    .search {
-      width: min(100%, 760px);
-      height: auto;
-      min-height: min(320px, calc(100vh - 96px));
-      max-height: min(680px, calc(100vh - 96px));
+    .search__layer {
+      --search-top: clamp(40px, 10vh, 112px);
+
+      align-items: start;
+      padding-top: var(--search-top);
     }
+
+    .search {
+      width: min(100%, 660px);
+      height: auto;
+      min-height: min(360px, calc(100vh - var(--search-top) - var(--sp-6)));
+      max-height: min(660px, calc(100vh - var(--search-top) - var(--sp-6)));
+    }
+  }
+
+  /* The head is the field and its Cancel; the chips follow at once, so no
+     rule is drawn under them. */
+
+  .search > .dialog__head {
+    gap: var(--gap-cluster);
+    padding: var(--sp-3) var(--inset-dialog-inline) 0;
+    border-bottom: 0;
   }
 
   .search__field {
@@ -19,6 +36,37 @@
     width: auto;
     min-width: 0;
   }
+
+  /* The field is a wide bubble at the composer's height: a soft fill with no
+     edge, so the shared focus ring is the one line it draws. */
+
+  .search__field.search-input {
+    height: var(--h-composer);
+    border-color: transparent;
+    border-radius: var(--r-xl);
+    background: var(--accent-wash);
+  }
+
+  .search__field .search-input__icon {
+    left: var(--sp-3);
+  }
+
+  .search__field .search-input__field {
+    padding-left: 40px;
+    font-size: var(--text-lg);
+  }
+
+  /* Cancel is a word at the field's own height, not a cross in the corner. */
+
+  .search__cancel {
+    min-height: var(--h-composer);
+    padding-inline: var(--sp-2);
+    color: var(--ink);
+    font-size: var(--text-lg);
+  }
+
+  /* The three narrowings are chips of one height. They wrap at a phone's
+     width rather than widening the surface. */
 
   .search__filters {
     display: flex;
@@ -29,37 +77,53 @@
     padding: var(--sp-3) var(--inset-dialog-inline) 0;
   }
 
-  .search__filter {
-    display: inline-flex;
-    min-width: 0;
-    max-width: 100%;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .search__filter-label {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
+  /* A value chip is the shared chip's surface over a native select: the chip
+     says the chosen value, and the select's own list keeps the kinds apart.
+     The chip's states are spelled here rather than borrowed from
+     `.chip--button`, whose background shorthand would drop the chevron. */
 
   .search__select {
-    field-sizing: content;
+    display: inline-block;
     width: auto;
     min-width: 0;
-    max-width: 18ch;
+    max-width: min(100%, 22ch);
     height: var(--h-ctl-sm);
     min-height: var(--h-ctl-sm);
-    padding: 0 30px 0 8px;
-    font-size: var(--text-sm);
-  }
-
-  .search__filter-clear {
-    padding-inline: var(--sp-1);
+    padding: 0 30px 0 var(--sp-3);
+    border-color: var(--line);
+    border-radius: var(--r-pill);
+    background-color: var(--raised);
     color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: normal;
+    text-overflow: ellipsis;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+    field-sizing: content;
   }
 
-  .search__filter-clear:hover:not(:disabled) {
+  /* `:where` keeps the pointer's rule under a chosen value, so a chip that is
+     narrowed to keeps its fill while it is hovered. */
+  .search__select:where(:hover:not(:disabled)) {
+    border-color: var(--line-strong);
+    background-color: var(--sunken);
+  }
+
+  /* A chosen value reads like a chosen chip everywhere: the soft fill, the
+     strong edge, and the ink itself. */
+
+  .search__select.is-active {
+    border-color: var(--line-strong);
+    background-color: var(--accent-soft);
     color: var(--ink);
+    font-weight: 500;
+  }
+
+  .search__clear,
+  .search__older {
+    margin-top: var(--sp-4);
   }
 
   .search__body {
@@ -80,16 +144,14 @@
     overflow-wrap: anywhere;
   }
 
-  /* Before the first words, the body names what a search covers instead of
-     drawing an empty panel; recent visits sit above the reminder. */
+  /* Before the first words, the body offers what was opened this visit and
+     the conversations to narrow to; nothing in it lists what a search
+     covers. */
 
-  .search__hint {
-    padding: var(--sp-2);
-    color: var(--ink-4);
-  }
-
-  .search__recent + .search__hint {
+  .search__recent + .search__scopes {
     margin-top: var(--sp-4);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
   }
 
   .search__group + .search__group {
@@ -119,18 +181,23 @@
     border-top: 1px solid var(--line);
   }
 
+  /* The row is the kind's tile, the words, and the mark that says it opens. */
+
   .search__row {
     display: grid;
-    gap: 2px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--sp-3);
+    align-items: center;
     width: 100%;
-    padding: 10px 8px;
-    border-radius: var(--r-sm);
+    padding: var(--sp-2);
+    border-radius: var(--r-md);
     cursor: pointer;
     text-align: left;
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .search__row:hover {
+  .search__row:hover,
+  .search__row[aria-current="true"] {
     background: var(--ink-hover-soft);
   }
 
@@ -138,16 +205,22 @@
     background: var(--accent-wash);
   }
 
-  .search__row-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
+  /* The tile is a control step square, so it grows with the phone's controls. */
+
+  .search__row-icon {
+    display: grid;
+    place-items: center;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-3);
   }
 
-  .search__row-head .icon {
-    flex: none;
-    color: var(--ink-4);
+  .search__row-body {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
   }
 
   .search__row-title {
@@ -161,19 +234,23 @@
   }
 
   .search__row-snippet {
-    display: -webkit-box;
+    min-width: 0;
     overflow: hidden;
     color: var(--ink-2);
     font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .search__row-meta {
     color: var(--ink-4);
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
+  }
+
+  .search__row-end {
+    flex: none;
+    color: var(--ink-4);
   }
 
   /* The typed words mark the matching run without changing the row's words. */
@@ -184,10 +261,6 @@
     background: var(--accent-soft);
     color: var(--ink);
     font-weight: 600;
-  }
-
-  .search__older {
-    margin-top: var(--sp-4);
   }
 
   /* The keyboard hints sit under the list as quiet key caps. */
@@ -220,16 +293,25 @@
   }
 
   @media (max-width: 900px) {
-    .search__filters {
-      padding: var(--sp-3) var(--inset-dialog-inline) 0;
-    }
     .search__body {
       padding: var(--sp-3) var(--inset-dialog-inline) var(--sp-5);
     }
+
+    /* The chips keep one height and one reading size on a phone: a select
+       under 16px would zoom the page when its list opens. They give up their
+       spare inline padding so the three still sit on one line at 390. */
     .search__select {
+      height: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
+      padding-left: var(--sp-2);
       font-size: 16px;
     }
+
+    .search__filters .chip--button {
+      padding-inline: var(--sp-2);
+      font-size: 16px;
+    }
+
     .search__row {
       min-height: var(--h-ctl-lg);
     }

@@ -270,11 +270,14 @@ describe("the search surface", () => {
     await openSearch(view);
     await type(view, "launch");
     await waitFor(() => expect(headings(view)).toContain("Groups"));
-    const filter = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")].find(
-      (known) => known.textContent?.includes("Group"),
+    // The scope chip is the first value chip; its own list keeps the kinds
+    // apart under headings.
+    const select = view.baseElement.querySelector<HTMLSelectElement>(".search__select");
+    if (!select) throw new Error("no scope narrowing");
+    expect(select.getAttribute("aria-label")).toBe("Scope");
+    expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toContain(
+      "Groups",
     );
-    const select = filter?.querySelector<HTMLSelectElement>("select");
-    if (!select) throw new Error("no Group narrowing");
     const result = rows(view).find((row) => row.textContent?.includes("Launch"))!;
     flush(() => fireEvent.click(result));
     await waitFor(() =>
@@ -284,9 +287,7 @@ describe("the search surface", () => {
 
     await openSearch(view);
     await type(view, "launch");
-    const narrowed = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")]
-      .find((known) => known.textContent?.includes("Group"))
-      ?.querySelector<HTMLSelectElement>("select");
+    const narrowed = view.baseElement.querySelector<HTMLSelectElement>(".search__select");
     if (!narrowed) throw new Error("no Group narrowing after reopen");
     flush(() => fireEvent.change(narrowed, { target: { value: "group:g1" } }));
     await waitFor(() => expect(lastSearch().chat).toBe("g1"));
@@ -524,6 +525,25 @@ describe("the search surface", () => {
     await waitFor(() => expect(element(view, ".search-input__field")).toBeTruthy());
   });
 
+  it("closes from the Cancel beside the field and returns to the entry with the draft intact", async () => {
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    const composer = element<HTMLTextAreaElement>(view, "textarea");
+    composer.focus();
+    flush(() => fireEvent.input(composer, { target: { value: "unsent words" } }));
+    const entry = await openSearch(view);
+    await type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    // The surface has one close control: the word beside the field, not a
+    // cross in the corner.
+    expect(view.baseElement.querySelector(".search .dialog__close")).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Cancel")));
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
+    expect(document.activeElement).toBe(entry);
+    expect(composer.value).toBe("unsent words");
+  });
+
   it("groups the answer by kind, with where, who, when, and the words", async () => {
     space.chats = [space.chat, space.otherChat, space.thirdChat];
     space.searchAnswers.budget = groupedAnswer();
@@ -676,8 +696,12 @@ describe("the search surface", () => {
     const recent = element(view, ".search__recent");
     expect(recent.textContent).toContain("Recent visits");
     expect(recent.textContent).toContain("Sage");
-    expect(rows(view)).toHaveLength(1);
-    flush(() => fireEvent.click(rows(view)[0]!));
+    // The conversations offered below are not visits.
+    expect(recent.querySelectorAll(".search__row")).toHaveLength(1);
+    expect(
+      element(view, ".search__scopes").querySelectorAll(".search__row").length,
+    ).toBeGreaterThan(0);
+    flush(() => fireEvent.click(recent.querySelector<HTMLElement>(".search__row")!));
     await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
   });
 

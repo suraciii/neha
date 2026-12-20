@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
@@ -162,17 +162,18 @@ describe("the command palette", () => {
     expect(rowTexts()[0]).not.toContain("forecast draft");
   });
 
-  it("restores the empty hint immediately on clear", async () => {
+  it("restores the blank surface immediately on clear", async () => {
     const { type, onSearch } = openSearch();
-    const hint = document.querySelector(".search__hint")?.textContent;
-    expect(hint).toBe("Messages · Files · Pages · Bots · Groups · Boards · Canvas");
+    // The blank surface lists nothing: not what a search covers.
+    expect(document.querySelector(".search__body")?.textContent).toBe("");
     type("budget");
     await vi.runAllTimersAsync();
     expect(rowTexts()).toHaveLength(1);
 
     type("  ");
+    expect(document.querySelector(".search__list")).toBeNull();
     expect(rowTexts()).toHaveLength(0);
-    expect(document.querySelector(".search__hint")?.textContent).toBe(hint);
+    expect(document.querySelector(".search__body")?.textContent).toBe("");
     await vi.runAllTimersAsync();
     expect(onSearch).toHaveBeenCalledTimes(1);
   });
@@ -294,7 +295,7 @@ describe("the command palette", () => {
     expect(first.textContent?.match(/budget/gi) ?? []).toHaveLength(2);
   });
 
-  it("merges the mutually exclusive filters into one Scope and clears them in one press", async () => {
+  it("shows each narrowing as a chip that says its value, merges the kinds into one Scope, and clears in one press", async () => {
     const bots = [{ id: "b1", name: "Scout" } as unknown as Bot];
     const groups = [{ id: "g1", name: "Launch" } as unknown as Group];
     const boards = [{ board: "bd1", name: "Roadmap" } as unknown as BoardView];
@@ -304,18 +305,29 @@ describe("the command palette", () => {
     const { field, type } = openSearch({ onSearch, bots, groups, boards });
     type("budget");
     await vi.runAllTimersAsync();
-    // Scope is the first select, Time the second; Bot/Group/Board no longer
+    // Scope is the first chip, Time the second; Bot/Group/Board no longer
     // occupy three separate mutually-exclusive controls.
     const selects = [...document.querySelectorAll<HTMLSelectElement>(".search__select")];
     expect(selects).toHaveLength(2);
-    // Both filter selects are the shared Field Select, so their surface and
-    // chevron match every other select in the client.
+    // Both chips are the shared Field Select under the chip surface.
     expect(selects.every((select) => select.classList.contains("select"))).toBe(true);
     const [scope, range] = selects;
     if (!scope || !range) throw new Error("no filter selects");
     const values = [...scope.options].map((option) => option.value);
     expect(values).toEqual(["all", "bot:b1", "group:g1", "board:bd1"]);
-    expect(scope.textContent).toContain("Group: Launch");
+    // A chip says the value alone; the kind is the heading above it in the
+    // select's own list, and each chip keeps its accessible name.
+    expect(scope.textContent).toContain("Launch");
+    expect(scope.textContent).not.toContain("Group:");
+    expect([...scope.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
+      "Bots",
+      "Groups",
+      "Boards",
+    ]);
+    expect(scope.getAttribute("aria-label")).toBe("Scope");
+    expect(range.getAttribute("aria-label")).toBe("Time");
+    expect(scope.classList.contains("is-active")).toBe(false);
+    expect(range.classList.contains("is-active")).toBe(false);
 
     flush(() => fireEvent.change(scope, { target: { value: "bot:b1" } }));
     await vi.advanceTimersByTimeAsync(0);
@@ -327,6 +339,7 @@ describe("the command palette", () => {
       since: null,
       older: false,
     });
+    expect(scope.classList.contains("is-active")).toBe(true);
 
     // Changing the Scope replaces the previous entity rather than stacking.
     flush(() => fireEvent.change(scope, { target: { value: "group:g1" } }));
@@ -339,6 +352,7 @@ describe("the command palette", () => {
     flush(() => fireEvent.click(screen.getByRole("button", { name: "With a File" })));
     flush(() => fireEvent.change(range, { target: { value: "day" } }));
     await vi.advanceTimersByTimeAsync(0);
+    expect(range.classList.contains("is-active")).toBe(true);
     expect(onSearch).toHaveBeenLastCalledWith(
       "budget",
       expect.objectContaining({
@@ -361,25 +375,32 @@ describe("the command palette", () => {
     });
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(scope.value).toBe("all");
+    expect(scope.classList.contains("is-active")).toBe(false);
+    expect(range.classList.contains("is-active")).toBe(false);
     expect(document.activeElement).toBe(field);
   });
 
-  it("shows recent visits in the empty state and opens one", () => {
+  it("shows recent visits above the conversations to narrow to, and opens one visit", () => {
     const recent: RecentSearchVisit[] = [
       {
         kind: "message",
         result: { id: "m9", place: "h1", message: "m9", snippet: "the last note" },
       },
     ];
-    const { onOpen, onClose } = openSearch({ recent });
+    const bots = [{ id: "b1", name: "Scout" } as unknown as Bot];
+    const { onOpen, onClose } = openSearch({ recent, bots });
     const section = document.querySelector(".search__recent");
     expect(section?.getAttribute("aria-label")).toBe("Recent visits");
     expect(section?.textContent).toContain("Recent visits");
+    // The conversations follow the visits under their own heading.
+    const scopes = document.querySelector(".search__scopes");
+    expect(scopes?.getAttribute("aria-label")).toBe("Search in a conversation");
+    expect(scopes?.textContent).toContain("Search in a conversation");
+    expect(scopes?.textContent).toContain("Scout");
     const row = section?.querySelector<HTMLButtonElement>(".search__row");
     if (!row) throw new Error("no recent row");
     expect(row.getAttribute("role")).toBeNull();
     expect(row.textContent).toContain("the last note");
-    expect(document.querySelector(".search__hint")).not.toBeNull();
 
     flush(() => fireEvent.click(row));
     expect(onOpen).toHaveBeenCalledWith(
@@ -387,6 +408,114 @@ describe("the command palette", () => {
       expect.objectContaining({ id: "m9", snippet: "the last note" }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("narrows to a conversation from the blank surface and hands the keyboard back", async () => {
+    const bots = [
+      { id: "b1", name: "Scout" },
+      { id: "b2", name: "Quill" },
+    ] as unknown as Bot[];
+    const groups = [{ id: "g1", name: "Launch" }] as unknown as Group[];
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValue(match);
+    const { field, type } = openSearch({ onSearch, bots, groups });
+    expect(document.querySelector(".search__recent")).toBeNull();
+    const shortcuts = [
+      ...document.querySelectorAll<HTMLButtonElement>(".search__scopes .search__row"),
+    ];
+    expect(shortcuts.map((row) => row.textContent)).toEqual(["Scout", "Quill", "Launch"]);
+    expect(shortcuts[0]?.getAttribute("aria-label")).toBe("Search in Scout");
+    expect(shortcuts[0]?.getAttribute("aria-current")).toBeNull();
+
+    // The press lands on the row, so the keyboard is on it: only the
+    // shortcut's own focus hand-off brings it back to the field.
+    shortcuts[0]?.focus();
+    expect(document.activeElement).toBe(shortcuts[0]);
+    flush(() => fireEvent.click(shortcuts[0] as HTMLButtonElement));
+    await vi.advanceTimersByTimeAsync(0);
+    // No words were asked for: the chip alone already says the scope.
+    expect(onSearch).not.toHaveBeenCalled();
+    const scope = document.querySelector<HTMLSelectElement>("#search-scope");
+    expect(scope?.value).toBe("bot:b1");
+    expect(scope?.classList.contains("is-active")).toBe(true);
+    expect(shortcuts[0]?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(field);
+
+    type("budget");
+    await vi.runAllTimersAsync();
+    expect(onSearch).toHaveBeenLastCalledWith("budget", expect.objectContaining({ bot: "b1" }));
+  });
+
+  it("hands the one reset that moves on from no matches", async () => {
+    const bots = [{ id: "b1", name: "Scout" } as unknown as Bot];
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValue({ groups: [] });
+    const { field, type } = openSearch({ onSearch, bots });
+    const body = () => {
+      const found = document.querySelector<HTMLElement>(".search__body");
+      if (!found) throw new Error("no search body");
+      return found;
+    };
+
+    // Words alone: the reset clears the words.
+    type("zzz");
+    await vi.runAllTimersAsync();
+    expect(body().textContent).toContain("No matches for “zzz”.");
+    expect(body().textContent).toContain("Try different words.");
+    expect(within(body()).queryByRole("button", { name: "Clear filters" })).toBeNull();
+    flush(() => fireEvent.click(within(body()).getByRole("button", { name: "Clear search" })));
+    expect(field.value).toBe("");
+    expect(body().textContent).not.toContain("No matches");
+    expect(document.activeElement).toBe(field);
+
+    // Words under a narrowing: the reset clears the filters and keeps the
+    // words.
+    const scope = document.querySelector<HTMLSelectElement>("#search-scope");
+    if (!scope) throw new Error("no scope chip");
+    flush(() => fireEvent.change(scope, { target: { value: "bot:b1" } }));
+    type("zzz");
+    await vi.runAllTimersAsync();
+    expect(body().textContent).toContain("No matches for “zzz”.");
+    expect(body().textContent).toContain("Try widening the search.");
+    flush(() => fireEvent.click(within(body()).getByRole("button", { name: "Clear filters" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(field.value).toBe("zzz");
+    expect(scope.value).toBe("all");
+    expect(onSearch).toHaveBeenLastCalledWith("zzz", expect.objectContaining({ bot: null }));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("closes from Cancel, the surface's one close control, and returns the focus", () => {
+    const opener = document.createElement("button");
+    opener.type = "button";
+    document.body.append(opener);
+    const [open, setOpen] = createSignal(true);
+    const onClose = vi.fn(() => setOpen(false));
+    opener.focus();
+    render(() => (
+      <Show when={open()}>
+        <SearchDialog
+          account={account}
+          bots={[]}
+          groups={[]}
+          boards={[]}
+          users={[]}
+          onSearch={vi.fn(async () => match)}
+          onOpen={() => true}
+          onClose={onClose}
+        />
+      </Show>
+    ));
+    // No cross in the corner: Cancel beside the field is the way out.
+    expect(document.querySelector(".search .dialog__close")).toBeNull();
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".search")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 
   it("lists keyboard hints in the footer with Kbd caps", () => {

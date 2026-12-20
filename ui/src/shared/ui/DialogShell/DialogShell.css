@@ -152,8 +152,9 @@
 
   @media (max-width: 900px) {
     /* The Settings and Search dialogs are the phone's sheets: they rise over a
-       scrim with rounded top corners, and their header floats as a title pill
-       beside the close circle. */
+       scrim with rounded top corners. A titled header floats as a title pill
+       beside the close circle; a caller that owns its whole head (Search's
+       field and Cancel) draws it in its own page sheet. */
     .dialog-layer {
       padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
       background: var(--scrim);

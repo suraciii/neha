@@ -68,6 +68,10 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
 // kind's name, "Group" above all.
 const NEUTRAL_KIND: MessageKey = "browse.category.other";
 
+// How many conversations a blank surface offers as a scope. The rest stay one
+// chip press away, so the blank surface never grows into a second roster.
+const SCOPE_SHORTCUTS = 6;
+
 /** What the surface asks the Space for besides the words. */
 export interface SearchFilters {
   bot: string | null;
@@ -151,13 +155,21 @@ function ResultRow(props: {
   // An option in the combobox listbox keeps the keyboard in the field; a
   // recent row is an ordinary button.
   option?: { id: string; selected: boolean };
+  // The mark at the row's end: a result opens in place, a scope shortcut
+  // narrows the surface.
+  end?: IconName;
+  // A shortcut names what it does, since its visible words are only a name.
+  ariaLabel?: string;
+  current?: boolean;
+  class?: string;
   onOpen: () => void;
   onHover?: () => void;
 }) {
   const title = () => props.result.title ?? props.result.snippet ?? "";
   const content = () => (
     <>
-      <span class="search__row-head">
+      {/* A Bot shows its picture; every other kind its mark in a quiet tile. */}
+      <span class="search__row-icon">
         <Show
           when={props.kind === "bot" ? props.result.title : null}
           fallback={<Icon name={kindIcon(props.kind)} size="sm" />}
@@ -167,23 +179,34 @@ function ResultRow(props: {
             return <BotAvatar name={name()} picture={known()?.picture} size="sm" />;
           }}
         </Show>
+      </span>
+      <span class="search__row-body">
         <span class="search__row-title">
           <Highlighted text={title()} query={props.query} />
         </span>
+        <Show when={props.result.title != null && props.result.snippet != null}>
+          <span class="search__row-snippet">
+            <Highlighted text={props.result.snippet ?? ""} query={props.query} />
+          </span>
+        </Show>
+        <Show when={props.meta !== ""}>
+          <span class="search__row-meta">{props.meta}</span>
+        </Show>
       </span>
-      <Show when={props.result.title != null && props.result.snippet != null}>
-        <span class="search__row-snippet">
-          <Highlighted text={props.result.snippet ?? ""} query={props.query} />
-        </span>
-      </Show>
-      <span class="search__row-meta">{props.meta}</span>
+      <Icon name={props.end ?? "chevron-right"} size="sm" class="search__row-end" />
     </>
   );
   return (
     <Show
       when={props.option}
       fallback={
-        <button class="search__row" type="button" onClick={() => props.onOpen()}>
+        <button
+          class={["search__row", props.class ?? ""].filter(Boolean).join(" ")}
+          type="button"
+          aria-label={props.ariaLabel}
+          aria-current={props.current ? "true" : undefined}
+          onClick={() => props.onOpen()}
+        >
           {content()}
         </button>
       }
@@ -357,6 +380,13 @@ export default function SearchDialog(props: SearchDialogProps) {
     input?.focus();
   }
 
+  // Clearing the words leaves every narrowing as it is and hands the keyboard
+  // back to the blank surface.
+  function clearQuery() {
+    typeQuery("");
+    input?.focus();
+  }
+
   function onCompositionStart() {
     composing = true;
     clearTimer();
@@ -472,6 +502,18 @@ export default function SearchDialog(props: SearchDialogProps) {
     ),
   );
 
+  // The conversations a blank surface offers as a scope: Bots first, then
+  // Groups, each one already readable by this account.
+  const scopeShortcuts = createMemo(() => {
+    const bots = props.bots.map((bot) => ({ kind: "bot" as const, id: bot.id, name: bot.name }));
+    const groups = props.groups.map((group) => ({
+      kind: "group" as const,
+      id: group.id,
+      name: group.name,
+    }));
+    return [...bots, ...groups].slice(0, SCOPE_SHORTCUTS);
+  });
+
   // The highlighted row wraps around; Enter opens it, or the first row when
   // the pointer never chose one.
   const effectiveActive = () => {
@@ -503,6 +545,19 @@ export default function SearchDialog(props: SearchDialogProps) {
 
   function hasActiveFilters(): boolean {
     return scope().kind !== "all" || fileOnly() || range() !== "any";
+  }
+
+  function isScope(kind: "bot" | "group", id: string): boolean {
+    const current = scope();
+    return current.kind !== "all" && current.kind === kind && current.id === id;
+  }
+
+  // A shortcut narrows the surface to one conversation and hands the keyboard
+  // back to the field, ready for the words.
+  function limitScope(kind: "bot" | "group", id: string) {
+    setScope({ kind, id });
+    narrow();
+    input?.focus();
   }
 
   function openResult(kind: SearchKind, result: SearchResult) {
@@ -539,12 +594,19 @@ export default function SearchDialog(props: SearchDialogProps) {
     openResult(item.kind, item.result);
   }
 
+  // The two value chips are native selects styled as the shared chip: each
+  // keeps its own accessible name, so the chip's visible words stay the value.
+  const scopeChipClass = () => `search__select${scope().kind === "all" ? "" : " is-active"}`;
+  const rangeChipClass = () => `search__select${range() === "any" ? "" : " is-active"}`;
+
   return (
     <DialogShell
       ariaLabel={t("search.title")}
       closeLabel={t("search.close")}
+      hideClose
       size="lg"
       class="search"
+      layerClass="search__layer"
       rawBody
       initialFocus={() => input}
       onClose={props.onClose}
@@ -565,58 +627,51 @@ export default function SearchDialog(props: SearchDialogProps) {
           onKeyDown={onFieldKeyDown}
         />
       )}
+      // Cancel sits beside the field, where the eye already is, and is the
+      // surface's one close control.
+      headerActions={
+        <Button variant="ghost" class="search__cancel" onClick={props.onClose}>
+          {t("common.cancel")}
+        </Button>
+      }
     >
-      {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are a chip pair over selects and a toggle, not a form fieldset. */}
       <div class="search__filters" role="group" aria-label={t("search.filters")}>
-        <label class="search__filter" for="search-scope">
-          <span class="search__filter-label">{t("search.scope")}</span>
-          <Select
-            id="search-scope"
-            inline
-            size="sm"
-            class="search__select"
-            value={scopeValue()}
-            onChange={(event) => {
-              setScope(parseScope(event.currentTarget.value));
-              narrow();
-            }}
-          >
-            <option value="all">{t("search.scope.all")}</option>
-            <Show when={props.bots.length > 0}>
-              <optgroup label={t("search.kind.bot")}>
-                <For each={props.bots}>
-                  {(known) => (
-                    <option value={`bot:${known.id}`}>
-                      {t("search.filter.bot")}: {known.name}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            </Show>
-            <Show when={props.groups.length > 0}>
-              <optgroup label={t("search.kind.group")}>
-                <For each={props.groups}>
-                  {(known) => (
-                    <option value={`group:${known.id}`}>
-                      {t("search.filter.group")}: {known.name}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            </Show>
-            <Show when={props.boards.length > 0}>
-              <optgroup label={t("search.kind.board")}>
-                <For each={props.boards}>
-                  {(known) => (
-                    <option value={`board:${known.board}`}>
-                      {t("search.filter.board")}: {known.name}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            </Show>
-          </Select>
-        </label>
+        <Select
+          id="search-scope"
+          class={scopeChipClass()}
+          ariaLabel={t("search.scope")}
+          value={scopeValue()}
+          onChange={(event) => {
+            setScope(parseScope(event.currentTarget.value));
+            narrow();
+          }}
+        >
+          <option value="all">{t("search.scope.all")}</option>
+          <Show when={props.bots.length > 0}>
+            {/* The group heading keeps a Bot's name apart from a Group's or a
+                Board's of the same name without repeating the kind in the chip. */}
+            <optgroup label={t("search.kind.bot")}>
+              <For each={props.bots}>
+                {(known) => <option value={`bot:${known.id}`}>{known.name}</option>}
+              </For>
+            </optgroup>
+          </Show>
+          <Show when={props.groups.length > 0}>
+            <optgroup label={t("search.kind.group")}>
+              <For each={props.groups}>
+                {(known) => <option value={`group:${known.id}`}>{known.name}</option>}
+              </For>
+            </optgroup>
+          </Show>
+          <Show when={props.boards.length > 0}>
+            <optgroup label={t("search.kind.board")}>
+              <For each={props.boards}>
+                {(known) => <option value={`board:${known.board}`}>{known.name}</option>}
+              </For>
+            </optgroup>
+          </Show>
+        </Select>
         <FilterChip
           active={fileOnly()}
           onClick={() => {
@@ -624,31 +679,23 @@ export default function SearchDialog(props: SearchDialogProps) {
             narrow();
           }}
         >
+          <Icon name="paperclip" size="sm" />
           {t("search.filter.file")}
         </FilterChip>
-        <label class="search__filter" for="search-range">
-          <span class="search__filter-label">{t("search.filter.range")}</span>
-          <Select
-            id="search-range"
-            inline
-            size="sm"
-            class="search__select"
-            value={range()}
-            onChange={(event) => {
-              setRange(event.currentTarget.value as SearchRange);
-              narrow();
-            }}
-          >
-            <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
-              {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
-            </For>
-          </Select>
-        </label>
-        <Show when={hasActiveFilters()}>
-          <Button variant="link" class="search__filter-clear" onClick={clearFilters}>
-            {t("search.filter.clear")}
-          </Button>
-        </Show>
+        <Select
+          id="search-range"
+          class={rangeChipClass()}
+          ariaLabel={t("search.filter.range")}
+          value={range()}
+          onChange={(event) => {
+            setRange(event.currentTarget.value as SearchRange);
+            narrow();
+          }}
+        >
+          <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
+            {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
+          </For>
+        </Select>
       </div>
       <section
         class="search__body"
@@ -678,11 +725,33 @@ export default function SearchDialog(props: SearchDialogProps) {
               </ul>
             </section>
           </Show>
-          <p class="search__state search__state-text search__hint">
-            {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.page")} ·{" "}
-            {t("search.kind.bot")} · {t("search.kind.group")} · {t("search.kind.board")} ·{" "}
-            {t("search.kind.canvas")}
-          </p>
+          {/* With nothing to recall, the surface offers the conversations to
+              narrow to instead of an empty list. */}
+          <Show when={scopeShortcuts().length > 0}>
+            <section class="search__scopes" aria-label={t("search.scopes")}>
+              <h2 class="search__heading">{t("search.scopes")}</h2>
+              <ul class="search__results">
+                <For each={scopeShortcuts()}>
+                  {(known) => (
+                    <li>
+                      <ResultRow
+                        kind={known.kind}
+                        result={{ id: known.id, title: known.name, place: known.id }}
+                        meta=""
+                        query=""
+                        bots={props.bots}
+                        end="arrow-up-right"
+                        ariaLabel={t("search.scope.in", { name: known.name })}
+                        current={isScope(known.kind, known.id)}
+                        class="search__row--scope"
+                        onOpen={() => limitScope(known.kind, known.id)}
+                      />
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
         </Show>
         <Show when={error()}>
           {(said) => (
@@ -701,10 +770,27 @@ export default function SearchDialog(props: SearchDialogProps) {
           <Show
             when={resultGroups().length > 0}
             fallback={
+              // A blank answer hands the reader the one reset that moves them
+              // on: the filters go and the words stay, or the words go.
               <EmptyState
                 class="search__state"
                 live
+                icon="search"
                 title={t("search.empty", { query: query().trim() })}
+                description={
+                  hasActiveFilters() ? t("search.empty.filteredHint") : t("search.empty.hint")
+                }
+                action={
+                  hasActiveFilters() ? (
+                    <Button variant="quiet" onClick={clearFilters}>
+                      {t("search.filter.clear")}
+                    </Button>
+                  ) : (
+                    <Button variant="quiet" onClick={clearQuery}>
+                      {t("common.clearSearch")}
+                    </Button>
+                  )
+                }
               />
             }
           >
@@ -751,6 +837,13 @@ export default function SearchDialog(props: SearchDialogProps) {
                   {t("search.older")}
                 </Button>
               </Show>
+            </Show>
+            {/* One reset per surface: with matches it closes the list, and
+                without any the empty state holds it instead. */}
+            <Show when={hasActiveFilters()}>
+              <Button variant="quiet" class="search__clear" onClick={clearFilters}>
+                {t("search.filter.clear")}
+              </Button>
             </Show>
           </Show>
         </Show>
