@@ -1363,6 +1363,33 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".thread-view")).toBeNull();
   });
 
+  it("keeps a Group able to send while the Model list has not loaded", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const sent: string[] = [];
+    const screen = view({
+      group,
+      bots: [bot],
+      models: undefined,
+      providers: modelProviders,
+      onSend: async (text) => {
+        sent.push(text);
+        return "sent";
+      },
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "hello group" } }));
+    fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
+    await waitFor(() => expect(sent).toEqual(["hello group"]));
+  });
+
   it("opens a Thread with its composer focused from a Group reply icon", async () => {
     const group: Group = {
       id: "g1",

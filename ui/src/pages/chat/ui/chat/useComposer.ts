@@ -178,6 +178,7 @@ export function createComposer(
   blocked: () => boolean = () => false,
   keep?: ComposerContextKeep,
   modelChoice?: ComposerModelChoice,
+  editsAllowed?: () => boolean,
 ) {
   // Seed the initial reply parts once; the effect below tracks later slot updates.
   const initialSlot = untrack(() => keep?.current?.());
@@ -577,6 +578,10 @@ export function createComposer(
   // Model list has not loaded; only the press is redirected to the chooser.
   const canSend = () => !blocked() && hasContent();
   const canSubmit = () => canSend() || (choosingModel() && hasContent());
+  // Attachments are local draft edits: they stay available while the Model
+  // list loads or a Model choice is pending, and are refused only when the
+  // composer itself is locked for a Bot with no usable Model.
+  const canEditAttachments = () => (editsAllowed ? editsAllowed() : !blocked()) || choosingModel();
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
@@ -728,7 +733,7 @@ export function createComposer(
   }
 
   function onPaste(event: ClipboardEvent) {
-    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
+    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
     setDropNotice(null);
     const pasted = Array.from(event.clipboardData?.files ?? []);
     if (pasted.length === 0) return;
@@ -737,7 +742,7 @@ export function createComposer(
   }
 
   function onDragOver(event: DragEvent) {
-    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
+    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
     if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     setDragging(true);
@@ -757,7 +762,7 @@ export function createComposer(
   function onDrop(event: DragEvent) {
     setDragging(false);
     setDropNotice(null);
-    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
+    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
     const folder = droppedFolder(event);
     if (folder !== null) {
       // A folder is never an attachment, whatever the shell answers later.

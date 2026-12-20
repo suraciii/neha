@@ -1004,12 +1004,14 @@ export default function ChatView(props: ChatViewProps) {
     identity,
     timeline.joinFoot,
     sendFromView,
-    // A Bot is not ready to send while its Model list is still loading or its
-    // Model cannot run; only the press opens the chooser in the one case
-    // above. The Space's own admission stays the final guard.
-    () => (modelsLoaded() ? modelReadiness() !== "ready" : true),
+    // A single Chat's Bot is not ready to send while its Model list is still
+    // loading or its Model cannot run; only the press opens the chooser in
+    // the one case above. A Group does not depend on that list. The Space's
+    // own admission stays the final guard.
+    () => modelReadiness() !== "ready" || (!props.group && !modelsLoaded()),
     undefined,
     modelChoice,
+    () => modelBlockedPlaceholder() === undefined,
   );
   // A single Chat shows a known upload failure beside the draft it will retry,
   // and a lost receipt as the "may have been delivered" notice, so the top

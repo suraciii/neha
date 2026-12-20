@@ -115,6 +115,9 @@ interface BotModelPickerProps {
 export default function BotModelPicker(props: BotModelPickerProps) {
   const [picking, setPicking] = createSignal(false);
   const [query, setQuery] = createSignal("");
+  // A `/` on a short list summons the search field for this visit; a list of
+  // six or more always shows it.
+  const [forceSearch, setForceSearch] = createSignal(false);
   const [view, setView] = createSignal<"models" | "effort">("models");
   const [anchor, setAnchor] = createSignal<HTMLElement>();
   const uid = createUniqueId();
@@ -146,6 +149,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (!picking()) return;
     setPicking(false);
     setQuery("");
+    setForceSearch(false);
     setView("models");
     if (restoreFocus) queueMicrotask(() => trigger?.focus());
   }
@@ -154,6 +158,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (picking()) return true;
     if (props.busy || props.models.length === 0) return false;
     setQuery("");
+    setForceSearch(false);
     setView("models");
     // The composer's chooser sits over the whole input bar, not just over the
     // small capsule inside it.
@@ -316,7 +321,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // one way out instead of a search field and disabled controls.
   const hasChoices = () => effectiveDefault() !== undefined || usableModels().length > 0;
 
-  const hasSearch = () => usableModels().length > 5;
+  const hasSearch = () => usableModels().length > 5 || forceSearch();
 
   const chosen = () =>
     props.model === "" ? defaultModel() : props.models.find((known) => known.id === props.model);
@@ -343,8 +348,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // A mark names the next step when there is a choice to make, and the plain
   // state when the chooser has nothing to offer.
   const markHint = (mark: ModelMark, empty = false) => {
-    if (mark === "paused") return t("bot.model.paused.hint");
-    if (mark === "disabled") return t("bot.model.disabled.hint");
+    if (mark === "paused") return empty ? t("bot.model.paused.empty") : t("bot.model.paused.hint");
+    if (mark === "disabled") {
+      return empty ? t("bot.model.disabled.empty") : t("bot.model.disabled.hint");
+    }
     return empty ? t("bot.model.personalDisabled.empty") : t("bot.model.personalDisabled.hint");
   };
 
@@ -562,6 +569,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // focus instead, and let Space or Enter commit the choice.
   function steppingRadios(event: KeyboardEvent, scope: ParentNode | undefined) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const radios = Array.from(
+        scope?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
+      );
+      radios[event.key === "Home" ? 0 : radios.length - 1]?.focus();
+      return;
+    }
     const step =
       event.key === "ArrowDown" || event.key === "ArrowRight"
         ? 1
@@ -646,7 +661,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       }
       return;
     }
-    if (event.key !== "/" || view() !== "models" || !hasSearch() || coarsePointer()) return;
+    if (event.key !== "/" || view() !== "models" || coarsePointer()) return;
+    // A single Model has nothing to narrow; every other short list can summon
+    // the search field, while six or more keep it on screen.
+    if (usableModels().length < 2) return;
     const target = event.target;
     if (
       target instanceof HTMLInputElement &&
@@ -662,7 +680,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       return;
     }
     event.preventDefault();
-    search?.focus();
+    if (hasSearch()) {
+      search?.focus();
+      return;
+    }
+    setForceSearch(true);
+    queueMicrotask(() => {
+      if (picking()) search?.focus();
+    });
   }
 
   // Fold an entirely inherited, usable pair, or a Bot whose Space offers just
@@ -725,7 +750,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         role="dialog"
         id={pickerId}
         label={view() === "effort" ? t("bot.model.thinking") : t("bot.model.picker")}
-        class={`bot-model__picker${hasSearch() ? " bot-model__picker--many" : ""}`}
+        class={`bot-model__picker${view() === "models" && hasSearch() ? " bot-model__picker--many" : ""}`}
       >
         <div ref={bindSurface} class="bot-model__body" tabindex="-1">
           <Show
@@ -740,7 +765,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                         ? currentMarks()
                             .map((mark) => markHint(mark, true))
                             .join(" ")
-                        : t("bot.model.unavailable.hint")}
+                        : t("bot.model.unavailable.empty")}
                     </span>
                   </p>
                 </Show>
@@ -849,7 +874,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                                     </Show>
                                   </span>
                                 </span>
-                                <Show when={props.model !== "" && model.id === defaultModel()?.id}>
+                                <Show
+                                  when={
+                                    usableModels().length > 1 &&
+                                    props.model !== "" &&
+                                    model.id === defaultModel()?.id
+                                  }
+                                >
                                   <span class="bot-model__default">{t("bot.model.default")}</span>
                                 </Show>
                                 <Show when={currentRowId() === model.id}>

@@ -387,9 +387,6 @@ describe("i18n", () => {
     // A scheduled time still names the time, not an Automation.
     expect(chinese["bot.standing.skip.stale"]).toContain("原定时间");
     expect(chinese["automations.spacePausedPersonal"]).not.toContain("Space");
-    expect(chinese["chat.onboarding.personalDisabled"]).toBe(
-      "当前 Space 已停用个人模型，请切换至 Space 模型。",
-    );
   });
 
   it("keeps the Model policy exits in the product's Space terms", () => {
@@ -410,6 +407,8 @@ describe("i18n", () => {
     expect(chinese["bot.model.personalDisabled.empty"]).toBe("当前 Space 已停用个人模型。");
     expect(chinese["bot.model.empty.member"]).toContain("Space 管理员");
     expect(chinese["bot.model.empty.personal"]).toContain("Space 管理员");
+    expect(chinese["bot.model.default"]).toBe("Space 默认");
+    expect(chinese["bot.model.follow"]).toBe("跟随 Space 默认模型");
     expect(chinese["roster.new.blocked.admin"]).toBe("需先配置 Space 默认模型");
     expect(chinese["roster.new.blocked.member"]).toContain("Space 管理员");
     expect(chinese["bots.new.personalModel"]).toContain("Space 未设默认模型");

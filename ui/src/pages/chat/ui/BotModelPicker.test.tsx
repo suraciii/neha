@@ -142,6 +142,7 @@ function settingsSwitch(surface: HTMLElement, label: string): HTMLInputElement |
 function renderPicker(
   options: {
     model?: string;
+    modelName?: string;
     thinking?: string;
     defaultThinking?: ThinkingLevel | null;
     levels?: ThinkingLevel[];
@@ -170,6 +171,7 @@ function renderPicker(
       privateBot={options.privateBot}
       allowPersonalProviders={options.allowPersonalProviders}
       model={modelId()}
+      modelName={options.modelName}
       thinking={thinking()}
       defaultThinking={options.defaultThinking}
       levels={options.levels ?? (["off", "low", "medium", "high"] as ThinkingLevel[])}
@@ -265,6 +267,36 @@ describe("BotModelPicker", () => {
     expect(
       surface.querySelector(".bot-model__row .model-caps__mark[aria-label='Calls tools']"),
     ).toBeTruthy();
+  });
+
+  it("names the real Provider on the value and the rows when Model names collide", async () => {
+    const colliding = [
+      model("atlas-east", "atlas", "p1", { display: "Atlas", isDefault: true }),
+      model("atlas-west", "atlas", "p2", { display: "Atlas" }),
+      model("solo", "solo-model", "p1", { display: "Solo Model" }),
+    ];
+    const onModel = vi.fn();
+    renderPicker({ models: colliding, model: "atlas-east", onModel });
+    expect(trigger().textContent).toBe("Atlas · Anthropic");
+    const surface = await open();
+    const rows = modelRows(surface);
+    expect(rows.map((row) => row.querySelector(".bot-model__name")?.textContent)).toEqual([
+      "Atlas",
+      "Solo Model",
+      "Atlas",
+    ]);
+    // Both same-named Models name their Provider; a unique name needs no source.
+    expect(rows.map((row) => row.querySelector(".bot-model__source")?.textContent ?? null)).toEqual(
+      ["Anthropic", null, "gateway.internal.example"],
+    );
+    expect(rows[0]?.getAttribute("title")).toBe("Atlas · Anthropic");
+    expect(rows[1]?.getAttribute("title")).toBe("Solo Model · Anthropic");
+    expect(rows[2]?.getAttribute("title")).toBe("Atlas · gateway.internal.example");
+
+    const west = rows[2];
+    if (!west) throw new Error("no west Atlas row");
+    flush(() => fireEvent.click(rowInput(west)));
+    expect(onModel).toHaveBeenCalledWith("atlas-west");
   });
 
   it("lists the search field from six usable Models and keeps prefs outside the scrolling results", async () => {
@@ -400,6 +432,11 @@ describe("BotModelPicker", () => {
 
     fireEvent.keyDown(search, { key: "ArrowDown" });
     const radios = modelRows(surface).map(rowInput);
+    expect(document.activeElement).toBe(radios[0]);
+
+    fireEvent.keyDown(radios[0] as HTMLInputElement, { key: "End" });
+    expect(document.activeElement).toBe(radios.at(-1));
+    fireEvent.keyDown(radios.at(-1) as HTMLInputElement, { key: "Home" });
     expect(document.activeElement).toBe(radios[0]);
 
     fireEvent.keyDown(radios[0] as HTMLInputElement, { key: "ArrowDown" });
@@ -763,10 +800,36 @@ describe("BotModelPicker", () => {
     const button = trigger();
     expect(button.textContent).toContain("disabled");
     const surface = await open();
-    expect(surface.querySelector(".bot-model__warn")?.textContent).toContain(
-      "This Model is disabled",
+    const warn = surface.querySelector(".bot-model__warn");
+    expect(warn?.textContent).toBe("This Model is disabled.");
+    expect(warn?.textContent).not.toContain("Choose another");
+    expect(surface.querySelector(".bot-model__empty-text")?.textContent).toContain(
+      "No Space Model is available yet.",
     );
     expect(surface.querySelector(".bot-model__empty")).toBeTruthy();
+  });
+
+  it("names a paused Provider or a missing Model plainly when no usable choice remains", async () => {
+    const off = providers.map((provider) =>
+      provider.id === "p1" ? { ...provider, enabled: false } : provider,
+    );
+    renderPicker({
+      model: "claude",
+      models: [models[0] as Model, models[1] as Model],
+      providers: off,
+    });
+    const paused = await open();
+    const pausedWarn = paused.querySelector(".bot-model__warn");
+    expect(pausedWarn?.textContent).toBe("This Model's Provider is paused.");
+    expect(pausedWarn?.textContent).not.toContain("Choose another");
+    cleanup();
+
+    renderPicker({ model: "gone", modelName: "Atlas", models: [models[1] as Model] });
+    const missing = await open();
+    const missingWarn = missing.querySelector(".bot-model__warn");
+    expect(missingWarn?.textContent).toBe("This Model is no longer available.");
+    expect(missingWarn?.textContent).not.toContain("Choose another");
+    expect(missing.querySelector(".bot-model__empty")).toBeTruthy();
   });
 
   it("replaces the old policy warning with Choose model when another Model is available", async () => {
@@ -986,6 +1049,18 @@ describe("BotModelPicker", () => {
     }
   });
 
+  it("summons and focuses search with `/` on a short list, and leaves it absent otherwise", async () => {
+    renderPicker();
+    const surface = await open();
+    expect(searchField(surface)).toBeNull();
+    const body = surface.querySelector<HTMLElement>(".bot-model__body");
+    if (!body) throw new Error("no chooser body");
+    fireEvent.keyDown(body, { key: "/" });
+    await waitFor(() => expect(searchField(surface)).not.toBeNull());
+    expect(document.activeElement).toBe(searchField(surface));
+    expect(modelRows(surface)).toHaveLength(2);
+  });
+
   it("collapses an inherited default to its glyph but keeps the full pair accessible", async () => {
     renderPicker({ variant: "pill", model: "" });
     const button = trigger();
@@ -1033,6 +1108,10 @@ describe("BotModelPicker", () => {
       ...surface.querySelectorAll<HTMLButtonElement>(".bot-model__segmented .segmented__item"),
     ];
     expect(items.map((item) => item.textContent)).toEqual(["默认", "关闭", "轻度", "标准"]);
+    expect(surface.querySelector(".bot-model__default")?.textContent).toBe("Space 默认");
+    expect(
+      surface.querySelector(".bot-model__setting .switch__input")?.getAttribute("aria-label"),
+    ).toBe("跟随 Space 默认模型");
     expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("标准");
     expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("思考强度");
     expect(surface.querySelector('[aria-label="思考强度"]')).toBeTruthy();
@@ -1055,6 +1134,20 @@ describe("BotModelPicker", () => {
       "深度",
       "极深",
     ]);
+  });
+
+  it("uses plain Chinese wording when no Model can be chosen", async () => {
+    setLocale("zh-CN");
+    flush();
+    const paused = { ...(models[0] as Model), overrides: { enabled: false } };
+    renderPicker({ variant: "pill", model: "claude", models: [paused, models[1] as Model] });
+    const surface = await open();
+    const warn = surface.querySelector(".bot-model__warn");
+    expect(warn?.textContent).toBe("这个模型已停用。");
+    expect(warn?.textContent).not.toContain("请选择其他模型继续工作");
+    expect(surface.querySelector(".bot-model__empty-text")?.textContent).toContain(
+      "当前没有可用的 Space 模型",
+    );
   });
 
   it("shows the short Chinese effort word on the capsule", async () => {
@@ -1081,6 +1174,8 @@ describe("BotModelPicker", () => {
       expect(button.getAttribute("title")).toBe("Solo Model");
       const surface = await open();
       expect(surface.textContent).toContain("Solo Model");
+      // With one usable Model the Space default flag would only repeat it.
+      expect(surface.querySelector(".bot-model__default")).toBeNull();
     });
 
     it("counts only usable Models, so a disabled sibling still leaves one choice", async () => {

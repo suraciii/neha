@@ -146,17 +146,19 @@ export default function Popover(props: PopoverProps) {
       queueMicrotask(place);
       requestAnimationFrame(place);
       // A filtered list can grow after it was placed; the observer keeps the
-      // panel inside the viewport without waiting for a scroll or resize. A
-      // panel with one content child watches that inner box: applying the
-      // outer max-height changes the panel's height but never its content,
-      // so a clamped panel does not feed its own measurement back in.
+      // panel inside the viewport without waiting for a scroll or resize. The
+      // panel is always watched so children that appear later still re-place
+      // it; a single content child is watched as well, so content growth is
+      // seen without the outer clamp feeding its own measurement back in.
       const observer =
         typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : null;
       const children = Array.from(currentPanel.children).filter(
         (child): child is HTMLElement => child instanceof HTMLElement,
       );
-      if (observer)
-        observer.observe(children.length === 1 ? (children[0] ?? currentPanel) : currentPanel);
+      if (observer) {
+        observer.observe(currentPanel);
+        if (children.length === 1 && children[0]) observer.observe(children[0]);
+      }
       const dismiss = (event: PointerEvent) => {
         const target = event.target as Node | null;
         if (target && (currentPanel.contains(target) || anchor.contains(target))) return;

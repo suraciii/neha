@@ -161,9 +161,11 @@ describe("Popover", () => {
       expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
       expect(panel?.style.getPropertyValue("--popover-available-height")).toBe("370px");
     });
-    // The observer watches the content child, not the clamped outer box.
+    // The observer watches both the panel (so children added later still
+    // re-place it) and the single content child (so inner growth is seen
+    // without reading the clamped outer box back).
     const panel = document.querySelector<HTMLElement>(".popover");
-    expect(observers[0]?.targets[0]).toBe(panel?.firstElementChild);
+    expect(observers[0]?.targets).toEqual([panel, panel?.firstElementChild]);
     // A content-box resize after the clamp must not read the clamp back and
     // flip the panel out of its clamped position.
     for (let round = 0; round < 3; round += 1) {
