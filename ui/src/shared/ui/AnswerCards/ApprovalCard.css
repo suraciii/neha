@@ -789,9 +789,18 @@
     /* The phone sheet floats its title as a pill beside the close circle.
        A credential request is a form the User reads before answering, so its
        title stays a plain heading that wraps instead of truncating; the
-       other sheets keep the pill. */
+       other sheets keep the pill. A wrapped title grows downward from the
+       top line, so the close control keeps to the top as well rather than
+       floating beside the middle of the title; the one-line title keeps
+       its place centred against that control. */
+    .credential-dialog .dialog__head {
+      align-items: flex-start;
+    }
+
     .credential-dialog .dialog__title {
-      display: block;
+      display: flex;
+      align-items: center;
+      min-height: var(--h-ctl-lg);
       height: auto;
       padding: 0;
       overflow: visible;

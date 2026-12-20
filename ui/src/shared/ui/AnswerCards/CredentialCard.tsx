@@ -459,7 +459,9 @@ export function CredentialDialog(props: CredentialDialogProps) {
             >
               <span>{t("chat.credential.save")}</span>
             </Checkbox>
-            <p class="credential__warning credential__save-hint" id={saveHintId}>
+            {/* The line changes with the choice, so it is a live region: a
+                reader hears what the new choice means without finding it. */}
+            <p class="credential__warning credential__save-hint" id={saveHintId} aria-live="polite">
               {saveToVault()
                 ? t("chat.credential.warning", { name: props.botName })
                 : t("chat.credential.ephemeral")}
@@ -527,7 +529,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
               <span>{t("chat.credential.grant.persistent", { name: props.botName })}</span>
             </Radio>
           </fieldset>
-          <p class="credential__warning credential__grant-hint" id={grantHintId}>
+          <p class="credential__warning credential__grant-hint" id={grantHintId} aria-live="polite">
             {persistent()
               ? t("chat.credential.grant.persistent.hint", { name: props.botName })
               : t("chat.credential.grant.once.hint")}
