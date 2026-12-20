@@ -142,14 +142,14 @@ public class ScanActivity extends AppCompatActivity {
         header.setPadding(dp(24), dp(16), dp(24), dp(16));
 
         TextView title = new TextView(this);
-        title.setText("Scan a Neha QR code");
+        title.setText(getString(R.string.scan_title));
         title.setTextColor(Color.WHITE);
         title.setTextSize(18);
         title.setGravity(Gravity.CENTER);
         header.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("Point the camera at the QR code shown on your computer.");
+        hint.setText(getString(R.string.scan_hint));
         hint.setTextColor(0xCCFFFFFF);
         hint.setTextSize(14);
         hint.setGravity(Gravity.CENTER);
@@ -164,7 +164,7 @@ public class ScanActivity extends AppCompatActivity {
         root.addView(header, headerParams);
 
         Button cancel = new Button(this);
-        cancel.setText("Cancel");
+        cancel.setText(getString(R.string.action_cancel));
         cancel.setAllCaps(false);
         cancel.setTextColor(Color.WHITE);
         cancel.setTextSize(16);
@@ -308,7 +308,7 @@ public class ScanActivity extends AppCompatActivity {
 
     private void failToOpen() {
         if (finished.getAndSet(true)) return;
-        Toast.makeText(this, "The camera could not be opened.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_SHORT).show();
         setResult(RESULT_CANCELED);
         finish();
     }

@@ -58,6 +58,13 @@
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
+    <!-- A Space page may ask to use the microphone for voice input; the shell
+         asks the User before Android's permission prompt, and a device without
+         a microphone still installs. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- DownloadManager writes to public Downloads without this permission on

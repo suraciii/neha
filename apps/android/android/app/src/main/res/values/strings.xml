@@ -4,4 +4,47 @@
     <string name="title_activity_main">Neha</string>
     <string name="package_name">ai.neha.android</string>
     <string name="custom_url_scheme">ai.neha.android</string>
+
+    <!-- Shell actions and notices -->
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="update_action">Update</string>
+    <string name="update_not_now">Not now</string>
+    <string name="download_unsupported">This file cannot be downloaded here.</string>
+    <string name="download_storage_permission">Allow storage to save the download.</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="image_saved">Saved %1$s</string>
+    <string name="image_save_failed">Could not save the image.</string>
+    <string name="camera_unavailable">The camera could not be opened.</string>
+
+    <!-- QR scanner -->
+    <string name="scan_title">Scan a Neha QR code</string>
+    <string name="scan_hint">Point the camera at the QR code shown on your computer.</string>
+
+    <!-- NehaSpace plugin errors -->
+    <string name="error_shell_unavailable">The Android shell is not available.</string>
+    <string name="error_space_limit">You can save up to %1$d Spaces. Remove one before adding another.</string>
+    <string name="error_hostname_conflict">A Space with that hostname is already saved at a different address. Remove it before adding another.</string>
+    <string name="error_address_empty">Enter the address of your Space.</string>
+    <string name="error_address_invalid">Enter a Space address such as https://space.example.com.</string>
+    <string name="error_address_credentials">The Space address must not carry credentials.</string>
+    <string name="error_address_scheme">A remote Space must use https; only a loopback Space may use http.</string>
+    <string name="error_address_host">That address does not name a Space host.</string>
+    <string name="error_space_not_saved">That Space is not saved on this device.</string>
+    <string name="error_scan_bundled_only">Scanning is available only in the Neha app.</string>
+    <string name="error_scan_empty">That QR code did not contain a Space address.</string>
+    <string name="error_updates_bundled_only">Updates are available only in the Neha app.</string>
+    <string name="error_updater_unavailable">The Android updater is not available.</string>
+    <string name="error_receive_beta_invalid">enabled must be true or false.</string>
+    <string name="camera_permission_message">Camera access is needed to scan a QR code. You can still type the address.</string>
+
+    <!-- WebView camera and microphone requests -->
+    <string name="media_permission_title">Allow media access?</string>
+    <string name="media_permission_message">%1$s requests access to %2$s.</string>
+    <string name="media_permission_allow">Allow</string>
+    <string name="media_permission_deny">Do not allow</string>
+    <string name="media_permission_camera">the camera</string>
+    <string name="media_permission_microphone">the microphone</string>
+    <string name="media_permission_camera_microphone">the camera and microphone</string>
+    <string name="file_chooser_camera_permission_denied">Allow camera access to take a photo.</string>
 </resources>
