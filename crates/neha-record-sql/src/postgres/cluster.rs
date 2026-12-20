@@ -1128,8 +1128,10 @@ mod tests {
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
-        let held_first = control.acquire().await.unwrap();
-        let held_second = control.acquire().await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..neha_sql::postgres::CONTROL_POOL_MAX_CONNECTIONS {
+            held.push(control.acquire().await.unwrap());
+        }
         assert!(
             control.try_acquire().is_none(),
             "the control pool is saturated"
@@ -1155,8 +1157,7 @@ mod tests {
             renewed,
             "the Pod heartbeat renews through its dedicated pool while control is saturated"
         );
-        drop(held_first);
-        drop(held_second);
+        drop(held);
         drop(node);
         drop(control);
         pool.close().await;

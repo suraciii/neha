@@ -26,6 +26,29 @@ pub const EVENT_DELETE_GUARD_SIGNATURES: [&str; 3] = [
     "neha_prune_space_events(uuid,bigint,integer)",
 ];
 
+/// The operational tables owner-owned cross-Space scan functions read.
+pub const CROSS_SPACE_SCAN_TABLES: [&str; 4] = [
+    "channel_connections",
+    "space_leases",
+    "space_next_wakeups",
+    "space_worker_cleanups",
+];
+
+/// The owner-scoped policy that admits cross-Space SELECT scans only while a
+/// `SECURITY DEFINER` function sets the transaction-local GUC.
+pub const OWNER_CROSS_SPACE_SCAN_POLICY: &str = "neha_owner_cross_space_scan";
+
+/// The canonical signatures of the additive cross-Space maintenance functions.
+pub const DUE_WAKEUPS_FUNCTION: &str = "neha_due_wakeups(integer)";
+pub const PENDING_WORKER_CLEANUPS_FUNCTION: &str = "neha_pending_worker_cleanups()";
+pub const CHANNEL_POLL_CANDIDATES_FUNCTION: &str = "neha_channel_poll_candidates()";
+/// Every additive cross-Space maintenance function, in installation order.
+pub const CROSS_SPACE_SCAN_FUNCTIONS: [&str; 3] = [
+    DUE_WAKEUPS_FUNCTION,
+    PENDING_WORKER_CLEANUPS_FUNCTION,
+    CHANNEL_POLL_CANDIDATES_FUNCTION,
+];
+
 /// Oldest Space schema version accepted by this build for online startup and
 /// rolling `--expand`/`--contract`.
 ///
@@ -1652,6 +1675,7 @@ pub async fn install_fresh_space_tables_in_tx(
 pub async fn finalize_fresh_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
+    ensure_cross_space_scan(connection).await?;
     grant_runtime_role(connection).await?;
     // A fresh baseline has no N-1 Pod to keep compatible; make its event
     // log append-only immediately.
@@ -1694,6 +1718,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
     Ok(())
 }
 
@@ -1706,6 +1731,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
     grant_runtime_role(connection).await?;
     Ok(())
 }
@@ -1752,6 +1778,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
     Ok(())
 }
 
@@ -2207,7 +2234,10 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {quoted_role};\n\
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {quoted_role};\n\
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {quoted_role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {quoted_role};\n"
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_due_wakeups(INT) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_pending_worker_cleanups() TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_channel_poll_candidates() TO {quoted_role};\n"
     )))
     .execute(&mut *connection)
     .await
@@ -2981,6 +3011,275 @@ pub async fn enable_space_security(connection: &mut PgConnection) -> Result<(), 
     Ok(())
 }
 
+const OWNER_CROSS_SPACE_SCAN_EXPR: &str = "current_setting('neha.cross_space_scan', true) = '1'";
+
+/// Whether a rendered policy predicate is the owner cross-Space scan gate.
+fn matches_owner_cross_space_scan_expr(expr: &str) -> bool {
+    let compact: String = strip_enclosing_parens(expr)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    compact.replace("::text", "") == "current_setting('neha.cross_space_scan',true)='1'"
+}
+
+/// Installs the owner-only cross-Space SELECT policies and the additive
+/// `SECURITY DEFINER` maintenance functions.
+///
+/// Every Space rollout path (fresh, upgrade, expand, and convergence) calls
+/// this so N/N-1 databases converge to the same catalog. Existing matching
+/// policies are left untouched, avoiding `ACCESS EXCLUSIVE` locks on the four
+/// hot operational tables during startup; the function definitions are
+/// replaced idempotently and kept executable only by their owner until
+/// [`grant_runtime_role`] grants the runtime role explicitly.
+pub async fn ensure_cross_space_scan(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_owner_cross_space_policies(connection).await?;
+    ensure_cross_space_functions(connection).await?;
+    Ok(())
+}
+
+async fn ensure_owner_cross_space_policies(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let schema = current_schema_name(connection).await?;
+    let quoted_schema = quote_pg_identifier(&schema);
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, pg_catalog.pg_get_userbyid(c.relowner)::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p')",
+    )
+    .bind(CROSS_SPACE_SCAN_TABLES.as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if tables.is_empty() {
+        return Ok(());
+    }
+
+    let policy_rows: Vec<(String, String, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, p.polcmd::text, p.polpermissive, \
+                (p.polroles = ARRAY[c.relowner]), \
+                COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
+                COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+         FROM pg_catalog.pg_policy p \
+         JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND p.polname = $2",
+    )
+    .bind(CROSS_SPACE_SCAN_TABLES.as_slice())
+    .bind(OWNER_CROSS_SPACE_SCAN_POLICY)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let matching: HashSet<String> = policy_rows
+        .into_iter()
+        .filter(
+            |(_, polcmd, permissive, owner_only, polqual, polwithcheck)| {
+                polcmd == "r"
+                    && *permissive
+                    && *owner_only
+                    && polwithcheck.is_empty()
+                    && matches_owner_cross_space_scan_expr(polqual)
+            },
+        )
+        .map(|(table, ..)| table)
+        .collect();
+
+    let mut script = String::new();
+    for (table, owner) in tables {
+        if matching.contains(&table) {
+            continue;
+        }
+        let quoted_table = quote_pg_identifier(&table);
+        let quoted_owner = quote_pg_identifier(&owner);
+        script.push_str(&format!(
+            "DROP POLICY IF EXISTS {OWNER_CROSS_SPACE_SCAN_POLICY} ON {quoted_schema}.{quoted_table};\n\
+             CREATE POLICY {OWNER_CROSS_SPACE_SCAN_POLICY} ON {quoted_schema}.{quoted_table} \
+             FOR SELECT TO {quoted_owner} \
+             USING ({OWNER_CROSS_SPACE_SCAN_EXPR});\n"
+        ));
+    }
+    if !script.is_empty() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+async fn ensure_cross_space_functions(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let schema = current_schema_name(connection).await?;
+    let quoted_schema = quote_pg_identifier(&schema);
+    // A function-level SET clause for a custom GUC is a catalog privilege in
+    // PostgreSQL: a NOSUPERUSER owner that has not been granted SET on
+    // `neha.cross_space_scan` cannot create it (42501). Use the literal SET
+    // clause whenever allowed (superuser or explicitly granted role) and fall
+    // back to an equivalent transaction-local `set_config` inside a plpgsql
+    // SECURITY DEFINER body so a NOSUPERUSER NOBYPASSRLS owner can still
+    // install the functions without any superuser-only precondition.
+    let can_set_custom_guc: bool = sqlx::query_scalar(
+        "SELECT pg_catalog.has_parameter_privilege( \
+             current_user, 'neha.cross_space_scan', 'SET')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let script = if can_set_custom_guc {
+        format!(
+            "CREATE OR REPLACE FUNCTION {quoted_schema}.neha_due_wakeups(lease_ttl_secs INT) \
+             RETURNS TABLE(space_id UUID) \
+             LANGUAGE sql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             SET neha.cross_space_scan = '1' \
+             AS $neha$ \
+               SELECT w.space_id \
+               FROM space_next_wakeups w \
+               WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                 AND NOT EXISTS ( \
+                   SELECT 1 FROM space_leases l \
+                   JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+                   WHERE l.space_id = w.space_id \
+                     AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
+                 ) \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_due_wakeups(INT) FROM PUBLIC; \
+             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_pending_worker_cleanups() \
+             RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
+             LANGUAGE sql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             SET neha.cross_space_scan = '1' \
+             AS $neha$ \
+               SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
+               FROM space_worker_cleanups wc \
+               JOIN space_leases sl ON sl.space_id = wc.space_id \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_pending_worker_cleanups() FROM PUBLIC; \
+             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_channel_poll_candidates() \
+             RETURNS TABLE(space_id UUID, connection_id TEXT, status TEXT, paused_until BIGINT, \
+                           poller_pod_id TEXT, poller_lease_until BIGINT, token_generation BIGINT) \
+             LANGUAGE sql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             SET neha.cross_space_scan = '1' \
+             AS $neha$ \
+               SELECT c.space_id, c.id, c.status, c.paused_until, \
+                      c.poller_pod_id, c.poller_lease_until, c.token_generation \
+               FROM channel_connections c \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_channel_poll_candidates() FROM PUBLIC;"
+        )
+    } else {
+        format!(
+            "CREATE OR REPLACE FUNCTION {quoted_schema}.neha_due_wakeups(lease_ttl_secs INT) \
+             RETURNS TABLE(space_id UUID) \
+             LANGUAGE plpgsql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             AS $neha$ \
+             DECLARE \
+               previous TEXT := current_setting('neha.cross_space_scan', true); \
+             BEGIN \
+               PERFORM set_config('neha.cross_space_scan', '1', true); \
+               RETURN QUERY \
+                 SELECT w.space_id \
+                 FROM space_next_wakeups w \
+                 WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM space_leases l \
+                     JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
+                     WHERE l.space_id = w.space_id \
+                       AND n.last_heartbeat >= now() - make_interval(secs => lease_ttl_secs) \
+                   ); \
+               PERFORM set_config( \
+                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
+             END \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_due_wakeups(INT) FROM PUBLIC; \
+             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_pending_worker_cleanups() \
+             RETURNS TABLE(space_id UUID, epoch BIGINT, keep_data BOOLEAN, current_epoch BIGINT) \
+             LANGUAGE plpgsql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             AS $neha$ \
+             DECLARE \
+               previous TEXT := current_setting('neha.cross_space_scan', true); \
+             BEGIN \
+               PERFORM set_config('neha.cross_space_scan', '1', true); \
+               RETURN QUERY \
+                 SELECT wc.space_id, wc.epoch, wc.keep_data, sl.fencing_token \
+                 FROM space_worker_cleanups wc \
+                 JOIN space_leases sl ON sl.space_id = wc.space_id; \
+               PERFORM set_config( \
+                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
+             END \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_pending_worker_cleanups() FROM PUBLIC; \
+             CREATE OR REPLACE FUNCTION {quoted_schema}.neha_channel_poll_candidates() \
+             RETURNS TABLE(space_id UUID, connection_id TEXT, status TEXT, paused_until BIGINT, \
+                           poller_pod_id TEXT, poller_lease_until BIGINT, token_generation BIGINT) \
+             LANGUAGE plpgsql STABLE SECURITY DEFINER \
+             SET search_path = {quoted_schema}, pg_catalog, pg_temp \
+             AS $neha$ \
+             DECLARE \
+               previous TEXT := current_setting('neha.cross_space_scan', true); \
+             BEGIN \
+               PERFORM set_config('neha.cross_space_scan', '1', true); \
+               RETURN QUERY \
+                 SELECT c.space_id, c.id, c.status, c.paused_until, \
+                        c.poller_pod_id, c.poller_lease_until, c.token_generation \
+                 FROM channel_connections c; \
+               PERFORM set_config( \
+                 'neha.cross_space_scan', COALESCE(previous, ''), true); \
+             END \
+             $neha$; \
+             REVOKE ALL ON FUNCTION {quoted_schema}.neha_channel_poll_candidates() FROM PUBLIC;"
+        )
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Whether the current runtime role can execute one additive cross-Space
+/// function resolved in `current_schema()`.
+///
+/// Callers probe this before opening a transaction that must fall back to the
+/// N-1 per-Space path: a missing function or denied `EXECUTE` inside an open
+/// transaction would abort it (`25P02`).
+pub async fn cross_space_function_available(
+    pool: &PgPool,
+    signature: &str,
+) -> Result<bool, SchemaError> {
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM pg_catalog.pg_proc p \
+           WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.' || $1) \
+             AND p.prosecdef \
+             AND pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
+         )",
+    )
+    .bind(signature)
+    .fetch_one(pool)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(available)
+}
+
+/// Whether a database error means an additive cross-Space function is missing
+/// or not executable, so the caller must use the N/N-1 per-Space fallback.
+pub fn is_cross_space_fallback_error(error: &sqlx::Error) -> bool {
+    let code = error
+        .as_database_error()
+        .and_then(|database| database.code());
+    matches!(code.as_deref(), Some("42883" | "42501"))
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
@@ -3329,6 +3628,17 @@ mod tests {
         V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
     };
+
+    type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
+    type ChannelCandidateRow = (
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        i64,
+    );
     use crate::schema::{
         V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES,
         V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES,
@@ -4136,7 +4446,8 @@ mod tests {
             columns: Vec<(String, String, String, bool, String)>,
             constraints: Vec<(String, String, String, String)>,
             indexes: Vec<(String, String)>,
-            rls: Vec<(String, String, String, bool, bool, String, String)>,
+            rls: Vec<RlsSnapshotRow>,
+            cross_space_functions: Vec<(String, String, bool, Vec<String>, String)>,
             space_version: (i64, i64),
         }
 
@@ -4182,12 +4493,16 @@ mod tests {
             .into_iter()
             .map(|(name, def): (String, String)| (name, def.replace(&schema_prefix, "<schema>.")))
             .collect();
-            let rls: Vec<(String, String, String, bool, bool, String, String)> = sqlx::query_as(
+            let rls: Vec<RlsSnapshotRow> = sqlx::query_as(
                 "SELECT c.relname::text, COALESCE(p.polname::text, ''), \
                         COALESCE(p.polcmd::text, ''), \
                         c.relrowsecurity, c.relforcerowsecurity, \
                         COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
-                        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+                        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), ''), \
+                        COALESCE((SELECT string_agg( \
+                            CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END, ',' \
+                            ORDER BY CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END) \
+                          FROM unnest(p.polroles) AS r), '') \
                  FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid \
@@ -4197,6 +4512,42 @@ mod tests {
             .fetch_all(pool)
             .await
             .unwrap();
+            let cross_space_functions: Vec<(String, String, bool, Vec<String>, String)> =
+                sqlx::query_as::<_, (String, String, bool, Vec<String>, String)>(
+                    "SELECT p.proname::text, \
+                            pg_catalog.pg_get_function_identity_arguments(p.oid), \
+                            p.prosecdef, COALESCE(p.proconfig, ARRAY[]::text[]), p.prosrc \
+                     FROM pg_catalog.pg_proc p \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                     WHERE n.nspname = current_schema() \
+                       AND p.proname = ANY($1) \
+                     ORDER BY p.proname",
+                )
+                .bind(
+                    [
+                        "neha_due_wakeups",
+                        "neha_pending_worker_cleanups",
+                        "neha_channel_poll_candidates",
+                    ]
+                    .as_slice(),
+                )
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(name, args, security_definer, config, source)| {
+                    (
+                        name,
+                        args,
+                        security_definer,
+                        config
+                            .into_iter()
+                            .map(|item| item.replace(schema, "<schema>"))
+                            .collect(),
+                        source.replace(schema, "<schema>"),
+                    )
+                })
+                .collect();
             let space_version: (i64, i64) =
                 sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
                     .fetch_one(pool)
@@ -4207,12 +4558,27 @@ mod tests {
                 constraints,
                 indexes,
                 rls,
+                cross_space_functions,
                 space_version,
             }
         }
 
         let fresh_snap = snapshot_catalog(&fresh_admin, &fresh_schema).await;
         let converged_snap = snapshot_catalog(&converged_admin, &converged_schema).await;
+        assert_eq!(
+            fresh_snap.cross_space_functions.len(),
+            super::CROSS_SPACE_SCAN_FUNCTIONS.len(),
+            "fresh baseline must install every additive cross-Space function"
+        );
+        for table in super::CROSS_SPACE_SCAN_TABLES {
+            assert!(
+                fresh_snap
+                    .rls
+                    .iter()
+                    .any(|row| { row.0 == table && row.1 == super::OWNER_CROSS_SPACE_SCAN_POLICY }),
+                "fresh baseline must install the owner cross-Space policy on {table}"
+            );
+        }
         assert_eq!(
             fresh_snap, converged_snap,
             "fresh baseline fast path must match full convergence bidirectionally"
@@ -4456,6 +4822,645 @@ mod tests {
         );
 
         runtime.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_cross_space_scan_contract_for_non_superuser_owner() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_CROSS_SPACE_CONTRACT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_cross_space_scan_contract_for_non_superuser_owner",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "cross-space contract child failed:\n{stdout}\n{stderr}"
+            );
+            return;
+        }
+        use sqlx::Connection as _;
+        use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
+
+        let mut superuser = PgConnection::connect(&url).await.unwrap();
+        let (is_super, can_create): (bool, bool) = sqlx::query_as(
+            "SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+        if !is_super || !can_create {
+            eprintln!(
+                "skipping PostgreSQL cross-space owner contract: the test role cannot create roles"
+            );
+            return;
+        }
+        neha_sql::postgres::ensure_test_runtime_role(&url, &mut superuser)
+            .await
+            .unwrap();
+        // A NOSUPERUSER owner cannot create extensions; make the test
+        // independent of which parallel test initializes the test database.
+        let mut extension_tx = superuser.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(734_220_008)")
+            .execute(&mut *extension_tx)
+            .await
+            .unwrap();
+        for extension in ["pg_trgm", "btree_gin"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE EXTENSION IF NOT EXISTS {extension} SCHEMA public"
+            )))
+            .execute(&mut *extension_tx)
+            .await
+            .unwrap();
+        }
+        extension_tx.commit().await.unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let role = format!("neha_b2_owner_{suffix}");
+        let schema = format!("neha_b2_{suffix}");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'b2-owner' \
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
+        )))
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {schema} AUTHORIZATION {role}"
+        )))
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+        let owner_options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username(&role)
+            .password("b2-owner")
+            .options([("search_path", format!("{schema},public"))])
+            .statement_cache_capacity(0);
+        let owner = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(owner_options)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&owner).await.unwrap();
+        let (owner_super, owner_bypass): (bool, bool) = sqlx::query_as(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert!(
+            !owner_super && !owner_bypass,
+            "the schema owner must be a NOSUPERUSER NOBYPASSRLS role"
+        );
+
+        let space_a = neha::id::Id::new();
+        let space_b = neha::id::Id::new();
+        let connection_a = neha::id::Id::new();
+        let connection_b = neha::id::Id::new();
+        let user = neha::id::Id::new();
+        let live_pod = uuid::Uuid::new_v4();
+        let live_pod_text = live_pod.to_string();
+        for (space, label) in [(space_a, "a"), (space_b, "b")] {
+            let mut tx = owner.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            if label == "a" {
+                sqlx::query(
+                    "INSERT INTO cluster_nodes \
+                     (pod_id, pod_addr, last_heartbeat, draining, compute_pool) \
+                     VALUES ($1, '127.0.0.1:7001', now(), false, 'default')",
+                )
+                .bind(live_pod)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO space_leases \
+                 (space_id, owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+                 VALUES ($1, NULL, $2, $3, now(), false)",
+            )
+            .bind(*space.as_uuid())
+            .bind((label == "b").then_some(live_pod))
+            .bind(if label == "a" { 5_i64 } else { 8_i64 })
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2)")
+                .bind(*space.as_uuid())
+                .bind(if label == "a" { 1_i64 } else { 2_i64 })
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO space_worker_cleanups (space_id, epoch, keep_data, created_at) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(*space.as_uuid())
+            .bind(if label == "a" { 5_i64 } else { 7_i64 })
+            .bind(label == "a")
+            .bind(if label == "a" { 11_i64 } else { 22_i64 })
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO channel_connections \
+                 (space_id, id, user_id, channel_kind, target_bot_id, external_bot_id, \
+                  external_user_id, base_url, sync_cursor, last_context_token, last_inbound_at, \
+                  sync_mode, status, token_generation, paused_until, last_error, poller_pod_id, \
+                  poller_lease_until, created_at, updated_at) \
+                 VALUES ($1, $2, $3, 'weixin', NULL, $4, $5, 'http://127.0.0.1:1', $6, $7, NULL, \
+                         'smart', $8, $9, $10, NULL, $11, $12, 1, 1)",
+            )
+            .bind(*space.as_uuid())
+            .bind(if label == "a" {
+                connection_a.to_string()
+            } else {
+                connection_b.to_string()
+            })
+            .bind(user.to_string())
+            .bind(format!("secret-ext-bot-{label}"))
+            .bind(format!("secret-ext-user-{label}"))
+            .bind(format!("secret-cursor-{label}"))
+            .bind(format!("secret-context-{label}"))
+            .bind(if label == "a" { "active" } else { "paused" })
+            .bind(if label == "a" { 4_i64 } else { 6_i64 })
+            .bind((label == "b").then_some(99_i64))
+            .bind((label == "a").then_some(live_pod_text.as_str()))
+            .bind((label == "a").then_some(12345_i64))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let runtime_options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username("neha_runtime")
+            .password("neha_runtime")
+            .options([("search_path", format!("{schema},public"))])
+            .statement_cache_capacity(0);
+        let runtime = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(runtime_options)
+            .await
+            .unwrap();
+
+        // ① Metadata: owner-only policies, SECURITY DEFINER functions with
+        // fixed search_path and cross-space GUC, no PUBLIC EXECUTE, and no
+        // host_spaces reference inside the Space-only functions.
+        for table in super::CROSS_SPACE_SCAN_TABLES {
+            let rows: Vec<(String, bool, bool, String, String)> = sqlx::query_as(
+                "SELECT p.polcmd::text, p.polpermissive, (p.polroles = ARRAY[c.relowner]), \
+                        pg_catalog.pg_get_userbyid(c.relowner)::text, \
+                        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') \
+                 FROM pg_catalog.pg_policy p \
+                 JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname = $1 \
+                   AND p.polname = $2",
+            )
+            .bind(table)
+            .bind(super::OWNER_CROSS_SPACE_SCAN_POLICY)
+            .fetch_all(&owner)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "exactly one {table} owner cross-Space policy is installed"
+            );
+            let (cmd, permissive, owner_only, table_owner, qual) = &rows[0];
+            assert_eq!(cmd, "r", "{table} owner policy is SELECT-only");
+            assert!(*permissive, "{table} owner policy is permissive");
+            assert!(*owner_only, "{table} owner policy targets only the owner");
+            assert_eq!(table_owner, &role);
+            assert!(
+                super::matches_owner_cross_space_scan_expr(qual),
+                "{table} owner policy predicate: {qual}"
+            );
+        }
+        for signature in super::CROSS_SPACE_SCAN_FUNCTIONS {
+            let row: Option<(bool, Vec<String>, String, String)> = sqlx::query_as(
+                "SELECT p.prosecdef, COALESCE(p.proconfig, ARRAY[]::text[]), p.prosrc, \
+                        pg_catalog.pg_get_function_result(p.oid) \
+                 FROM pg_catalog.pg_proc p \
+                 WHERE p.oid = pg_catalog.to_regprocedure( \
+                       pg_catalog.quote_ident(current_schema()) || '.' || $1)",
+            )
+            .bind(signature)
+            .fetch_optional(&owner)
+            .await
+            .unwrap();
+            let (security_definer, config, source, result) =
+                row.unwrap_or_else(|| panic!("missing cross-space function {signature}"));
+            assert!(security_definer, "{signature} must be SECURITY DEFINER");
+            assert!(
+                config.iter().any(|item| {
+                    item.starts_with("search_path=")
+                        && item.contains(&schema)
+                        && item.contains("pg_catalog")
+                        && item.contains("pg_temp")
+                }),
+                "{signature} fixed search_path: {config:?}"
+            );
+            let header_sets_guc = config.iter().any(|item| item == "neha.cross_space_scan=1");
+            let body_sets_guc = source.contains("set_config('neha.cross_space_scan', '1', true)");
+            assert!(
+                header_sets_guc || body_sets_guc,
+                "{signature} must activate the cross-space scan GUC: config={config:?}, source={source}"
+            );
+            assert!(
+                !source.contains("host_spaces"),
+                "{signature} must not reference host_spaces"
+            );
+            let expected_result = match signature {
+                super::DUE_WAKEUPS_FUNCTION => "TABLE(space_id uuid)",
+                super::PENDING_WORKER_CLEANUPS_FUNCTION => {
+                    "TABLE(space_id uuid, epoch bigint, keep_data boolean, current_epoch bigint)"
+                }
+                super::CHANNEL_POLL_CANDIDATES_FUNCTION => {
+                    "TABLE(space_id uuid, connection_id text, status text, paused_until bigint, poller_pod_id text, poller_lease_until bigint, token_generation bigint)"
+                }
+                other => panic!("unexpected signature {other}"),
+            };
+            assert_eq!(result, expected_result, "{signature} result shape");
+            let grantees: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT CASE WHEN a.grantee = 0 \
+                                       THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
+                 FROM pg_catalog.pg_proc p, \
+                      aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a \
+                 WHERE p.oid = to_regprocedure(quote_ident(current_schema()) || '.' || $1) \
+                   AND a.privilege_type = 'EXECUTE'",
+            )
+            .bind(signature)
+            .fetch_all(&owner)
+            .await
+            .unwrap();
+            assert!(
+                !grantees.iter().any(|grantee| grantee == "PUBLIC"),
+                "{signature} must revoke PUBLIC EXECUTE: {grantees:?}"
+            );
+            assert!(
+                grantees.iter().any(|grantee| grantee == "neha_runtime"),
+                "{signature} must grant EXECUTE to neha_runtime: {grantees:?}"
+            );
+            assert!(
+                grantees
+                    .iter()
+                    .all(|grantee| grantee == "neha_runtime" || grantee == &role),
+                "{signature} must be executable only by its owner and runtime role: {grantees:?}"
+            );
+        }
+
+        // ② FORCE RLS still blocks the owner without the function GUC and
+        // blocks neha_runtime even when it sets the owner GUC itself.
+        let mut owner_conn = owner.acquire().await.unwrap();
+        for table in super::CROSS_SPACE_SCAN_TABLES {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&mut *owner_conn)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                count, 0,
+                "the NOSUPERUSER owner must be blocked by FORCE RLS on {table} without the GUC"
+            );
+        }
+        drop(owner_conn);
+        let mut owner_tx = owner.begin().await.unwrap();
+        sqlx::query("SET LOCAL neha.cross_space_scan = '1'")
+            .execute(&mut *owner_tx)
+            .await
+            .unwrap();
+        for table in super::CROSS_SPACE_SCAN_TABLES {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&mut *owner_tx)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                count, 2,
+                "the owner cross-Space policy must expose every Space on {table}"
+            );
+        }
+        owner_tx.rollback().await.unwrap();
+
+        let mut runtime_conn = runtime.acquire().await.unwrap();
+        sqlx::query("SET neha.cross_space_scan = '1'")
+            .execute(&mut *runtime_conn)
+            .await
+            .unwrap();
+        for table in super::CROSS_SPACE_SCAN_TABLES {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&mut *runtime_conn)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                count, 0,
+                "neha_runtime must still receive 0 rows from {table} after setting the owner GUC"
+            );
+        }
+        sqlx::query("RESET neha.cross_space_scan")
+            .execute(&mut *runtime_conn)
+            .await
+            .unwrap();
+        drop(runtime_conn);
+
+        // ③ The three functions return rows across Spaces as the runtime role.
+        let due_live: Vec<String> =
+            sqlx::query_scalar("SELECT space_id::text FROM neha_due_wakeups(15)")
+                .fetch_all(&runtime)
+                .await
+                .unwrap();
+        assert_eq!(
+            due_live,
+            vec![space_a.to_string()],
+            "a live lease within the TTL hides its due wakeup"
+        );
+        sqlx::query("UPDATE cluster_nodes SET last_heartbeat = now() - interval '30 seconds' WHERE pod_id = $1")
+            .bind(live_pod)
+            .execute(&owner)
+            .await
+            .unwrap();
+        let due_expired: Vec<String> =
+            sqlx::query_scalar("SELECT space_id::text FROM neha_due_wakeups(15)")
+                .fetch_all(&runtime)
+                .await
+                .unwrap();
+        let mut due_expired = due_expired;
+        due_expired.sort();
+        let mut expected_due = vec![space_a.to_string(), space_b.to_string()];
+        expected_due.sort();
+        assert_eq!(
+            due_expired, expected_due,
+            "expired leases in both Spaces are due across the schema"
+        );
+        let due_long_ttl: Vec<String> =
+            sqlx::query_scalar("SELECT space_id::text FROM neha_due_wakeups(45)")
+                .fetch_all(&runtime)
+                .await
+                .unwrap();
+        assert_eq!(
+            due_long_ttl,
+            vec![space_a.to_string()],
+            "lease_ttl_secs is applied by the scanning function: a 45-second TTL keeps space B's 30-second-old owner live"
+        );
+
+        let cleanups: Vec<(String, i64, bool, i64)> = sqlx::query_as(
+            "SELECT space_id::text, epoch, keep_data, current_epoch \
+             FROM neha_pending_worker_cleanups()",
+        )
+        .fetch_all(&runtime)
+        .await
+        .unwrap();
+        assert_eq!(cleanups.len(), 2);
+        let cleanup_a = cleanups
+            .iter()
+            .find(|row| row.0 == space_a.to_string())
+            .expect("Space A cleanup row");
+        assert_eq!((cleanup_a.1, cleanup_a.2, cleanup_a.3), (5, true, 5));
+        let cleanup_b = cleanups
+            .iter()
+            .find(|row| row.0 == space_b.to_string())
+            .expect("Space B cleanup row");
+        assert_eq!((cleanup_b.1, cleanup_b.2, cleanup_b.3), (7, false, 8));
+
+        let candidates: Vec<ChannelCandidateRow> = sqlx::query_as(
+            "SELECT space_id::text, connection_id, status, paused_until, \
+                    poller_pod_id, poller_lease_until, token_generation \
+             FROM neha_channel_poll_candidates()",
+        )
+        .fetch_all(&runtime)
+        .await
+        .unwrap();
+        assert_eq!(candidates.len(), 2);
+        let candidate_a = candidates
+            .iter()
+            .find(|row| row.0 == space_a.to_string())
+            .expect("Space A candidate row");
+        assert_eq!(candidate_a.1, connection_a.to_string());
+        assert_eq!(candidate_a.2, "active");
+        assert_eq!(candidate_a.3, None);
+        assert_eq!(candidate_a.4.as_deref(), Some(live_pod_text.as_str()));
+        assert_eq!(candidate_a.5, Some(12345));
+        assert_eq!(candidate_a.6, 4);
+        let candidate_b = candidates
+            .iter()
+            .find(|row| row.0 == space_b.to_string())
+            .expect("Space B candidate row");
+        assert_eq!(candidate_b.1, connection_b.to_string());
+        assert_eq!(candidate_b.2, "paused");
+        assert_eq!(candidate_b.3, Some(99));
+        assert_eq!(candidate_b.4, None);
+        assert_eq!(candidate_b.5, None);
+        assert_eq!(candidate_b.6, 6);
+        let rendered = format!("{candidates:?}");
+        for secret in [
+            "secret-cursor-",
+            "secret-context-",
+            "secret-ext-bot-",
+            "secret-ext-user-",
+        ] {
+            assert!(
+                !rendered.contains(secret),
+                "neha_channel_poll_candidates must not return sensitive column {secret}"
+            );
+        }
+
+        // ④ Reinstalling policies/functions and grants is idempotent and keeps
+        // the owner policy identities intact.
+        async fn cross_space_oids(pool: &sqlx::PgPool) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
+            let policies: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT c.relname::text, p.oid::bigint \
+                 FROM pg_catalog.pg_policy p \
+                 JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() AND p.polname = $1 \
+                 ORDER BY c.relname",
+            )
+            .bind(super::OWNER_CROSS_SPACE_SCAN_POLICY)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let functions: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT p.proname::text, p.oid::bigint \
+                 FROM pg_catalog.pg_proc p \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND p.proname = ANY($1) \
+                 ORDER BY p.proname",
+            )
+            .bind(
+                [
+                    "neha_due_wakeups",
+                    "neha_pending_worker_cleanups",
+                    "neha_channel_poll_candidates",
+                ]
+                .as_slice(),
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            (policies, functions)
+        }
+        let (policy_before, function_before) = cross_space_oids(&owner).await;
+        assert_eq!(policy_before.len(), 4);
+        assert_eq!(function_before.len(), 3);
+        let mut owner_conn = owner.acquire().await.unwrap();
+        super::ensure_cross_space_scan(&mut owner_conn)
+            .await
+            .unwrap();
+        super::ensure_cross_space_scan(&mut owner_conn)
+            .await
+            .unwrap();
+        super::grant_runtime_role(&mut owner_conn).await.unwrap();
+        super::grant_runtime_role(&mut owner_conn).await.unwrap();
+        drop(owner_conn);
+        let (policy_after, function_after) = cross_space_oids(&owner).await;
+        assert_eq!(
+            policy_before, policy_after,
+            "idempotent reinstall must not recreate owner policies"
+        );
+        assert_eq!(
+            function_before, function_after,
+            "idempotent reinstall must keep function OIDs"
+        );
+
+        owner.close().await;
+        runtime.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+        superuser.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_cross_space_scan_reinstall_is_idempotent_and_skips_locked_policy_ddl() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let policies_before: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT c.relname::text, p.oid::bigint \
+             FROM pg_catalog.pg_policy p \
+             JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND p.polname = $1 \
+             ORDER BY c.relname",
+        )
+        .bind(super::OWNER_CROSS_SPACE_SCAN_POLICY)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(policies_before.len(), 4);
+        let functions_before: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT p.proname::text, p.oid::bigint \
+             FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = current_schema() AND p.proname = ANY($1) \
+             ORDER BY p.proname",
+        )
+        .bind(
+            [
+                "neha_due_wakeups",
+                "neha_pending_worker_cleanups",
+                "neha_channel_poll_candidates",
+            ]
+            .as_slice(),
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(functions_before.len(), 3);
+
+        let mut lock = admin.begin().await.unwrap();
+        sqlx::query(
+            "LOCK TABLE channel_connections, space_leases, space_next_wakeups, \
+                        space_worker_cleanups IN ACCESS SHARE MODE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::ensure_cross_space_scan(&mut connection),
+        )
+        .await
+        .expect("an idempotent reinstall must not take locks that conflict with readers")
+        .unwrap();
+        drop(connection);
+        lock.rollback().await.unwrap();
+
+        let policies_after: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT c.relname::text, p.oid::bigint \
+             FROM pg_catalog.pg_policy p \
+             JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND p.polname = $1 \
+             ORDER BY c.relname",
+        )
+        .bind(super::OWNER_CROSS_SPACE_SCAN_POLICY)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        let functions_after: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT p.proname::text, p.oid::bigint \
+             FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = current_schema() AND p.proname = ANY($1) \
+             ORDER BY p.proname",
+        )
+        .bind(
+            [
+                "neha_due_wakeups",
+                "neha_pending_worker_cleanups",
+                "neha_channel_poll_candidates",
+            ]
+            .as_slice(),
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            policies_before, policies_after,
+            "matching owner policies are left in place"
+        );
+        assert_eq!(
+            functions_before, functions_after,
+            "function replacement keeps the installed function identities"
+        );
         admin.close().await;
         crate::postgres::drop_test_schema(&url, &schema)
             .await

@@ -212,9 +212,70 @@ impl DeploymentRuntime {
         return Ok(());
         #[cfg(feature = "postgres")]
         {
-            let Some(pool) = &self.cp.cluster_pool else {
+            let Some(pool) = self.cp.store.control_pool() else {
                 return Ok(());
             };
+            let rows = sqlx::query_as::<_, (String, i64, bool, i64)>(
+                "SELECT d.space_id::text, d.epoch, d.keep_data, d.current_epoch \
+                 FROM neha_pending_worker_cleanups() AS d \
+                 JOIN host_spaces hs ON hs.id = d.space_id::text \
+                 WHERE hs.compute_pool = $1 \
+                   AND ((hs.deleted_at IS NULL AND hs.status <> 'deleted') \
+                        OR (hs.status = 'deleted' AND hs.deleted_at IS NOT NULL)) \
+                 ORDER BY hs.created_at, hs.id",
+            )
+            .bind(self.compute_pool.as_str())
+            .fetch_all(&pool)
+            .await;
+            match rows {
+                Ok(rows) => {
+                    for (space_id, epoch, keep_data, current_epoch) in rows {
+                        let space_id: Id = space_id.parse().map_err(|error| {
+                            HostingError::Message(format!(
+                                "the pending Worker cleanup scan returned an invalid Space id: {error}"
+                            ))
+                        })?;
+                        if epoch != current_epoch {
+                            neha_record_sql::postgres::cluster::clear_worker_cleanup(
+                                &pool,
+                                space_id,
+                                u64::try_from(epoch).unwrap_or(0),
+                            )
+                            .await
+                            .map_err(|error| HostingError::Message(error.to_string()))?;
+                            continue;
+                        }
+                        if let Err(error) = self
+                            .stop_space_workers_at(
+                                space_id,
+                                keep_data,
+                                u64::try_from(epoch).unwrap_or(0),
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                target: "neha::hosting",
+                                event = "hosting.space.worker_cleanup_retry_failed",
+                                space = %space_id,
+                                epoch,
+                                error = %error,
+                                "a durable Worker cleanup remains pending"
+                            );
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(error)
+                    if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) => {
+                }
+                Err(error) => {
+                    return Err(HostingError::Message(format!(
+                        "the pending Worker cleanup scan failed: {error}"
+                    )));
+                }
+            }
+            // N-1 databases without the additive scan function keep the
+            // per-Space lookup in this pool.
             let mut spaces = self.cp.store.all_spaces().await?;
             spaces.extend(self.cp.store.deleted_spaces().await?);
             // A pod only retries Worker cleanup for Spaces in its own compute
@@ -222,7 +283,7 @@ impl DeploymentRuntime {
             spaces.retain(|space| space.compute_pool == self.compute_pool);
             for space in spaces {
                 let Some((epoch, keep_data)) =
-                    neha_record_sql::postgres::cluster::pending_worker_cleanup(pool, space.id)
+                    neha_record_sql::postgres::cluster::pending_worker_cleanup(&pool, space.id)
                         .await
                         .map_err(|error| HostingError::Message(error.to_string()))?
                 else {
@@ -248,8 +309,8 @@ impl DeploymentRuntime {
         #[cfg(not(feature = "postgres"))]
         let _ = (id, epoch);
         #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cp.cluster_pool {
-            neha_record_sql::postgres::cluster::clear_worker_cleanup(pool, id, epoch)
+        if let Some(pool) = self.cp.store.control_pool() {
+            neha_record_sql::postgres::cluster::clear_worker_cleanup(&pool, id, epoch)
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -1715,23 +1776,31 @@ impl DeploymentRuntime {
         if !self.placement.is_cluster() || self.pod_is_draining() {
             return Ok(());
         }
-        let Some(pool) = &self.cp.cluster_pool else {
+        let Some(pool) = self.cp.store.control_pool() else {
             return Ok(());
         };
-        let candidates = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.all_spaces())
-            .await
-            .map_err(|_| HostingError::Message("the Space scan timed out".to_owned()))??
-            .into_iter()
-            .filter(|space| {
-                space.compute_pool == self.compute_pool
-                    && space.deleted_at.is_none()
-                    && space.status == "active"
-            })
-            .map(|space| space.id)
-            .collect::<Vec<_>>();
+        // Probe once per compute pool before opening the scanner transaction:
+        // a missing function (N-1 schema) or denied EXECUTE inside that
+        // transaction would abort it and make the fallback fail with 25P02.
+        let fast_path = self.wake_scan_fast_path_available(&pool).await?;
+        let candidates = if fast_path {
+            Vec::new()
+        } else {
+            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.all_spaces())
+                .await
+                .map_err(|_| HostingError::Message("the Space scan timed out".to_owned()))??
+                .into_iter()
+                .filter(|space| {
+                    space.compute_pool == self.compute_pool
+                        && space.deleted_at.is_none()
+                        && space.status == "active"
+                })
+                .map(|space| space.id)
+                .collect::<Vec<_>>()
+        };
         let Some(mut scanner) = tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            neha_record_sql::postgres::cluster::try_wake_scanner_lock(pool, &self.compute_pool),
+            neha_record_sql::postgres::cluster::try_wake_scanner_lock(&pool, &self.compute_pool),
         )
         .await
         .map_err(|_| HostingError::Message("the wakeup scanner lock timed out".to_owned()))?
@@ -1741,13 +1810,65 @@ impl DeploymentRuntime {
         else {
             return Ok(());
         };
-        let mut due = tokio::time::timeout(
-            BACKGROUND_STEP_TIMEOUT,
-            neha_record_sql::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
-        )
-        .await
-        .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?
-        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let mut due = if fast_path {
+            let rows = tokio::time::timeout(
+                BACKGROUND_STEP_TIMEOUT,
+                sqlx::query_scalar::<_, String>(
+                    "SELECT d.space_id::text \
+                     FROM neha_due_wakeups($1) AS d \
+                     JOIN host_spaces hs ON hs.id = d.space_id::text \
+                     WHERE hs.compute_pool = $2 \
+                       AND hs.status = 'active' \
+                       AND hs.deleted_at IS NULL \
+                     ORDER BY hs.created_at, hs.id",
+                )
+                .bind(i32::try_from(neha::cluster::CLUSTER_LEASE_TTL_SECS).unwrap_or(i32::MAX))
+                .bind(self.compute_pool.as_str())
+                .fetch_all(&mut *scanner),
+            )
+            .await
+            .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?;
+            match rows {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|text| {
+                        text.parse::<Id>().map_err(|error| {
+                            HostingError::Message(format!(
+                                "the wakeup scan returned an invalid Space id: {error}"
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Err(error)
+                    if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) =>
+                {
+                    // The schema changed after the probe; roll back instead of
+                    // continuing in an aborted transaction so the next round
+                    // takes the per-Space fallback cleanly.
+                    let _ = scanner.rollback().await;
+                    *self
+                        .wake_scan_fast_path
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(false);
+                    return Err(HostingError::Message(format!(
+                        "the wakeup scan fell back to the per-Space path: {error}"
+                    )));
+                }
+                Err(error) => {
+                    return Err(HostingError::Message(format!(
+                        "the wakeup scan failed: {error}"
+                    )));
+                }
+            }
+        } else {
+            tokio::time::timeout(
+                BACKGROUND_STEP_TIMEOUT,
+                neha_record_sql::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
+            )
+            .await
+            .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?
+            .map_err(|error| HostingError::Message(error.to_string()))?
+        };
         tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, scanner.commit())
             .await
             .map_err(|_| HostingError::Message("the wakeup scan commit timed out".to_owned()))?
@@ -1856,6 +1977,37 @@ impl DeploymentRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Probes whether this runtime role can call `neha_due_wakeups` in the
+    /// active schema, caching the answer per deployment compute pool.
+    #[cfg(feature = "postgres")]
+    async fn wake_scan_fast_path_available(
+        &self,
+        pool: &sqlx::PgPool,
+    ) -> Result<bool, HostingError> {
+        if let Some(available) = *self
+            .wake_scan_fast_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            return Ok(available);
+        }
+        let available = tokio::time::timeout(
+            BACKGROUND_STEP_TIMEOUT,
+            neha_record_sql::postgres::schema::cross_space_function_available(
+                pool,
+                neha_record_sql::postgres::schema::DUE_WAKEUPS_FUNCTION,
+            ),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the wakeup scan probe timed out".to_owned()))?
+        .map_err(|error| HostingError::Message(format!("the wakeup scan probe failed: {error}")))?;
+        *self
+            .wake_scan_fast_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(available);
+        Ok(available)
     }
 
     /// Wakes one active Space through the Gateway, or locally when none exists.
