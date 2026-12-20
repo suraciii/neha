@@ -398,3 +398,115 @@ test("a Space add that becomes ready after its picker closed adds nothing", asyn
   assert.equal(context.pickerOpen, false);
   assert.equal(context.activeKey, "local");
 });
+
+test("a delayed older picker add cannot overwrite or cancel the newer browser wait", async (t) => {
+  let releaseOldConfig;
+  let markOldConfig;
+  const oldConfigStarted = new Promise((resolve) => {
+    markOldConfig = resolve;
+  });
+  const oldConfigGate = new Promise((resolve) => {
+    releaseOldConfig = resolve;
+  });
+  let newPolls = 0;
+  const { app, context, pickerView, spaceView } = setupShell(t, {
+    sessionFetch: async (url) => {
+      const text = String(url);
+      if (text.endsWith("/api/host/config")) {
+        if (text.startsWith("https://old.example/")) {
+          markOldConfig();
+          await oldConfigGate;
+        }
+        return new Response(
+          JSON.stringify({ initialized: true, account: null, address_mode: "single_origin" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (text.endsWith("/api/host/connect/start")) {
+        if (text.startsWith("https://new.example/")) {
+          return new Response(
+            JSON.stringify({ device: "new-device", code: "NEW1", expires_in: 60, interval: 0.001 }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ device: "old-device", code: "OLD1", expires_in: 60, interval: 0.001 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (text.endsWith("/api/host/connect/new-device/poll")) {
+        newPolls += 1;
+        return new Response(JSON.stringify({ status: newPolls === 1 ? "pending" : "approved" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  context.__added = [];
+  vm.runInContext(
+    `
+      fetchSpaceBootstrap = async () => null;
+      addRemoteSpace = async (...args) => __added.push(args);
+      installMenu = () => {};
+    `,
+    context,
+  );
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const openPicker = app.ipc.get(CHANNELS.spaceOpenPicker);
+  const closePicker = app.ipc.get(CHANNELS.spacesClose);
+  const addSpace = app.ipc.get(CHANNELS.spacesAdd);
+  const waitLogin = app.ipc.get(CHANNELS.remoteLoginWait);
+  const cancelLogin = app.ipc.get(CHANNELS.remoteLoginCancel);
+  const frame = {
+    url: "neha://ui/spaces.html",
+    processId: 1,
+    routingId: 1,
+    isDestroyed: () => false,
+  };
+  pickerView.webContents.mainFrame = frame;
+  const uiEvent = { sender: pickerView.webContents, senderFrame: frame };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  // The old picker starts an add whose probe hangs on the config read.
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await settle();
+  const oldAdd = addSpace({ sender: pickerView.webContents }, "https://old.example");
+  await oldConfigStarted;
+
+  // The picker closes and reopens; the new request finishes and waits first.
+  closePicker({ sender: pickerView.webContents });
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await settle();
+  assert.equal(context.pickerOpen, true);
+  assert.deepEqual(
+    plain(await addSpace({ sender: pickerView.webContents }, "https://new.example")),
+    {
+      ok: false,
+      waiting: true,
+      host: "new.example",
+    },
+  );
+  const waiter = waitLogin(uiEvent);
+
+  // Releasing the old probe does not replace or cancel the new browser wait.
+  releaseOldConfig();
+  assert.deepEqual(plain(await oldAdd), { ok: false });
+  assert.deepEqual(app.openedExternal, ["https://new.example/device?code=NEW1"]);
+  let timer;
+  const early = await Promise.race([
+    waiter.then(() => "settled"),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve("waiting"), 20);
+    }),
+  ]);
+  clearTimeout(timer);
+  assert.equal(early, "waiting");
+
+  // The new picker's Cancel stops its own wait and settles its waiter.
+  assert.deepEqual(plain(cancelLogin(uiEvent)), { status: "cancelled" });
+  assert.deepEqual(plain(await waiter), { status: "cancelled" });
+  assert.deepEqual(plain(await context.waitRemoteLogin()), { status: "idle" });
+  assert.deepEqual(plain(context.__added), []);
+});
