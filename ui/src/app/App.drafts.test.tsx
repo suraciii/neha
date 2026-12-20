@@ -455,6 +455,41 @@ describe("App with a draft for each Chat", () => {
     expect(draftText(view)).toBe("");
   });
 
+  it("shows a later failure after a lost receipt was confirmed delivered", async () => {
+    const view = await openChat();
+    space.loseSendAnswer(new ProtocolError("timeout", "The Space did not answer in time.", false));
+    type(view, "did it go?");
+    submit(view);
+    await waitFor(() =>
+      expect(element(view, ".composer__delivery-text").textContent).toBe("Delivered."),
+    );
+    const recorded = space.messages.find((message) => message.text === "did it go?");
+    if (!recorded) throw new Error("the lost-receipt Message did not reach the record");
+
+    // The Chat now follows a Run it can stop. A failed stop is a real write
+    // failure and must reach the top Banner even though the delivered receipt
+    // is still remembered beside the composer.
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    record("neha.run.started", {
+      chat: "h1",
+      run: "r1",
+      bot: space.bot.id,
+      command: "c1",
+      message: recorded.id,
+    });
+    const stop = await waitFor(() => element<HTMLButtonElement>(view, ".chat__stop"));
+    space.refuse.run_stop = new Error("stop failed");
+    try {
+      flush(() => fireEvent.click(stop));
+      const banner = await waitFor(() => element<HTMLElement>(view, ".banner--inchat"));
+      expect(banner.textContent).toContain("The Space cannot complete this request.");
+    } finally {
+      space.refuse = {};
+    }
+  });
+
   it("leaves a lost receipt unconfirmed when the record has no Message", async () => {
     const view = await openChat();
     space.refuse.message_send = new ProtocolError(

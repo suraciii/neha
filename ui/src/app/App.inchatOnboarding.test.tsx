@@ -109,7 +109,7 @@ describe("In-chat Primary Bot onboarding", () => {
     // status line instead of replacing the greeting with it.
     expect(element(view, ".chat__empty h2").textContent).toBe("Hi, I'm Neha");
     expect(element(view, ".chat__empty-greeting").textContent).toBe(
-      "What would you like to help with today?",
+      "What would you like me to help with today?",
     );
     expect(element(view, ".chat__empty-ready").textContent).toBe(
       "Model connected — we're ready to chat.",
@@ -478,6 +478,9 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(element(view, ".chat__empty-ready").textContent).toBe(
       "Model connected — we're ready to chat.",
     );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element<HTMLTextAreaElement>(view, ".composer__input")),
+    );
   });
 
   it("shows why Check again failed and keeps the form for the retry", async () => {
@@ -496,6 +499,9 @@ describe("In-chat Primary Bot onboarding", () => {
       const alert = await waitFor(() => element(view, '.chat-welcome [role="alert"]'));
       expect(alert.textContent).toContain("The Space cannot complete this request.");
       expect(alert.textContent).not.toContain("sk-keep-in-form");
+      // The failed read must not claim the Space has no Model before it has
+      // read the lists; the banner owns the reason instead.
+      expect(view.container.querySelector(".chat-welcome__copy")).toBeNull();
       // The form stays mounted behind the failure, so the typed key survives.
       expect(element<HTMLInputElement>(view, 'input[name="api_key"]').value).toBe(
         "sk-keep-in-form",
@@ -506,16 +512,25 @@ describe("In-chat Primary Bot onboarding", () => {
       const retry = await waitFor(() => {
         const found = element<HTMLButtonElement>(view, ".chat-welcome .banner__retry");
         expect(found.disabled).toBe(false);
+        expect(document.activeElement).toBe(found);
         return found;
       });
       flush(() => fireEvent.click(retry));
       await waitFor(() =>
         expect(view.container.querySelector('.chat-welcome [role="alert"]')).toBeNull(),
       );
+      expect(element(view, ".chat-welcome__copy").textContent).toBe(
+        "Connect a model and we can start chatting.",
+      );
       expect(element<HTMLInputElement>(view, 'input[name="api_key"]').value).toBe(
         "sk-keep-in-form",
       );
       expect(element(view, ".chat-onboarding__flow").hasAttribute("hidden")).toBe(false);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          element<HTMLButtonElement>(view, "[data-onboarding-recheck]"),
+        ),
+      );
     } finally {
       space.refuse = {};
     }

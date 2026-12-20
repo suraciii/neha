@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/models";
@@ -53,6 +53,8 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const [stillMissing, setStillMissing] = createSignal(false);
   let recheckGeneration = 0;
   let disposed = false;
+  let userRecheck = false;
+  let rootEl: HTMLDivElement | undefined;
   onCleanup(() => {
     disposed = true;
     recheckGeneration += 1;
@@ -79,6 +81,44 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
 
   const checking = () => rechecking() || props.providerBusy === true;
 
+  // A read the reader started may take away the control they pressed: a failed
+  // read hides Check again behind the reason banner, and a Model that turns
+  // out unusable replaces the welcome card with the unavailable prompt. Move
+  // focus to the new actionable place instead of letting it fall to the page.
+  function focusAfterRecheck() {
+    if (disposed) return;
+    if (props.readFailed === true) {
+      const retry = rootEl?.querySelector<HTMLElement>(".banner__retry:not(:disabled)");
+      (retry ?? rootEl)?.focus({ preventScroll: true });
+      return;
+    }
+    if (props.readiness !== "needs_setup") {
+      const exit = rootEl?.querySelector<HTMLElement>(
+        "[data-onboarding-open-models]:not(:disabled), button:not(:disabled)",
+      );
+      (exit ?? rootEl)?.focus({ preventScroll: true });
+      return;
+    }
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    if (!active || active === document.body || !rootEl?.contains(active)) {
+      const again = rootEl?.querySelector<HTMLElement>("[data-onboarding-recheck]:not(:disabled)");
+      (again ?? rootEl)?.focus({ preventScroll: true });
+    }
+  }
+
+  createEffect(
+    () => {
+      if (rechecking() || !userRecheck) return null;
+      // Read the current truth so the settle follows the card that is now shown.
+      return { readiness: props.readiness, readFailed: props.readFailed };
+    },
+    (settled) => {
+      if (settled === null) return;
+      userRecheck = false;
+      queueMicrotask(focusAfterRecheck);
+    },
+  );
+
   // Re-reads the Space's Providers and Models in place. The read is real: it
   // travels through the same workspace reload the shell uses, so a Provider
   // another client connected clears this card without leaving the Chat. A
@@ -89,6 +129,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
     const read = props.onRecheckWorkspace;
     if (!read) return;
     const generation = ++recheckGeneration;
+    userRecheck = true;
     setRechecking(true);
     setStillMissing(false);
     try {
@@ -112,6 +153,10 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
 
   const Unavailable = () => (
     <div
+      ref={(element) => {
+        rootEl = element;
+      }}
+      tabindex={-1}
       class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
       data-chat-onboarding={props.readiness}
     >
@@ -149,6 +194,10 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
 
   const NeedsSetup = () => (
     <div
+      ref={(element) => {
+        rootEl = element;
+      }}
+      tabindex={-1}
       class={`chat-onboarding chat-onboarding--welcome${
         props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"
       }`}
@@ -160,10 +209,16 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             <BotAvatar name={props.bot.name} size="lg" picture={props.bot.picture} />
           </div>
         </Show>
-        <h2 class="chat-welcome__title">{t("chat.empty.title", { name: props.bot.name })}</h2>
-        <p class="chat-welcome__copy">
-          {props.account.is_admin ? t("chat.onboarding.admin") : t("chat.onboarding.member")}
-        </p>
+        <h2 class="chat-welcome__title">
+          {props.hasMessages
+            ? t("chat.onboarding.resumeTitle")
+            : t("chat.empty.title", { name: props.bot.name })}
+        </h2>
+        <Show when={props.readFailed !== true}>
+          <p class="chat-welcome__copy">
+            {props.account.is_admin ? t("chat.onboarding.admin") : t("chat.onboarding.member")}
+          </p>
+        </Show>
         <div class="chat-welcome__body">
           <Show when={props.readFailed}>
             <Banner
@@ -259,7 +314,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               variant="link"
               class="chat-onboarding__recheck"
               data-onboarding-recheck
-              loading={checking()}
+              loading={rechecking()}
               disabled={checking()}
               onClick={() => void recheck()}
             >

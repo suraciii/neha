@@ -1014,11 +1014,12 @@ export default function ChatView(props: ChatViewProps) {
     () => modelBlockedPlaceholder() === undefined,
   );
   // A single Chat shows a known upload failure beside the draft it will retry,
-  // and a lost receipt as the "may have been delivered" notice, so the top
-  // Banner stays for errors the composer does not own. A Group keeps the
-  // shared Banner path.
-  const composerOwnsError = () =>
-    !props.group && (composer.sendFailure() === "upload" || composer.unconfirmed() !== null);
+  // so the top Banner stays for errors the composer does not own. A lost
+  // receipt has its own notice beside the composer, but that notice must not
+  // hide a later failure (a stop, an approval, a refresh) once the send is
+  // delivered; only the upload failure belongs to the composer. A Group keeps
+  // the shared Banner path.
+  const composerOwnsError = () => !props.group && composer.sendFailure() === "upload";
   // Only the composer-owned error is kept out of the Banner. A failed workspace
   // read still shows its own retry Banner.
   const bannerError = () => (composerOwnsError() ? null : shownError());

@@ -2191,7 +2191,7 @@ describe("ChatView", () => {
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
     expect(element(screen.container, ".chat__empty h2").textContent).toBe("Hi, I'm Scout");
     expect(element(screen.container, ".chat__empty-greeting").textContent).toBe(
-      "What would you like to help with today?",
+      "What would you like me to help with today?",
     );
     const prompts = [
       "Help me pick the one thing to finish today.",
@@ -2580,6 +2580,12 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".chat-onboarding--inline")).toBeTruthy();
     expect(screen.container.querySelector(".chat-onboarding--empty")).toBeNull();
     expect(screen.container.querySelector(".chat-welcome__avatar")).toBeNull();
+    expect(element(screen.container, ".chat-welcome__title").textContent).toBe(
+      "Model not ready yet",
+    );
+    expect(element(screen.container, ".chat-welcome__copy").textContent).toContain(
+      "Connect a model and we can start chatting.",
+    );
     expect(screen.container.querySelector(".chat__empty")).toBeNull();
     // Another client connects a Space Provider with a default Model.
     flush(() => {

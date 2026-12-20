@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -79,6 +79,7 @@ function renderNeedsSetup(
     isAdmin?: boolean;
     privateOwnBot?: boolean;
     allowPersonalProviders?: boolean;
+    providerBusy?: boolean;
     onRecheckWorkspace?: () => Promise<void>;
   } = {},
 ) {
@@ -91,7 +92,7 @@ function renderNeedsSetup(
       allowPersonalProviders={options.allowPersonalProviders ?? false}
       hasMessages={false}
       vendors={[]}
-      providerBusy={false}
+      providerBusy={options.providerBusy ?? false}
       providerError={null}
       onConnectVendor={async () => false}
       onProvider={async () => false}
@@ -156,5 +157,98 @@ describe("ChatModelOnboarding for a first missing Model", () => {
     expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
       "No model is available yet.",
     );
+  });
+
+  it("waits out a background workspace read without turning Check again busy", () => {
+    const view = renderNeedsSetup({ providerBusy: true, onRecheckWorkspace: async () => {} });
+    const button = element<HTMLButtonElement>(view.container, "[data-onboarding-recheck]");
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("Check again");
+    expect(button.getAttribute("aria-busy")).toBeNull();
+  });
+
+  it("uses a recovery title instead of a greeting when the prompt sits under history", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(false)}
+        privateOwnBot={false}
+        allowPersonalProviders={false}
+        hasMessages
+        vendors={[]}
+        providerBusy={false}
+        providerError={null}
+      />
+    ));
+    expect(view.container.querySelector(".chat-onboarding--inline")).toBeTruthy();
+    expect(element(view.container, ".chat-welcome__title").textContent).toBe("Model not ready yet");
+    expect(view.container.querySelector(".chat-welcome__avatar")).toBeNull();
+  });
+
+  it("hides the no-Model claim on a failed read and moves focus to the retry", async () => {
+    const [readFailed, setReadFailed] = createSignal(false);
+    const recheck = vi.fn(async () => {
+      setReadFailed(true);
+    });
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(false)}
+        privateOwnBot={false}
+        allowPersonalProviders={false}
+        hasMessages={false}
+        vendors={[]}
+        providerBusy={false}
+        providerError="The Space cannot complete this request."
+        readFailed={readFailed()}
+        onRecheckWorkspace={recheck}
+      />
+    ));
+    const button = element<HTMLButtonElement>(view.container, "[data-onboarding-recheck]");
+    button.focus();
+    flush(() => fireEvent.click(button));
+    await waitFor(() => {
+      const retry = element<HTMLButtonElement>(view.container, ".banner__retry");
+      expect(retry.disabled).toBe(false);
+      expect(document.activeElement).toBe(retry);
+    });
+    expect(view.container.querySelector(".chat-welcome__copy")).toBeNull();
+  });
+
+  it("moves focus to the unavailable prompt when Check again finds an unusable Model", async () => {
+    const onOpenModelsSettings = vi.fn();
+    const [readiness, setReadiness] = createSignal<"needs_setup" | "model_unavailable">(
+      "needs_setup",
+    );
+    const recheck = vi.fn(async () => {
+      setReadiness("model_unavailable");
+    });
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness={readiness()}
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders={false}
+        personalModelDisabled
+        hasMessages={false}
+        vendors={[]}
+        providerBusy={false}
+        providerError={null}
+        onRecheckWorkspace={recheck}
+        onOpenModelsSettings={onOpenModelsSettings}
+      />
+    ));
+    const button = element<HTMLButtonElement>(view.container, "[data-onboarding-recheck]");
+    button.focus();
+    flush(() => fireEvent.click(button));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element<HTMLButtonElement>(view.container, "[data-onboarding-open-models]"),
+      ),
+    );
+    expect(view.container.querySelector('[data-chat-onboarding="model_unavailable"]')).toBeTruthy();
   });
 });
