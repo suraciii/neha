@@ -53,6 +53,8 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
+  // The route's focus wish for a phone close that walks history itself.
+  requestAccountFocus: () => void;
   // The app composes the Vault slice here only while its section is visible.
   vaultPanel: () => JSX.Element;
   // The Vault section names the open page through this head at both widths.
@@ -153,6 +155,9 @@ export default function SettingsPage(props: SettingsPageProps) {
     onRemoveRules: settings.removeRules,
     get onClose() {
       return props.onClose;
+    },
+    get requestAccountFocus() {
+      return props.requestAccountFocus;
     },
     onCreate: settings.createComputer,
     onRefreshComputers: settings.refreshComputers,

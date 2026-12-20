@@ -718,6 +718,7 @@ export default function ConsoleApp() {
       if (value.account && loginReturnTo() !== "") {
         replaceConsoleHistory(loginReturnTo());
         syncRoute();
+        syncReturnSpace(activeAccountId);
         if (device()) return;
       }
       if (value.account && !spaceJoining() && !resetting() && !device()) {
@@ -892,6 +893,7 @@ export default function ConsoleApp() {
     if (loginReturnTo() !== "") {
       replaceConsoleHistory(loginReturnTo());
       syncRoute();
+      syncReturnSpace(activeAccountId);
       routeSettled = true;
       if (device()) return;
     }
