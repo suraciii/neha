@@ -11,7 +11,7 @@ use crate::commands::{
 use crate::commands::{pause_release_before_resume, pause_withdraw_before_answer};
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::{control_change_draft, notify_control_change};
+use crate::screens::control::{control_change_draft, notify_control_change};
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{StateAccess, TakeoverRefusal};
 

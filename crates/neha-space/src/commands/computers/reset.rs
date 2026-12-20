@@ -479,12 +479,8 @@ pub(crate) async fn computer_reset(
                 worker.queue_orphan_object(key);
             }
         }
-        crate::space::workers::archive::record_workspace_awake(
-            context.store,
-            Some(worker),
-            computer,
-        )
-        .await;
+        crate::workers::archive::record_workspace_awake(context.store, Some(worker), computer)
+            .await;
         Ok(Outcome {
             committed: None,
             result,

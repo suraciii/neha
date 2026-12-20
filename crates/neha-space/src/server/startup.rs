@@ -87,7 +87,7 @@ pub(super) fn migrate_legacy_hosted_workspaces(
         .filter(|computer| computer.kind == "hosted")
         .map(|computer| {
             let workspace = if worker_backed {
-                PathBuf::from(crate::space::workers::workspace_path(space_id, computer.id))
+                PathBuf::from(crate::workers::workspace_path(space_id, computer.id))
             } else {
                 home.workspace_dir(computer.id)
             };
@@ -1076,8 +1076,8 @@ impl SpaceServer {
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let initial_seq = store.last_seq().await?;
-        let fanout = Arc::new(crate::server::FanoutRouter::with_last_seq(initial_seq));
-        store.set_publisher(Arc::new(crate::server::fanout::ServerEventPublisher::new(
+        let fanout = Arc::new(crate::fanout::FanoutRouter::with_last_seq(initial_seq));
+        store.set_publisher(Arc::new(crate::fanout::ServerEventPublisher::new(
             events.clone(),
             store.shared_state(),
             Arc::clone(&fanout),

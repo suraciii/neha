@@ -1197,7 +1197,7 @@ pub(crate) async fn bot_move(
     }
     let mut drafts = Vec::new();
     if let Some(control) = &ended.control {
-        drafts.push(crate::server::control_moved_draft(control, bot));
+        drafts.push(crate::screens::control::control_moved_draft(control, bot));
     }
     drafts.extend(resumed);
     // The move and the control changes it caused are returned together, in
@@ -1221,7 +1221,13 @@ pub(crate) async fn bot_move(
     // The record holds the end this move caused, so the Computer hears the
     // generation that end left on its screen.
     if let Some(control) = &ended.control {
-        crate::server::notify_control_moved(context.links, context.state, control, bot, None);
+        crate::screens::control::notify_control_moved(
+            context.links,
+            context.state,
+            control,
+            bot,
+            None,
+        );
     }
     let committed = events.last().map(|event| event.seq);
     drop(guards);
@@ -1344,6 +1350,166 @@ pub(crate) async fn bot_delete_inner(
         outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
     }
+    let plan = collect_bot_delete_plan(context, account, bot, notice_reason).await?;
+    // Inspect the screen before BotDeleted removes the Bot's Computer. The
+    // release and the waits it settles commit with the delete, while a shared
+    // Local screen's generation can still advance for the Bots that survive.
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let ended = context.screens.inspect_for_bot_locked(bot);
+    #[cfg(any(test, feature = "test-support"))]
+    context.screens.pause_move(bot).await;
+    let mut resumed = match &ended.control {
+        Some(control) => {
+            crate::screens::control_resume_drafts(context.state, control.computer, bot)
+                .map_err(store_error)?
+        }
+        None => Vec::new(),
+    };
+    resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));
+    let mut queued = crate::screens::control::resumed_bots(&resumed);
+    let drafts = build_bot_delete_drafts(account.id, bot, &plan, ended.control.as_ref(), resumed)?;
+    // The recorded Board set is the deletion's scheduling tail, so a replay
+    // repeats exactly the Boards this commit touched.
+    let mut result = json!({"bot": bot, "deleted": true, "user": account.id});
+    result["boards"] = json!(plan.scheduled_boards);
+    // The last Bot on a non-default Hosted Computer leaves it unassigned;
+    // the deletion itself commits below, so this is read before the record
+    // drops the Bot.
+    let (unassigned_computer, release_generation) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let computer = state.bots.get(&bot).map(|view| view.computer);
+        let unassigned = computer.filter(|computer| {
+            state
+                .computers
+                .get(computer)
+                .is_some_and(|view| view.kind == "hosted" && !view.space)
+                && state
+                    .bots
+                    .values()
+                    .all(|other| other.id == bot || other.computer != *computer)
+        });
+        let release_generation = ended.control.as_ref().map(|control| {
+            state
+                .screen_generation(control.computer, bot)
+                .saturating_add(1)
+        });
+        (unassigned, release_generation)
+    };
+    // A Page the deletion removes must stop serving its public snapshot
+    // before the event commits; the sealed token goes with it.
+    for page in &plan.deleted_bot_pages {
+        if let Some(link) = context
+            .store
+            .reader()
+            .page_public_link(*page)
+            .await
+            .map_err(store_error)?
+        {
+            super::page::delete_public_link_assets(context, *page, &link.token_hash).await?;
+        }
+    }
+    let appended = append_confirming(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        plan.confirmations,
+    )
+    .await?;
+    // The deletion is committed; container locks are no longer needed, and
+    // scheduling below acquires them in the documented order.
+    drop(_groups);
+    if appended.existing {
+        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        drop(guards);
+        drop(_assignment);
+        drop(_gate);
+        drop(_admit);
+        drop(_decisions);
+        drop(_library);
+        drop(_management);
+        let boards = deleted_bot_boards(&outcome.result);
+        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
+        return Ok(outcome);
+    }
+    // Nothing was torn down before the append. A failed delete left the watch
+    // and its control intact for a retry; a committed delete now ends both.
+    let closed = context.screens.close_for_bot_locked(bot);
+    for screen in &closed.sessions {
+        if let Some(link) = context.links.link(screen.computer) {
+            link.notify(neha_computer::HostFrame::ScreenClose {
+                session: screen.session.clone(),
+            });
+        }
+    }
+    if let Some(control) = &ended.control {
+        crate::screens::control::notify_control_moved(
+            context.links,
+            context.state,
+            control,
+            bot,
+            release_generation,
+        );
+    }
+    drop(guards);
+    drop(_assignment);
+    drop(_gate);
+    drop(_admit);
+    drop(_decisions);
+    drop(_library);
+    drop(_management);
+    if let Some(computer) = unassigned_computer {
+        note_bot_unassigned(context, computer).await;
+    }
+
+    // Releasing a claimed Task or clearing an assignee can make a ready Task
+    // runnable on a Board that still has an idle claimant. The channel target
+    // is cleared whether or not that scheduling pass succeeds.
+    queued.extend(finish_deleted_bot(context, &plan.scheduled_boards, bot).await?);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued,
+        events: appended.events,
+    })
+}
+
+/// The read-only plan a Bot deletion commits and its draft assembly input.
+struct BotDeletePlan {
+    member_groups: Vec<Id>,
+    tombstone_groups: Vec<Id>,
+    deleted_bot_pages: Vec<Id>,
+    archived_pages: Vec<Id>,
+    bound_tasks: Vec<(Id, Id, Id, Id)>,
+    assigned_tasks: Vec<(Id, Id)>,
+    board_grants: Vec<Id>,
+    board_claimants: Vec<(Id, Vec<Id>)>,
+    scheduled_boards: std::collections::BTreeSet<Id>,
+    run_drafts: Vec<EventDraft>,
+    confirmations: Vec<(Id, Value)>,
+    notice_drafts: Vec<Vec<EventDraft>>,
+}
+
+/// Reads everything a Bot deletion needs while the caller holds its locks.
+///
+/// This plan only reads the record and Hot state and builds the stopped-Run
+/// drafts; it acquires no locks and changes no state. The caller passes it to
+/// [`build_bot_delete_drafts`] to assemble the single deletion commit.
+async fn collect_bot_delete_plan(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+    notice_reason: Option<&str>,
+) -> Result<BotDeletePlan, ApiError> {
     let history_groups = context
         .store
         .reader()
@@ -1519,12 +1685,45 @@ pub(crate) async fn bot_delete_inner(
         }
         None => Vec::new(),
     };
-    let mut drafts = Vec::new();
+    let mut run_drafts = Vec::new();
     let mut confirmations = Vec::new();
-    for (task, _, _, owner) in bound_tasks {
+    for run in runs {
+        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
+        confirmations.extend(crate::commands::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
+        run_drafts.append(&mut ended);
+    }
+    Ok(BotDeletePlan {
+        member_groups,
+        tombstone_groups,
+        deleted_bot_pages,
+        archived_pages,
+        bound_tasks,
+        assigned_tasks,
+        board_grants,
+        board_claimants,
+        scheduled_boards,
+        run_drafts,
+        confirmations,
+        notice_drafts,
+    })
+}
+
+fn build_bot_delete_drafts(
+    account: Id,
+    bot: Id,
+    plan: &BotDeletePlan,
+    control: Option<&crate::screens::EndedControl>,
+    resumed: Vec<EventDraft>,
+) -> Result<Vec<EventDraft>, ApiError> {
+    let mut drafts = Vec::new();
+    for &(task, _, _, owner) in &plan.bound_tasks {
         drafts.push(EventDraft::new(
             EventKind::TaskStateChanged,
-            Author::User(account.id),
+            Author::User(account),
             serde_json::to_value(neha::record::TaskStateChanged {
                 task,
                 state: neha::record::TaskState::Ready,
@@ -1536,10 +1735,10 @@ pub(crate) async fn bot_delete_inner(
             .map_err(crate::commands::json_error)?,
         ));
     }
-    for (task, _) in assigned_tasks {
+    for &(task, _) in &plan.assigned_tasks {
         drafts.push(EventDraft::new(
             EventKind::TaskUpdated,
-            Author::User(account.id),
+            Author::User(account),
             serde_json::to_value(neha::record::TaskUpdated {
                 task,
                 assignee: None,
@@ -1550,29 +1749,21 @@ pub(crate) async fn bot_delete_inner(
             .map_err(json_error)?,
         ));
     }
-    for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
-        confirmations.extend(crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
-    }
-    for group in &member_groups {
+    drafts.extend(plan.run_drafts.iter().cloned());
+    for group in &plan.member_groups {
         drafts.push(EventDraft::new(
             EventKind::GroupGrantRevoked,
-            Author::User(account.id),
+            Author::User(account),
             json!({
                 "group": group,
                 "principal": {"kind": "bot", "id": bot},
             }),
         ));
     }
-    for board in &board_grants {
+    for board in &plan.board_grants {
         drafts.push(EventDraft::new(
             EventKind::BoardGrantRevoked,
-            Author::User(account.id),
+            Author::User(account),
             serde_json::to_value(neha::record::BoardGrantRevoked {
                 board: *board,
                 principal: neha::record::GroupPrincipal::Bot { id: bot },
@@ -1580,14 +1771,14 @@ pub(crate) async fn bot_delete_inner(
             .map_err(json_error)?,
         ));
     }
-    for (board, claimants) in board_claimants {
+    for (board, claimants) in &plan.board_claimants {
         drafts.push(EventDraft::new(
             EventKind::BoardUpdated,
-            Author::User(account.id),
+            Author::User(account),
             serde_json::to_value(neha::record::BoardUpdated {
-                board,
+                board: *board,
                 name: None,
-                claimants: Some(claimants),
+                claimants: Some(claimants.clone()),
                 tags: None,
                 description: None,
                 clear_description: false,
@@ -1595,159 +1786,33 @@ pub(crate) async fn bot_delete_inner(
             .map_err(json_error)?,
         ));
     }
-    for page in archived_pages {
+    for &page in &plan.archived_pages {
         drafts.push(EventDraft::new(
             EventKind::PageArchived,
-            Author::User(account.id),
+            Author::User(account),
             serde_json::to_value(PageArchived {
                 page,
                 bot,
-                archived_by: account.id,
+                archived_by: account,
             })
             .map_err(json_error)?,
         ));
     }
-    // Inspect the screen before BotDeleted removes the Bot's Computer. The
-    // release and the waits it settles commit with the delete, while a shared
-    // Local screen's generation can still advance for the Bots that survive.
-    let guards = context
-        .screens
-        .lock_controls_for_bot(bot)
-        .await
-        .map_err(|_| ApiError::internal("state lock"))?;
-    let ended = context.screens.inspect_for_bot_locked(bot);
-    #[cfg(any(test, feature = "test-support"))]
-    context.screens.pause_move(bot).await;
-    let mut resumed = match &ended.control {
-        Some(control) => {
-            crate::screens::control_resume_drafts(context.state, control.computer, bot)
-                .map_err(store_error)?
-        }
-        None => Vec::new(),
-    };
-    resumed.retain(|draft| !matches!(draft.author, Author::Bot(owner) if owner == bot));
-    let mut queued = crate::screens::control::resumed_bots(&resumed);
-    if let Some(control) = &ended.control {
-        drafts.push(crate::server::control_released_draft(control, bot));
+    if let Some(control) = control {
+        drafts.push(crate::screens::control::control_released_draft(
+            control, bot,
+        ));
     }
     drafts.extend(resumed);
     drafts.push(EventDraft::new(
         EventKind::BotDeleted,
-        Author::User(account.id),
-        json!({"bot": bot, "deleted_by": account.id, "groups": tombstone_groups}),
+        Author::User(account),
+        json!({"bot": bot, "deleted_by": account, "groups": plan.tombstone_groups}),
     ));
-    for notice in notice_drafts {
-        drafts.extend(notice);
+    for notice in &plan.notice_drafts {
+        drafts.extend(notice.iter().cloned());
     }
-    // The recorded Board set is the deletion's scheduling tail, so a replay
-    // repeats exactly the Boards this commit touched.
-    let mut result = json!({"bot": bot, "deleted": true, "user": account.id});
-    result["boards"] = json!(scheduled_boards);
-    // The last Bot on a non-default Hosted Computer leaves it unassigned;
-    // the deletion itself commits below, so this is read before the record
-    // drops the Bot.
-    let (unassigned_computer, release_generation) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let computer = state.bots.get(&bot).map(|view| view.computer);
-        let unassigned = computer.filter(|computer| {
-            state
-                .computers
-                .get(computer)
-                .is_some_and(|view| view.kind == "hosted" && !view.space)
-                && state
-                    .bots
-                    .values()
-                    .all(|other| other.id == bot || other.computer != *computer)
-        });
-        let release_generation = ended.control.as_ref().map(|control| {
-            state
-                .screen_generation(control.computer, bot)
-                .saturating_add(1)
-        });
-        (unassigned, release_generation)
-    };
-    // A Page the deletion removes must stop serving its public snapshot
-    // before the event commits; the sealed token goes with it.
-    for page in &deleted_bot_pages {
-        if let Some(link) = context
-            .store
-            .reader()
-            .page_public_link(*page)
-            .await
-            .map_err(store_error)?
-        {
-            super::page::delete_public_link_assets(context, *page, &link.token_hash).await?;
-        }
-    }
-    let appended = append_confirming(
-        context.store,
-        command_id,
-        fingerprint,
-        drafts,
-        Some(result.clone()),
-        confirmations,
-    )
-    .await?;
-    // The deletion is committed; container locks are no longer needed, and
-    // scheduling below acquires them in the documented order.
-    drop(_groups);
-    if appended.existing {
-        let mut outcome = recorded_outcome(context.store, command_id).await?;
-        drop(guards);
-        drop(_assignment);
-        drop(_gate);
-        drop(_admit);
-        drop(_decisions);
-        drop(_library);
-        drop(_management);
-        let boards = deleted_bot_boards(&outcome.result);
-        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
-        return Ok(outcome);
-    }
-    // Nothing was torn down before the append. A failed delete left the watch
-    // and its control intact for a retry; a committed delete now ends both.
-    let closed = context.screens.close_for_bot_locked(bot);
-    for screen in &closed.sessions {
-        if let Some(link) = context.links.link(screen.computer) {
-            link.notify(neha_computer::HostFrame::ScreenClose {
-                session: screen.session.clone(),
-            });
-        }
-    }
-    if let Some(control) = &ended.control {
-        crate::server::notify_control_moved(
-            context.links,
-            context.state,
-            control,
-            bot,
-            release_generation,
-        );
-    }
-    drop(guards);
-    drop(_assignment);
-    drop(_gate);
-    drop(_admit);
-    drop(_decisions);
-    drop(_library);
-    drop(_management);
-    if let Some(computer) = unassigned_computer {
-        note_bot_unassigned(context, computer).await;
-    }
-
-    // Releasing a claimed Task or clearing an assignee can make a ready Task
-    // runnable on a Board that still has an idle claimant. The channel target
-    // is cleared whether or not that scheduling pass succeeds.
-    queued.extend(finish_deleted_bot(context, &scheduled_boards, bot).await?);
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued,
-        events: appended.events,
-    })
+    Ok(drafts)
 }
 
 /// Schedules every Board a Bot deletion left with work that may now run.
@@ -5099,6 +5164,117 @@ mod tests {
             cached.target_bot(&state),
             Some(third),
             "the connection follows the next Primary Bot"
+        );
+    }
+    #[test]
+    fn deletion_drafts_keep_the_planned_order_and_fields() {
+        let account = Id::new();
+        let bot = Id::new();
+        let task = Id::new();
+        let owner = Id::new();
+        let other_task = Id::new();
+        let group = Id::new();
+        let board = Id::new();
+        let claimant = Id::new();
+        let page = Id::new();
+        let computer = Id::new();
+        let notice_work = Id::new();
+        let run_draft = EventDraft::new(
+            EventKind::RunFinished,
+            Author::User(account),
+            json!({"run": Id::new()}),
+        );
+        let resumed_draft = EventDraft::new(
+            EventKind::RunResumed,
+            Author::Bot(bot),
+            json!({"run": Id::new()}),
+        );
+        let notice_draft = EventDraft::new(
+            EventKind::StandingWorkStopped,
+            Author::Bot(bot),
+            json!({"work": notice_work}),
+        );
+        let plan = BotDeletePlan {
+            member_groups: vec![group],
+            tombstone_groups: vec![group],
+            deleted_bot_pages: vec![page],
+            archived_pages: vec![page],
+            bound_tasks: vec![(task, group, Id::new(), owner)],
+            assigned_tasks: vec![(other_task, group)],
+            board_grants: vec![board],
+            board_claimants: vec![(board, vec![claimant])],
+            scheduled_boards: [board].into_iter().collect(),
+            run_drafts: vec![run_draft],
+            confirmations: vec![(Id::new(), json!({}))],
+            notice_drafts: vec![vec![notice_draft]],
+        };
+        let control = crate::screens::EndedControl {
+            computer,
+            session: "session-1".to_owned(),
+            controller: account,
+        };
+
+        let drafts =
+            build_bot_delete_drafts(account, bot, &plan, Some(&control), vec![resumed_draft])
+                .unwrap();
+
+        let kinds: Vec<EventKind> = drafts.iter().map(|draft| draft.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                EventKind::TaskStateChanged,
+                EventKind::TaskUpdated,
+                EventKind::RunFinished,
+                EventKind::GroupGrantRevoked,
+                EventKind::BoardGrantRevoked,
+                EventKind::BoardUpdated,
+                EventKind::PageArchived,
+                EventKind::ScreenControl,
+                EventKind::RunResumed,
+                EventKind::BotDeleted,
+                EventKind::StandingWorkStopped,
+            ]
+        );
+        assert_eq!(drafts[0].data["task"], json!(task));
+        assert_eq!(drafts[0].data["by"], json!(owner));
+        assert_eq!(drafts[1].data["task"], json!(other_task));
+        assert_eq!(drafts[1].data["assignee"], Value::Null);
+        assert_eq!(drafts[3].data["group"], json!(group));
+        assert_eq!(drafts[4].data["board"], json!(board));
+        assert_eq!(drafts[5].data["claimants"], json!([claimant]));
+        assert_eq!(drafts[6].data["page"], json!(page));
+        assert_eq!(drafts[7].data["action"], json!("released"));
+        assert_eq!(drafts[9].data["bot"], json!(bot));
+        assert_eq!(drafts[9].data["groups"], json!([group]));
+        assert_eq!(drafts[10].data["work"], json!(notice_work));
+    }
+
+    #[test]
+    fn deletion_drafts_omit_a_control_release_without_a_held_screen() {
+        let account = Id::new();
+        let bot = Id::new();
+        let plan = BotDeletePlan {
+            member_groups: Vec::new(),
+            tombstone_groups: Vec::new(),
+            deleted_bot_pages: Vec::new(),
+            archived_pages: Vec::new(),
+            bound_tasks: Vec::new(),
+            assigned_tasks: Vec::new(),
+            board_grants: Vec::new(),
+            board_claimants: Vec::new(),
+            scheduled_boards: std::collections::BTreeSet::new(),
+            run_drafts: Vec::new(),
+            confirmations: Vec::new(),
+            notice_drafts: Vec::new(),
+        };
+
+        let drafts = build_bot_delete_drafts(account, bot, &plan, None, Vec::new()).unwrap();
+
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, EventKind::BotDeleted);
+        assert_eq!(
+            drafts[0].data,
+            json!({"bot": bot, "deleted_by": account, "groups": []})
         );
     }
 }

@@ -23,11 +23,6 @@ use neha::diagnostics::scrub_error;
 
 use neha_record::wait_window::WaitWindow;
 
-pub(crate) use crate::screens::control::{
-    control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
-    notify_control_moved, screen_generation,
-};
-
 #[cfg(any(test, feature = "test-support"))]
 use super::computer_socket::{pause_attach, pause_claim, pause_inherit};
 use super::{
