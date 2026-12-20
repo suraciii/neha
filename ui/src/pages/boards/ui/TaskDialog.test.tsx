@@ -1,0 +1,2100 @@
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  Account,
+  Approval,
+  ApprovalAudienceView,
+  BoardView,
+  Bot,
+  Card,
+  Commands,
+  Computer,
+  FileSummary,
+  Group,
+  Message,
+  PageView,
+  QuestionView,
+  TaskView,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
+import type { TaskTarget } from "@/shared/lib/domain";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { VIEW_CARD_KIND } from "@/shared/ui/ViewCard";
+import { element, mobile, useView } from "@/test/view";
+import type { TaskDialogProps } from "../model/taskDialog";
+import TaskDialog from "./TaskDialog";
+
+useView();
+
+const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const other = { id: "u2", display_name: "Linus", is_admin: true, role: "owner" } as Account;
+const userOf = (known: Account): User => ({ ...known, authenticator: false }) as User;
+const botOf = (overrides: Partial<Bot> = {}): Bot =>
+  ({
+    id: "b1",
+    name: "Scout",
+    owner: "u1",
+    computer: "c1",
+    picture: null,
+    ...overrides,
+  }) as unknown as Bot;
+const computers: Computer[] = [
+  { id: "c1", owner: "u1", kind: "local", name: "This PC" } as unknown as Computer,
+];
+
+const board: BoardView = {
+  board: "board1",
+  owner: "u2",
+  name: "Launch Board",
+  claimants: [],
+  tags: [],
+  created: "2026-01-01T00:00:00.000Z",
+  standalone: true,
+  members: [{ member: { kind: "user", id: "u1" }, role: "post" }],
+  archived: false,
+};
+
+const group: Group = {
+  id: "g1",
+  owner: "u1",
+  name: "Design",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+  status: "idle",
+  active_runs: [],
+  deleted_bots: [],
+} as unknown as Group;
+
+function taskOf(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    task: "t1",
+    group: "board1",
+    root_message: "m1",
+    thread: "m1",
+    owner: "u1",
+    assignee: "b1",
+    tags: [],
+    needs: [],
+    state: "ready",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "1",
+    ...overrides,
+  };
+}
+
+function messageOf(id: string, text: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    chat: "board1",
+    author: { kind: "user", id: "u1" },
+    acting: "u1",
+    text,
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    run: null,
+    file: null,
+    ...overrides,
+  };
+}
+
+function viewCardMessage(
+  id: string,
+  title: string,
+  prompt: string,
+  copy?: string,
+  overrides: Partial<Message> = {},
+): Message {
+  return messageOf(id, "", {
+    author: { kind: "bot", id: "b1" },
+    card: {
+      kind: VIEW_CARD_KIND,
+      file: null,
+      result: null,
+      csp: null,
+      input: {
+        title,
+        body: [{ kind: "detail", label: "Status", value: "Ready" }],
+        actions: [
+          { kind: "prompt", text: prompt },
+          ...(copy === undefined ? [] : [{ kind: "copy", label: "Copy summary", text: copy }]),
+        ],
+      },
+    } as unknown as Card,
+    ...overrides,
+  });
+}
+
+function approvalOf(overrides: Partial<Approval> = {}): Approval {
+  return {
+    approval: "a1",
+    run: "r1",
+    bot: "b1",
+    chat: "board1",
+    thread: "m1",
+    action: "act1",
+    step: 1,
+    tool: "shell",
+    summary: "printf hi",
+    reason: "rule",
+    rule: "rule1",
+    acting: "u1",
+    decided: null,
+    expires_at: null,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function questionOf(overrides: Partial<QuestionView> = {}): QuestionView {
+  return {
+    question: "q1",
+    answer: null,
+    message: "m-q",
+    run: "r1",
+    chat: "board1",
+    bot: "b1",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "ask",
+    input: { text: "Pick one", options: ["Staging", "Production"] },
+    decision: null,
+    expired: false,
+    expires_at: null,
+    closed: false,
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function audienceApprovalOf(overrides: Partial<ApprovalAudienceView> = {}): ApprovalAudienceView {
+  return {
+    approval: "a2",
+    conversation: "board1",
+    thread: "m1",
+    bot: "b1",
+    tool: "shell",
+    summary: "printf hi",
+    cautions: [],
+    waiting_on: "u2",
+    decided: null,
+    can_answer: false,
+    ...overrides,
+  } as ApprovalAudienceView;
+}
+
+function fileOf(
+  id: string,
+  name: string,
+  mediaType: string,
+  overrides: Partial<FileSummary> = {},
+): FileSummary {
+  return {
+    id,
+    name,
+    media_type: mediaType,
+    size: 42,
+    chat: "board1",
+    sha256: "ab".repeat(32),
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    ...overrides,
+  } as FileSummary;
+}
+
+function pageOf(id: string, title: string): PageView {
+  return {
+    id,
+    chat: "board1",
+    owner: "u1",
+    bot: "b1",
+    title,
+    access: { kind: "owner_only" },
+    read_only: false,
+    current_version: 1,
+    media_type: "text/html",
+    size: 120,
+    sha256: "ef".repeat(32),
+    created: "2026-01-01T00:00:00.000Z",
+    updated: "2026-01-01T00:00:00.000Z",
+    seq: "5",
+  } as PageView;
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface Fixture {
+  target?: TaskTarget;
+  board?: BoardView | null;
+  boards?: BoardView[];
+  boardShow?: BoardView | null;
+  groups?: Group[];
+  tasks?: TaskView[];
+  titles?: Record<string, string>;
+  messages?: Message[] | ((args: Record<string, unknown>) => Message[]);
+  approvals?:
+    | Array<Approval | ApprovalAudienceView>
+    | (() => Array<Approval | ApprovalAudienceView>);
+  questions?: QuestionView[];
+  files?: FileSummary[];
+  pages?: Record<string, PageView>;
+  initialTask?: TaskView | null;
+  initialTitle?: string | null;
+  approvalDecisions?: TaskDialogProps["approvalDecisions"];
+  soloLocal?: boolean;
+  credentials?: TaskDialogProps["credentials"];
+  vaultEntries?: TaskDialogProps["vaultEntries"];
+  nextRequest?: TaskDialogProps["nextRequest"];
+  outsideFilter?: TaskDialogProps["outsideFilter"];
+  events?: () => number;
+  reject?: Record<string, unknown>;
+  waitOn?: (name: string, args: Record<string, unknown>) => Promise<void> | undefined;
+}
+
+function renderDialog(options: Fixture = {}) {
+  const target: TaskTarget = options.target ?? {
+    kind: "board",
+    container: "board1",
+    task: "t1",
+    thread: "m1",
+  };
+  const boardValue = options.board === undefined ? board : options.board;
+  const boards = options.boards ?? (boardValue === null ? [] : [boardValue]);
+  const groups = options.groups ?? [];
+  const tasks = options.tasks ?? [taskOf()];
+  const titles = options.titles ?? { m1: "Print hello" };
+  const files = options.files ?? [];
+  const pages = options.pages ?? {};
+  const questions = options.questions ?? [];
+  const reject = options.reject ?? {};
+  const events = options.events ?? (() => 0);
+  const handlers: Array<() => boolean> = [];
+  const onClose = vi.fn();
+  const onOpenSource = vi.fn();
+  const onTaskChanged = vi.fn();
+  const onOpenBotChat = vi.fn();
+  const onOpenApprovalsSettings = vi.fn();
+  const onVaultChanged = vi.fn();
+  const onOpenAction = vi.fn(async () => null as string | null);
+
+  const defaultMessages = [messageOf("m1", "Print hello", { chat: target.container })];
+  const readMessages = (args: Record<string, unknown>) =>
+    typeof options.messages === "function"
+      ? options.messages(args)
+      : (options.messages ?? defaultMessages);
+
+  const command = vi.fn(async (name: string, args: Record<string, unknown> = {}) => {
+    const gate = options.waitOn?.(name, args);
+    if (gate !== undefined) await gate;
+    if (Object.hasOwn(reject, name)) throw reject[name];
+    switch (name) {
+      case "task_show": {
+        const found = tasks.find((known) => known.task === args.task);
+        if (found === undefined) throw new ProtocolError("not_found", "no such Task");
+        return found;
+      }
+      case "board_show":
+        return options.boardShow ?? null;
+      case "task_list":
+        return tasks;
+      case "group_threads_list":
+        return Object.entries(titles).map(([id, preview]): ThreadSummary => {
+          return {
+            thread: {
+              id,
+              chat: String(args.group ?? ""),
+              author: { kind: "user", id: "u1" },
+              preview,
+              created: "2026-01-01T09:00:00.000Z",
+              created_seq: id,
+              reply_count: 0,
+              participants: [{ kind: "user", id: "u1" }],
+              last_activity: "2026-01-01T09:00:00.000Z",
+              last_activity_seq: id,
+            },
+            status: "idle",
+            background: [],
+          } as unknown as ThreadSummary;
+        });
+      case "file_list":
+        return files;
+      case "conversation_read": {
+        if (args.before_seq !== undefined) return { messages: [], has_more: false };
+        return { messages: readMessages(args), has_more: false };
+      }
+      case "approval_list":
+        return typeof options.approvals === "function"
+          ? options.approvals()
+          : (options.approvals ?? []);
+      case "question_list":
+        return questions;
+      case "run_show":
+        return null;
+      case "page_show": {
+        const page = pages[String(args.page)];
+        if (page === undefined) throw new ProtocolError("not_found", "no such Page");
+        return page;
+      }
+      case "message_send":
+        return { message: "m-sent", targets: [] };
+      case "task_cancel":
+        return { task: args.task, state: "canceled" };
+      case "task_reopen":
+        return { task: args.task, state: "ready" };
+      case "run_stop":
+        return { run: args.run, status: "cancelled" };
+      default:
+        return null;
+    }
+  });
+
+  const props: TaskDialogProps = {
+    target,
+    initialTask:
+      options.initialTask === undefined
+        ? (tasks.find((known) => known.task === target.task) ?? null)
+        : options.initialTask,
+    initialTitle:
+      options.initialTitle === undefined
+        ? (titles[target.thread] ?? "Print hello")
+        : options.initialTitle,
+    account,
+    boards,
+    groups,
+    users: [userOf(account), userOf(other)],
+    bots: [botOf()],
+    computers,
+    credentials: options.credentials ?? [],
+    vaultEntries: options.vaultEntries ?? [],
+    approvalDecisions: options.approvalDecisions,
+    commands: { command } as unknown as Commands,
+    events,
+    pageEvents: 0,
+    peopleEvents: 0,
+    soloLocal: options.soloLocal,
+    publicPagesEnabled: false,
+    onVaultChanged,
+    onOpenBotChat,
+    onOpenApprovalsSettings,
+    onOpenAction,
+    onOpenSource,
+    onClose,
+    onTaskChanged,
+    onRegisterBack: (handler) => {
+      handlers.push(handler);
+    },
+    nextRequest: options.nextRequest ?? null,
+    outsideFilter: options.outsideFilter,
+  };
+  const view = render(() => <TaskDialog {...props} />);
+  return {
+    view,
+    command,
+    props,
+    onClose,
+    onOpenSource,
+    onTaskChanged,
+    onOpenBotChat,
+    onOpenApprovalsSettings,
+    onVaultChanged,
+    onOpenAction,
+    back: () => handlers.at(-1)?.() ?? false,
+  };
+}
+
+function called(command: ReturnType<typeof vi.fn>, name: string): Array<Record<string, unknown>> {
+  return command.mock.calls
+    .filter((call) => call[0] === name)
+    .map((call) => (call[1] ?? {}) as Record<string, unknown>);
+}
+
+describe("TaskDialog", () => {
+  it("opens as a labelled dialog with the first snapshot and focuses a non-input control", async () => {
+    const gate = deferred();
+    const fixture = renderDialog({
+      tasks: [taskOf({ tags: ["ops"] })],
+      waitOn: (name) => (name === "task_show" ? gate.promise : undefined),
+    });
+    const dialog = element<HTMLElement>(fixture.view, ".task-dialog");
+    const title = element<HTMLHeadingElement>(fixture.view, ".task-dialog__title");
+    expect(title.textContent).toBe("Print hello");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe(title.id);
+    expect(dialog.dataset.task).toBe("t1");
+    expect(dialog.classList.contains("dialog--xl")).toBe(true);
+    expect(element(fixture.view, ".task-dialog-layer")).toBeTruthy();
+    expect(element(fixture.view, ".task-dialog__source").textContent).toContain("Launch Board");
+    expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board");
+    expect(element(fixture.view, ".task-dialog__close").getAttribute("aria-label")).toBe(
+      t("boards.dialog.close"),
+    );
+    expect(document.querySelector(".task-dialog__back")).toBeNull();
+    const scroll = element<HTMLElement>(fixture.view, ".task-dialog__scroll");
+    const composer = element<HTMLElement>(fixture.view, ".task-dialog__composer");
+    expect(scroll.contains(composer)).toBe(false);
+    expect(element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input").name).toBe(
+      "task_reply",
+    );
+    expect(element(fixture.view, "button.task-dialog__send")).toBeTruthy();
+    // While the authoritative read is still loading the card stays a loading
+    // state, never an error state.
+    expect(document.querySelector(".task-dialog__error-state")).toBeNull();
+    expect(document.querySelector(".task-dialog__outside-filter")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(dialog));
+    expect(document.activeElement).not.toBe(
+      element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input"),
+    );
+
+    gate.resolve();
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__byline").textContent).toContain("Scout"),
+    );
+    expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
+      t("task.state.ready"),
+    );
+    expect(element(fixture.view, ".task-dialog__byline").textContent).toContain("ops");
+    expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
+      t("boards.threadOwner", { name: "Ada" }),
+    );
+    expect(called(fixture.command, "task_show")).toEqual([{ task: "t1" }]);
+    expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
+    expect(called(fixture.command, "conversation_read")).toEqual([
+      { conversation: "board1", thread: "m1", limit: 50 },
+    ]);
+  });
+
+  it("keeps the same dialog DOM and structure on a phone viewport", async () => {
+    mobile();
+    const fixture = renderDialog();
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__title")).toBeTruthy());
+    const dialog = element<HTMLElement>(fixture.view, ".task-dialog");
+    expect(dialog.classList.contains("dialog--xl")).toBe(true);
+    expect(element(fixture.view, "button.task-dialog__close")).toBeTruthy();
+    expect(element(fixture.view, ".task-dialog__composer")).toBeTruthy();
+    expect(dialog.querySelector(".task-dialog__scroll .task-dialog__composer")).toBeNull();
+  });
+
+  it("shows the reader's requests first and keeps another member's wait honest", async () => {
+    const task = taskOf({ state: "blocked" });
+    const otherWait = audienceApprovalOf({ waiting_on: "u2", can_answer: false });
+    const waiting = renderDialog({ tasks: [task], approvals: [otherWait] });
+    await waitFor(() => expect(element(waiting.view, ".task-dialog__requests")).toBeTruthy());
+    expect(element(waiting.view, ".task-dialog__requests .approval").textContent).toContain(
+      t("group.approval.waiting", { name: "Linus" }),
+    );
+    expect(element(waiting.view, ".task-dialog__pending").textContent).toContain(
+      t("boards.dialog.waitingApprovalOther"),
+    );
+    expect(document.querySelector(".task-dialog__requests .approval__actions")).toBeNull();
+    waiting.view.unmount();
+
+    const none = renderDialog({ tasks: [task], approvals: [] });
+    await waitFor(() => expect(element(none.view, ".task-dialog__pending")).toBeTruthy());
+    expect(element(none.view, ".task-dialog__pending").textContent).toContain(
+      t("boards.dialog.waitingReply"),
+    );
+    expect(document.querySelector(".task-dialog__requests")).toBeNull();
+  });
+
+  it("submits one waiting approval once, keeps it on failure, and merges another client's answer", async () => {
+    const pending = deferred();
+    const task = taskOf({ state: "blocked" });
+    const mine = audienceApprovalOf({ approval: "a2", waiting_on: "u1", can_answer: true });
+    const reject = { approval_decide: new ProtocolError("forbidden", "no") };
+    const fixture = renderDialog({
+      tasks: [task],
+      approvals: [mine],
+      reject,
+      waitOn: (name) => (name === "approval_decide" ? pending.promise : undefined),
+    });
+    await waitFor(() => expect(element(fixture.view, ".approval__actions")).toBeTruthy());
+    const allow = [...document.querySelectorAll<HTMLButtonElement>(".approval button")].find(
+      (button) => button.textContent?.trim() === t("chat.approval.allowOnce"),
+    );
+    if (!allow) throw new Error("no allow button");
+    flush(() => fireEvent.click(allow));
+    flush(() => fireEvent.click(allow));
+    expect(called(fixture.command, "approval_decide")).toHaveLength(1);
+    pending.resolve();
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__error")).toBeTruthy());
+    expect(called(fixture.command, "approval_decide")).toEqual([
+      { approval: "a2", allow: true, lasting: false },
+    ]);
+    expect(element(fixture.view, ".approval__actions")).toBeTruthy();
+    fixture.view.unmount();
+
+    // Another client's decision reaches the waiting Card through the map.
+    const [decisions, setDecisions] = createSignal<Record<string, { decided: boolean }>>({});
+    const merged = renderDialog({
+      tasks: [task],
+      approvals: [mine],
+      approvalDecisions: () => decisions(),
+    });
+    await waitFor(() => expect(element(merged.view, ".approval__actions")).toBeTruthy());
+    flush(() => setDecisions({ a2: { decided: true } }));
+    await waitFor(() =>
+      expect(element(merged.view, ".approval__outcome").textContent).toContain(
+        t("approval.outcome.allowed"),
+      ),
+    );
+    expect(document.querySelector(".approval__actions")).toBeNull();
+  });
+
+  it("answers a waiting Question with the chosen option and opens Approvals settings from an Approval card", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "blocked", active_run: "r1" })],
+      approvals: [approvalOf({ approval: "a-full" })],
+      questions: [questionOf({ message: "m-q" })],
+      messages: [
+        messageOf("m1", "Prep launch"),
+        messageOf("m-q", "Which environment?", {
+          author: { kind: "bot", id: "b1" },
+          card: { kind: "question", question: "q1" } as unknown as Card,
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(document.querySelectorAll(".task-dialog .approval").length).toBeGreaterThan(0),
+    );
+    const manage = [
+      ...document.querySelectorAll<HTMLButtonElement>(".task-dialog .approval button"),
+    ].find((button) => button.textContent?.trim() === t("approval.manageSettings"));
+    if (!manage) throw new Error("no Manage approval settings button");
+    flush(() => fireEvent.click(manage));
+    expect(fixture.onOpenApprovalsSettings).toHaveBeenCalledTimes(1);
+
+    await waitFor(() =>
+      expect(document.querySelectorAll(".task-dialog .question__option")).toHaveLength(2),
+    );
+    const staging = [...document.querySelectorAll<HTMLButtonElement>(".question__option")].find(
+      (button) => button.textContent?.includes("Staging"),
+    );
+    if (!staging) throw new Error("no Staging option");
+    flush(() => fireEvent.click(staging));
+    const send = [...document.querySelectorAll<HTMLButtonElement>(".question__form button")].find(
+      (button) => button.type === "submit",
+    );
+    if (!send) throw new Error("no Question send button");
+    flush(() => fireEvent.click(send));
+    await waitFor(() =>
+      expect(called(fixture.command, "question_decide")).toEqual([
+        {
+          question: "q1",
+          decision: { kind: "answered", text: "Staging", option: 0 },
+        },
+      ]),
+    );
+  });
+
+  it("lists prerequisites and dependents as links into one internal trail and restores draft, scroll, and focus", async () => {
+    const pre = taskOf({
+      task: "t0",
+      thread: "m0",
+      root_message: "m0",
+      state: "canceled",
+      assignee: "b1",
+    });
+    const next = taskOf({
+      task: "t2",
+      thread: "m2",
+      root_message: "m2",
+      needs: ["t1"],
+      assignee: null,
+    });
+    const root = taskOf({ needs: ["t0"], tags: [] });
+    const messagesByThread: Record<string, Message[]> = {
+      m1: [messageOf("m1", "Print hello")],
+      m0: [messageOf("m0", "Prepare outline")],
+      m2: [messageOf("m2", "Review notes")],
+    };
+    const fixture = renderDialog({
+      tasks: [pre, root, next],
+      titles: { m1: "Print hello", m0: "Prepare outline", m2: "Review notes" },
+      messages: (args) => messagesByThread[String(args.thread)] ?? [],
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+    const preLink = element<HTMLButtonElement>(
+      fixture.view,
+      '.task-dialog__task-link[data-task-id="t0"]',
+    );
+    expect(preLink.textContent).toContain("Prepare outline");
+    expect(preLink.textContent).toContain(t("task.state.canceled"));
+    expect(preLink.textContent).toContain("Scout");
+    expect(
+      element(fixture.view, '.task-dialog__task-link[data-task-id="t2"]').textContent,
+    ).toContain("Review notes");
+    expect(element(fixture.view, '.task-dialog__deps-group[data-deps="dependents"]')).toBeTruthy();
+
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.input(input, { target: { value: "draft for the root" } }));
+    const scroll = element<HTMLElement>(fixture.view, ".task-dialog__scroll");
+    Object.defineProperty(scroll, "scrollTop", { writable: true, configurable: true, value: 120 });
+    flush(() => fireEvent.click(preLink));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Prepare outline"),
+    );
+    expect(element<HTMLElement>(fixture.view, ".task-dialog").dataset.task).toBe("t0");
+    expect(document.querySelectorAll(".task-dialog").length).toBe(1);
+    expect(element<HTMLButtonElement>(fixture.view, ".task-dialog__back")).toBeTruthy();
+    await waitFor(() => expect(input.value).toBe(""));
+    flush(() => fireEvent.input(input, { target: { value: "draft for the prerequisite" } }));
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__back")));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    expect(element<HTMLElement>(fixture.view, ".task-dialog").dataset.task).toBe("t1");
+    await waitFor(() => expect(input.value).toBe("draft for the root"));
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active instanceof HTMLElement).toBe(true);
+      expect((active as HTMLElement).dataset.taskId).toBe("t0");
+      expect((active as HTMLElement).classList.contains("task-dialog__task-link")).toBe(true);
+    });
+    expect(scroll.scrollTop).toBe(120);
+  });
+
+  it("explains unresolved prerequisites honestly", async () => {
+    const fixture = renderDialog({ tasks: [taskOf({ needs: ["missing"] })] });
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__unresolved-needs").textContent).toContain(
+        t("boards.dialog.unresolvedNeeds"),
+      ),
+    );
+  });
+
+  it("opens a deliverable page inside the card and closes the page before the task on Back", async () => {
+    const pageMessage = messageOf("m-page", "", {
+      author: { kind: "bot", id: "b1" },
+      card: { kind: "page", input: { page: "p1", version: 1 } } as unknown as Card,
+    });
+    const fileMessage = messageOf("m-file", "", {
+      author: { kind: "bot", id: "b1" },
+      file: "f1",
+      files: ["f1"],
+    });
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [messageOf("m1", "Print hello"), pageMessage, fileMessage],
+      files: [fileOf("f1", "report.pdf", "application/pdf")],
+      pages: { p1: pageOf("p1", "Lesson plan") },
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__page-row[data-page="p1"]')).toBeTruthy(),
+    );
+    expect(element(fixture.view, ".task-dialog__page-row").textContent).toContain("Lesson plan");
+    expect(element(fixture.view, ".task-dialog__file .file-card-row")).toBeTruthy();
+    expect(element(fixture.view, ".task-dialog__log .page-card")).toBeTruthy();
+    expect(fixture.back()).toBe(false);
+
+    const pageRow = element<HTMLButtonElement>(
+      fixture.view,
+      '.task-dialog__page-row[data-page="p1"]',
+    );
+    flush(() => fireEvent.click(pageRow));
+    await waitFor(() => expect(element(fixture.view, ".task-dialog .page-viewer")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+    expect(fixture.back()).toBe(true);
+    await waitFor(() => expect(document.querySelector(".task-dialog .page-viewer")).toBeNull());
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(pageRow));
+
+    flush(() => fireEvent.click(pageRow));
+    await waitFor(() => expect(element(fixture.view, ".task-dialog .page-viewer")).toBeTruthy());
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector(".task-dialog .page-viewer")).toBeNull());
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+  });
+
+  it("opens the source only from the More menu and closes on x, Escape, backdrop, and system Back", async () => {
+    const fixture = renderDialog();
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const actions = [
+      ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
+    ].map((item) => item.dataset.taskAction);
+    expect(actions).toContain("open-source");
+    expect(actions).toContain("edit");
+    expect(actions).toContain("cancel");
+    expect(actions).not.toContain("reopen");
+    const sourceItem = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="open-source"]',
+    );
+    if (!sourceItem) throw new Error("no open-source action");
+    expect(sourceItem.textContent).toContain(t("boards.dialog.viewInBoard"));
+    flush(() => fireEvent.click(sourceItem));
+    expect(fixture.onOpenSource).toHaveBeenCalledWith({
+      kind: "board",
+      container: "board1",
+      task: "t1",
+      thread: "m1",
+    });
+    expect(fixture.onClose).not.toHaveBeenCalled();
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+
+    // Escape closes the open menu first, then the card.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeNull());
+    expect(fixture.onClose).not.toHaveBeenCalled();
+    flush(() => closeShortcutLayer());
+    expect(fixture.onClose).toHaveBeenCalledTimes(1);
+    expect(fixture.back()).toBe(false);
+    fixture.view.unmount();
+
+    // A backdrop press with a menu open closes only the menu.
+    const backdrop = renderDialog();
+    await waitFor(() => expect(element(backdrop.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(backdrop.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const layer = element<HTMLElement>(backdrop.view, ".task-dialog-layer");
+    flush(() => fireEvent.pointerDown(layer));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeNull());
+    expect(backdrop.onClose).not.toHaveBeenCalled();
+    flush(() => fireEvent.pointerDown(layer));
+    expect(backdrop.onClose).toHaveBeenCalledTimes(1);
+    backdrop.view.unmount();
+
+    const close = renderDialog();
+    await waitFor(() => expect(element(close.view, ".task-dialog")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(close.view, ".task-dialog__close")));
+    expect(close.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edit/stop/cancel/reopen actions within the reader's authority", async () => {
+    const readBoard: BoardView = {
+      ...board,
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const readOnly = renderDialog({ board: readBoard, tasks: [taskOf()] });
+    await waitFor(() => expect(element(readOnly.view, ".task-dialog__readonly")).toBeTruthy());
+    expect(element(readOnly.view, ".task-dialog__readonly").textContent).toContain(
+      t("boards.threadReadOnly"),
+    );
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    expect(document.querySelector("textarea.task-dialog__input")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(readOnly.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
+      ].map((item) => item.dataset.taskAction),
+    ).toEqual(["open-source"]);
+    readOnly.view.unmount();
+
+    const archived = renderDialog({
+      board: { ...board, archived: true, owner: "u1" },
+      tasks: [taskOf({ state: "failed" })],
+    });
+    await waitFor(() => expect(element(archived.view, ".task-dialog__readonly")).toBeTruthy());
+    expect(element(archived.view, ".task-dialog__readonly").textContent).toContain(
+      t("boards.threadArchived"),
+    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(archived.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
+      ].map((item) => item.dataset.taskAction),
+    ).toEqual(["open-source"]);
+    archived.view.unmount();
+
+    const failed = renderDialog({
+      tasks: [taskOf({ state: "failed" })],
+    });
+    await waitFor(() => expect(element(failed.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(failed.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
+      ].map((item) => item.dataset.taskAction),
+    ).toContain("retry");
+    const retry = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="retry"]',
+    );
+    if (!retry) throw new Error("no retry action");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(called(failed.command, "task_reopen")).toEqual([{ task: "t1" }]));
+    expect(failed.onTaskChanged).toHaveBeenCalled();
+    failed.view.unmount();
+
+    const cancelling = renderDialog({
+      tasks: [taskOf({ state: "claimed", active_run: "r1" })],
+    });
+    await waitFor(() => expect(element(cancelling.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(cancelling.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const stop = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="stop"]',
+    );
+    if (!stop) throw new Error("no stop action");
+    flush(() => fireEvent.click(stop));
+    await waitFor(() => expect(called(cancelling.command, "run_stop")).toEqual([{ run: "r1" }]));
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(cancelling.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const cancel = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="cancel"]',
+    );
+    if (!cancel) throw new Error("no cancel action");
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() =>
+      expect(element(cancelling.view, ".task-dialog__confirm .inline-confirm")).toBeTruthy(),
+    );
+    const confirm = element<HTMLButtonElement>(
+      cancelling.view,
+      ".task-dialog__confirm .btn--danger",
+    );
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(called(cancelling.command, "task_cancel")).toEqual([{ task: "t1" }]),
+    );
+    expect(cancelling.onTaskChanged).toHaveBeenCalled();
+  });
+
+  it("shows a recoverable error for a missing container and a failed read, and retries", async () => {
+    const missing = renderDialog({
+      board: null,
+      boards: [],
+      initialTask: null,
+      initialTitle: null,
+    });
+    await waitFor(() => expect(element(missing.view, ".task-dialog__error-state")).toBeTruthy());
+    expect(element(missing.view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(element(missing.view, ".task-dialog__error-text").textContent).toContain(
+      t("boards.dialog.unavailable"),
+    );
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    expect(element(missing.view, ".task-dialog__retry")).toBeTruthy();
+    missing.view.unmount();
+
+    const reject: Record<string, unknown> = { task_show: new ProtocolError("forbidden", "no") };
+    const failed = renderDialog({ reject, initialTask: null, initialTitle: null });
+    await waitFor(() => expect(element(failed.view, ".task-dialog__error-state")).toBeTruthy());
+    expect(element(failed.view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(element(failed.view, ".task-dialog__error-text").textContent).toContain(
+      t("error.permission"),
+    );
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    delete reject.task_show;
+    flush(() => fireEvent.click(element<HTMLButtonElement>(failed.view, ".task-dialog__retry")));
+    await waitFor(() =>
+      expect(element(failed.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() =>
+      expect(element(failed.view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() => expect(element(failed.view, ".task-dialog__composer")).toBeTruthy());
+    failed.view.unmount();
+
+    const threadReject: Record<string, unknown> = {
+      conversation_read: new ProtocolError("unavailable", "try again"),
+    };
+    const threadFailed = renderDialog({
+      reject: threadReject,
+      tasks: [taskOf({ state: "completed" })],
+    });
+    await waitFor(() =>
+      expect(element(threadFailed.view, ".task-dialog__scroll .task-dialog__error")).toBeTruthy(),
+    );
+    delete threadReject.conversation_read;
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(
+          threadFailed.view,
+          ".task-dialog__scroll .task-dialog__error .task-dialog__retry",
+        ),
+      ),
+    );
+    await waitFor(() => expect(element(threadFailed.view, ".task-dialog__message")).toBeTruthy());
+  });
+
+  it("verifies an unknown container through board_show when board_list is unavailable and uses the resolved Board target", async () => {
+    const boardGate = deferred();
+    const fixture = renderDialog({
+      target: { kind: "group", container: "board1", task: "t1", thread: "m1" },
+      board: null,
+      boards: [],
+      boardShow: board,
+      tasks: [taskOf({ state: "completed" })],
+      waitOn: (name) => (name === "board_show" ? boardGate.promise : undefined),
+    });
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__loading")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__error-state")).toBeNull();
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    boardGate.resolve();
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__message")).toBeTruthy());
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__composer")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__error-state")).toBeNull();
+    expect(element(fixture.view, ".task-dialog").getAttribute("data-source-kind")).toBe("board");
+    expect(element(fixture.view, ".task-dialog__source").getAttribute("data-source-kind")).toBe(
+      "board",
+    );
+    expect(called(fixture.command, "board_show")).toEqual([{ board: "board1" }]);
+    expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
+    expect(called(fixture.command, "conversation_read")[0]).toEqual({
+      conversation: "board1",
+      thread: "m1",
+      limit: 50,
+    });
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const sourceItem = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="open-source"]',
+    );
+    if (!sourceItem) throw new Error("no open-source action");
+    expect(sourceItem.textContent).toContain(t("boards.dialog.viewInBoard"));
+    flush(() => fireEvent.click(sourceItem));
+    expect(fixture.onOpenSource).toHaveBeenCalledWith({
+      kind: "board",
+      container: "board1",
+      task: "t1",
+      thread: "m1",
+    });
+  });
+
+  it("recovers when the Board list arrives late even while board_show keeps failing", async () => {
+    const [liveBoards, setLiveBoards] = createSignal<BoardView[]>([]);
+    const reject: Record<string, unknown> = {
+      board_show: new ProtocolError("not_found", "no such Board"),
+    };
+    const command = vi.fn(async (name: string, _args?: Record<string, unknown>) => {
+      if (Object.hasOwn(reject, name)) throw reject[name];
+      switch (name) {
+        case "task_show":
+          return taskOf({ state: "completed" });
+        case "task_list":
+          return [taskOf({ state: "completed" })];
+        case "group_threads_list":
+        case "file_list":
+        case "approval_list":
+        case "question_list":
+          return [];
+        case "conversation_read":
+          return { messages: [messageOf("m1", "Print hello")], has_more: false };
+        default:
+          return null;
+      }
+    });
+    const view = render(() => (
+      <TaskDialog
+        target={{ kind: "group", container: "board1", task: "t1", thread: "m1" }}
+        initialTask={taskOf({ state: "completed" })}
+        initialTitle="Print hello"
+        account={account}
+        boards={liveBoards()}
+        groups={[]}
+        users={[userOf(account), userOf(other)]}
+        bots={[botOf()]}
+        computers={computers}
+        credentials={[]}
+        vaultEntries={[]}
+        commands={{ command } as unknown as Commands}
+        events={() => 0}
+        pageEvents={0}
+        onVaultChanged={vi.fn()}
+        onOpenBotChat={vi.fn()}
+        onOpenSource={vi.fn()}
+        onClose={vi.fn()}
+        outsideFilter={() => true}
+      />
+    ));
+    await waitFor(() => expect(element(view, ".task-dialog__error-state")).toBeTruthy());
+    expect(element(view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector(".task-dialog__message")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+    const before = command.mock.calls.filter(([name]) => name === "board_show").length;
+    expect(before).toBeGreaterThan(0);
+
+    flush(() => setLiveBoards([board]));
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(element(view, ".task-dialog__message")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-outside-filter]")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__error-state")).toBeNull();
+    expect(element(view, ".task-dialog").getAttribute("data-source-kind")).toBe("board");
+    const after = command.mock.calls.filter(([name]) => name === "board_show").length;
+    expect(after).toBe(before);
+    expect(command.mock.calls.filter(([name]) => name === "task_list").at(-1)?.[1]).toEqual({
+      board: "board1",
+    });
+  });
+
+  it("re-verifies an unknown container on Retry and keeps neutral chrome until the read succeeds", async () => {
+    const reject: Record<string, unknown> = {
+      board_show: new ProtocolError("not_found", "no such Board"),
+    };
+    const fixture = renderDialog({
+      target: { kind: "group", container: "board1", task: "t1", thread: "m1" },
+      board: null,
+      boards: [],
+      boardShow: board,
+      reject,
+      tasks: [taskOf({ state: "completed" })],
+      outsideFilter: () => true,
+    });
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__error-state")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    expect(document.querySelector(".task-dialog__message")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+    expect(called(fixture.command, "board_show")).toHaveLength(1);
+
+    delete reject.board_show;
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__retry")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__error-state")).toBeNull());
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__message")).toBeTruthy());
+    await waitFor(() => expect(element(fixture.view, "[data-outside-filter]")).toBeTruthy());
+    const shows = called(fixture.command, "board_show");
+    expect(shows.length).toBeGreaterThanOrEqual(2);
+    expect(shows.at(-1)).toEqual({ board: "board1" });
+    expect(element(fixture.view, ".task-dialog").getAttribute("data-source-kind")).toBe("board");
+    expect(called(fixture.command, "task_list").at(-1)).toEqual({ board: "board1" });
+  });
+
+  it("shows a recoverable error when the related Task list fails", async () => {
+    const reject: Record<string, unknown> = { task_list: new ProtocolError("unavailable", "try") };
+    const fixture = renderDialog({
+      tasks: [taskOf({ needs: ["t0"] }), taskOf({ task: "t0", thread: "m0", root_message: "m0" })],
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      reject,
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__dependencies .task-dialog__error")).toBeTruthy(),
+    );
+    delete reject.task_list;
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(fixture.view, ".task-dialog__dependencies .task-dialog__retry"),
+      ),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+  });
+
+  it("re-reads the Task on events and drops late responses from another Task", async () => {
+    const [events, setEvents] = createSignal(0);
+    const tasks = [
+      taskOf({ state: "ready" }),
+      taskOf({ task: "t0", thread: "m0", root_message: "m0" }),
+    ];
+    const fixture = renderDialog({
+      tasks,
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      events: () => events(),
+      messages: (args) =>
+        args.thread === "m0"
+          ? [messageOf("m0", "secret from the prerequisite", { chat: "board1" })]
+          : [
+              messageOf("m1", "Print hello"),
+              messageOf("m1-reply", "Working on it", {
+                author: { kind: "bot", id: "b1" },
+              }),
+            ],
+    });
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__message")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
+      t("task.state.ready"),
+    );
+    tasks[0] = taskOf({ state: "claimed", claimed_by: "b1" });
+    flush(() => setEvents(1));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
+        t("task.state.claimed"),
+      ),
+    );
+    fixture.view.unmount();
+
+    // Follow a related Task whose read is slow, return at once, and let the old
+    // response land: it must not replace the Task now on screen.
+    const slow = deferred();
+    const race = renderDialog({
+      tasks: [taskOf({ needs: ["t0"] }), taskOf({ task: "t0", thread: "m0", root_message: "m0" })],
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      messages: (args) =>
+        args.thread === "m0"
+          ? [messageOf("m0", "secret from the prerequisite", { chat: "board1" })]
+          : [
+              messageOf("m1", "Print hello"),
+              messageOf("m1-reply", "Working on it", {
+                author: { kind: "bot", id: "b1" },
+              }),
+            ],
+      waitOn: (name, args) =>
+        name === "conversation_read" && args.thread === "m0" ? slow.promise : undefined,
+    });
+    await waitFor(() =>
+      expect(element(race.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(race.view, '.task-dialog__task-link[data-task-id="t0"]'),
+      ),
+    );
+    await waitFor(() => expect(element(race.view, ".task-dialog__back")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(race.view, ".task-dialog__back")));
+    await waitFor(() =>
+      expect(element(race.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    slow.resolve();
+    await waitFor(() => expect(element(race.view, ".task-dialog__message")).toBeTruthy());
+    expect(document.body.textContent).not.toContain("secret from the prerequisite");
+    expect(element(race.view, ".task-dialog__title").textContent).toBe("Print hello");
+  });
+
+  it("isolates reply drafts by Thread and never lets a late receipt clear another Task's input", async () => {
+    const sendGate = deferred();
+    const fixture = renderDialog({
+      tasks: [taskOf({ needs: ["t0"] }), taskOf({ task: "t0", thread: "m0", root_message: "m0" })],
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      messages: (args) =>
+        args.thread === "m0"
+          ? [messageOf("m0", "Prepare outline")]
+          : [messageOf("m1", "Print hello")],
+      waitOn: (name) => (name === "message_send" ? sendGate.promise : undefined),
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.input(input, { target: { value: "note for the root" } }));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() =>
+      expect(called(fixture.command, "message_send")).toEqual([
+        { chat: "board1", text: "note for the root", reply_to: "m1", locale: "en-US" },
+      ]),
+    );
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(fixture.view, '.task-dialog__task-link[data-task-id="t0"]'),
+      ),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Prepare outline"),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+    flush(() => fireEvent.input(input, { target: { value: "note for the prerequisite" } }));
+    sendGate.resolve();
+    await waitFor(() => expect(fixture.onTaskChanged).toHaveBeenCalled());
+    expect(fixture.onTaskChanged).toHaveBeenCalledWith({
+      kind: "board",
+      container: "board1",
+      task: "t1",
+      thread: "m1",
+    });
+    await waitFor(() => expect(input.value).toBe("note for the prerequisite"));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__back")));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+  });
+
+  it("keeps the reply text and shows a retryable error when sending fails", async () => {
+    const reject: Record<string, unknown> = {
+      message_send: new ProtocolError("closed", "network"),
+    };
+    const fixture = renderDialog({ reject });
+    await waitFor(() => expect(element(fixture.view, "textarea.task-dialog__input")).toBeTruthy());
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.input(input, { target: { value: "keep this draft" } }));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__send-error")).toBeTruthy());
+    expect(input.value).toBe("keep this draft");
+    delete reject.message_send;
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(called(fixture.command, "message_send")).toHaveLength(2);
+  });
+
+  it("uses Group authority and the Group conversation for a Group Task", async () => {
+    const groupTask = taskOf({ group: "g1", owner: "u1" });
+    const groupTarget: TaskTarget = {
+      kind: "group",
+      container: "g1",
+      task: "t1",
+      thread: "m1",
+    };
+    const fixture = renderDialog({
+      target: groupTarget,
+      board: null,
+      boards: [],
+      groups: [group],
+      tasks: [groupTask],
+      titles: { m1: "Group task" },
+      initialTitle: "Group task",
+      messages: [
+        messageOf("m1", "First post", { chat: "g1" }),
+        messageOf("m2", "Done", {
+          chat: "g1",
+          author: { kind: "bot", id: "b1" },
+        }),
+      ],
+    });
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__discussion")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog__source").textContent).toContain("Design");
+    expect(element<HTMLElement>(fixture.view, ".task-dialog__source").dataset.sourceKind).toBe(
+      "group",
+    );
+    expect(document.querySelectorAll(".task-dialog__message")).toHaveLength(2);
+    expect(called(fixture.command, "task_list")).toEqual([{ group: "g1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "g1" }]);
+    expect(called(fixture.command, "file_list")).toEqual([{ chat: "g1" }]);
+    expect(called(fixture.command, "conversation_read")).toEqual([
+      { conversation: "g1", thread: "m1", limit: 50 },
+    ]);
+    expect(called(fixture.command, "approval_list")).toEqual([{ chat: "g1" }]);
+    expect(called(fixture.command, "question_list")).toEqual([{ conversation: "g1" }]);
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    expect(input.getAttribute("placeholder")).toBe(t("group.threads.reply"));
+    flush(() => fireEvent.input(input, { target: { value: "a group reply" } }));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() =>
+      expect(called(fixture.command, "message_send")).toEqual([
+        { chat: "g1", text: "a group reply", reply_to: "m1", locale: "en-US" },
+      ]),
+    );
+    expect(fixture.onTaskChanged).toHaveBeenCalledWith(groupTarget);
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const source = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="open-source"]',
+    );
+    if (!source) throw new Error("no open-source action");
+    expect(source.textContent).toContain(t("boards.dialog.openGroupThread"));
+    flush(() => fireEvent.click(source));
+    expect(fixture.onOpenSource).toHaveBeenCalledWith(groupTarget);
+  });
+
+  it("keeps an expired outgoing draft read-only and migrates the old Card and File coverage", async () => {
+    const expired: Approval = approvalOf({
+      tool: "run_skill_script",
+      summary: "run_skill_script: email mail-send.sh",
+      expired: true,
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: { to: "ada@example.com", subject: "Unsent subject", body: "Unsent body" },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      } as Approval["outgoing_draft"],
+    });
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "blocked" })],
+      approvals: [expired],
+    });
+    await waitFor(() => expect(element(fixture.view, ".outgoing-draft")).toBeTruthy());
+    expect(element(fixture.view, ".outgoing-draft").getAttribute("data-draft-state")).toBe(
+      "expired",
+    );
+    expect(
+      document.querySelector<HTMLInputElement>('input[name="outgoing_draft_subject"]')?.value,
+    ).toBe("Unsent subject");
+    expect(
+      document.querySelector<HTMLTextAreaElement>('textarea[name="outgoing_draft_body"]')?.value,
+    ).toBe("Unsent body");
+    expect(document.body.textContent).toContain(t("outgoingDraft.expired"));
+    fixture.view.unmount();
+
+    const invitationId = "0190a5b0-0000-7000-8000-000000000010";
+    const createdBy = "0190a5b0-0000-7000-8000-000000000011";
+    const groupId = "0190a5b0-0000-7000-8000-000000000012";
+    vi.spyOn(api, "spaceInvitationStatus").mockResolvedValue({
+      id: invitationId,
+      created_at: 1,
+      expires_at: 2,
+      status: "pending",
+      label: null,
+      max_uses: 1,
+      use_count: 0,
+      kind: "link",
+      can_manage: true,
+    } as never);
+    const cardMessages: Message[] = [
+      messageOf("m-invite", "Here it is.", {
+        author: { kind: "bot", id: "b1" },
+        card: {
+          kind: "invitation",
+          input: {
+            invitation_id: invitationId,
+            created_by: createdBy,
+            max_uses: 1,
+            expires_at: 1_800_000_000_000_000,
+            landing_kind: "group",
+            landing_id: groupId,
+            landing_title: "Design",
+          },
+        } as unknown as Card,
+      }),
+      messageOf("m-action", "Here it is.", {
+        author: { kind: "bot", id: "b1" },
+        card: {
+          kind: "action",
+          input: {
+            target: { kind: "group", group_id: groupId, open: "members" },
+            label: "Open Members",
+          },
+        } as unknown as Card,
+      }),
+      messageOf("m-bad", "Here it is.", {
+        author: { kind: "bot", id: "b1" },
+        card: { kind: "invitation", input: { token: "never-shown" } } as unknown as Card,
+      }),
+    ];
+    const cards = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [messageOf("m1", "Print hello"), ...cardMessages],
+    });
+    await waitFor(() => expect(element(cards.view, ".invitation-card")).toBeTruthy());
+    await waitFor(() => expect(element(cards.view, ".action-bar")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(cards.view, ".invitation-card__status").textContent).toBe("Pending"),
+    );
+    expect(document.body.textContent).toContain("Invite to collaborate in the Group “Design”");
+    expect(element(cards.view, ".card-placeholder").textContent).toContain(
+      "This card cannot be shown.",
+    );
+    expect(document.body.textContent).not.toContain("never-shown");
+    flush(() => fireEvent.click(element<HTMLButtonElement>(cards.view, ".action-bar button")));
+    await waitFor(() =>
+      expect(cards.onOpenAction).toHaveBeenCalledWith({
+        kind: "group",
+        group_id: groupId,
+        open: "members",
+      }),
+    );
+    cards.view.unmount();
+  });
+
+  it("renders message Files in recorded order", async () => {
+    const files = [
+      fileOf("i1", "one.png", "image/png"),
+      fileOf("i2", "two.png", "image/png"),
+      fileOf("a1", "voice.mp3", "audio/mpeg"),
+      fileOf("p1", "report.pdf", "application/pdf"),
+    ];
+    renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      files,
+      messages: [
+        messageOf("m1", "Print hello"),
+        messageOf("m-files", "", {
+          author: { kind: "bot", id: "b1" },
+          file: "i1",
+          files: files.map((file) => file.id),
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(document.querySelectorAll(".message-images .message-image")).toHaveLength(2),
+    );
+    expect(document.querySelector(".message-images")?.getAttribute("data-layout")).toBe("two");
+    expect(document.querySelector("audio")?.getAttribute("src")).toBe("/api/files/a1?inline=1");
+    expect(document.querySelector(".audio-player")).toBeTruthy();
+    expect(document.querySelector(".file-card__open")?.getAttribute("aria-label")).toBe(
+      "View PDF report.pdf",
+    );
+    expect(document.querySelectorAll(".file-card")).toHaveLength(1);
+  });
+
+  it("uses the personal waiting copy and hides the redundant owner line in a solo Local view", async () => {
+    const readBoard: BoardView = {
+      ...board,
+      owner: "u2",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const approval = audienceApprovalOf({ waiting_on: "u2", can_answer: false });
+    const solo = renderDialog({
+      board: readBoard,
+      tasks: [taskOf({ owner: "u2", state: "blocked" })],
+      approvals: [approval],
+      soloLocal: true,
+    });
+    await waitFor(() => expect(element(solo.view, ".task-dialog__requests")).toBeTruthy());
+    expect(document.body.textContent).toContain(t("boards.thread.waitingApprovalPersonal"));
+    expect(document.body.textContent).not.toContain(t("boards.thread.waitingApproval"));
+    expect(document.body.textContent).not.toContain(t("boards.threadOwner", { name: "Linus" }));
+    solo.view.unmount();
+
+    const shared = renderDialog({
+      board: readBoard,
+      tasks: [taskOf({ owner: "u2", state: "blocked" })],
+      approvals: [approval],
+    });
+    await waitFor(() => expect(element(shared.view, ".task-dialog__requests")).toBeTruthy());
+    expect(document.body.textContent).toContain(t("boards.thread.waitingApproval"));
+    expect(document.body.textContent).not.toContain(t("boards.thread.waitingApprovalPersonal"));
+    expect(document.body.textContent).toContain(t("boards.threadOwner", { name: "Linus" }));
+  });
+
+  it("opens the edit form from More and closes it before the card on system Back", async () => {
+    const fixture = renderDialog();
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const edit = document.querySelector<HTMLButtonElement>(
+      '.task-dialog__menu [data-task-action="edit"]',
+    );
+    if (!edit) throw new Error("no edit action");
+    flush(() => fireEvent.click(edit));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeTruthy());
+    expect(fixture.back()).toBe(true);
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+    expect(fixture.onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows the next request entry only when it is passed and nothing waits on this Task", async () => {
+    const onOpen = vi.fn();
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      nextRequest: { label: "Next request", onOpen },
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__next-request").textContent).toContain(
+        "Next request",
+      ),
+    );
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__next-request")),
+    );
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    fixture.view.unmount();
+
+    const waiting = renderDialog({
+      tasks: [taskOf({ state: "blocked" })],
+      approvals: [audienceApprovalOf({ waiting_on: "u2", can_answer: false })],
+      nextRequest: { label: "Next request", onOpen },
+    });
+    await waitFor(() => expect(element(waiting.view, ".task-dialog__requests")).toBeTruthy());
+    expect(waiting.view.container.querySelector(".task-dialog__next-request")).toBeNull();
+    expect(document.querySelector(".task-dialog__next-request")).toBeNull();
+  });
+
+  it("shows a neutral empty state when the Task has no record yet", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [],
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__empty").textContent).toContain(
+        t("boards.threadEmpty"),
+      ),
+    );
+    expect(document.querySelector(".task-dialog__log")).toBeNull();
+  });
+
+  it("clears the title, source name, note, and content when access is lost and restores them only after a fresh read", async () => {
+    const [liveBoards, setLiveBoards] = createSignal<BoardView[]>([board]);
+    let restoreGate: Promise<void> | null = null;
+    const command = vi.fn(async (name: string) => {
+      switch (name) {
+        case "task_show":
+          if (restoreGate !== null) await restoreGate;
+          return taskOf({ state: "completed" });
+        case "task_list":
+          return [taskOf({ state: "completed" })];
+        case "group_threads_list":
+          return [
+            {
+              thread: {
+                id: "m1",
+                chat: "board1",
+                author: { kind: "user", id: "u1" },
+                preview: "Print hello",
+                created: "2026-01-01T09:00:00.000Z",
+                created_seq: "m1",
+                reply_count: 0,
+                participants: [{ kind: "user", id: "u1" }],
+                last_activity: "2026-01-01T09:00:00.000Z",
+                last_activity_seq: "m1",
+              },
+              status: "idle",
+              background: [],
+            } as unknown as ThreadSummary,
+          ];
+        case "file_list":
+        case "approval_list":
+        case "question_list":
+          return [];
+        case "conversation_read":
+          return { messages: [messageOf("m1", "Print hello")], has_more: false };
+        default:
+          return null;
+      }
+    });
+    const view = render(() => (
+      <TaskDialog
+        target={{ kind: "board", container: "board1", task: "t1", thread: "m1" }}
+        initialTask={null}
+        initialTitle="Print hello"
+        account={account}
+        boards={liveBoards()}
+        groups={[]}
+        users={[userOf(account), userOf(other)]}
+        bots={[botOf()]}
+        computers={computers}
+        credentials={[]}
+        vaultEntries={[]}
+        commands={{ command } as unknown as Commands}
+        events={() => 0}
+        pageEvents={0}
+        onVaultChanged={vi.fn()}
+        onOpenBotChat={vi.fn()}
+        onOpenSource={vi.fn()}
+        onClose={vi.fn()}
+        outsideFilter={() => true}
+      />
+    ));
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(element(view, ".task-dialog__message")).toBeTruthy());
+    expect(element(view, ".task-dialog__source-name").textContent).toBe("Launch Board");
+    await waitFor(() => expect(element(view, "[data-outside-filter]")).toBeTruthy());
+
+    flush(() => setLiveBoards([]));
+    await waitFor(() => expect(document.querySelector(".task-dialog__error-state")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    expect(document.querySelector(".task-dialog__message")).toBeNull();
+    expect(element(view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+
+    // Access returns while the fresh read is still pending: the card keeps its
+    // neutral error chrome and never re-displays the stale title, source, or note.
+    const gate = deferred();
+    restoreGate = gate.promise;
+    const before = command.mock.calls.filter(([name]) => name === "task_show").length;
+    flush(() => setLiveBoards([board]));
+    await waitFor(() =>
+      expect(command.mock.calls.filter(([name]) => name === "task_show").length).toBeGreaterThan(
+        before,
+      ),
+    );
+    expect(element(view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+    expect(document.querySelector(".task-dialog__message")).toBeNull();
+
+    restoreGate = null;
+    gate.resolve();
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() => expect(element(view, "[data-outside-filter]")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".task-dialog__message")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".task-dialog__composer")).toBeTruthy());
+  });
+
+  it("clears the card on a failed Task re-read and shows neutral chrome until retry succeeds", async () => {
+    const [events, setEvents] = createSignal(0);
+    const reject: Record<string, unknown> = {};
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      events: () => events(),
+      reject,
+      outsideFilter: () => true,
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__message")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board");
+    await waitFor(() => expect(element(fixture.view, "[data-outside-filter]")).toBeTruthy());
+
+    reject.task_show = new ProtocolError("forbidden", "no");
+    flush(() => setEvents(1));
+    await waitFor(() => expect(document.querySelector(".task-dialog__error-state")).toBeTruthy());
+    expect(element(fixture.view, ".task-dialog__title").textContent).toBe(
+      t("boards.dialog.unavailableTitle"),
+    );
+    expect(document.querySelector(".task-dialog__source-name")).toBeNull();
+    expect(document.querySelector(".task-dialog__message")).toBeNull();
+    expect(document.querySelector(".task-dialog__composer")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+
+    delete reject.task_show;
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__retry")));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board"),
+    );
+    await waitFor(() => expect(element(fixture.view, "[data-outside-filter]")).toBeTruthy());
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__message")).toBeTruthy());
+  });
+
+  it("shows the out-of-filter note under the hero byline only when the filter excludes the visible Task", async () => {
+    const [filtered, setFiltered] = createSignal(true);
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      outsideFilter: (taskId) => taskId === "t1" && filtered(),
+    });
+    await waitFor(() => expect(element(fixture.view, "[data-outside-filter]")).toBeTruthy());
+    const note = element<HTMLElement>(fixture.view, "[data-outside-filter]");
+    expect(note.className).toContain("task-dialog__outside-filter");
+    expect(note.textContent).toBe("This task isn't in the current filter results");
+    expect(note.getAttribute("role")).toBe("note");
+    expect(note.closest(".task-dialog__hero")).toBeTruthy();
+    expect(note.previousElementSibling?.classList.contains("task-dialog__byline")).toBe(true);
+    expect(note.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-filter");
+
+    flush(() => setFiltered(false));
+    await waitFor(() => expect(document.querySelector("[data-outside-filter]")).toBeNull());
+    flush(() => setFiltered(true));
+    await waitFor(() => expect(element(fixture.view, "[data-outside-filter]")).toBeTruthy());
+    fixture.view.unmount();
+
+    const notOutside = renderDialog({
+      tasks: [taskOf()],
+      outsideFilter: (taskId) => taskId === "another-task",
+    });
+    await waitFor(() => expect(element(notOutside.view, ".task-dialog__title")).toBeTruthy());
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+  });
+
+  it("uses the exact Chinese out-of-filter copy and sends the Chinese locale", async () => {
+    flush(() => setLocale("zh-CN"));
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      outsideFilter: () => true,
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, "[data-outside-filter]").textContent).toBe(
+        "此任务不在当前筛选结果中",
+      ),
+    );
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.input(input, { target: { value: "回复" } }));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() =>
+      expect(called(fixture.command, "message_send")).toEqual([
+        { chat: "board1", text: "回复", reply_to: "m1", locale: "zh-CN" },
+      ]),
+    );
+  });
+
+  it("renders a ViewCard in the work log and fills the focused reply draft from its prompt action", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [
+        messageOf("m1", "Print hello"),
+        viewCardMessage("m-vc", "Q3 Plan Summary", "Generate a Q3 Page", "Monthly $4,200"),
+      ],
+    });
+    await waitFor(() => expect(element(fixture.view, ".view-card")).toBeTruthy());
+    expect(element(fixture.view, ".view-card__title").textContent).toBe("Q3 Plan Summary");
+    expect(element(fixture.view, ".view-card").textContent).toContain("Ready");
+    const prompt = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].find(
+      (button) => button.textContent?.trim() === "Generate a Q3 Page",
+    );
+    if (!prompt) throw new Error("no ViewCard prompt action");
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.click(prompt));
+    await waitFor(() => expect(input.value).toBe("Generate a Q3 Page"));
+    expect(document.activeElement).toBe(input);
+    await waitFor(() => {
+      expect(input.selectionStart).toBe("Generate a Q3 Page".length);
+      expect(input.selectionEnd).toBe("Generate a Q3 Page".length);
+    });
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() =>
+      expect(called(fixture.command, "message_send")).toEqual([
+        {
+          chat: "board1",
+          text: "Generate a Q3 Page",
+          reply_to: "m1",
+          locale: "en-US",
+        },
+      ]),
+    );
+  });
+
+  it("appends a ViewCard prompt to an existing draft and replaces whitespace-only text", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [
+        messageOf("m1", "Print hello"),
+        viewCardMessage("m-vc", "Plan summary", "Follow up plan"),
+      ],
+    });
+    await waitFor(() => expect(element(fixture.view, ".view-card")).toBeTruthy());
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    const prompt = () => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].find(
+        (button) => button.textContent?.trim() === "Follow up plan",
+      );
+      if (!found) throw new Error("no ViewCard prompt action");
+      return found;
+    };
+
+    flush(() => fireEvent.input(input, { target: { value: "   " } }));
+    flush(() => fireEvent.click(prompt()));
+    await waitFor(() => expect(input.value).toBe("Follow up plan"));
+    await waitFor(() => expect(input.selectionStart).toBe("Follow up plan".length));
+    expect(document.activeElement).toBe(input);
+
+    flush(() => fireEvent.input(input, { target: { value: "Existing notes  " } }));
+    flush(() => fireEvent.click(prompt()));
+    const appended = "Existing notes\nFollow up plan";
+    await waitFor(() => expect(input.value).toBe(appended));
+    await waitFor(() => expect(input.selectionStart).toBe(appended.length));
+    expect(input.selectionEnd).toBe(appended.length);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("hides ViewCard prompt actions while sending and restores them after the send settles", async () => {
+    const sendGate = deferred();
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [
+        messageOf("m1", "Print hello"),
+        viewCardMessage("m-vc", "Plan summary", "Follow up plan", "Status ready"),
+      ],
+      waitOn: (name) => (name === "message_send" ? sendGate.promise : undefined),
+    });
+    await waitFor(() => expect(element(fixture.view, ".view-card")).toBeTruthy());
+    const labels = () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].map((button) =>
+        button.textContent?.trim(),
+      );
+    expect(labels()).toContain("Follow up plan");
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    flush(() => fireEvent.input(input, { target: { value: "Sending now" } }));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(fixture.view, "button.task-dialog__send")),
+    );
+    await waitFor(() => expect(labels()).not.toContain("Follow up plan"));
+    expect(labels()).toContain("Copy summary");
+    expect(input.disabled).toBe(true);
+    sendGate.resolve();
+    await waitFor(() =>
+      expect(called(fixture.command, "message_send")).toEqual([
+        { chat: "board1", text: "Sending now", reply_to: "m1", locale: "en-US" },
+      ]),
+    );
+    await waitFor(() => expect(labels()).toContain("Follow up plan"));
+    expect(labels()).toContain("Copy summary");
+  });
+
+  it("keeps unchanged message rows stable across a conversation refresh", async () => {
+    const [events, setEvents] = createSignal(0);
+    let withSecond = false;
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      events: () => events(),
+      messages: () => [
+        messageOf("m1", "Print hello"),
+        ...(withSecond ? [messageOf("m2", "Second")] : []),
+      ],
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__message[data-message="m1"]')).toBeTruthy(),
+    );
+    const row = element(fixture.view, '.task-dialog__message[data-message="m1"]');
+    withSecond = true;
+    flush(() => setEvents(1));
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__message[data-message="m2"]')).toBeTruthy(),
+    );
+    expect(element(fixture.view, '.task-dialog__message[data-message="m1"]')).toBe(row);
+  });
+
+  it("hides empty message text and Bot Markdown while keeping Cards, including card-only root turns", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      messages: [
+        messageOf("m1", "Print hello"),
+        viewCardMessage("m-u", "User card", "Prompt user", undefined, {
+          text: "   ",
+          author: { kind: "user", id: "u1" },
+        }),
+        viewCardMessage("m-b", "Bot card", "Prompt bot", undefined, {
+          text: " \n ",
+          author: { kind: "bot", id: "b1" },
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(document.querySelectorAll(".task-dialog .view-card")).toHaveLength(2),
+    );
+    expect(document.querySelectorAll(".task-dialog__markdown")).toHaveLength(0);
+    expect(
+      [...document.querySelectorAll(".task-dialog__text")].map((node) => node.textContent),
+    ).toEqual(["Print hello"]);
+    expect(document.body.textContent).toContain("User card");
+    expect(document.body.textContent).toContain("Bot card");
+    fixture.view.unmount();
+
+    const readyRoot = renderDialog({
+      tasks: [taskOf({ state: "ready" })],
+      messages: [
+        viewCardMessage("m1", "Ready card", "Follow up plan", undefined, {
+          text: "   ",
+          author: { kind: "user", id: "u1" },
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(
+        element(readyRoot.view, '.task-dialog__message[data-message="m1"] .view-card'),
+      ).toBeTruthy(),
+    );
+    expect(document.querySelector(".task-dialog__instructions")).toBeNull();
+    expect(document.querySelector(".task-dialog__text")).toBeNull();
+    expect(document.querySelector(".task-dialog__markdown")).toBeNull();
+  });
+
+  it("writes a ViewCard prompt into the current Task's draft across the related-Task trail", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ needs: ["t0"] }), taskOf({ task: "t0", thread: "m0", root_message: "m0" })],
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      messages: (args) =>
+        args.thread === "m0"
+          ? [messageOf("m0", "Prepare outline")]
+          : [
+              messageOf("m1", "Print hello"),
+              viewCardMessage("m-vc", "Plan summary", "Follow up plan"),
+            ],
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(element(fixture.view, ".view-card")).toBeTruthy());
+    const prompt = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].find(
+      (button) => button.textContent?.trim() === "Follow up plan",
+    );
+    if (!prompt) throw new Error("no ViewCard prompt action");
+    flush(() => fireEvent.click(prompt));
+    const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+    await waitFor(() => expect(input.value).toBe("Follow up plan"));
+    expect(document.activeElement).toBe(input);
+
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(fixture.view, '.task-dialog__task-link[data-task-id="t0"]'),
+      ),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Prepare outline"),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__back")));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(input.value).toBe("Follow up plan"));
+  });
+
+  it("hides ViewCard prompt actions when the reader cannot post to the Board or Group", async () => {
+    const messages = [
+      messageOf("m1", "Print hello"),
+      viewCardMessage("m-vc", "Plan summary", "Follow up plan", "Status ready"),
+    ];
+    const readBoard: BoardView = {
+      ...board,
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const readOnly = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      board: readBoard,
+      messages,
+    });
+    await waitFor(() => expect(element(readOnly.view, ".view-card")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__readonly")).toBeTruthy();
+    let labels = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].map(
+      (button) => button.textContent?.trim(),
+    );
+    expect(labels).not.toContain("Follow up plan");
+    expect(labels).toContain("Copy summary");
+    readOnly.view.unmount();
+
+    const archived = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      board: { ...board, archived: true },
+      messages,
+    });
+    await waitFor(() => expect(element(archived.view, ".view-card")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__readonly")).toBeTruthy();
+    labels = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].map((button) =>
+      button.textContent?.trim(),
+    );
+    expect(labels).not.toContain("Follow up plan");
+    expect(labels).toContain("Copy summary");
+    archived.view.unmount();
+
+    const readGroup: Group = {
+      ...group,
+      owner: "u2",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const groupReadOnly = renderDialog({
+      target: { kind: "group", container: "g1", task: "t1", thread: "m1" },
+      board: null,
+      boards: [],
+      groups: [readGroup],
+      tasks: [taskOf({ group: "g1", owner: "u2" })],
+      titles: { m1: "Group task" },
+      initialTitle: "Group task",
+      messages: [
+        messageOf("m1", "Group task", { chat: "g1" }),
+        viewCardMessage("m-vc", "Plan summary", "Follow up plan", "Status ready"),
+      ],
+    });
+    await waitFor(() => expect(element(groupReadOnly.view, ".view-card")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__readonly")).toBeTruthy();
+    labels = [...document.querySelectorAll<HTMLButtonElement>(".view-card button")].map((button) =>
+      button.textContent?.trim(),
+    );
+    expect(labels).not.toContain("Follow up plan");
+    expect(labels).toContain("Copy summary");
+  });
+
+  it("moves the out-of-filter note with the related-Task trail and hides it while loading or errored", async () => {
+    const fixture = renderDialog({
+      tasks: [taskOf({ needs: ["t0"] }), taskOf({ task: "t0", thread: "m0", root_message: "m0" })],
+      titles: { m1: "Print hello", m0: "Prepare outline" },
+      messages: (args) =>
+        args.thread === "m0"
+          ? [messageOf("m0", "Prepare outline")]
+          : [messageOf("m1", "Print hello")],
+      outsideFilter: (taskId) => taskId === "t0",
+    });
+    await waitFor(() =>
+      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
+    );
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(fixture.view, '.task-dialog__task-link[data-task-id="t0"]'),
+      ),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Prepare outline"),
+    );
+    await waitFor(() =>
+      expect(element(fixture.view, "[data-outside-filter]").textContent).toBe(
+        "This task isn't in the current filter results",
+      ),
+    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__back")));
+    await waitFor(() =>
+      expect(element(fixture.view, ".task-dialog__title").textContent).toBe("Print hello"),
+    );
+    await waitFor(() => expect(document.querySelector("[data-outside-filter]")).toBeNull());
+    fixture.view.unmount();
+
+    const listGate = deferred();
+    const taskGate = deferred();
+    const loading = renderDialog({
+      tasks: [taskOf({ state: "completed" })],
+      initialTask: null,
+      initialTitle: "Print hello",
+      outsideFilter: () => true,
+      waitOn: (name) =>
+        name === "task_list"
+          ? listGate.promise
+          : name === "task_show"
+            ? taskGate.promise
+            : undefined,
+    });
+    await waitFor(() => expect(document.querySelector(".task-dialog__loading")).toBeTruthy());
+    expect(document.querySelector(".task-dialog__error-state")).toBeNull();
+    expect(document.querySelector("[data-outside-filter]")).toBeNull();
+    listGate.resolve();
+    taskGate.resolve();
+    await waitFor(() => expect(element(loading.view, "[data-outside-filter]")).toBeTruthy());
+  });
+
+  it("closes the More menu before the card from the close control", async () => {
+    const fixture = renderDialog();
+    await waitFor(() => expect(element(fixture.view, ".task-dialog__more")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__more")));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeTruthy());
+    const closeButton = element<HTMLButtonElement>(fixture.view, ".task-dialog__close");
+    flush(() => fireEvent.pointerDown(closeButton));
+    flush(() => fireEvent.click(closeButton));
+    await waitFor(() => expect(document.querySelector(".task-dialog__menu")).toBeNull());
+    expect(fixture.onClose).not.toHaveBeenCalled();
+    expect(element(fixture.view, ".task-dialog")).toBeTruthy();
+    flush(() => fireEvent.click(closeButton));
+    expect(fixture.onClose).toHaveBeenCalledTimes(1);
+  });
+});

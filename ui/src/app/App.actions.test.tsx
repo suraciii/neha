@@ -365,7 +365,9 @@ describe("action Card navigation", () => {
     );
     clickAction(view);
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
     expect(document.querySelector(".board-settings")).toBeNull();
 
@@ -377,13 +379,15 @@ describe("action Card navigation", () => {
     );
     clickAction(share);
     await waitFor(() =>
-      expect(element(share, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(share, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
     await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
     expect(space.boards.length).toBe(1);
   });
 
-  it("opens a Board's settings from an action Card already open in its Task Thread", async () => {
+  it("opens a Board's settings from an action Card in its Task card after closing the card", async () => {
     const task: TaskView = {
       task: "t1",
       group: boardId,
@@ -437,17 +441,19 @@ describe("action Card navigation", () => {
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(view.container.querySelector(".board-lanes__card")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".board-lanes__card")));
-    await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".task-dialog")).toBeTruthy());
 
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-thread .action-bar")).toBeTruthy(),
+    await waitFor(() => expect(document.querySelector(".task-dialog .action-bar")).toBeTruthy());
+    const actionButton = document.querySelector<HTMLButtonElement>(
+      ".task-dialog .action-bar button",
     );
-    const actionButton = element<HTMLButtonElement>(view, ".board-thread .action-bar button");
+    if (actionButton === null) throw new Error("no action button in the Task card");
     flush(() => fireEvent.click(actionButton));
     await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
+    // The Task card closes before the Board settings sheet opens.
+    expect(document.querySelector(".task-dialog")).toBeNull();
 
-    // Closing the sheet keeps it closed: the applied share focus is spent, and
-    // a fresh press on the Card asks for a new one.
+    // Closing the sheet keeps it closed; reopening the Card asks for a new one.
     const close = document.querySelector<HTMLButtonElement>(".board-settings .dialog__close");
     if (!close) throw new Error("no close control on the Board settings sheet");
     flush(() => fireEvent.click(close));
@@ -455,12 +461,11 @@ describe("action Card navigation", () => {
     await Promise.resolve();
     flush();
     expect(document.querySelector(".board-settings")).toBeNull();
-    const again = view.container.querySelector<HTMLButtonElement>(
-      ".board-thread .action-bar button",
-    );
-    if (again === null) throw new Error("no action button after closing the Board sheet");
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
+    await waitFor(() => expect(document.querySelector(".task-dialog .action-bar")).toBeTruthy());
+    const again = document.querySelector<HTMLButtonElement>(".task-dialog .action-bar button");
+    if (again === null) throw new Error("no action button after reopening the Task card");
     expect(again.disabled).toBe(false);
-
     flush(() => fireEvent.click(again));
     await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
   });
@@ -610,7 +615,9 @@ describe("startup landing and action links", () => {
     history.replaceState(null, "", `/?landing=board:${boardId}`);
     const view = renderApp();
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
     expect(location.search).toBe("");
   });
@@ -623,7 +630,9 @@ describe("startup landing and action links", () => {
     try {
       await waitFor(() => expect(space.asked).toContain("board_show"));
       await waitFor(() =>
-        expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+        expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+          "Launch Board",
+        ),
       );
     } finally {
       release();
@@ -688,7 +697,9 @@ describe("startup landing and action links", () => {
     history.replaceState(null, "", `/?auth=ok&landing=board:${boardId}`);
     const view = renderApp();
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
     expect(location.search).toBe("?auth=ok");
   });
@@ -698,7 +709,9 @@ describe("startup landing and action links", () => {
     history.replaceState(null, "", `/__auth?code=handoff-code&landing=board:${boardId}`);
     const view = renderApp();
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
     // The landing is consumed once; an unrelated handoff code stays as it was.
     expect(location.search).toBe("?code=handoff-code");

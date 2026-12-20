@@ -206,7 +206,9 @@ describe("a stray Page in the shell viewer", () => {
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Launch Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Launch Board",
+      ),
     );
   });
 

@@ -8,15 +8,17 @@ import { canCreateBotWith, personalBotModel } from "@/pages/chat";
 import { requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd } from "@/pages/settings";
-import type { Bot, DeploymentConfig, TaskView } from "@/shared/api";
+import type { BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
 import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
+import { type TaskOpenOptions, type TaskTarget, taskTargetFor } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { type ActionTarget, browserLocation } from "@/shared/lib/navigation";
 import type { createRoute } from "./route";
 import type { ShellState } from "./store";
+import type { TaskCardController } from "./taskCard";
 
 export interface AppNavigationInputs {
   commands: Commands;
@@ -25,7 +27,8 @@ export interface AppNavigationInputs {
   settingsState: SettingsState;
   route: ReturnType<typeof createRoute>;
   chatRuntime: ReturnType<typeof createChatRuntime>;
-  allBoards: () => Array<{ board: string; [key: string]: unknown }>;
+  allBoards: () => BoardView[];
+  taskCard: TaskCardController;
   runDetails: { reset: () => void };
   deployment: () => DeploymentConfig | null;
   setScreenOpen: (open: boolean) => void;
@@ -40,6 +43,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     route,
     chatRuntime,
     allBoards,
+    taskCard,
     runDetails,
     deployment,
     setScreenOpen,
@@ -64,7 +68,6 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       current.section ?? "",
       current.bot ?? "",
       current.board ?? "",
-      current.boardTask ?? "",
     ].join("\u0000");
   }
   function beginNavigation(): number {
@@ -82,7 +85,6 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       current.section ?? "",
       current.bot ?? "",
       current.board ?? "",
-      current.boardTask ?? "",
     ].join("\u0000");
   }
   function navigationStillCurrent(token: number, baseline: string): boolean {
@@ -166,23 +168,68 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     canCreateBotWith(shellState.models, shellState.providers, settingsState.allowPersonalProviders);
   const newBotModel = () =>
     personalBotModel(shellState.models, shellState.providers, settingsState.allowPersonalProviders);
-  // A Task opened from anywhere: a Group Task opens its Group and Thread; a
-  // standalone Board Task opens its Board and then the Task's Thread.
-  async function openTaskTarget(
+  // Opens one Task's card above whatever surface the reader is on. It never
+  // switches the view, Board, or active Chat; related Tasks stay inside the
+  // card's own trail. `snapshot` seeds the card's first paint from the clicked
+  // row.
+  function openTaskCard(
+    target: TaskTarget,
+    options: TaskOpenOptions = {},
+    snapshot: TaskView | null = null,
+    containerBoard: BoardView | null = null,
+  ) {
+    taskCard.open(target, options, {
+      task: snapshot,
+      board: containerBoard,
+    });
+  }
+
+  // The list card's own entry: the clicked Task names its source. A card
+  // clicked inside an open Board stays a Board Task even when the Board list
+  // read failed, because the open Board itself is the source.
+  function openTaskCardForTask(
+    task: TaskView,
+    options: TaskOpenOptions = {},
+    source: BoardView | string | null = null,
+  ) {
+    const sourceBoard = typeof source === "string" ? null : source;
+    const boardId = typeof source === "string" ? source : (source?.board ?? null);
+    const target: TaskTarget =
+      boardId !== null
+        ? { container: boardId, kind: "board", task: task.task, thread: task.thread }
+        : taskTargetFor(task, allBoards());
+    openTaskCard(target, options, task, sourceBoard);
+  }
+
+  // The explicit source jump from a Task card: close the card, then land on
+  // its source. Choosing a Board shows the Board's Tasks and locates the card;
+  // choosing a Group changes the active Chat and opens its Thread. This is the
+  // only Task path that changes the current Chat.
+  function revealTaskSource(target: TaskTarget) {
+    const land = () => {
+      if (target.kind === "board") {
+        route.openBoard(target.container, { focus: { tab: "tasks" } });
+        route.requestBoardReveal(target.container, target.task);
+        return;
+      }
+      void openGroupThreadTarget(target.container, target.thread);
+    };
+    if (taskCard.state() === null) {
+      land();
+      return;
+    }
+    void taskCard.closeThen(land);
+  }
+
+  // A Group Task outcome from the waiting sheet keeps its existing landing:
+  // the Group's Thread, with the sheet's history step replaced on a phone.
+  async function openGroupThreadTarget(
     groupId: string,
-    taskId: string,
     thread: string,
     options: { replace?: boolean } = {},
   ) {
     const group = chatState.groups.find((known) => known.id === groupId);
-    if (!group) {
-      // A standalone Board's Task opens in its Board first, then the Task's
-      // Thread as a second phone step. Back returns to the Board's Tasks, not
-      // all the way to the All Tasks list.
-      route.openBoard(groupId, { replace: options.replace });
-      route.openBoardTask(taskId, { replace: options.replace });
-      return;
-    }
+    if (!group) return;
     route.setView("chats");
     const next: Parameters<typeof route.remember>[0] = {
       chat: group.id,
@@ -203,9 +250,6 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     await chatRuntime.selectGroup(group);
     route.openGroupThread(group.id, thread);
   }
-  async function openTask(task: TaskView) {
-    await openTaskTarget(task.group, task.task, task.thread);
-  }
 
   // Opens a Board named by an action Card or an invite landing. A Board the
   // loaded list does not name yet is confirmed through `board_show` first, so
@@ -216,13 +260,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   ): Promise<string | null> {
     const token = beginNavigation();
     const baseline = navigationSnapshot();
-    // An already-open Board keeps its Thread when a share or view target lands
-    // on it, so the Card that opened the sheet stays reachable.
-    const opened = route.board() === boardId ? route.boardTask() : null;
-    const focus = {
-      ...(options.share === true ? { openShare: true } : {}),
-      ...(opened === null ? {} : { task: opened }),
-    };
+    const focus = options.share === true ? { openShare: true } : {};
     const hasFocus = Object.keys(focus).length > 0;
     if (allBoards().some((known) => known.board === boardId)) {
       route.openBoard(boardId, hasFocus ? { focus } : undefined);
@@ -369,9 +407,37 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     else void chatRuntime.openBotChat(bot);
   }
 
+  // A Group message promoted to a Board opens that Board, then the new Task's
+  // card once the Task's Thread is known. The Board read shows at once; a
+  // moved reader or a failed Task read stays on the Board instead of opening a
+  // card over another surface.
   function openBoardTaskFromChat(board: string, task: string) {
     route.openBoard(board);
-    route.openBoardTask(task);
+    const token = beginNavigation();
+    const revision = route.navigationRevision();
+    void commands
+      .command("task_show", { task })
+      .then((shown) => {
+        if (
+          appDisposed ||
+          token !== navigationGeneration ||
+          revision !== route.navigationRevision() ||
+          shellState.account === null ||
+          shellState.workspace !== "ready"
+        ) {
+          return;
+        }
+        if (route.screen().view !== "board" || route.board() !== board) return;
+        openTaskCard(
+          { container: board, kind: "board", task, thread: shown.thread },
+          { origin: "board" },
+          shown,
+          allBoards().find((known) => known.board === board) ?? null,
+        );
+      })
+      .catch(() => {
+        // The Board opened; a failed Task read leaves the reader on its list.
+      });
   }
 
   function openBoardRequest(
@@ -409,8 +475,10 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     manageErrorText,
     canCreateBot,
     newBotModel,
-    openTaskTarget,
-    openTask,
+    openTaskCard,
+    openTaskCardForTask,
+    revealTaskSource,
+    openGroupThreadTarget,
     openBoardTarget,
     openGroupTarget,
     openRemoteAccess,
