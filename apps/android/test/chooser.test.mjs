@@ -252,7 +252,7 @@ test("a denied camera permission keeps manual entry and shows the native note", 
 
   chooser.scan(async () => {
     const refusal = new Error(
-      "Camera access is needed to scan a QR code. You can still type the address."
+      "Camera access is needed to scan a QR code. You can still type the address.",
     );
     refusal.code = "CAMERA_PERMISSION_DENIED";
     throw refusal;
@@ -307,7 +307,7 @@ test("a pending scan locks the form and consumes Back", async () => {
     () =>
       new Promise((resolve) => {
         finishScan = resolve;
-      })
+      }),
   );
   scan.fire("click");
   await settle();
@@ -369,7 +369,7 @@ test("a pending successful scan keeps the form busy while connecting", async () 
     () =>
       new Promise((resolve) => {
         finishScan = resolve;
-      })
+      }),
   );
   chooser.element("scan").fire("click");
   await settle();

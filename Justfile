@@ -34,12 +34,13 @@ uninstall prefix='~/.local':
 ci-changed *args:
     @PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_changed.py {{args}}
 
-# Auto-format Rust and client sources (browser UI and desktop shell).
+# Auto-format Rust and client sources (browser UI, desktop shell, and Android shell).
 [group('dev')]
-fix: ui-deps desktop-deps
+fix: ui-deps desktop-deps android-deps
     cargo fmt --all
     pnpm --dir ui exec biome check --write .
     pnpm --dir apps/desktop exec biome check --write .
+    pnpm --dir apps/android exec biome check --write .
 
 # Regenerate committed TypeScript wire types and desktop preload channels.
 [group('dev')]
@@ -128,10 +129,10 @@ desktop-check: desktop-deps
         exit 1
     fi
 
-# Fast Android shell lint for pull requests: syntax-check the web assets, compile
-# the plain-Java address/list rules for Java 8, and parse JSON configuration.
-# Needs Node and a JDK, but no Android SDK, Gradle, node_modules, or JUnit;
-# nightly owns the Gradle unit tests and APK packaging.
+# Fast Android shell lint for pull requests: syntax-check the web assets, run
+# every plain-Java unit suite through the JUnit shim for Java 8, and parse JSON
+# configuration. Needs Node and a JDK, but no Android SDK, Gradle, node_modules,
+# or JUnit; the path-gated Gradle job and nightly own Gradle and APK builds.
 [group('check')]
 android-lint:
     python3 scripts/check_android.py
@@ -146,9 +147,11 @@ check-android-release:
 android-deps:
     pnpm --dir apps/android install --frozen-lockfile
 
-# Run the Android shell's unit tests.
+# Check and test the Android shell: Biome for the chooser and its tests, then
+# the chooser tests and the Gradle JVM unit tests.
 [group('check')]
 android-check: android-deps
+    pnpm --dir apps/android run check
     pnpm --dir apps/android test
 
 # Check licenses, advisories, duplicate versions, and registry sources.

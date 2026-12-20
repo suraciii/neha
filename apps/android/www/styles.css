@@ -38,6 +38,7 @@
 }
 
 [hidden] {
+  /* biome-ignore lint/complexity/noImportantStyles: the hidden attribute must win over component display rules */
   display: none !important;
 }
 
@@ -51,12 +52,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-body.booting .screen {
-  visibility: hidden;
-}
-
 body {
   min-height: 100vh;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: prefer dvh with a vh fallback for older WebViews */
   min-height: 100dvh;
 }
 
@@ -68,11 +66,16 @@ body {
   width: 100%;
   max-width: 440px;
   min-height: 100vh;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: prefer dvh with a vh fallback for older WebViews */
   min-height: 100dvh;
   margin: 0 auto;
   padding: calc(32px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px))
     calc(32px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px));
   text-align: center;
+}
+
+body.booting .screen {
+  visibility: hidden;
 }
 
 .mark {
@@ -114,6 +117,7 @@ body {
   border-radius: 26px;
   background: var(--ground);
   color: var(--ink);
+  caret-color: var(--ink);
   font: inherit;
   font-size: 16px;
 }
@@ -157,6 +161,19 @@ body {
   opacity: 0.5;
 }
 
+.quiet {
+  margin-top: 18px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 20px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .action:focus-visible,
 .quiet:focus-visible {
   outline: 2px solid var(--ink);
@@ -194,19 +211,6 @@ body {
 
 .screen--message .action {
   max-width: 240px;
-}
-
-.quiet {
-  margin-top: 18px;
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 20px;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: 15px;
-  text-decoration: underline;
-  cursor: pointer;
 }
 
 .address-row {
@@ -391,10 +395,6 @@ body {
   margin: 8px auto 0;
 }
 
-.input {
-  caret-color: var(--ink);
-}
-
 .quiet:disabled {
   opacity: 0.5;
   cursor: default;
@@ -494,7 +494,9 @@ body {
   *,
   *::before,
   *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override component transitions */
     scroll-behavior: auto !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override component transitions */
     transition: none !important;
   }
 }

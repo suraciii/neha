@@ -6,7 +6,7 @@
   const choose = document.getElementById("choose");
   const error = document.getElementById("error");
 
-  const plugin = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
+  const plugin = () => window.Capacitor?.Plugins?.NehaSpace || null;
 
   function showError(message) {
     error.textContent = message;
@@ -30,7 +30,7 @@
       await bridge.retry();
     } catch (reason) {
       setBusy(false);
-      showError((reason && reason.message) || "The Space still cannot be reached.");
+      showError(reason?.message || "The Space still cannot be reached.");
     }
   });
 
@@ -44,7 +44,7 @@
     try {
       await bridge.choose();
     } catch (reason) {
-      showError((reason && reason.message) || "The Space list could not open.");
+      showError(reason?.message || "The Space list could not open.");
     }
   });
 })();

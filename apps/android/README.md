@@ -86,14 +86,16 @@ Space's session and a provider sign-in still work.
 
 ```bash
 pnpm --dir apps/android install --frozen-lockfile
-pnpm --dir apps/android test              # JVM tests for address, saved-Space, and update rules
+pnpm --dir apps/android run check        # Biome lint and format check for the chooser and its tests
+pnpm --dir apps/android test             # chooser tests and JVM tests for address, saved-Space, and update rules
 pnpm --dir apps/android run apk:debug    # app-debug.apk
 pnpm --dir apps/android run apk:release  # signed when the signing variables are set
 ```
 
 The `just` recipes wrap the same commands: `just android-deps`,
-`just android-check`, and `just android-apk`. `just ci` does not build the APK;
-packaging belongs to the nightly workflow and local release builds.
+`just android-check` (Biome plus the chooser and JVM tests), and
+`just android-apk`. `just ci` does not build the APK; packaging belongs to the
+nightly workflow and local release builds.
 
 The APKs are written to `android/app/build/outputs/apk/debug/app-debug.apk` and
 `android/app/build/outputs/apk/release/app-release.apk`.

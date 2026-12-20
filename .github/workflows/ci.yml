@@ -4,6 +4,8 @@ name: CI
 # conditional zizmor) followed by only the affected Linux checks and tests in
 # parallel. Checks is the required gate aggregating every domain check job;
 # Tests is the required Rust suite (skipped cleanly on non-Rust PRs).
+# The path-gated Android Gradle job runs the shell's Biome checks and its
+# chooser and JVM unit tests, and skips cleanly on non-Android PRs.
 # Cluster chaos runs on PRs only when failover, schema rollout, hosting,
 # gateway, or toolchain paths change (or the `run-chaos` label is already
 # attached when opened/pushed/reopened), and on every Rust push to main.
@@ -393,11 +395,98 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  android-gradle:
+    name: Android Gradle
+    needs: preflight
+    if: needs.preflight.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/android/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save pnpm store cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/android/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Gradle cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/android/android/**/*.gradle*', 'apps/android/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/pnpm-lock.yaml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save Gradle cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/android/android/**/*.gradle*', 'apps/android/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/pnpm-lock.yaml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install the Android SDK packages
+        run: |
+          set -euo pipefail
+          sdkmanager="${ANDROID_HOME:?the runner has no Android SDK}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Check and test the Android shell
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/android install --frozen-lockfile
+          pnpm --dir apps/android run check
+          pnpm --dir apps/android test
+
   # Required gate aggregating every domain check job. Keeps branch protection
   # stable while allowing individual domains to skip cleanly.
   checks:
     name: Checks
-    needs: [preflight, rust-lint, rust-build, ui-checks, shells-deploy]
+    needs: [preflight, rust-lint, rust-build, ui-checks, shells-deploy, android-gradle]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -409,6 +498,7 @@ jobs:
           RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
           UI_RESULT: ${{ needs.ui-checks.result }}
           SHELLS_DEPLOY_RESULT: ${{ needs.shells-deploy.result }}
+          ANDROID_GRADLE_RESULT: ${{ needs.android-gradle.result }}
         run: |
           set -euo pipefail
           if [ "$PREFLIGHT_RESULT" != "success" ]; then
@@ -420,7 +510,8 @@ jobs:
             "Rust lint:$RUST_LINT_RESULT" \
             "Rust build & docs:$RUST_BUILD_RESULT" \
             "UI checks:$UI_RESULT" \
-            "Shells & deploy:$SHELLS_DEPLOY_RESULT"; do
+            "Shells & deploy:$SHELLS_DEPLOY_RESULT" \
+            "Android Gradle:$ANDROID_GRADLE_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in
