@@ -97,6 +97,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const cooldown = createResendCooldown(60);
   let headingElement: HTMLHeadingElement | undefined;
   let createTrigger: HTMLButtonElement | undefined;
+  let emptyCreateTrigger: HTMLButtonElement | undefined;
   let createNameInput: HTMLInputElement | undefined;
 
   // A quota names how many Spaces the Account may own in all, so a full quota
@@ -117,12 +118,16 @@ export default function SpacesHome(props: SpacesHomeProps) {
 
   function closeCreate(restoreTo?: HTMLButtonElement) {
     setCreating(false);
-    if (restoreTo) queueMicrotask(() => restoreTo.focus());
+    queueMicrotask(() => {
+      const target = [restoreTo, emptyCreateTrigger, createTrigger].find(
+        (candidate): candidate is HTMLButtonElement => candidate?.isConnected === true,
+      );
+      target?.focus();
+    });
   }
 
   function toggleCreate() {
     if (creating()) {
-      if (props.state.spaces.length === 0) return;
       closeCreate(createTrigger);
       return;
     }
@@ -212,7 +217,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </Show>
           </div>
           <div class="host__spaces-actions">
-            <Show when={canCreate()}>
+            <Show when={canCreate() && props.state.spaces.length > 0}>
               <Button
                 variant="quiet"
                 ref={(element) => {
@@ -328,11 +333,9 @@ export default function SpacesHome(props: SpacesHomeProps) {
           >
             <div class="host__section-head">
               <h2 id="host-create-space-title">{t("console.create.title")}</h2>
-              <Show when={props.state.spaces.length > 0}>
-                <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
-                  {t("common.cancel")}
-                </Button>
-              </Show>
+              <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
+                {t("common.cancel")}
+              </Button>
             </div>
             <p class="host__muted">{t("console.create.hint")}</p>
             <form onSubmit={(event) => void submitCreate(event)}>
@@ -372,6 +375,19 @@ export default function SpacesHome(props: SpacesHomeProps) {
                 props.state.canCreate && quota() === 0
                   ? t("console.spaces.emptyJoin")
                   : t("console.spaces.empty")
+              }
+              action={
+                <Show when={props.state.spaces.length === 0 && canCreate() && !creating()}>
+                  <Button
+                    variant="primary"
+                    ref={(element) => {
+                      emptyCreateTrigger = element;
+                    }}
+                    onClick={toggleCreate}
+                  >
+                    {t("console.create.title")}
+                  </Button>
+                </Show>
               }
             />
           }

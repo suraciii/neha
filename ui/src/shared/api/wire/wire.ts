@@ -502,6 +502,20 @@ export function isSoloLocal(
 // Spaces, received invitations, Account & security, and—for an Operator—Admin.
 export type ConsoleSectionName = "spaces" | "invitations" | "account" | "admin";
 
+const SPACE_ADDRESS = /^[a-z0-9][a-z0-9-]*$/;
+
+function currentSpaceAddress(deployment: DeploymentConfig): string {
+  if (deployment.address_mode !== "subdomain" || typeof window === "undefined") return "";
+  const hostname = window.location.hostname.toLowerCase();
+  const domain = deployment.domain
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (domain === "" || !hostname.endsWith(`.${domain}`)) return "";
+  const label = hostname.slice(0, -(domain.length + 1));
+  return SPACE_ADDRESS.test(label) ? label : "";
+}
+
 // The Console URL for any Account on a Hosted Deployment, at its root or at one
 // section. Local Deployments have no Console, and a Deployment without a root
 // origin has no address to link to.
@@ -512,7 +526,11 @@ export function consoleUrl(
   if (!deployment || isLocalDeployment(deployment)) return null;
   const root = deployment.root_origin.replace(/\/$/, "");
   if (root === "") return null;
-  return section === undefined ? `${root}/console` : `${root}/console/${section}`;
+  const url = section === undefined ? `${root}/console` : `${root}/console/${section}`;
+  // A Space on its own subdomain names itself so the Console can offer the way
+  // back to it; the Console only ever navigates to a listed active Space.
+  const from = currentSpaceAddress(deployment);
+  return from === "" ? url : `${url}?from=${from}`;
 }
 
 // A Group Approval is complete only for its Acting User. Every other member

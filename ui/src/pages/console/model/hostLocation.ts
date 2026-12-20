@@ -1,6 +1,79 @@
 //! Reading the current Console route and its return/invite state.
 
-import { pushConsoleHistory } from "./consoleRoute";
+import { pushConsoleHistory, replaceConsoleHistory } from "./consoleRoute";
+
+const RETURN_SPACE_PARAM = "from";
+const RETURN_SPACE_KEY = "neha.console.return";
+const SPACE_ADDRESS = /^[a-z0-9][a-z0-9-]*$/;
+
+function isSpaceAddress(value: string): boolean {
+  return SPACE_ADDRESS.test(value);
+}
+
+/**
+ * The Space address a Console arrival names, or none when it names no address
+ * this client trusts. A Settings link on a subdomain Deployment carries
+ * `?from=<slug>`; a same-deployment referrer names a sibling Space subdomain.
+ * Whatever comes back is checked against the Account's own active Spaces, so
+ * an unknown, foreign, or stopped address never becomes a navigation target.
+ */
+export function returnSpaceFromLocation(): string {
+  const from = new URLSearchParams(window.location.search).get(RETURN_SPACE_PARAM)?.trim() ?? "";
+  if (isSpaceAddress(from)) return from;
+  const referrer = document.referrer;
+  if (referrer === "") return "";
+  try {
+    const url = new URL(referrer);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    const host = window.location.hostname.toLowerCase();
+    const source = url.hostname.toLowerCase();
+    if (host === "" || source === host) return "";
+    const suffix = `.${host}`;
+    if (!source.endsWith(suffix)) return "";
+    const label = source.slice(0, -suffix.length);
+    return isSpaceAddress(label) ? label : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Keeps one Account's return Space for this browser tab. */
+export function rememberReturnSpace(accountId: string, space: string): void {
+  if (accountId === "" || !isSpaceAddress(space)) return;
+  try {
+    window.sessionStorage.setItem(`${RETURN_SPACE_KEY}.${accountId}`, space);
+  } catch {
+    // Storage can be unavailable; the return link simply stays absent.
+  }
+}
+
+/** The return Space remembered for one Account in this browser tab. */
+export function returnSpaceForAccount(accountId: string): string {
+  if (accountId === "") return "";
+  try {
+    const stored = window.sessionStorage.getItem(`${RETURN_SPACE_KEY}.${accountId}`) ?? "";
+    return isSpaceAddress(stored) ? stored : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Consumes a Console arrival's return Space: remembers it for the Account and
+ * removes `from` from the address bar so a reload or a copied link does not
+ * repeat the hint. Answers the address to remember, or none.
+ */
+export function consumeReturnSpace(accountId: string): string {
+  if (accountId === "") return "";
+  const arrival = returnSpaceFromLocation();
+  if (arrival !== "") rememberReturnSpace(accountId, arrival);
+  const url = new URL(window.location.href);
+  if (url.searchParams.has(RETURN_SPACE_PARAM)) {
+    url.searchParams.delete(RETURN_SPACE_PARAM);
+    replaceConsoleHistory(`${url.pathname}${url.search}${url.hash}`);
+  }
+  return returnSpaceForAccount(accountId);
+}
 
 export function isJoinLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/invite";

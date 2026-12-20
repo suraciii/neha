@@ -2396,6 +2396,7 @@ const app: Record<AppKey, string> = {
   "settings.notifications.muted.empty": "还没有单独静音的对象。",
   "settings.notifications.muted.bot": "Bot",
   "settings.notifications.muted.board": "看板",
+  "settings.notifications.muted.group": "群组",
   "settings.notifications.muted.unmute": "取消静音",
   "settings.notifications.muted.scope": "仅自己",
   "settings.invite.copy": "复制邀请链接（空间外同事）",

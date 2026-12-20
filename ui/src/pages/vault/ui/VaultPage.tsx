@@ -41,6 +41,8 @@ export interface VaultHead {
   onBack?: () => void;
   /** Blocks Back while this Vault page's write is pending. */
   backDisabled?: boolean;
+  /** How many phone pages above the Settings sections this page sits. */
+  subpageDepth?: 1 | 2;
 }
 
 export interface VaultPageProps {
@@ -224,13 +226,19 @@ export default function VaultPage(props: VaultPageProps) {
         const typeName = entry
           ? (vaultTemplateLabel(effectiveTemplate(entry)) ?? t("vault.template.custom"))
           : t("vault.title");
-        return { title: typeName, onBack: openList, backDisabled: workspace.busy() };
+        return {
+          title: typeName,
+          onBack: openList,
+          backDisabled: workspace.busy(),
+          subpageDepth: 1,
+        };
       }
       case "create":
         return {
           title: vaultCreateTitle(current.template),
           onBack: openList,
           backDisabled: workspace.busy(),
+          subpageDepth: 1,
         };
       case "edit": {
         const entry = entryOf(current.id);
@@ -244,6 +252,7 @@ export default function VaultPage(props: VaultPageProps) {
             if (!workspace.busy()) setView({ kind: "detail", id: current.id });
           },
           backDisabled: workspace.busy(),
+          subpageDepth: 2,
         };
       }
       case "replace":
@@ -253,6 +262,7 @@ export default function VaultPage(props: VaultPageProps) {
             if (!workspace.busy()) setView({ kind: "detail", id: current.id });
           },
           backDisabled: workspace.busy(),
+          subpageDepth: 2,
         };
     }
   }

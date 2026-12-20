@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Errored, For, Show } from "solid-js";
+import { createEffect, createSignal, Errored, For, onSettled, Show } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
@@ -18,6 +18,7 @@ import type {
   DepartureImpact,
   DeploymentConfig,
   EffectiveReviewModel,
+  Group,
   HostMe,
   InFlightMode,
   LocalExecutionPolicy,
@@ -43,7 +44,7 @@ import type {
   UsageSummaryResult,
   User,
 } from "@/shared/api";
-import { computerComputeSupported, isLocalDeployment, isSoloLocal } from "@/shared/api";
+import { computerComputeSupported, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -65,6 +66,11 @@ import type {
   SessionsStatus,
   SettingsReadStatus,
 } from "../model/store";
+import {
+  newSettingsSubpageSession,
+  pushSettingsSubpage,
+  recordedSettingsSubpage,
+} from "../model/subpageHistory";
 import ModelWorkbench, { personalModelsAvailable } from "./ModelWorkbench";
 import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
@@ -252,6 +258,11 @@ export interface SettingsSectionHead {
   onBack?: () => void;
   /** Blocks Back while a subpage's write is pending. */
   backDisabled?: boolean;
+  /**
+   * How many phone pages above the Settings sections this page sits: 1 for a
+   * detail or create page, 2 for a page opened from one of those.
+   */
+  subpageDepth?: 1 | 2;
 }
 
 export interface SettingsDialogActions {
@@ -472,6 +483,7 @@ export interface SettingsDialogProps {
   notificationBusy?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   boards?: BoardView[];
+  groups?: Group[];
 }
 
 // Keep section feedback and scrolling on the content side of the split. The
@@ -620,6 +632,121 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     }
   };
 
+  // The phone's subpage stack lives in browser history, so the system Back
+  // steps one page at a time and matches the dialog's own Back control.
+  const subpageSession = newSettingsSubpageSession();
+  const subpageDepth = (): 0 | 1 | 2 => (props.mobile ? (sectionHead()?.subpageDepth ?? 0) : 0);
+  let pushedSteps = 0;
+  let closingAll = false;
+  let syncingDepth = false;
+  let pendingLeave: (() => void) | null = null;
+  // The Settings dialog owns a history entry of its own when it opened on a
+  // phone (or from a Settings address); a dialog opened on a wide window does
+  // not, so its close walks back only the entries its subpages pushed.
+  let settingsHasEntry = window.history.state?.settings === true;
+
+  function recordedDepth(): 0 | 1 | 2 {
+    return recordedSettingsSubpage(window.history.state, subpageSession);
+  }
+
+  function backOnePage() {
+    const head = sectionHead();
+    if (!head) {
+      backToSections();
+      return;
+    }
+    if (head.backDisabled) return;
+    if (props.mobile && subpageDepth() > 0) {
+      if (recordedDepth() > 0 && !syncingDepth) {
+        history.back();
+        return;
+      }
+      head.onBack?.();
+      return;
+    }
+    if (head.onBack) head.onBack();
+    else backToSections();
+  }
+
+  // Closing from a subpage must leave every pushed subpage step in one walk;
+  // a single Back would only return to the previous subpage.
+  function closeDialog() {
+    if (props.mobile && pushedSteps > 0) {
+      closingAll = true;
+      history.go(-(pushedSteps + (settingsHasEntry ? 1 : 0)));
+      return;
+    }
+    props.actions.onClose();
+  }
+
+  // Opening a Bot's Chat replaces the Settings entry itself, so from a phone
+  // subpage the dialog first steps back to its own entry; otherwise the stale
+  // Settings entry would sit under the Chat and Back would reopen it.
+  function openDesktopFromSubpage(bot: string) {
+    if (!props.mobile || pushedSteps === 0) {
+      props.actions.onOpenDesktop(bot);
+      return;
+    }
+    pendingLeave = () => props.actions.onOpenDesktop(bot);
+    history.go(-pushedSteps);
+  }
+
+  function onSettingsPopState() {
+    if (!props.mobile) return;
+    if (pendingLeave !== null) {
+      const leave = pendingLeave;
+      pendingLeave = null;
+      pushedSteps = 0;
+      leave();
+      return;
+    }
+    if (closingAll) {
+      closingAll = false;
+      return;
+    }
+    const recorded = recordedDepth();
+    const wasSyncing = syncingDepth;
+    if (wasSyncing) {
+      syncingDepth = false;
+      pushedSteps = recorded;
+    }
+    const depth = subpageDepth();
+    if (wasSyncing) {
+      if (depth > recorded) {
+        // The page stepped deeper while a history unwind was still landing:
+        // put the subpage's entries back on top of the entry it landed on.
+        for (let next = recorded + 1; next <= depth; next += 1) {
+          pushSettingsSubpage(subpageSession, next as 1 | 2);
+        }
+        pushedSteps = depth;
+      } else if (depth < recorded) {
+        syncingDepth = true;
+        history.go(-(recorded - depth));
+      }
+      return;
+    }
+    if (recorded >= depth) {
+      // Forward, or a destination inside the page already shown: keep the
+      // dialog's page and follow the landed entry's step count.
+      pushedSteps = recorded;
+      return;
+    }
+    const head = sectionHead();
+    if (depth > 0 && head?.backDisabled) {
+      // A write owns the subpage: put its step back so another Back waits too.
+      pushSettingsSubpage(subpageSession, depth as 1 | 2);
+      pushedSteps = depth;
+      return;
+    }
+    pushedSteps = recorded;
+    if (depth > 0) head?.onBack?.();
+  }
+
+  onSettled(() => {
+    window.addEventListener("popstate", onSettingsPopState);
+    return () => window.removeEventListener("popstate", onSettingsPopState);
+  });
+
   // Whether this User may read one section. A section this build does not know
   // is never readable, so a step an older client wrote falls back to the first
   // section. A User who is neither the Space Owner nor an Admin sees no Space
@@ -645,8 +772,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const consoleAccountUrl = () => {
     const deployment = props.state.deployment;
     if (!deployment || localDeployment()) return null;
-    const root = deployment.root_origin.replace(/\/$/, "");
-    return root === "" ? null : `${root}/console/account`;
+    return consoleUrl(deployment, "account");
   };
 
   const showMembers = () => !soloLocal();
@@ -783,6 +909,33 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     );
   }
 
+  // Registered after the section state above exists: the effect reads the
+  // open subpage through the same derived section the pane shows.
+  createEffect(
+    () => (props.mobile ? subpageDepth() : null),
+    (depth) => {
+      if (depth === null || closingAll || syncingDepth) return;
+      if (!settingsHasEntry) {
+        settingsHasEntry = window.history.state?.settings === true;
+        if (!settingsHasEntry) return;
+      }
+      const recorded = recordedDepth();
+      if (depth > recorded) {
+        for (let next = recorded + 1; next <= depth; next += 1) {
+          pushSettingsSubpage(subpageSession, next as 1 | 2);
+        }
+        pushedSteps += depth - recorded;
+        return;
+      }
+      if (depth < recorded) {
+        // A child's own Save, Done, or Cancel left the subpage; drop the history
+        // entry it pushed so the next Back does not revisit the finished page.
+        syncingDepth = true;
+        history.go(-(recorded - depth));
+      }
+    },
+  );
+
   return (
     <DialogShell
       title={
@@ -807,7 +960,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         closeButton = element;
       }}
       initialFocus={() => closeButton}
-      onClose={props.actions.onClose}
+      onClose={closeDialog}
       headerStart={
         <Show when={props.mobile && props.section !== null}>
           <IconButton
@@ -815,11 +968,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             label={sectionHead()?.backLabel ?? t("settings.back")}
             class="page__back settings__back"
             disabled={sectionHead()?.backDisabled}
-            onClick={() => {
-              const back = sectionHead()?.onBack;
-              if (back) back();
-              else backToSections();
-            }}
+            onClick={backOnePage}
           />
         </Show>
       }
@@ -1066,7 +1215,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               busy={props.state.busy}
               onCreate={props.actions.onCreate}
               onRename={props.actions.onRename}
-              onOpenDesktop={props.actions.onOpenDesktop}
+              onOpenDesktop={openDesktopFromSubpage}
               onWake={props.actions.onWake}
               onStop={props.actions.onStop}
               onDelete={props.actions.onDelete}
@@ -1111,6 +1260,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               devicePush={props.devicePush}
               bots={props.state.bots}
               boards={props.boards}
+              groups={props.groups}
               notificationMuted={props.notificationMuted}
               notificationBusy={props.notificationBusy}
               onNotificationMute={props.onNotificationMute}

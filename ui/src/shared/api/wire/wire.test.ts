@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment node
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig } from "@/generated/host";
-import { isSoloLocal } from "./wire";
+import { consoleUrl, isSoloLocal } from "./wire";
 
 const base: DeploymentConfig = {
   initialized: true,
@@ -56,5 +58,45 @@ describe("isSoloLocal", () => {
   it("is false when the Deployment is not known yet", () => {
     expect(isSoloLocal(null, 1)).toBe(false);
     expect(isSoloLocal(undefined, 1)).toBe(false);
+  });
+});
+
+describe("consoleUrl", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function at(hostname: string) {
+    vi.stubGlobal("window", { location: { hostname } });
+  }
+
+  it("names the Space subdomain a subdomain link leaves from", () => {
+    at("work.neha.test");
+    expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account")).toBe(
+      "https://neha.test/console/account?from=work",
+    );
+    expect(consoleUrl(hosted({ address_mode: "subdomain" }))).toBe(
+      "https://neha.test/console?from=work",
+    );
+  });
+
+  it("keeps the plain Console address on other hosts and deployment modes", () => {
+    at("work.neha.test");
+    expect(consoleUrl(hosted({ address_mode: "single_origin" }), "account")).toBe(
+      "https://neha.test/console/account",
+    );
+    expect(consoleUrl(local({ address_mode: "subdomain" }), "account")).toBeNull();
+    at("localhost");
+    expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account")).toBe(
+      "https://neha.test/console/account",
+    );
+    at("a.b.neha.test");
+    expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account")).toBe(
+      "https://neha.test/console/account",
+    );
+    at("evil-neha.test");
+    expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account")).toBe(
+      "https://neha.test/console/account",
+    );
   });
 });
