@@ -9,7 +9,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, execution policy), Screen |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, Local and SSH execution policy), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (durable state and Event stream), File bytes |
@@ -204,7 +204,7 @@ The one Computer a Bot lives on: its default Workspace, default computer actions
 _Avoid_: primary computer, main computer, resident computer, host computer
 
 **Computer Grant**:
-A lasting permission a Local or SSH Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers and SSH Computers. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
+A lasting permission a Local or SSH Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers and SSH Computers. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in the owner's 1:1 Chat, a single-owner Group, or a standalone, unarchived Board, and only on an owner-watched Run or a background-process wake.
 _Avoid_: attached device, remote node, linked computer, secondary computer, paired bot
 
 **Local Computer**:
@@ -216,7 +216,7 @@ A Computer provided by the Space's deployment, kept apart from the Record and fr
 _Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop
 
 **SSH Computer**:
-A Computer reached by the Space over SSH and SFTP using a credential sealed in the Space, with no Neha process installed on the remote host. It offers shell and file operations without a Neha file fence or Screen, and follows the Deployment's outbound address policy.
+A Computer reached by the Space over SSH and SFTP using a credential sealed in the Space, with no Neha process installed on the remote host. It offers shell and file operations without a Neha file fence or Screen, follows the Deployment's outbound address policy, and chooses only Ask every or Run directly as its execution policy.
 _Avoid_: remote host (as the term), SSH workspace, bastion, jump host
 
 **Default Computer**:

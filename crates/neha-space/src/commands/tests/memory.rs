@@ -79,6 +79,68 @@ fn group_join(state: &mut ReplayState, group: Id, owner: Id, member: Id, seq: i6
         .unwrap();
 }
 
+/// Makes `bot` a dedicated (non-Primary) Bot by naming another owned Bot as
+/// the owner's Primary.
+fn make_dedicated(state: &mut ReplayState, owner: Id, bot: Id) {
+    let mut primary = state.bots[&bot].clone();
+    primary.id = Id::new();
+    primary.name = "Neha".to_owned();
+    state.bots.insert(primary.id, primary.clone());
+    state.primary_bots.insert(owner, primary.id);
+}
+
+/// A standalone Board owned by `owner`, with `bot` holding Post.
+fn board_for(state: &mut ReplayState, owner: Id, bot: Id, seq: i64) -> Id {
+    let board = Id::new();
+    state
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            None,
+            json!({
+                "board": board,
+                "owner": owner,
+                "name": "Board",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+            seq,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+            seq + 1,
+        ))
+        .unwrap();
+    board
+}
+
+/// Shares a Board with another User holding Post.
+fn board_share(state: &mut ReplayState, board: Id, owner: Id, member: Id, seq: i64) {
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "user", "id": member},
+                "role": "post",
+            }),
+            seq,
+        ))
+        .unwrap();
+}
+
 /// A Space with one owner, one Bot, and its Chat with the owner.
 fn memory_space() -> (ReplayState, Id, Id, Id) {
     let owner = Id::new();
@@ -297,7 +359,7 @@ fn a_remember_plans_the_entry_its_kind_and_scope_name() {
     assert_eq!(value["scope"], json!("owner"));
     assert_eq!(
         value["remaining"]["rule"],
-        json!(4096 - "Keep the deploy notes current.".len())
+        json!(4000 - "Keep the deploy notes current.".len())
     );
 
     // Another User's note belongs to the Bot and to that User's Chat.
@@ -501,11 +563,11 @@ fn replacing_into_existing_text_supersedes_both_and_leaves_one_entry() {
 }
 
 #[test]
-fn a_remember_that_passes_the_byte_limit_changes_nothing() {
+fn a_remember_that_passes_the_character_limit_changes_nothing() {
     let (mut state, owner, bot, chat) = memory_space();
     let run = Id::new();
-    // A note one byte under the limit: one more byte does not fit.
-    let full = "x".repeat(16 * 1024 - 1);
+    // A note one character under the limit: two more characters do not fit.
+    let full = "x".repeat(16_000 - 1);
     let note = push_memory(
         &mut state,
         bot,
@@ -529,8 +591,8 @@ fn a_remember_that_passes_the_byte_limit_changes_nothing() {
     ) else {
         panic!("a write over the limit changes nothing");
     };
-    assert!(output.contains("16384"), "{output}");
-    assert!(output.contains("of 16384 bytes"), "{output}");
+    assert!(output.contains("16000"), "{output}");
+    assert!(output.contains("of 16000 characters"), "{output}");
     assert_eq!(state.active_memories_of(bot).len(), 1);
 
     // Replacing the old note with a shorter one makes room: the whole
@@ -555,10 +617,10 @@ fn a_remember_that_passes_the_byte_limit_changes_nothing() {
 }
 
 #[test]
-fn a_rule_memory_holds_four_kibibytes() {
+fn a_rule_memory_holds_four_thousand_characters() {
     let (state, owner, bot, chat) = memory_space();
-    // Exactly the limit fits; one more byte does not.
-    let at_limit = "r".repeat(4096);
+    // Exactly the limit fits; one more character does not.
+    let at_limit = "r".repeat(4000);
     let MemoryWrite::Add { entry, .. } = plan_memory(
         &state,
         bot,
@@ -569,7 +631,7 @@ fn a_rule_memory_holds_four_kibibytes() {
     ) else {
         panic!("the limit itself fits");
     };
-    assert_eq!(entry.text.len(), 4096);
+    assert_eq!(entry.text.chars().count(), 4000);
     assert!(
         matches!(
             plan_memory(
@@ -587,14 +649,15 @@ fn a_rule_memory_holds_four_kibibytes() {
             ),
             MemoryWrite::Nothing(_)
         ),
-        "a byte over the rule limit changes nothing"
+        "a character over the rule limit changes nothing"
     );
 }
 
 #[test]
 fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
-    // A note's bytes are not a rule's bytes: replacing a large note while
-    // writing a rule must not let the rule pass its 4 KiB limit.
+    // A note's characters are not a rule's characters: replacing a large note
+    // while writing a rule must not let the rule pass its 4,000-character
+    // limit.
     let (mut state, owner, bot, chat) = memory_space();
     push_memory(
         &mut state,
@@ -605,7 +668,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
         owner,
         false,
         owner,
-        &"r".repeat(4090),
+        &"r".repeat(3995),
         &[],
         4,
     );
@@ -632,7 +695,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     ) else {
         panic!("a replaced note frees no rule room");
     };
-    assert!(output.contains("4096"), "{output}");
+    assert!(output.contains("4000"), "{output}");
 
     // The other way around: replacing a rule frees no note room.
     // A cross-kind replacement (a rule replacing a note) does not free the
@@ -679,7 +742,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
     ) else {
         panic!("a replaced note frees no rule room");
     };
-    assert!(output.contains("4096"), "{output}");
+    assert!(output.contains("4000"), "{output}");
 
     // A same-kind replacement still frees the room it replaces.
     let (mut state, owner, bot, chat) = memory_space();
@@ -692,7 +755,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
         owner,
         false,
         owner,
-        &"r".repeat(4090),
+        &"r".repeat(4000),
         &[],
         4,
     );
@@ -707,7 +770,7 @@ fn a_cross_kind_replacement_does_not_free_the_written_kinds_room() {
                 &remember(
                     MemoryKind::Rule,
                     MemoryScope::Owner,
-                    &"s".repeat(4090),
+                    &"s".repeat(4000),
                     &[replaced],
                 ),
             ),
@@ -746,10 +809,10 @@ fn a_cross_kind_replacement_reports_the_other_kinds_room() {
     };
     assert_eq!(entry.replaces, vec![note]);
     let value: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(value["remaining"]["rule"], json!(4096 - 3));
+    assert_eq!(value["remaining"]["rule"], json!(4000 - 3));
     assert_eq!(
         value["remaining"]["note"],
-        json!(16384),
+        json!(16000),
         "the write releases the note it replaces"
     );
 }
@@ -1718,8 +1781,49 @@ fn the_bot_instructions_reach_every_conversation_and_owner_rules_stay_private() 
         "{group_prompt}"
     );
     assert!(
-        !group_prompt.contains("private owner rule"),
-        "a Group does not read the owner's rule: {group_prompt}"
+        group_prompt.contains("private owner rule"),
+        "the owner's solo Group reads the owner's memory: {group_prompt}"
+    );
+
+    // A second human member makes the Group shared, so the Primary Bot's
+    // owner memory stays out of it.
+    let (mut shared_state, shared_owner, shared_bot, _shared_chat) = memory_space();
+    push_memory(
+        &mut shared_state,
+        shared_bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        shared_owner,
+        false,
+        shared_owner,
+        "private owner rule",
+        &[],
+        4,
+    );
+    let member = Id::new();
+    joined(&mut shared_state, shared_owner, 5);
+    joined(&mut shared_state, member, 6);
+    let shared_group = group_for(&mut shared_state, shared_owner, shared_bot, 7);
+    group_join(&mut shared_state, shared_group, shared_owner, member, 9);
+    let shared_entries = active_entries(&shared_state, shared_bot);
+    let shared = neha_record::state::SharedState::from_state(shared_state.hot().clone());
+    let shared_prompt = neha_bot::run::prompt_for_with_previews_and_memories(
+        &shared,
+        "Scout",
+        shared_bot,
+        shared_group,
+        run,
+        shared_owner,
+        "",
+        "",
+        &[],
+        None,
+        &shared_entries,
+    );
+    assert!(
+        !shared_prompt.contains("private owner rule"),
+        "a shared Group does not read the Primary Bot's owner memory: {shared_prompt}"
     );
 }
 
@@ -1728,7 +1832,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
     let (mut state, owner, bot, chat) = memory_space();
     let other = Id::new();
     let other_chat = chat_for(&mut state, other, bot, 4);
-    let owner_text = "r".repeat(4096);
+    let owner_text = "r".repeat(4000);
     let MemoryWrite::Add { entry, .. } = plan_memory(
         &state,
         bot,
@@ -1741,9 +1845,9 @@ fn each_memory_scope_has_its_own_budget_and_used() {
     };
     apply_entry(&mut state, &entry, 5);
 
-    // Another User writes their own 4 KiB rule: the owner's scope does not
-    // consume theirs.
-    let other_text = "w".repeat(4096);
+    // Another User writes their own 4,000-character rule: the owner's scope
+    // does not consume theirs.
+    let other_text = "w".repeat(4000);
     let MemoryWrite::Add { entry, .. } = plan_memory(
         &state,
         bot,
@@ -1775,8 +1879,8 @@ fn each_memory_scope_has_its_own_budget_and_used() {
         ))
         .unwrap()
     };
-    assert_eq!(used(owner, chat)["used"]["rule"], json!(4096));
-    assert_eq!(used(other, other_chat)["used"]["rule"], json!(4096));
+    assert_eq!(used(owner, chat)["used"]["rule"], json!(4000));
+    assert_eq!(used(other, other_chat)["used"]["rule"], json!(4000));
 }
 
 #[test]
@@ -2196,8 +2300,8 @@ fn the_owner_audits_another_users_entry_without_reading_it() {
         json!(0),
         "the panel reads the owner's own scope, not another User's"
     );
-    assert_eq!(listed["limits"]["rule"], json!(4096));
-    assert_eq!(listed["limits"]["note"], json!(16384));
+    assert_eq!(listed["limits"]["rule"], json!(4000));
+    assert_eq!(listed["limits"]["note"], json!(16000));
 }
 
 #[tokio::test]
@@ -2449,7 +2553,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
 #[test]
 fn each_scope_and_kind_has_its_own_budget() {
     let (mut state, owner, bot, chat) = memory_space();
-    let note = "n".repeat(neha::memory::MAX_NOTE_BYTES);
+    let note = "n".repeat(neha::memory::MAX_NOTE_CHARS);
     push_memory(
         &mut state,
         bot,
@@ -2476,10 +2580,10 @@ fn each_scope_and_kind_has_its_own_budget() {
             "x",
             &[],
         ),
-        MemoryWrite::Nothing(message) if message.contains("16384")
+        MemoryWrite::Nothing(message) if message.contains("16000")
     ));
 
-    let rule = "r".repeat(neha::memory::MAX_RULE_BYTES);
+    let rule = "r".repeat(neha::memory::MAX_RULE_CHARS);
     push_memory(
         &mut state,
         bot,
@@ -2522,11 +2626,11 @@ fn each_scope_and_kind_has_its_own_budget() {
 
     assert_eq!(
         state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
-        neha::memory::MAX_RULE_BYTES
+        neha::memory::MAX_RULE_CHARS
     );
     assert_eq!(
         state.memory_used_in(bot, MemoryScope::Group, Some(group), MemoryKind::Rule),
-        neha::memory::MAX_RULE_BYTES
+        neha::memory::MAX_RULE_CHARS
     );
     assert!(
         state
@@ -2773,7 +2877,7 @@ fn memory_prompt_warns_only_when_scope_is_nearly_full() {
         bot,
         true,
         owner,
-        &"n".repeat(neha::memory::MAX_NOTE_BYTES - 500),
+        &"n".repeat(neha::memory::MAX_NOTE_CHARS - 500),
         &[],
         5,
     );
@@ -2783,12 +2887,401 @@ fn memory_prompt_warns_only_when_scope_is_nearly_full() {
     let prompt_full = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries);
     let full_text = prompt_full.text();
     assert!(
-        full_text.contains("nearly full") && full_text.contains("16384 bytes used"),
-        "near-full section surfaces used/limit bytes and consolidation cue: {full_text}"
+        full_text.contains("nearly full") && full_text.contains("16000 characters used"),
+        "near-full section surfaces used/limit characters and consolidation cue: {full_text}"
     );
     let subagent_text = prompt_full.text_for(false);
     assert!(
         !subagent_text.contains("remember"),
         "read-only Subagents omit the remember consolidation cue: {subagent_text}"
     );
+}
+
+#[test]
+fn a_primary_bot_reads_owner_memory_in_a_solo_board_but_not_a_shared_one() {
+    let (mut state, owner, bot, _chat) = memory_space();
+    joined(&mut state, owner, 5);
+    let board = board_for(&mut state, owner, bot, 6);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        "owner board rule",
+        &[],
+        8,
+    );
+    let entries = active_entries(&state, bot);
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
+    let solo =
+        neha_bot::run::memory_prompt_for_entries(&shared, bot, board, owner, &entries).text();
+    assert!(
+        solo.contains("owner board rule"),
+        "the owner's solo Board reads the Primary Bot's owner memory: {solo}"
+    );
+
+    let (mut state, owner, bot, _chat) = memory_space();
+    joined(&mut state, owner, 5);
+    let board = board_for(&mut state, owner, bot, 6);
+    let member = Id::new();
+    joined(&mut state, member, 8);
+    board_share(&mut state, board, owner, member, 9);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        "owner board rule",
+        &[],
+        10,
+    );
+    let entries = active_entries(&state, bot);
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
+    let shared_text =
+        neha_bot::run::memory_prompt_for_entries(&shared, bot, board, owner, &entries).text();
+    assert!(
+        !shared_text.contains("owner board rule"),
+        "a shared Board keeps the Primary Bot's owner memory out: {shared_text}"
+    );
+}
+
+#[test]
+fn a_dedicated_bot_carries_owner_memory_into_every_conversation() {
+    let (mut state, owner, bot, chat) = memory_space();
+    make_dedicated(&mut state, owner, bot);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        "trained rule",
+        &[],
+        4,
+    );
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Owner,
+        None,
+        bot,
+        true,
+        owner,
+        "trained note",
+        &[],
+        5,
+    );
+    joined(&mut state, owner, 6);
+    let other = Id::new();
+    joined(&mut state, other, 7);
+    let other_chat = chat_for(&mut state, other, bot, 8);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::User,
+        Some(other_chat),
+        bot,
+        true,
+        other,
+        "user note",
+        &[],
+        9,
+    );
+    let group = group_for(&mut state, owner, bot, 10);
+    let member = Id::new();
+    joined(&mut state, member, 12);
+    group_join(&mut state, group, owner, member, 13);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Group,
+        Some(group),
+        owner,
+        false,
+        owner,
+        "group rule",
+        &[],
+        14,
+    );
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Group,
+        Some(group),
+        bot,
+        true,
+        owner,
+        "group note",
+        &[],
+        15,
+    );
+    let board = board_for(&mut state, owner, bot, 16);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Board,
+        Some(board),
+        owner,
+        false,
+        owner,
+        "board rule",
+        &[],
+        18,
+    );
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Board,
+        Some(board),
+        bot,
+        true,
+        owner,
+        "board note",
+        &[],
+        19,
+    );
+    let entries = active_entries(&state, bot);
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
+    let prompt = |chat, acting| {
+        neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, acting, &entries)
+    };
+    let conflict = "follow this conversation's memory";
+
+    // The owner's own Chat carries the trained memory with no conflict.
+    let owner_prompt = prompt(chat, owner);
+    assert!(
+        owner_prompt
+            .rules
+            .iter()
+            .any(|rule| rule.text == "trained rule")
+    );
+    assert!(
+        owner_prompt
+            .notes
+            .iter()
+            .any(|note| note.text == "trained note")
+    );
+    assert!(!owner_prompt.text().contains(conflict));
+
+    // Another User's private Chat carries the trained memory, but their own
+    // vocabulary comes after it and wins on conflict.
+    let user_prompt = prompt(other_chat, other);
+    assert_eq!(
+        user_prompt
+            .notes
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect::<Vec<_>>(),
+        ["trained note", "user note"]
+    );
+    assert!(
+        user_prompt.text().contains(conflict),
+        "{}",
+        user_prompt.text()
+    );
+
+    // A shared Group and a shared Board carry the trained memory and keep the
+    // conversation's own entries second.
+    for (container, rule, note) in [
+        (group, "group rule", "group note"),
+        (board, "board rule", "board note"),
+    ] {
+        let conversation = prompt(container, owner);
+        assert_eq!(
+            conversation
+                .rules
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["trained rule", rule]
+        );
+        assert_eq!(
+            conversation
+                .notes
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["trained note", note]
+        );
+        let text = conversation.text();
+        assert!(text.contains(conflict), "{text}");
+        assert!(!text.contains("user note"), "{text}");
+    }
+}
+
+#[test]
+fn list_memories_never_shows_a_dedicated_bots_owner_entries_to_another_user() {
+    let (mut state, owner, bot, _chat) = memory_space();
+    make_dedicated(&mut state, owner, bot);
+    let owner_rule = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        "trained private preference",
+        &[],
+        4,
+    );
+    joined(&mut state, owner, 5);
+    let member = Id::new();
+    joined(&mut state, member, 6);
+    let group = group_for(&mut state, owner, bot, 7);
+    group_join(&mut state, group, owner, member, 9);
+    let shared_note = push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Note,
+        MemoryScope::Group,
+        Some(group),
+        bot,
+        true,
+        owner,
+        "shared group note",
+        &[],
+        10,
+    );
+
+    let listed: Value = serde_json::from_str(&neha_bot::memory::list_memories_output(
+        &state, bot, member, group, owner,
+    ))
+    .unwrap();
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{listed}");
+    assert_eq!(entries[0]["memory"], json!(shared_note));
+    assert_eq!(entries[0]["scope"], json!("group"));
+    let serialized = listed.to_string();
+    assert!(
+        !serialized.contains(&owner_rule.to_string()),
+        "{serialized}"
+    );
+    assert!(
+        !serialized.contains("trained private preference"),
+        "{serialized}"
+    );
+    assert_eq!(listed["used"]["rule"], json!(0), "{listed}");
+
+    // The owner still reads both entries as both apply to them.
+    let owner_listed: Value = serde_json::from_str(&neha_bot::memory::list_memories_output(
+        &state, bot, owner, group, owner,
+    ))
+    .unwrap();
+    assert_eq!(owner_listed["entries"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn nearly_full_counts_only_the_current_writable_scope() {
+    let (mut state, owner, bot, chat) = memory_space();
+    make_dedicated(&mut state, owner, bot);
+    joined(&mut state, owner, 5);
+    let group = group_for(&mut state, owner, bot, 6);
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Owner,
+        None,
+        owner,
+        false,
+        owner,
+        &"o".repeat(4000),
+        &[],
+        8,
+    );
+    push_memory(
+        &mut state,
+        bot,
+        MemoryKind::Rule,
+        MemoryScope::Group,
+        Some(group),
+        owner,
+        false,
+        owner,
+        "g",
+        &[],
+        9,
+    );
+    let entries = active_entries(&state, bot);
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
+    let group_text =
+        neha_bot::run::memory_prompt_for_entries(&shared, bot, group, owner, &entries).text();
+    assert!(
+        !group_text.contains("nearly full"),
+        "the owner's full memory is not this Group's budget: {group_text}"
+    );
+    let owner_text =
+        neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).text();
+    assert!(
+        owner_text.contains("nearly full") && owner_text.contains("4000 of 4000 characters used"),
+        "{owner_text}"
+    );
+}
+
+#[test]
+fn memory_capacity_counts_unicode_characters_not_utf8_bytes() {
+    let (mut state, owner, bot, chat) = memory_space();
+    let chinese = "记".repeat(4000);
+    assert_eq!(chinese.len(), 12_000, "the text is 12,000 UTF-8 bytes");
+    let MemoryWrite::Add { entry, output } = plan_memory(
+        &state,
+        bot,
+        owner,
+        chat,
+        Id::new(),
+        &remember(MemoryKind::Rule, MemoryScope::Owner, &chinese, &[]),
+    ) else {
+        panic!("4,000 Chinese characters fit the rule limit");
+    };
+    assert_eq!(entry.text.chars().count(), 4000);
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["remaining"]["rule"], json!(0));
+    assert_eq!(value["remaining"]["note"], json!(16000));
+    apply_entry(&mut state, &entry, 4);
+    let stored = state
+        .cold()
+        .memories_iter()
+        .find(|known| known.memory == entry.memory)
+        .expect("the accepted entry is stored");
+    let json = memory_entry_json(&state, stored, owner, false);
+    assert_eq!(json["size"], json!(4000));
+    assert_eq!(
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
+        4000
+    );
+    assert!(matches!(
+        plan_memory(
+            &state,
+            bot,
+            owner,
+            chat,
+            Id::new(),
+            &remember(
+                MemoryKind::Rule,
+                MemoryScope::Owner,
+                &"记".repeat(4001),
+                &[],
+            ),
+        ),
+        MemoryWrite::Nothing(_)
+    ));
 }

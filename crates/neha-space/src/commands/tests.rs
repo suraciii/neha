@@ -35,4 +35,5 @@ mod space_invite;
 mod ssh_computers;
 mod suggestions;
 mod test_support;
+mod trust_core;
 mod vault;

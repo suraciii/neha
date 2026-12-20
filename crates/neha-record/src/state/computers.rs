@@ -275,11 +275,14 @@ pub(super) fn apply_grant_removed<S: StateAccess>(
     Ok(())
 }
 
-/// Records a Local Computer's owner's choice of execution policy.
+/// Records a Local or SSH Computer's owner's choice of execution policy.
 ///
 /// The owner's consent is the machine's own setting: it applies to every Bot
 /// that acts for the owner on that machine. Only the owner may record one, and
-/// only for a Local Computer, whose actions run as the machine's own user.
+/// only for a Local or SSH Computer. A Local Computer accepts the three current
+/// policies and folds a historical Paused record; an SSH Computer has no
+/// first-use question, so it accepts only asking every time or running
+/// directly.
 pub(super) fn apply_execution_policy_set<S: StateAccess>(
     state: &mut S,
     event: &Event,
@@ -289,16 +292,31 @@ pub(super) fn apply_execution_policy_set<S: StateAccess>(
         .computer(&data.computer)
         .ok_or("an execution policy names an existing Computer")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
-        return Err("a Local Computer's execution policy comes from its owner".to_owned());
-    }
-    if computer.kind != "local" {
-        return Err("only a Local Computer has an execution policy".to_owned());
+        return Err("a Computer's execution policy comes from its owner".to_owned());
     }
     let owner = computer.owner;
-    // A record written while Paused existed still decodes to `Disabled`; the
-    // machine now runs under the policy that value folds to, and the view
-    // never carries the retired value.
-    let policy = data.policy.effective();
+    let policy = match computer.kind.as_str() {
+        // A record written while Paused existed still decodes to `Disabled`;
+        // the machine now runs under the policy that value folds to, and the
+        // view never carries the retired value.
+        "local" => data.policy.effective(),
+        "ssh" => match data.policy {
+            LocalExecutionPolicy::Allow => LocalExecutionPolicy::Allow,
+            LocalExecutionPolicy::AskEvery => LocalExecutionPolicy::AskEvery,
+            LocalExecutionPolicy::AskFirst => {
+                return Err(
+                    "an SSH Computer cannot use ask_first; use allow or ask_every".to_owned(),
+                );
+            }
+            LocalExecutionPolicy::Disabled => {
+                return Err(
+                    "an SSH Computer cannot use the removed Paused execution policy; use allow or ask_every"
+                        .to_owned(),
+                );
+            }
+        },
+        _ => return Err("only a Local or SSH Computer has an execution policy".to_owned()),
+    };
     state
         .computer_mut(&data.computer)
         .ok_or("an execution policy names an existing Computer")?
@@ -328,12 +346,23 @@ impl State {
     /// An explicit policy is the owner's answer. A record written before the
     /// choice existed has none: the machine reads as `Allow` when the owner
     /// already allowed it for all their Bots and as `AskFirst` otherwise, so an
-    /// upgrade never widens what an existing machine may do.
+    /// upgrade never widens what an existing machine may do. An SSH Computer
+    /// has no first-use question, so a record without a policy asks every
+    /// time, and a value it cannot offer falls back there too.
     #[must_use]
     pub fn effective_local_execution_policy(
         &self,
         computer: &ComputerView,
     ) -> LocalExecutionPolicy {
+        if computer.kind == "ssh" {
+            return match computer
+                .execution_policy
+                .map(LocalExecutionPolicy::effective)
+            {
+                Some(LocalExecutionPolicy::Allow) => LocalExecutionPolicy::Allow,
+                _ => LocalExecutionPolicy::AskEvery,
+            };
+        }
         computer
             .execution_policy
             .unwrap_or(

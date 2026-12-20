@@ -1375,14 +1375,10 @@ pub(crate) async fn discover_computer_mcp(
         };
         // A Computer's local MCP servers belong to its owner's own private
         // conversation. A shared Group or Board sees none of them, whatever
-        // the owner allowed in a private chat earlier.
+        // the owner allowed in a private chat earlier; a solo Group or Board
+        // is the owner's own container.
         if run_view.is_some_and(|run_view| {
-            !state.attended_for_management(run_view)
-                || !neha_record::state::StateAccess::is_solo_owner_container(
-                    &*state,
-                    run_view.chat,
-                    acting,
-                )
+            !neha_bot::computer_access::owner_watched_for_computer_mcp(&state, run_view, acting)
         }) {
             return (Vec::new(), Vec::new(), Vec::new());
         }

@@ -7535,7 +7535,80 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     )
     .await;
     assert!(unattended.is_empty());
-    space.plane.state.write().unwrap().attended_runs.insert(run);
+    // A solo Board Task is owner-watched without a live attendance mark; a
+    // Board shared with another User offers no Computer MCP.
+    let board = Id::new();
+    let other_member = Id::new();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.boards.insert(
+            board,
+            serde_json::from_value(json!({
+                "board": board, "owner": owner, "name": "Solo",
+                "standalone": true, "claimants": [], "tags": [],
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "members": [{"member": {"kind": "bot", "id": bot}, "role": "post"}],
+            }))
+            .unwrap(),
+        );
+        let view = state.runs.get_mut(&run).unwrap();
+        view.chat = board;
+        view.origin = neha::record::RunOrigin::BoardTask;
+    }
+    let (board_task, _, _) = crate::commands::runs::discover_computer_mcp(
+        &space.plane.state,
+        Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
+        bot,
+        owner,
+        Some(run),
+    )
+    .await;
+    assert_eq!(
+        board_task.len(),
+        TOOL_COUNT,
+        "a solo Board Task is offered its owner's Computer MCP tools"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .boards
+        .get_mut(&board)
+        .unwrap()
+        .members
+        .push(
+            serde_json::from_value(json!({
+                "member": {"kind": "user", "id": other_member},
+                "role": "post",
+            }))
+            .unwrap(),
+        );
+    let (shared_board, _, _) = crate::commands::runs::discover_computer_mcp(
+        &space.plane.state,
+        Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
+        bot,
+        owner,
+        Some(run),
+    )
+    .await;
+    assert!(
+        shared_board.is_empty(),
+        "a shared Board is offered no Computer MCP"
+    );
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let view = state.runs.get_mut(&run).unwrap();
+        view.chat = chat;
+        view.origin = neha::record::RunOrigin::User;
+        state.attended_runs.insert(run);
+    }
     // A shared container sees none of its owner's Computer MCP tools, even
     // while the owner attends the Run.
     space
@@ -7805,7 +7878,7 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
         COMPUTER_MCP_VERSION, McpContentBlock, McpToolResult, WirePicture,
     };
 
-    let (space, owner, computer, _bot, _chat, run) = computer_mcp_fixture("local").await;
+    let (space, owner, computer, bot, chat, run) = computer_mcp_fixture("local").await;
     space.plane.state.write().unwrap().attended_runs.insert(run);
     let (frames, _incoming) = tokio::sync::mpsc::channel(8);
     let links = ComputerLinks::new();
@@ -7882,7 +7955,68 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
     )
     .expect("an unattended Run is refused");
     assert!(reason.contains("watching"), "{reason}");
-    space.plane.state.write().unwrap().attended_runs.insert(run);
+    // A solo Board Task is watched without a live attendance mark; a shared
+    // Board refuses Computer MCP.
+    let board = Id::new();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.boards.insert(
+            board,
+            serde_json::from_value(json!({
+                "board": board, "owner": owner, "name": "Solo",
+                "standalone": true, "claimants": [], "tags": [],
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "members": [{"member": {"kind": "bot", "id": bot}, "role": "post"}],
+            }))
+            .unwrap(),
+        );
+        let view = state.runs.get_mut(&run).unwrap();
+        view.chat = board;
+        view.origin = neha::record::RunOrigin::BoardTask;
+    }
+    assert!(
+        crate::commands::runs::computer_mcp_denial(
+            &space.plane.state,
+            owner,
+            run,
+            computer,
+            &links,
+        )
+        .is_none(),
+        "a solo Board Task may use Computer MCP"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .boards
+        .get_mut(&board)
+        .unwrap()
+        .members
+        .push(
+            serde_json::from_value(json!({
+                "member": {"kind": "user", "id": Id::new()},
+                "role": "post",
+            }))
+            .unwrap(),
+        );
+    let reason = crate::commands::runs::computer_mcp_denial(
+        &space.plane.state,
+        owner,
+        run,
+        computer,
+        &links,
+    )
+    .expect("a shared Board is refused Computer MCP");
+    assert!(reason.contains("private conversation"), "{reason}");
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let view = state.runs.get_mut(&run).unwrap();
+        view.chat = chat;
+        view.origin = neha::record::RunOrigin::User;
+        state.attended_runs.insert(run);
+    }
     let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
     let old_links = ComputerLinks::new();
     let _old_link = old_links.connect_with_version(

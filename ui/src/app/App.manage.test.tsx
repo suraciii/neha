@@ -2,7 +2,7 @@ import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
-import { formatBytes, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { panelText } from "@/test/view";
@@ -697,24 +697,21 @@ describe("App management", () => {
       source: "r7",
       source_kind: "run",
       text: "The project runs on Node 22.",
-      size: 4096,
     });
     space.memories = { b1: [rule, note] };
     const view = await openBots();
     await openBotTab(view, "memory");
 
     const memory = () => memoryPanel(view).textContent ?? "";
-    // The two kinds sit in one list, rules first, each with the room it has
-    // left: what its entries use, against the kind's limit.
+    // The two kinds sit in one list, rules first. The permanent byte count is
+    // gone; room far from the limit stays quiet.
     expect(memory().indexOf("Guidelines")).toBeLessThan(memory().indexOf("Notes"));
     expect(memory()).toContain("Always answer briefly.");
     expect(memory()).toContain("The project runs on Node 22.");
-    expect(memory()).toContain(
-      `${formatBytes(rule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
-    );
-    expect(memory()).toContain(
-      `${formatBytes(note.size)} / ${formatBytes(space.memoryLimits.note)}`,
-    );
+    expect(memory()).not.toMatch(/\d+ B\b/);
+    expect(memory()).not.toContain("/ 4000");
+    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
+    expect(memoryPanel(view).querySelector("[data-memory-near-full]")).toBeNull();
 
     // A rule names the owner whose words gave it; a note names the Bot. Both
     // name the Message or run that wrote them.
@@ -731,9 +728,7 @@ describe("App management", () => {
     // an entry that belongs to another Bot.
     await waitFor(() => expect(space.memoryRemoves).toEqual([{ bot: "b1", memory: "mem1" }]));
     await waitFor(() => expect(memory()).not.toContain("Always answer briefly."));
-    await waitFor(() =>
-      expect(memory()).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`),
-    );
+    expect(memory()).toContain("The project runs on Node 22.");
 
     // The last entry goes too: the page keeps the room each kind has left, and
     // the advice that returns once nothing is remembered.
@@ -749,8 +744,8 @@ describe("App management", () => {
       ]),
     );
     await waitFor(() => expect(memory()).toContain("Ask the Bot in a Chat to remember something."));
-    expect(memory()).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
-    expect(memory()).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.note)}`);
+    expect(memory()).not.toContain(" / 4000");
+    expect(memory()).not.toContain(" / 16000");
   });
 
   it("groups memory by kind and then by the scope it applies in", async () => {
@@ -784,12 +779,6 @@ describe("App management", () => {
     await openBotTab(view, "memory");
 
     const memory = () => memoryPanel(view).textContent ?? "";
-    const scopeCapacity = (title: string) =>
-      [...memoryPanel(view).querySelectorAll<HTMLElement>(".memory__scope")]
-        .find((scope) =>
-          scope.querySelector(".memory__scope-title")?.textContent?.startsWith(title),
-        )
-        ?.querySelector(".memory__capacity")?.textContent ?? "";
     // Inside a kind, the owner's entries come before the ones that apply in one
     // Chat.
     expect(memory().indexOf("Guidelines · Owner")).toBeGreaterThanOrEqual(0);
@@ -805,19 +794,12 @@ describe("App management", () => {
     // A scope the kind holds no entry in shows no group.
     expect(memory()).not.toContain("Guidelines · Group");
     expect(memory()).not.toContain("Notes · User");
-    // Each scope counts the entries it groups against its kind's limit.
-    expect(scopeCapacity("Guidelines · Owner")).toBe(
-      `${formatBytes(ownerRule.size + secondOwnerRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
-    );
-    expect(scopeCapacity("Guidelines · User")).toBe(
-      `${formatBytes(userRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
-    );
-    expect(scopeCapacity("Guidelines · User (h10)")).toBe(
-      `${formatBytes(secondUserRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
-    );
-    expect(scopeCapacity("Notes · Owner")).toBe(
-      `${formatBytes(ownerNote.size)} / ${formatBytes(space.memoryLimits.note)}`,
-    );
+    // No persistent byte counts remain; none of these small scopes is near
+    // full, so no tidy-up cue shows either.
+    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
+    expect(memoryPanel(view).querySelector("[data-memory-near-full]")).toBeNull();
+    expect(memory()).not.toContain(" / 4000");
+    expect(memory()).not.toContain(" / 16000");
     // Each row still names its own scope too.
     expect(memoryRow(view, "Always answer briefly.").textContent).toContain("Owner");
     expect(memoryRow(view, "Keep replies short.").textContent).toContain("User");
@@ -867,12 +849,13 @@ describe("App management", () => {
     const view = await openBots();
     await openBotTab(view, "memory");
 
-    // The owner audits the entry without reading it: its scope, author, source,
-    // and size, and no text.
-    const row = memoryRow(view, "777 B");
+    // The owner audits the entry without reading it: its scope, author, and
+    // source, and no text or size.
+    const row = memoryRow(view, "From a message m1");
     expect(row.querySelector(".row__name")).toBeNull();
     expect(row.textContent).toContain("User");
     expect(row.textContent).toContain("From a message m1");
+    expect(row.textContent).not.toContain("777");
     // Without the text there is no draft to edit, so the owner only audits and
     // clears it.
     expect(row.querySelector(".row__edit")).toBeNull();
@@ -891,9 +874,10 @@ describe("App management", () => {
     expect(memory).toContain("Ask the Bot in a Chat to remember something.");
     expect(memory).toContain("Guidelines");
     expect(memory).toContain("Notes");
-    // An empty memory still names the room each kind has left.
-    expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
-    expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.note)}`);
+    // An empty memory keeps no permanent byte count.
+    expect(memory).not.toContain(" / 4000");
+    expect(memory).not.toContain(" / 16000");
+    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
     // The form takes a kind and the text, and names the two kinds the Space
     // keeps; its Save waits for text.
     const kindGroup = element(view, 'fieldset[aria-label="Kind"]');

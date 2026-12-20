@@ -15,7 +15,7 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   client's Chinese catalog and date labels. It was rebuilt from the upstream
   Noto Sans SC Regular OpenType face with fontTools (`pyftsubset`, WOFF2)
   from the union of the previous subset's code points and the current Chinese
-  catalog: 826 code points, a superset of the previous 825, with none dropped.
+  catalog: 829 code points, a superset of the previous 828, with none dropped.
   The face remains under the SIL Open Font License 1.1 in `OFL.txt`.
 
 The Space serves these files from its own origin. The client does not request

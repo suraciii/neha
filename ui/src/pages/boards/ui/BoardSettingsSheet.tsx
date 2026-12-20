@@ -40,6 +40,9 @@ interface BoardSettingsSheetProps {
   initialTab?: "settings" | "share";
   // Re-reads the Board after a write so the sheet shows the record's answer.
   onRefresh: () => Promise<void>;
+  // Optional navigation to a Bot's memory or model settings.
+  onOpenBotMemory?: (botId: string) => void;
+  onOpenBotModel?: (botId: string) => void;
   onClose: () => void;
 }
 
@@ -153,6 +156,33 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       .members.some(
         (known) => known.member.kind === "user" && known.member.id !== props.account.id,
       );
+  // The Bots this Board already carries or is about to carry: Bot members,
+  // chosen claimants, and the Bot selected in the add picker.
+  const involvedBots = () => {
+    const ids = [
+      ...botMembers().map((known) => known.member.id),
+      ...claimants(),
+      ...(addBot() === "" ? [] : [addBot()]),
+    ];
+    return [...new Set(ids)]
+      .map((id) => props.bots.find((bot) => bot.id === id))
+      .filter((known): known is Bot => known !== undefined);
+  };
+  const sharedMemoryBots = () => {
+    if (!boardShared()) return [];
+    return involvedBots().filter(
+      (known) =>
+        known.owner === props.account.id &&
+        known.primary !== true &&
+        (known.owner_memory_count ?? 0) > 0,
+    );
+  };
+  const sharedPersonalModelBots = () => {
+    if (!boardShared()) return [];
+    return involvedBots().filter(
+      (known) => known.owner === props.account.id && known.uses_personal_model === true,
+    );
+  };
 
   const dirty = () => {
     const current = props.board();
@@ -834,6 +864,44 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             {t("collaboration.localBotNote")}
           </p>
         </Show>
+        <For each={sharedMemoryBots()}>
+          {(known) => (
+            <p class="field__hint" data-shared-memory-note data-bot-id={known.id}>
+              <Show when={sharedMemoryBots().length > 1}>
+                <strong>{botName(known.id)}: </strong>
+              </Show>
+              {props.onOpenBotMemory
+                ? t("bot.share.memoryNote", { count: known.owner_memory_count ?? 0 })
+                : t("bot.share.memoryNoteWhere", {
+                    count: known.owner_memory_count ?? 0,
+                  })}
+              <Show when={props.onOpenBotMemory}>
+                {" "}
+                <Button variant="link" onClick={() => props.onOpenBotMemory?.(known.id)}>
+                  {t("bot.share.memoryAction")}
+                </Button>
+              </Show>
+            </p>
+          )}
+        </For>
+        <For each={sharedPersonalModelBots()}>
+          {(known) => (
+            <p class="field__hint" data-shared-personal-model-note data-bot-id={known.id}>
+              <Show when={sharedPersonalModelBots().length > 1}>
+                <strong>{botName(known.id)}: </strong>
+              </Show>
+              {props.onOpenBotModel
+                ? t("bot.share.personalModelNote")
+                : t("bot.share.personalModelNoteWhere")}
+              <Show when={props.onOpenBotModel}>
+                {" "}
+                <Button variant="link" onClick={() => props.onOpenBotModel?.(known.id)}>
+                  {t("bot.share.switchModel")}
+                </Button>
+              </Show>
+            </p>
+          )}
+        </For>
       </Show>
 
       <Show when={error()}>

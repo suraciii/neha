@@ -264,6 +264,9 @@ export interface ChatViewProps {
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onOpenThreads?: () => void;
+  // Opens one Bot's Memory or Model settings from a sharing notice.
+  onOpenBotMemory?: (botId: string) => void;
+  onOpenBotModel?: (botId: string) => void;
   // Opens the New Board form from Group promotion when the User has no active Board yet.
   onCreateBoard?: () => void;
   // Navigates to a Task promoted from a Group root onto a standalone Board.

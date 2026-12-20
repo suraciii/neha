@@ -1268,6 +1268,8 @@ fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
         settles_command: false,
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
+        origin_attended: false,
+        origin_standing_work: None,
         standing_work: None,
         quiet: false,
         standing_command: None,

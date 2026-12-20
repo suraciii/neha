@@ -174,6 +174,43 @@ describe("RulesTab memory scopes", () => {
     expect(view.container.textContent).toContain("Notes · Board (bd123456)");
     expect(view.container.textContent).toContain("Board");
   });
+
+  it("keeps byte counts off the panel and hints only when a scope nears its limit", () => {
+    const memory = (size: number) =>
+      ({
+        entries: [
+          {
+            memory: "m1",
+            kind: "rule",
+            scope: "owner",
+            scope_id: null,
+            author: "u1",
+            author_bot: false,
+            source: "s1",
+            source_kind: "run",
+            size,
+            readable: true,
+            removable: false,
+            text: "A saved preference.",
+          },
+        ],
+        used: { rule: size },
+        limits: { rule: 4000, note: 16000 },
+      }) as unknown as MemoryList;
+
+    const quiet = renderTab([], { memories: memory(3199) });
+    expect(quiet.container.querySelector(".memory__capacity")).toBeNull();
+    expect(quiet.container.querySelector("[data-memory-near-full]")).toBeNull();
+    expect(quiet.container.textContent).not.toContain("3199");
+    cleanup();
+
+    const nearlyFull = renderTab([], { memories: memory(3200) });
+    expect(nearlyFull.container.querySelector(".memory__capacity")).toBeNull();
+    expect(nearlyFull.container.querySelector("[data-memory-near-full]")?.textContent).toBe(
+      t("bot.memory.nearFull"),
+    );
+    expect(nearlyFull.container.textContent).not.toContain("3200");
+  });
 });
 
 describe("RulesTab Computers", () => {

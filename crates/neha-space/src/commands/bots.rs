@@ -5,6 +5,8 @@
 //! Bot's Run lock. A recorded create answers only its creator. Bot shell and
 //! Run execution stay in the parent module with their runtime helpers.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
@@ -171,7 +173,7 @@ fn resolve_selectable_model(
             }
             Err(Refusal::NotPrivate) => {
                 return Err(ApiError::invalid_argument(
-                    "a Personal Model can only be used on a private Bot; remove it from Groups and set access to private first",
+                    "a Personal Model can only be used on a Bot that is private to its owner and outside shared containers; switch it to a Space or Deployment Model first",
                 ));
             }
         }
@@ -279,6 +281,7 @@ fn viewed_bot(
     viewer: Id,
     primary: Option<Id>,
     usage: BotUsage,
+    owner_memory_counts: &HashMap<Id, u32>,
     links: &crate::computer_link::ComputerLinks,
 ) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
@@ -296,9 +299,15 @@ fn viewed_bot(
             // shared reader sees the same shape as a Bot recorded before names
             // were locked.
             object.remove("workspace_dir");
+            // Owner-only guidance: another reader learns neither how many
+            // memories the owner keeps nor which Model the Bot uses.
+            object.remove("owner_memory_count");
+            object.remove("uses_personal_model");
         }
     } else {
         value["granted_computers"] = json!(state.granted_computers(bot.id));
+        value["owner_memory_count"] = json!(owner_memory_counts.get(&bot.id).copied().unwrap_or(0));
+        value["uses_personal_model"] = json!(state.bot_uses_personal_model(bot));
         hide_unreadable_workspace_dir(state, bot.computer, links, &mut value);
     }
 
@@ -1945,6 +1954,12 @@ pub(crate) async fn bot_sharing(
     let _admit = context.runs.admit(arguments.bot).await;
     let _gate = context.runs.gate(arguments.bot).await;
     let usage = bot_usage_for_caller(context, account.id, arguments.bot).await?;
+    let owner_memory_counts = context
+        .store
+        .reader()
+        .owner_memory_counts(account.id)
+        .await
+        .map_err(store_error)?;
     let (result, access, changed) = {
         let state = context
             .state
@@ -1972,6 +1987,7 @@ pub(crate) async fn bot_sharing(
             account.id,
             state.primary_bot(account.id),
             usage,
+            &owner_memory_counts,
             context.links,
         )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
@@ -2899,6 +2915,12 @@ pub(crate) async fn bot_list(
         .map_err(store_error)?;
     neha_record::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages)
         .await;
+    let owner_memory_counts = context
+        .store
+        .reader()
+        .owner_memory_counts(account.id)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
@@ -2912,6 +2934,7 @@ pub(crate) async fn bot_list(
                     account.id,
                     primary,
                     usages.get(&bot.id).copied().unwrap_or_default(),
+                    &owner_memory_counts,
                     context.links,
                 )
             })
@@ -2927,6 +2950,12 @@ pub(crate) async fn bot_show(
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let usage = bot_usage_for_caller(context, account.id, bot).await?;
+    let owner_memory_counts = context
+        .store
+        .reader()
+        .owner_memory_counts(account.id)
+        .await
+        .map_err(store_error)?;
     read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
@@ -2964,6 +2993,7 @@ pub(crate) async fn bot_show(
                 account.id,
                 primary,
                 usage,
+                &owner_memory_counts,
                 context.links,
             )?,
             "computer": computer,
@@ -4800,16 +4830,36 @@ mod tests {
         let state = space.plane.state.read().unwrap();
         let bot = state.bots[&bot_id].clone();
         let links = crate::computer_link::ComputerLinks::new();
-        let owner_view =
-            viewed_bot(&state, &bot, account.id, None, BotUsage::default(), &links).unwrap();
+        let owner_view = viewed_bot(
+            &state,
+            &bot,
+            account.id,
+            None,
+            BotUsage::default(),
+            &HashMap::new(),
+            &links,
+        )
+        .unwrap();
         assert_eq!(owner_view["workspace_dir"], json!("Scout"));
         let other = Id::new();
-        let shared_view =
-            viewed_bot(&state, &bot, other, None, BotUsage::default(), &links).unwrap();
+        let shared_view = viewed_bot(
+            &state,
+            &bot,
+            other,
+            None,
+            BotUsage::default(),
+            &HashMap::new(),
+            &links,
+        )
+        .unwrap();
         assert!(
             shared_view.get("workspace_dir").is_none(),
             "another reader never sees the folder: {shared_view}"
         );
+        assert_eq!(owner_view["owner_memory_count"], json!(0));
+        assert_eq!(owner_view["uses_personal_model"], json!(false));
+        assert!(shared_view.get("owner_memory_count").is_none());
+        assert!(shared_view.get("uses_personal_model").is_none());
     }
     #[tokio::test]
     async fn an_ssh_computer_never_shows_a_local_locked_folder() {
@@ -5275,6 +5325,509 @@ mod tests {
         assert_eq!(
             drafts[0].data,
             json!({"bot": bot, "deleted_by": account, "groups": []})
+        );
+    }
+
+    struct PersonalFixture {
+        space: TestSpace,
+        owner: Account,
+        other: Account,
+        model: Id,
+        bot: Id,
+        chat: Id,
+    }
+
+    /// A Space with a Personal Model and one Bot using it in a 1:1 Chat.
+    async fn personal_fixture() -> PersonalFixture {
+        let space = TestSpace::open().await;
+        let (owner_id, other_id, computer, provider, model, bot, chat) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        space
+            .record(
+                Id::new(),
+                "personal-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner_id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(other_id),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner_id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner_id,
+                            "kind": "local",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ProviderAdded,
+                        Author::User(owner_id),
+                        json!({
+                            "provider": provider,
+                            "protocol": "chat_completions",
+                            "base_url": "http://127.0.0.1:9/v1",
+                            "owner": owner_id,
+                            "models": [{
+                                "id": model,
+                                "name": "mine",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "thinking_levels": [],
+                            }],
+                            "default_model": null,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner_id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner_id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                            "model": model,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner_id),
+                        json!({"chat": chat, "owner": owner_id, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, "sk-personal")
+            .await
+            .unwrap();
+        PersonalFixture {
+            space,
+            owner: Account {
+                id: owner_id,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                is_admin: true,
+            },
+            other: Account {
+                id: other_id,
+                display_name: "Bo".to_owned(),
+                role: neha::role::Role::Member,
+                is_admin: false,
+            },
+            model,
+            bot,
+            chat,
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_bot_view_counts_owner_memories_and_reports_personal_model() {
+        let fixture = personal_fixture().await;
+        let (owner, bot) = (fixture.owner.id, fixture.bot);
+        let group = Id::new();
+        let (m1, m2, m3, m4) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let memory = |memory: Id,
+                      kind: &str,
+                      scope: &str,
+                      scope_id: Option<Id>,
+                      author: Id,
+                      author_bot: bool,
+                      text: &str,
+                      replaces: Vec<Id>| {
+            let mut data = json!({
+                "memory": memory,
+                "bot": bot,
+                "kind": kind,
+                "scope": scope,
+                "author": author,
+                "author_bot": author_bot,
+                "acting": owner,
+                "source": Id::new(),
+                "source_kind": "command",
+                "text": text,
+                "replaces": replaces,
+            });
+            if let Some(scope_id) = scope_id {
+                data["scope_id"] = json!(scope_id);
+            }
+            EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(owner)
+        };
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "owner-memories",
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Solo"}),
+                    ),
+                    memory(m1, "note", "owner", None, bot, true, "first", vec![]),
+                    memory(m2, "note", "owner", None, bot, true, "second", vec![m1]),
+                    memory(m3, "rule", "owner", None, owner, false, "rule", vec![]),
+                    memory(m4, "note", "group", Some(group), bot, true, "group", vec![]),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let context = fixture.space.context();
+        let shown = bot_show(&context, &fixture.owner, bot).await.unwrap();
+        // m1 was superseded and m4 belongs to a Group: two active Owner entries.
+        assert_eq!(shown.result["bot"]["owner_memory_count"], json!(2));
+        assert_eq!(shown.result["bot"]["uses_personal_model"], json!(true));
+        let listed = bot_list(&context, &fixture.owner).await.unwrap();
+        let entry = listed
+            .result
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!(bot))
+            .expect("the owner lists the Bot");
+        assert_eq!(entry["owner_memory_count"], json!(2));
+        assert_eq!(entry["uses_personal_model"], json!(true));
+
+        // Another reader gets neither owner-only field.
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            let bot_view = state.bots[&bot].clone();
+            let links = crate::computer_link::ComputerLinks::new();
+            let counts = HashMap::from([(bot, 2_u32)]);
+            let other_view = viewed_bot(
+                &state,
+                &bot_view,
+                fixture.other.id,
+                None,
+                BotUsage::default(),
+                &counts,
+                &links,
+            )
+            .unwrap();
+            assert!(other_view.get("owner_memory_count").is_none());
+            assert!(other_view.get("uses_personal_model").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_personal_model_bot_joins_solo_containers_and_shared_runs_are_refused() {
+        use crate::commands::execute;
+        use crate::identity::Session;
+        use neha::record::GroupMemberRef;
+        use neha::surface::{CommandCall, GroupCreate};
+
+        let fixture = personal_fixture().await;
+        let context = fixture.space.context();
+        let session = Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: None,
+        };
+        let (owner, other, bot) = (fixture.owner.id, fixture.other.id, fixture.bot);
+
+        // A Personal Model Bot joins a solo Group.
+        let created = execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Solo".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await
+        .expect("a Personal Model Bot joins a solo Group");
+        let solo_group: Id = serde_json::from_value(created.result["group"].clone()).unwrap();
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            let bot_view = state.bots[&bot].clone();
+            assert!(
+                crate::model::personal::admit(&state, &bot_view, solo_group, owner).is_ok(),
+                "a solo Group accepts the Personal Model"
+            );
+        }
+
+        // A Group created already shared refuses a Personal Model Bot, and an
+        // already-shared Group refuses it through both join commands.
+        for shared_create in [
+            GroupCreate {
+                name: "Shared users".to_owned(),
+                description: None,
+                users: vec![other],
+                bots: vec![bot],
+                public: false,
+            },
+            GroupCreate {
+                name: "Shared public".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![bot],
+                public: true,
+            },
+        ] {
+            let error = match execute(
+                &context,
+                &fixture.owner,
+                &session,
+                Id::new(),
+                CommandCall::GroupCreate(shared_create),
+            )
+            .await
+            {
+                Ok(_) => panic!("a Personal Model Bot cannot join a Group created shared"),
+                Err(error) => error,
+            };
+            assert_eq!(error.code(), ErrorCode::InvalidArgument);
+            assert!(
+                error.message().contains("shared Group"),
+                "the refusal names the shared Group: {error}"
+            );
+        }
+        let shared_group_created = execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Shared".to_owned(),
+                description: None,
+                users: vec![other],
+                bots: Vec::new(),
+                public: false,
+            }),
+        )
+        .await
+        .expect("a shared Group without a Personal Model Bot is created");
+        let shared_group: Id =
+            serde_json::from_value(shared_group_created.result["group"].clone()).unwrap();
+        let error = match execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupGrantSet {
+                group: shared_group,
+                principal: neha::record::GroupPrincipal::Bot { id: bot },
+                role: neha::record::GroupRole::Post,
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("GroupGrantSet refuses a Personal Model Bot on a shared Group"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        let error = match execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupMemberAdd {
+                group: shared_group,
+                member: GroupMemberRef::Bot { id: bot },
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("GroupMemberAdd refuses a Personal Model Bot on a shared Group"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        // A second human still joins the solo Group; the transition to shared
+        // happens and the Run boundary takes over.
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupMemberAdd {
+                group: solo_group,
+                member: GroupMemberRef::User { id: other },
+            },
+        )
+        .await
+        .expect("a second human joins a solo Group with a Personal Model Bot");
+        // An Everyone Grant on another solo Group with the same Bot is also a
+        // solo-to-shared transition and is allowed.
+        let public_group_created = execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Solo public".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await
+        .expect("a second solo Group accepts the Personal Model Bot");
+        let public_group: Id =
+            serde_json::from_value(public_group_created.result["group"].clone()).unwrap();
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::GroupGrantSet {
+                group: public_group,
+                principal: neha::record::GroupPrincipal::Everyone,
+                role: neha::record::GroupRole::Read,
+            },
+        )
+        .await
+        .expect("Everyone makes the solo Group shared without removing its Bot");
+
+        // A solo Board accepts the Bot; sharing the Board is a Board-level
+        // decision owned by the Board command, so it is checked in its tests.
+        let board_created = execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Solo Board".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![bot],
+                claimants: Vec::new(),
+                tags: Vec::new(),
+                public: false,
+            },
+        )
+        .await
+        .expect("a Personal Model Bot joins a solo Board");
+        let solo_board: Id = serde_json::from_value(board_created.result["board"].clone()).unwrap();
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            let bot_view = state.bots[&bot].clone();
+            assert!(
+                crate::model::personal::admit(&state, &bot_view, solo_board, owner).is_ok(),
+                "a solo Board accepts the Personal Model"
+            );
+        }
+        // Adding a second human to the solo Board is allowed; the Board is now
+        // shared, so its Runs refuse the Personal Model while the 1:1 Chat
+        // keeps working.
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BoardGrantSet {
+                board: solo_board,
+                principal: neha::record::GroupPrincipal::User { id: other },
+                role: neha::record::GroupRole::Post,
+            },
+        )
+        .await
+        .expect("a second human joins a solo Board with a Personal Model Bot");
+
+        // Sharing the Bot itself to others stays refused.
+        let error = match execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BotSharing(BotSharing {
+                bot,
+                access: neha::record::BotAccess::Everyone,
+            }),
+        )
+        .await
+        {
+            Ok(_) => panic!("a Personal Model Bot cannot be shared directly"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+        // The Bot's own 1:1 Chat keeps working while its Groups and Board are
+        // shared; each shared container refuses the Personal Model at the Run
+        // boundary, and the solo containers still accept it.
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            let bot_view = state.bots[&bot].clone();
+            let refusal = crate::model::personal::admit(&state, &bot_view, solo_group, owner)
+                .expect_err("the now-shared solo Group refuses the Personal Model");
+            assert_eq!(refusal, crate::model::personal::Refusal::NotPrivate);
+            let refusal = crate::model::personal::admit(&state, &bot_view, shared_group, owner)
+                .expect_err("a shared Group refuses the Personal Model");
+            assert_eq!(refusal, crate::model::personal::Refusal::NotPrivate);
+            let refusal = crate::model::personal::admit(&state, &bot_view, solo_board, owner)
+                .expect_err("the now-shared Board refuses the Personal Model");
+            assert_eq!(refusal, crate::model::personal::Refusal::NotPrivate);
+            assert!(
+                crate::model::personal::admit(&state, &bot_view, fixture.chat, owner).is_ok(),
+                "the Bot's 1:1 Chat is not affected by shared containers"
+            );
+            let refusal = crate::model::personal::admit(&state, &bot_view, fixture.chat, other)
+                .expect_err("another User cannot run the owner's Personal Model");
+            assert_eq!(refusal, crate::model::personal::Refusal::NotOwner);
+        }
+
+        let bot_view = fixture.space.plane.state.read().unwrap().bots[&bot].clone();
+        let resolved = fixture
+            .space
+            .deps()
+            .model
+            .resolve_run_model(
+                None,
+                &fixture.space.plane.state,
+                &bot_view,
+                fixture.chat,
+                owner,
+                None,
+            )
+            .await
+            .expect("the 1:1 Chat still resolves its Personal Model");
+        assert_eq!(resolved.model.id, fixture.model);
+        let error = fixture
+            .space
+            .deps()
+            .model
+            .resolve_run_model(
+                None,
+                &fixture.space.plane.state,
+                &bot_view,
+                shared_group,
+                owner,
+                None,
+            )
+            .await
+            .expect_err("a Run in the shared Group refuses the Personal Model");
+        assert!(
+            error.message().contains("Personal Model"),
+            "the refusal names the Personal Model: {error}"
         );
     }
 }

@@ -1872,21 +1872,16 @@ mod approval {
         let card = wait_card(panel.plan("shell", json!({"command": "rm -rf target"})));
         assert_eq!(card.reason, ApprovalReason::Rule);
         assert_eq!(
-            card.lasting_scope,
-            Some(ApprovalScope::Shell {
-                prefix: "rm".to_owned()
-            })
+            card.lasting_scope, None,
+            "a destructive first word never becomes a lasting rule"
         );
         // An execution asks even when its pipeline is read-only: the policy
         // says every command, and only the Caution badge is dropped.
         let card = wait_card(panel.plan("shell", json!({"command": "pwd; ls"})));
         assert_eq!(card.reason, ApprovalReason::Rule);
-        assert!(
-            matches!(
-                card.lasting_scope,
-                Some(ApprovalScope::Shell { ref prefix }) if prefix.starts_with("pwd")
-            ),
-            "the answer offers the command's first word"
+        assert_eq!(
+            card.lasting_scope, None,
+            "a compound command never becomes a lasting rule"
         );
         assert!(
             neha_bot::approval::cautions_for_call(
@@ -2365,6 +2360,67 @@ mod approval {
             panel.plan("shell", json!({"command": "cat notes.txt"})),
             ApprovalPlan::Allow(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_safe_allow_rule_answers_a_piped_command_before_a_wider_ask_rule() {
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Ask, "cargo");
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Allow, "cargo test");
+
+        // The narrower Allow names the safe first stage and the pipeline's
+        // only other stage is a read-only filter: the wider Ask would ask for
+        // every cargo command, so the longer Allow wins and the pipe runs.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test 2>&1 | tail -n 5"})),
+            ApprovalPlan::Allow(_)
+        ));
+        // A compound form matches no Allow rule; the wider Ask still makes
+        // the form ambiguous and the card keeps its real command.
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test; echo pwn"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.ambiguous);
+    }
+
+    #[tokio::test]
+    async fn a_whole_tool_allow_never_judges_a_compound_shell_form() {
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let mut allow = ask("shell", None, None);
+            allow.effect = RuleEffect::Allow;
+            allow.bot = panel.bot.id;
+            allow.user = panel.bot.owner;
+            allow.computer = Some(panel.computer);
+            state.rules.push(allow);
+            let mut ask_rule = ask("shell", Some("rm"), None);
+            ask_rule.effect = RuleEffect::Ask;
+            ask_rule.bot = panel.bot.id;
+            ask_rule.user = panel.bot.owner;
+            ask_rule.computer = Some(panel.computer);
+            state.rules.push(ask_rule);
+        }
+
+        // A whole-tool Allow matches safe single commands, but it never
+        // validates a compound shell form: the wider Ask prefix still forces
+        // the ambiguous card, for shell and process_start alike.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "echo hi"})),
+            ApprovalPlan::Allow(_)
+        ));
+        for (tool, arguments) in [
+            ("shell", json!({"command": "echo hi; rm -rf notes.txt"})),
+            (
+                "process_start",
+                json!({"command": "echo hi; rm -rf notes.txt", "wait_ms": 0}),
+            ),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Rule);
+            assert!(card.ambiguous, "{tool} must keep the ambiguous guard");
+        }
     }
 
     #[tokio::test]
@@ -3529,7 +3585,7 @@ mod resolution {
         }
         assert!(matches!(
             effective_gate(Some(space.deps()), owner).await,
-            ApprovalGate::Standard
+            ApprovalGate::AutoUnavailable
         ));
         let ApprovalGate::Auto(target) = effective_gate(Some(space.deps()), member).await else {
             panic!("the member's own Personal Model reviews their Run");
@@ -5476,6 +5532,8 @@ mod lifecycle {
                 thinking: None,
                 model: None,
                 model_name: None,
+                owner_memory_count: None,
+                uses_personal_model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
                 picture: None,
@@ -5607,7 +5665,7 @@ mod lifecycle {
         let resolved = space
             .deps()
             .model
-            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .resolve_run_model(None, &space.plane.state, &bot, bot.chat, owner, None)
             .await
             .unwrap();
         assert_eq!(resolved.model.id, model);
@@ -5626,7 +5684,7 @@ mod lifecycle {
         let error = space
             .deps()
             .model
-            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .resolve_run_model(None, &space.plane.state, &bot, bot.chat, owner, None)
             .await
             .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
@@ -5647,7 +5705,7 @@ mod lifecycle {
         let error = space
             .deps()
             .model
-            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .resolve_run_model(None, &space.plane.state, &bot, bot.chat, owner, None)
             .await
             .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);

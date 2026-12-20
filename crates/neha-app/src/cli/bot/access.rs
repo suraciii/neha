@@ -489,6 +489,8 @@ mod tests {
             workspace_dir: None,
             id: Id::new(),
             owner: Id::new(),
+            owner_memory_count: None,
+            uses_personal_model: None,
             access: BotAccess::OwnerOnly,
             manage_bots: false,
             name: "ada".to_owned(),

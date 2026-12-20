@@ -146,6 +146,11 @@ grant_folder?: string | null,
  */
 review_reason?: string | null,
 /**
+ * Whether Auto review was selected but no review Model was available, so
+ * the card fell back to the User's confirmation.
+ */
+review_unavailable?: boolean,
+/**
  * The editable outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft | null,
@@ -659,6 +664,16 @@ picture?: BotPicture | null,
  */
 response_mode: BotResponseMode,
 /**
+ * How many saved Owner Memory entries the Bot holds, filled for its owner
+ * only so a share prompt can tell the owner what stays with the Bot.
+ */
+owner_memory_count?: number,
+/**
+ * Whether the Bot answers with its owner's Personal Model, filled for its
+ * owner only so a share prompt can offer switching its Model.
+ */
+uses_personal_model?: boolean,
+/**
  * Model usage aggregated from the Runs the record still retains.
  */
 usage: BotUsage, };
@@ -821,6 +836,16 @@ picture?: BotPicture | null,
  */
 response_mode: BotResponseMode,
 /**
+ * How many saved Owner Memory entries the Bot holds, filled for its owner
+ * only so a share prompt can tell the owner what stays with the Bot.
+ */
+owner_memory_count?: number,
+/**
+ * Whether the Bot answers with its owner's Personal Model, filled for its
+ * owner only so a share prompt can offer switching its Model.
+ */
+uses_personal_model?: boolean,
+/**
  * Model usage aggregated from the Runs the record still retains.
  */
 usage: BotUsage, };
@@ -978,6 +1003,16 @@ picture?: BotPicture | null,
  * How it answers unaddressed Group Messages.
  */
 response_mode: BotResponseMode,
+/**
+ * How many saved Owner Memory entries the Bot holds, filled for its owner
+ * only so a share prompt can tell the owner what stays with the Bot.
+ */
+owner_memory_count?: number,
+/**
+ * Whether the Bot answers with its owner's Personal Model, filled for its
+ * owner only so a share prompt can offer switching its Model.
+ */
+uses_personal_model?: boolean,
 /**
  * Model usage aggregated from the Runs the record still retains.
  */

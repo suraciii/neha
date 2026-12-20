@@ -2617,6 +2617,10 @@ fn approval_audience_data(
                 // Acting User's card, so the flag travels with the reason.
                 "ambiguous": field("ambiguous"),
                 "review_reason": field("review_reason"),
+                "review_unavailable": data
+                    .get("review_unavailable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 "cautions": field("cautions"),
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
                 "cwd": if hide_path { Value::Null } else { field("cwd") },

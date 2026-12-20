@@ -1528,8 +1528,19 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // A process wake that chose NO_REPLY changed nothing a person can see: it
     // renewed a watch or kept waiting. Only a real reply reaches the User's
     // notifications, or every quiet poll would buzz a phone.
+    let reply = data.reply.or(run.reply);
     let process_event = run.origin == RunOrigin::ProcessEvent;
-    if process_event && data.reply.or(run.reply).is_none() && !run.presented_view_card {
+    if process_event && reply.is_none() && !run.presented_view_card {
+        return None;
+    }
+    // A Standing Work Run that chose NO_REPLY has nothing to tell the User: it
+    // must not buzz a phone. An answer, a presented card, or a failure still
+    // reaches them.
+    if run.origin == RunOrigin::StandingWork
+        && data.status == RunStatus::Succeeded
+        && reply.is_none()
+        && !run.presented_view_card
+    {
         return None;
     }
     // A Subagent's finish is the parent's data, not a User-facing event: the
@@ -1595,7 +1606,6 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         state.can_use_bot(run.bot, account)?;
     }
     let title = projections.bot_names.get(&run.bot)?.clone();
-    let reply = data.reply.or(run.reply);
     if let Some(reply) = reply {
         let message = projections.messages.get(&reply)?;
         if message.chat != run.chat {

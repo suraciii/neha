@@ -3,6 +3,7 @@
 use super::super::fixtures::{TestSpace, account, refused};
 use super::super::*;
 use neha::surface::CommandCall;
+use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use serde_json::json;
 
 async fn setup() -> (TestSpace, Account, Id, Id, Id) {
@@ -167,6 +168,88 @@ async fn a_grant_answers_with_both_rosters_and_revokes_idempotently() {
         error.message().contains("Home Computer"),
         "{}",
         error.message()
+    );
+}
+
+#[tokio::test]
+async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer() {
+    let (space, owner, home, laptop, bot) = setup().await;
+    let session = session();
+    execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: laptop,
+            bot,
+        },
+    )
+    .await
+    .unwrap();
+    let row = |computer: Id, session: &str| BackgroundProcessRow {
+        computer_id: computer,
+        session_id: session.to_owned(),
+        bot_id: bot,
+        chat_id: Id::new(),
+        thread_id: None,
+        origin_message_id: Id::new(),
+        acting_user_id: owner.id,
+        owner_key: "owner".to_owned(),
+        label: String::new(),
+        command_summary: "sleep 5".to_owned(),
+        cwd: String::new(),
+        pty: false,
+        notify_on_exit: false,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 0,
+        status: BackgroundProcessStatus::Running,
+        exit_code: None,
+        created_at: 0,
+        updated_at: 0,
+        exited_at: None,
+        expires_at: None,
+    };
+    let store = &space.plane.store;
+    store
+        .insert_background_process(row(laptop, "granted-process"))
+        .await
+        .unwrap();
+    store
+        .insert_background_process(row(home, "home-process"))
+        .await
+        .unwrap();
+
+    execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerGrantRemove {
+            computer: laptop,
+            bot,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        store
+            .background_process(laptop, "granted-process".to_owned())
+            .await
+            .unwrap()
+            .is_none(),
+        "a revoked Grant stops the Bot's background processes on that Computer"
+    );
+    assert!(
+        store
+            .background_process(home, "home-process".to_owned())
+            .await
+            .unwrap()
+            .is_some(),
+        "the Bot's Home Computer process keeps running"
     );
 }
 

@@ -644,6 +644,9 @@ export interface Approval {
   grant_folder?: string | null;
   // The sentence Auto review gave for asking, when it raised the card.
   review_reason?: string | null;
+  // Auto review was chosen but no review Model was usable, so the card asks
+  // the User directly. Absent on records written before the field existed.
+  review_unavailable?: boolean;
   // The editable outgoing draft, when this card asks to send externally.
   outgoing_draft?: OutgoingDraft | null;
   // The final edited values the User sent, when the answer carried a draft.

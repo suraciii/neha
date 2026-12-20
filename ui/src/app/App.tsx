@@ -1834,6 +1834,20 @@ export default function App() {
                                 users={chatState.users}
                                 computers={chatState.computers}
                                 commands={commands}
+                                onOpenBotMemory={(botId) => {
+                                  const known = chatState.bots.find((bot) => bot.id === botId);
+                                  if (known) {
+                                    setNewBoardOpen(false);
+                                    void openBotDetails(known, "memory");
+                                  }
+                                }}
+                                onOpenBotModel={(botId) => {
+                                  const known = chatState.bots.find((bot) => bot.id === botId);
+                                  if (known) {
+                                    setNewBoardOpen(false);
+                                    void openBotDetails(known, "info");
+                                  }
+                                }}
                                 onClose={() => setNewBoardOpen(false)}
                                 onCreated={(createdBoard) => {
                                   setNewBoardOpen(false);

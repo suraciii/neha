@@ -22,6 +22,26 @@ export const DESKTOP_RELEASES_URL = "https://github.com/suraciii/neha/releases";
 // confirm once, confirm every time. One row per choice, with the consequence
 // beside it and the current value checked.
 export const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every"];
+// An SSH Computer has no first-use question, so it offers only running
+// directly or asking every time.
+export const SSH_POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_every"];
+
+// The execution policy choices one Computer offers: Local keeps all three,
+// SSH keeps two, and Hosted offers none.
+export function policyOrderFor(computer: Computer): LocalExecutionPolicy[] {
+  return computer.kind === "ssh" ? SSH_POLICY_ORDER : POLICY_ORDER;
+}
+
+// The policy a Computer's record reads as while no draft is in flight. A
+// Local record without a choice starts at Ask once; an SSH record without one
+// asks every time, and an SSH record can never select Ask once.
+export function recordedExecutionPolicy(computer: Computer): LocalExecutionPolicy {
+  if (computer.kind === "ssh") {
+    return computer.execution_policy === "allow" ? "allow" : "ask_every";
+  }
+  return computer.execution_policy ?? "ask_first";
+}
+
 export const POLICY_CHOICES: Record<
   LocalExecutionPolicy,
   { label: MessageKey; hint: MessageKey; icon: IconName }

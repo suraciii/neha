@@ -199,6 +199,57 @@ describe("BoardFormSheet", () => {
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
   });
 
+  it("notes shared memory and a Personal Model only when the Board is shared", () => {
+    const saved: Bot = {
+      ...botOf("bot-1", "Scout"),
+      owner_memory_count: 2,
+      uses_personal_model: true,
+    };
+    const onOpenBotMemory = vi.fn();
+    const onOpenBotModel = vi.fn();
+    const view = render(() => (
+      <BoardFormSheet
+        account={account}
+        bots={[saved]}
+        users={[{ id: "u2", display_name: "Grace" } as User]}
+        computers={[localComputer]}
+        commands={{ command: vi.fn(async () => ({ board: "board1" })) } as unknown as Commands}
+        onOpenBotMemory={onOpenBotMemory}
+        onOpenBotModel={onOpenBotModel}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    ));
+
+    const botChoice = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-1"]');
+    const publicChoice = document.querySelector<HTMLInputElement>('input[name="board_public"]');
+    if (!botChoice || !publicChoice) throw new Error("no Board form choices");
+    flush(() => fireEvent.click(botChoice));
+    expect(document.querySelector("[data-shared-memory-note]")).toBeNull();
+    expect(document.querySelector("[data-shared-personal-model-note]")).toBeNull();
+
+    flush(() => fireEvent.click(publicChoice));
+    const note = document.querySelector("[data-shared-memory-note]");
+    expect(note?.textContent).toContain(t("bot.share.memoryNote", { count: 2 }));
+    const personal = document.querySelector("[data-shared-personal-model-note]");
+    expect(personal?.textContent).toContain(t("bot.share.personalModelNote"));
+
+    const memoryAction = [...(note?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.memoryAction"),
+    );
+    if (!memoryAction) throw new Error("no memory action");
+    flush(() => fireEvent.click(memoryAction));
+    expect(onOpenBotMemory).toHaveBeenCalledWith("bot-1");
+
+    const switchModel = [...(personal?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+    );
+    if (!switchModel) throw new Error("no switch model action");
+    flush(() => fireEvent.click(switchModel));
+    expect(onOpenBotModel).toHaveBeenCalledWith("bot-1");
+    view.unmount();
+  });
+
   it("drops human sharing controls in a personal Local Deployment", async () => {
     const command = vi.fn(async () => ({ board: "board1" }));
     render(() => (

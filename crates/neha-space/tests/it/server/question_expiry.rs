@@ -849,7 +849,7 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_question_then_delete_credential_resume_removes_the_entry() {
+async fn a_question_then_retired_delete_credential_keeps_the_entry() {
     let mut fixture = fixture_with_clock(
         vec![
             tools(&[
@@ -886,7 +886,10 @@ async fn a_question_then_delete_credential_resume_removes_the_entry() {
     assert_eq!(finished.data["status"], "succeeded");
     {
         let state = fixture.running.test_fields().state.read().unwrap();
-        assert!(state.vault_entry(entry).is_none());
+        assert!(
+            state.vault_entry(entry).is_some(),
+            "the refused delete keeps the entry"
+        );
     }
     let events = fixture
         .running
@@ -896,8 +899,25 @@ async fn a_question_then_delete_credential_resume_removes_the_entry() {
         .await
         .unwrap()
         .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::VaultRemoved),
+        "the refused delete writes no removal"
+    );
+    // `delete_credential` is no longer offered, so recording the Reply marks
+    // the call refused before the resumed step ever reaches the Vault path.
     assert!(events.iter().any(|event| {
-        event.kind == EventKind::VaultRemoved && event.data["entry"] == json!(entry)
+        event.kind == EventKind::RunReply
+            && event.data["run"] == json!(run)
+            && event.data["calls"].as_array().is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    call["tool"] == json!("delete_credential")
+                        && call["refused"]
+                            .as_str()
+                            .is_some_and(|refusal| refusal.contains("not offered to this run"))
+                })
+            })
     }));
     fixture.shutdown().await;
 }

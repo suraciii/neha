@@ -703,6 +703,54 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("never derives a local scope when the Space states the display scope is null", () => {
+    // An older record that never carried either scope field still gets the
+    // local guess so a lasting answer remains reachable.
+    const derived = card({
+      ...byRule,
+      lasting_scope: undefined,
+      lasting_scope_display: undefined,
+      tool: "write_file",
+      arguments: { path: "notes.txt" },
+      summary: "write_file: notes.txt",
+    });
+    expect(element(derived.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: files in the Workspace root",
+    );
+    expect(buttons(derived.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow",
+      "Deny",
+    ]);
+
+    // An explicit display null is the Space saying no lasting rule can be
+    // shown, so neither the raw scope nor the local derivation may revive it.
+    const explicit = card({
+      ...byRule,
+      lasting_scope: { files: { path: "/Users/ada" } },
+      lasting_scope_display: null,
+    });
+    expect(explicit.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(explicit.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+
+    const explicitWithoutRaw = card({
+      ...byRule,
+      lasting_scope: undefined,
+      lasting_scope_display: null,
+      tool: "write_file",
+      arguments: { path: "notes.txt" },
+      summary: "write_file: notes.txt",
+    });
+    expect(explicitWithoutRaw.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(explicitWithoutRaw.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+  });
+
   it("shows the answer in place of the actions", () => {
     const allowed = card({ ...firstUse, decided: true });
     expect(element(allowed.container, ".approval__outcome").textContent).toBe("Action approved");
@@ -1480,6 +1528,21 @@ describe("ApprovalCard", () => {
       "Auto review asks before this call runs.",
       "Auto review asks: the write follows external content",
     ]);
+  });
+
+  it("says when Auto review had no model and switched to human confirmation", () => {
+    const unavailable = card({ ...byRule, review_unavailable: true });
+    expect(texts(unavailable.container, ".approval__reason")).toEqual([
+      "A rule you set asks before this action.",
+      "Review model unavailable — switched to human confirmation",
+    ]);
+
+    const normal = card(byRule);
+    expect(normal.container.textContent).not.toContain("Review model unavailable");
+
+    flush(() => setLocale("zh-CN"));
+    const chinese = card({ ...byRule, review_unavailable: true });
+    expect(chinese.container.textContent).toContain("审阅模型不可用，已转为人工确认");
   });
 
   it("offers the approval settings shortcut only with a callback and an answerable card", () => {

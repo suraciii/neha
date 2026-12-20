@@ -343,10 +343,15 @@ pub trait StateAccess: StateCollections {
         super::is_solo_owner_container(self, container, acting)
     }
 
-    /// A Group is always shared. A Board can remain private to its Owner.
+    /// A Group or Board is shared when it names another User or Everyone.
+    ///
+    /// A Chat is never shared. A Group or Board holding only its Owner and
+    /// Bots stays solo, so it keeps the Owner's private-chat trust.
     fn is_shared_container(&self, id: Id) -> bool {
         match self.container_kind(id) {
-            Some(ContainerKind::Group) => true,
+            Some(ContainerKind::Group) => self
+                .group(&id)
+                .is_some_and(|view| view.grants().is_shared()),
             Some(ContainerKind::Board) => self
                 .board(&id)
                 .is_some_and(|view| view.grants().is_shared()),

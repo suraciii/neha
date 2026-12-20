@@ -159,7 +159,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
             kind: neha::memory::MemoryKind::Rule,
             scope: neha::memory::MemoryScope::User,
             scope_id: Some(chat),
-            text: "x".repeat(neha::memory::MAX_RULE_BYTES + 1),
+            text: "x".repeat(neha::memory::MAX_RULE_CHARS + 1),
             replaces: None,
         },
     )

@@ -64,6 +64,8 @@ where
             thinking: data.thinking,
             model: data.model,
             model_name,
+            owner_memory_count: None,
+            uses_personal_model: None,
             skills: Vec::new(),
             mcps: Vec::new(),
             picture: data.picture,
@@ -484,14 +486,18 @@ impl State {
             })
     }
 
-    /// A Personal Model cannot be selected or run via a shared container.
+    /// A Personal Model cannot be selected on a shared Bot or a Bot in a
+    /// shared container.
+    ///
+    /// A solo Group or Board stays private to its Owner, so a Bot there may
+    /// still select a Personal Model. Whether one Run may use it is decided
+    /// at the Run's container boundary.
     #[must_use]
     pub fn bot_is_private(&self, bot: &BotView) -> bool {
         bot.access == BotAccess::OwnerOnly
-            && !self
-                .groups
-                .values()
-                .any(|group| group.grants().bot_role(bot.id).is_some())
+            && !self.groups.values().any(|group| {
+                self.is_shared_container(group.id) && group.grants().bot_role(bot.id).is_some()
+            })
             && !self.boards.values().any(|board| {
                 self.is_shared_container(board.board)
                     && (board.claimants.contains(&bot.id)

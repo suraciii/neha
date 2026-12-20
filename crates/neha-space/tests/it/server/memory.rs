@@ -136,7 +136,7 @@ async fn a_bot_remembers_what_its_owner_told_it() {
     assert_eq!(entries[0]["text"], json!(rule));
     assert_eq!(entries[0]["size"], json!(rule.len()));
     assert_eq!(listed["used"], json!({"rule": rule.len(), "note": 0}));
-    assert_eq!(listed["limits"], json!({"rule": 4096, "note": 16384}));
+    assert_eq!(listed["limits"], json!({"rule": 4000, "note": 16000}));
 
     // The same record and a later request rebuild the prompt: the owner's rule
     // stays in the owner's Chat.

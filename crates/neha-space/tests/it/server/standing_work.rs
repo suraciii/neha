@@ -3513,7 +3513,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_an_automations_first_local_use() {
+async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -3528,8 +3528,9 @@ async fn never_ask_keeps_an_automations_first_local_use() {
         text("done"),
     ])
     .await;
-    // Minimal prompts belongs to the interactive Chat; an Automation Run has
-    // nobody watching it, so its first Local use keeps its card.
+    // Minimal prompts silences an Automation's Local work only under the
+    // machine's Allow policy; under Ask first it keeps a narrowed Rule card,
+    // never a whole-machine first-use offer.
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -3556,8 +3557,13 @@ async fn never_ask_keeps_an_automations_first_local_use() {
     wait_status(&mut fixture.local.socket, run, "waiting").await;
     let approval = approval_for_run(&mut fixture.local.socket, run).await;
     assert_eq!(
-        approval["reason"], "first_use_local",
-        "an unattended Run keeps the Local first use's card under Minimal prompts"
+        approval["reason"], "rule",
+        "an Automation under Ask first keeps a narrowed Rule card"
+    );
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"shell": {"prefix": "pwd"}}),
+        "an Automation may keep a narrowed command scope, never whole-machine trust"
     );
     decide_approval(
         &mut fixture.local.socket,

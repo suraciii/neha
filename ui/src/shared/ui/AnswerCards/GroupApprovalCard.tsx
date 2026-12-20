@@ -57,6 +57,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     },
   );
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
+  const reviewUnavailable = () =>
+    (props.approval as { review_unavailable?: unknown }).review_unavailable === true;
   const tool = () => toolDisplayName(props.approval.tool, external());
   const summary = () =>
     actionSummary(props.approval.tool, props.approval.summary ?? "", external());
@@ -163,6 +165,11 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                 {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
               </p>
             )}
+          </Show>
+          <Show when={reviewUnavailable()}>
+            <p class="approval__reason approval__unavailable" role="status">
+              {t("chat.approval.reviewUnavailable")}
+            </p>
           </Show>
           <Show
             when={outcome()}

@@ -233,13 +233,7 @@ async fn start_pending_computer_mcp_group(
         if neha_bot::computer_access::home_computer(run, bot) != group.computer {
             return;
         }
-        if !state_ref.attended_for_management(run)
-            || !neha_record::state::StateAccess::is_solo_owner_container(
-                &*state_ref,
-                run.chat,
-                run.acting,
-            )
-        {
+        if !neha_bot::computer_access::owner_watched_for_computer_mcp(&state_ref, run, run.acting) {
             return;
         }
         let Some(view) = state_ref.computers.get(&group.computer) else {

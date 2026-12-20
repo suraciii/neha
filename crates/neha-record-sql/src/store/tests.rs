@@ -2147,6 +2147,112 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
 }
 
 #[tokio::test]
+async fn a_task_created_origin_reads_the_event_and_old_records_default() {
+    let (_dir, home, store) = open().await;
+    let tainted = Id::new();
+    let old = Id::new();
+    let clean = Id::new();
+    let origin = Id::new();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.as_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    insert_raw_event(
+        &mut connection,
+        1,
+        EventKind::TaskCreated,
+        None,
+        serde_json::json!({
+            "task": tainted,
+            "group": Id::new(),
+            "root_message": Id::new(),
+            "owner": Id::new(),
+            "state": "ready",
+            "origin_message": origin,
+            "external_taint": true,
+        }),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        2,
+        EventKind::TaskCreated,
+        None,
+        serde_json::json!({
+            "task": old,
+            "group": Id::new(),
+            "root_message": Id::new(),
+            "owner": Id::new(),
+            "state": "ready",
+        }),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        3,
+        EventKind::TaskCreated,
+        None,
+        serde_json::json!({
+            "task": clean,
+            "group": Id::new(),
+            "root_message": Id::new(),
+            "owner": Id::new(),
+            "state": "ready",
+            "external_taint": false,
+        }),
+    )
+    .await;
+    connection.close().await.unwrap();
+
+    let tainted_origin = store
+        .reader()
+        .task_created_origin(tainted)
+        .await
+        .unwrap()
+        .expect("the tainted TaskCreated event");
+    assert_eq!(
+        tainted_origin,
+        neha_record::store::TaskCreatedOrigin {
+            origin_message: Some(origin),
+            external_taint: true,
+        }
+    );
+    let old_origin = store
+        .reader()
+        .task_created_origin(old)
+        .await
+        .unwrap()
+        .expect("the old TaskCreated event");
+    assert_eq!(
+        old_origin,
+        neha_record::store::TaskCreatedOrigin {
+            origin_message: None,
+            external_taint: false,
+        }
+    );
+    let clean_origin = store
+        .reader()
+        .task_created_origin(clean)
+        .await
+        .unwrap()
+        .expect("the clean TaskCreated event");
+    assert!(!clean_origin.external_taint);
+    assert_eq!(clean_origin.origin_message, None);
+    assert!(
+        store
+            .reader()
+            .task_created_origin(Id::new())
+            .await
+            .unwrap()
+            .is_none(),
+        "an unknown Task has no origin event"
+    );
+}
+
+#[tokio::test]
 async fn a_message_row_without_files_json_reads_its_single_file() {
     let (_dir, home, store) = open().await;
     let owner = Id::new();

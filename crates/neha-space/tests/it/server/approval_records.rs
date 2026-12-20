@@ -308,7 +308,8 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     assert_eq!(approval["cautions"], json!(["not_undoable"]));
     assert_eq!(
         approval["lasting_scope"],
-        json!({"shell": {"prefix": "printf"}})
+        Value::Null,
+        "a command with a line break cannot become a lasting Allow rule"
     );
     assert_eq!(
         approval["arguments"]["command"], evil,

@@ -245,6 +245,11 @@ async fn computer_grant(
         None,
     )
     .await?;
+    // A revoked Grant withdraws the Bot's standing on that Computer, so every
+    // background process it started there ends before the command answers.
+    if !granted && let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
+        cleanup.bot_on_computer(bot, computer).await;
+    }
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
@@ -254,6 +259,40 @@ async fn computer_grant(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+/// Ends the background processes a Conversation keeps on Granted Computers.
+///
+/// A Computer Grant applies only inside the owner's solo container. When a
+/// Group or Board gains a second human member or Everyone access, processes
+/// that outlived their Run on a granted machine must end at that transition;
+/// processes on a Bot's own Home Computer keep running.
+pub(crate) async fn stop_granted_computer_background_processes(
+    context: &CommandContext<'_>,
+    conversation: Id,
+) {
+    let Some(cleanup) = crate::commands::bots::background_cleanup(context) else {
+        return;
+    };
+    let Ok(rows) = context.store.background_processes_all().await else {
+        return;
+    };
+    let rows: Vec<_> = {
+        let Ok(state) = context.state.read() else {
+            return;
+        };
+        rows.into_iter()
+            .filter(|row| {
+                row.chat_id == conversation
+                    && state
+                        .bots
+                        .get(&row.bot_id)
+                        .is_some_and(|bot| bot.computer != row.computer_id)
+                    && state.has_computer_grant(row.computer_id, row.bot_id)
+            })
+            .collect()
+    };
+    cleanup.cascade(rows).await;
 }
 
 /// Returns one of the caller's Hosted Computers, or the refusal every Desktop
@@ -1142,5 +1181,147 @@ async fn finish_hosted_delete(
         // Delete later in the manager's background retry/sweep; the delete
         // command never waits on S3 after its ledger row is gone.
         worker.queue_orphan_object(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+    use serde_json::json;
+
+    use super::stop_granted_computer_background_processes;
+    use crate::commands::fixtures::TestSpace;
+    use crate::commands::*;
+
+    fn row(computer: Id, bot: Id, chat: Id, acting: Id, session: &str) -> BackgroundProcessRow {
+        BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session.to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: "owner".to_owned(),
+            label: String::new(),
+            command_summary: "sleep 5".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn sharing_a_solo_container_stops_only_its_granted_computer_processes() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let home = Id::new();
+        let granted = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "granted-background-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": home,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/home",
+                            "name": "Home",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": granted,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/granted",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": home,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerGrantAdded,
+                        Author::User(owner),
+                        json!({"computer": granted, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let store = &space.plane.store;
+        store
+            .insert_background_process(row(granted, bot, chat, owner, "granted-process"))
+            .await
+            .unwrap();
+        store
+            .insert_background_process(row(home, bot, chat, owner, "home-process"))
+            .await
+            .unwrap();
+        store
+            .insert_background_process(row(granted, Id::new(), chat, owner, "other-bot-process"))
+            .await
+            .unwrap();
+
+        stop_granted_computer_background_processes(&space.context(), chat).await;
+
+        assert!(
+            store
+                .background_process(granted, "granted-process".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "the granted Computer's process ended with the solo container"
+        );
+        assert!(
+            store
+                .background_process(home, "home-process".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "a process on the Bot's Home Computer keeps running"
+        );
+        assert!(
+            store
+                .background_process(granted, "other-bot-process".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "another Bot's process on the same Computer keeps running"
+        );
     }
 }

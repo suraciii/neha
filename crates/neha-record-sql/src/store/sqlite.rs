@@ -197,6 +197,12 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(read_standing_prompt_source(&self.pool, work))
     }
+    fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
+        Box::pin(read_task_created_origin(&self.pool, task))
+    }
 
     fn projection_read(
         &self,
@@ -234,6 +240,12 @@ impl ReadBackend for SqliteStore {
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(read_standing_prompt_source(&self.reader, work))
+    }
+    fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
+        Box::pin(read_task_created_origin(&self.reader, task))
     }
 
     fn projection_read(
@@ -1549,6 +1561,16 @@ async fn read_standing_prompt_source(
 ) -> Result<Option<(String, Id)>, StoreError> {
     let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
     reads::read_standing_prompt_source(&mut read.exec(), work)
+        .await
+        .map_err(StoreError::from)
+}
+
+async fn read_task_created_origin(
+    pool: &SqlitePool,
+    task: Id,
+) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::read_task_created_origin(&mut read.exec(), task)
         .await
         .map_err(StoreError::from)
 }

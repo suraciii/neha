@@ -1197,6 +1197,7 @@ fn full_card(view: &ApprovalView) -> ApprovalCardFull {
         expired: Some(view.expired),
         grant_folder: view.grant_folder.clone(),
         review_reason: view.review_reason.clone(),
+        review_unavailable: view.review_unavailable,
         outgoing_draft: view.outgoing_draft.clone(),
         decided_outgoing_draft: view.decided_outgoing_draft.clone(),
         seq: Some(view.seq),

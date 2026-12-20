@@ -438,7 +438,7 @@ export function memoryOf(overrides: Partial<MemoryEntry> = {}): MemoryEntry {
     author_bot: false,
     source: "m1",
     source_kind: "message",
-    size: new TextEncoder().encode(text).length,
+    size: Array.from(text).length,
     readable: true,
     removable: true,
     text,

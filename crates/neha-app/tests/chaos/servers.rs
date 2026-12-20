@@ -129,7 +129,7 @@ async fn completion(
     let marker = marker.filter(|_| {
         !messages
             .iter()
-            .any(|message| text_of(&message["content"]).contains("Standing Work instruction:"))
+            .any(|message| text_of(&message["content"]).contains("Automation instruction:"))
     });
     if let Some(marker) = marker {
         requests
@@ -360,7 +360,7 @@ mod tests {
         let messages = json!([
             {
                 "role": "system",
-                "content": "Standing Work instruction:\nstanding work"
+                "content": "Automation instruction:\nstanding work"
             },
             {"role": "user", "content": "CHAOS_RUN:r3"},
             {
@@ -423,7 +423,7 @@ mod tests {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "Standing Work instruction:\nstanding work"
+                        "content": "Automation instruction:\nstanding work"
                     },
                         {"role": "user", "content": "CHAOS_RUN:r4"}
                     ]

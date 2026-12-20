@@ -8,8 +8,11 @@
 //! 1. the Bot belongs to the acting User;
 //! 2. the Computer belongs to the acting User;
 //! 3. a Computer Grant names this `(Computer, Bot)` pair;
-//! 4. the Conversation is the acting User's own private Chat;
-//! 5. the Run came from the acting User, not from Automation or a Subagent.
+//! 4. the Conversation is a solo owner container (the owner's 1:1 Chat, solo
+//!    Group, or solo Board);
+//! 5. the Run came from the acting User, a solo Board Task, a Subagent
+//!    delivery, or a background process wake — not from Automation or a
+//!    Subagent's own Run.
 
 use neha::folder::PathStyle;
 use neha::id::Id;
@@ -18,6 +21,55 @@ use neha::record::RunOrigin;
 use neha_record::state::{BotView, ComputerView, RunView, State};
 
 use crate::ports::BotLinksPort;
+
+/// Returns whether one Run origin may use a granted Computer in a solo owner
+/// container.
+///
+/// `Subagent` and `StandingWork` stay out: a child Run never inherits a grant,
+/// and a scheduled Automation Run is not the owner watching. `ProcessEvent` is
+/// included so a background process the Bot started can wake it to act on the
+/// same granted Local Computer.
+#[must_use]
+pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
+    matches!(
+        origin,
+        RunOrigin::User
+            | RunOrigin::BoardTask
+            | RunOrigin::SubagentDelivery
+            | RunOrigin::ProcessEvent
+    )
+}
+
+/// Returns whether a Run is owner-watched for its Computer's local MCP tools.
+///
+/// A local MCP server belongs to the machine's owner alone. It is offered only
+/// in a solo owner container and only for a Run the owner is watching: an
+/// attended User Run, a solo Board Task, or a Subagent delivery from an
+/// attended parent. A Subagent's own Run, a scheduled Run, and a process wake
+/// never reach it.
+#[must_use]
+pub fn owner_watched_for_computer_mcp(state: &State, run: &RunView, acting: Id) -> bool {
+    if run.acting != acting || run.subagent.is_some() {
+        return false;
+    }
+    if !matches!(
+        run.origin,
+        RunOrigin::User | RunOrigin::BoardTask | RunOrigin::SubagentDelivery
+    ) {
+        return false;
+    }
+    if !state
+        .bots
+        .get(&run.bot)
+        .is_some_and(|bot| bot.owner == acting)
+    {
+        return false;
+    }
+    matches!(
+        state.local_trust_tier(run),
+        neha_record::state::LocalTrustTier::OwnerWatched
+    )
+}
 
 /// Returns the path style one Computer uses for prompts, tool schemas, and
 /// path formatting.
@@ -135,7 +187,7 @@ impl ComputerUseError {
             Self::NotComputerOwner => "the Computer belongs to someone else",
             Self::NotGranted => "this Bot has no grant for that Computer",
             Self::RequiresPrivateAttendedChat => {
-                "a granted Computer applies only in the owner's own Chat during an attended Run"
+                "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run"
             }
             Self::NotGrantable => {
                 "only a Local Computer or an SSH Computer can be granted to a Bot in this version"
@@ -174,8 +226,10 @@ pub fn resolve_run_computer_use(
     if !state.has_computer_grant(target, bot.id) {
         return Err(ComputerUseError::NotGranted);
     }
-    // Cross-Computer access belongs only to a private Chat, never a Board Thread.
-    if run.origin != RunOrigin::User || !state.chats.contains_key(&run.chat) {
+    // Cross-Computer access belongs only to a solo owner container.
+    if !origin_allows_granted_computer(run.origin)
+        || !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
+    {
         return Err(ComputerUseError::RequiresPrivateAttendedChat);
     }
     Ok(ComputerUseKind::Granted)
@@ -240,9 +294,6 @@ pub fn computer_mcp_refusal(
     if view.owner != acting {
         return Some("only the Computer's owner may use its local MCP tools".to_owned());
     }
-    if !state.attended_for_management(run) {
-        return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
-    }
     // A Computer's local MCP servers belong to the machine's owner alone. A
     // shared Group or Board carries other people's Messages, so an injected
     // call there could reach the owner's tools without the owner's own
@@ -252,6 +303,9 @@ pub fn computer_mcp_refusal(
             "a Computer's local MCP tools are available only in the owner's private conversation"
                 .to_owned(),
         );
+    }
+    if !owner_watched_for_computer_mcp(state, run, acting) {
+        return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
     }
     if !links.online(source) {
         return Some(format!(
@@ -272,8 +326,8 @@ pub fn computer_mcp_refusal(
 #[must_use]
 pub fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -> Vec<Id> {
     if run.acting != bot.owner
-        || run.origin != RunOrigin::User
-        || !state.chats.contains_key(&run.chat)
+        || !origin_allows_granted_computer(run.origin)
+        || !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
     {
         return Vec::new();
     }

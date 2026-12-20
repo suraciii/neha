@@ -477,6 +477,7 @@ pub trait BotModelPort: Send + Sync {
         store: Option<&'a dyn RecordBackend>,
         state: StateRef<'a>,
         bot: &'a BotView,
+        chat: Id,
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, crate::error::BotError>>;

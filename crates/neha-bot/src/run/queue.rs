@@ -3944,6 +3944,42 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             .and_then(|parent| parent.locale.clone())
             .or_else(|| current.locale.clone())
     };
+    // An ordinary delivery inherits the Schedule its finished child came
+    // from, so the owner's own schedule keeps its trust after the starting
+    // Run left Hot state. The child's parent row keeps the Standing Work id.
+    let origin_standing_work = if parent.is_some() {
+        None
+    } else if let Some(origin_parent) = current.subagent_parent {
+        let hot = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?
+            .runs
+            .get(&origin_parent)
+            .cloned();
+        let run = match hot {
+            Some(run) => Some(run),
+            None => deps
+                .plane
+                .store
+                .reader()
+                .run_by_id(origin_parent)
+                .await
+                .map_err(BotError::from_store_error)?,
+        };
+        run.filter(|run| run.origin == RunOrigin::StandingWork && !run.quiet)
+            .and_then(|run| run.standing_work)
+            .filter(|work| {
+                deps.plane.state.read().ok().is_some_and(|state| {
+                    state.standing_work.get(work).is_some_and(|view| {
+                        matches!(view.trigger, neha::record::StandingTrigger::Schedule(_))
+                    })
+                })
+            })
+    } else {
+        None
+    };
     let data = RunQueued {
         run,
         chat: current.chat,
@@ -3954,6 +3990,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         allow_silent: true,
         origin: RunOrigin::SubagentDelivery,
         standing_work: None,
+        origin_standing_work,
         quiet: false,
         standing_command: None,
         standing_interval: None,
@@ -3970,6 +4007,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         // continues nothing, so its field stays empty.
         subagent_parent: parent,
         input: None,
+        external_taint: None,
     };
     let data = serde_json::to_value(data).map_err(|error| BotError::internal(error.to_string()))?;
     let draft =
@@ -4523,6 +4561,7 @@ mod tests {
             decided: Some(true),
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
             decided_outgoing_draft: None,
             expired: false,
@@ -4655,6 +4694,7 @@ mod tests {
             decided: Some(true),
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
             decided_outgoing_draft: None,
             expired: false,
@@ -4779,6 +4819,7 @@ mod tests {
             decided: Some(true),
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
             decided_outgoing_draft: None,
             expired: false,
@@ -5413,6 +5454,7 @@ mod tests {
                 decided,
                 expires_at: None,
                 review_reason: None,
+                review_unavailable: false,
                 outgoing_draft: None,
                 decided_outgoing_draft: None,
                 expired,

@@ -61,16 +61,17 @@ pub fn screen_answer_rules(
         .collect()
 }
 
-/// Returns whether a derived allow rule covers everything one ask rule covers.
+/// Returns whether an Allow rule covers an Ask on one target.
 ///
 /// The rule's tool must match, and its prefix must cover the ask's prefix of
 /// the same kind. A tool-only ask rule is covered only by a tool-only allow
-/// rule, and an allow rule with a prefix never covers it.
-/// Returns whether an Allow rule covers an Ask on one target.
-///
-/// Local and Hosted actions keep the original textual-prefix contract. An SSH
-/// Allow matches at a command-word boundary, so a same-prefix Ask still covers
-/// longer command words and must not be deleted by the narrower Allow.
+/// rule, and an allow rule with a prefix never covers it. Every Allow shell
+/// prefix matches at a command-word boundary and only against a safe command
+/// form, so a longer Ask must start at a word boundary and be a safe form to
+/// be covered. A Local or Hosted equal-prefix Ask is replaced by the Always
+/// allow answer it raised, as before; on SSH an equal-prefix Ask still covers
+/// longer command words (`github` for `git`) and stays. An Ask carrying a
+/// compound or otherwise unsafe form is never covered.
 pub fn rule_covers_for_target(
     derived: &DerivedRule,
     ask: &RuleView,
@@ -108,11 +109,10 @@ pub fn rule_covers_for_target(
         // at a word boundary is covered (`git status` only names commands the
         // boundary-scoped Allow `git` already matches).
         (Some(prefix), _) => ask.command_prefix.as_deref().is_some_and(|ask| {
-            if ssh {
-                ask != prefix && command_prefix_matches(ask, prefix)
-            } else {
-                ask.starts_with(prefix)
+            if ask == prefix {
+                return !ssh;
             }
+            command_prefix_matches(ask, prefix) && allow_shell_first_stage(ask, style).is_some()
         }),
         (None, Some(prefix)) => ask
             .path_prefix
@@ -220,7 +220,7 @@ pub fn derived_rule(
                 .get("command")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let word = command.split_whitespace().next().ok_or_else(|| {
+            let prefix = lasting_shell_prefix(command, style).ok_or_else(|| {
                 BotError::invalid_argument("the action has no command to make a rule from")
             })?;
 
@@ -228,7 +228,7 @@ pub fn derived_rule(
             // lasting answer is a shell rule: one consent covers both tools.
             Ok(DerivedRule {
                 tool: neha_loop::tools::SHELL.to_owned(),
-                command_prefix: Some(word.to_owned()),
+                command_prefix: Some(prefix),
                 path_prefix: None,
                 server: None,
                 skill: None,
@@ -283,10 +283,13 @@ pub fn recorded_derived_rule(
     if let Some(legacy) = legacy_computer_mcp_derived(view)? {
         return Ok(legacy);
     }
-    if view.tool == neha_loop::tools::SHELL {
+    if matches!(
+        view.tool.as_str(),
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START
+    ) {
         return match view.lasting_scope.as_ref() {
             Some(ApprovalScope::Shell { prefix }) => Ok(DerivedRule {
-                tool: view.tool.clone(),
+                tool: neha_loop::tools::SHELL.to_owned(),
                 command_prefix: Some(prefix.clone()),
                 path_prefix: None,
                 server: None,
@@ -528,10 +531,8 @@ pub fn lasting_scope_at(
                 .get("command")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let word = command.split_whitespace().next()?;
-
             Some(ApprovalScope::Shell {
-                prefix: word.to_owned(),
+                prefix: lasting_shell_prefix(command, style)?,
             })
         }
         neha_loop::tools::READ_FILE
@@ -582,11 +583,11 @@ pub fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
 /// command, write a file, or do more than observe. The `neha` CLI is handled
 /// apart because only named read-only subcommands are allowed, never the
 /// program itself.
-const READ_ONLY_COMMANDS: [&str; 36] = [
-    "pwd", "ls", "dir", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
-    "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg", "grep", "fd",
-    "tree", "find", "git", "uptime", "nproc", "free", "df", "du", "id", "lscpu", "lsblk",
-    "command", "true",
+const READ_ONLY_COMMANDS: [&str; 37] = [
+    "pwd", "ls", "dir", "cat", "head", "tail", "wc", "sort", "stat", "file", "which", "where",
+    "type", "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg",
+    "grep", "fd", "tree", "find", "git", "uptime", "nproc", "free", "df", "du", "id", "lscpu",
+    "lsblk", "command", "true",
 ];
 
 /// The long options a read-only segment may carry.
@@ -1176,6 +1177,11 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
     {
         return powershell_directory_list_is_read_only(&args);
     }
+    if style == PathStyle::Windows
+        && let Some(cmdlet) = PowerShellReadOnlyCmdlet::parse(command)
+    {
+        return cmdlet.arguments_are_read_only(&args);
+    }
     if style == PathStyle::Windows {
         // PowerShell parses single-dash words as parameter names on its
         // cmdlets and aliases, and resolves `where` to `Where-Object`. Only
@@ -1255,6 +1261,11 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
         "tree" => !args
             .iter()
             .any(|arg| arg.starts_with("--output") || short_cluster_has(arg, 'o')),
+        // `sort -o FILE` (and its attached or long forms) writes its output to
+        // a file instead of stdout.
+        "sort" => !args
+            .iter()
+            .any(|arg| arg.starts_with("--output") || short_cluster_has(arg, 'o')),
         // `df --sync` flushes every filesystem to disk before reporting.
         "df" => !args.iter().any(|arg| arg.starts_with("--sync")),
         // `free -s` never returns, and `-c` repeats with a pause between
@@ -1292,7 +1303,14 @@ fn read_only_neha_cli(args: &[&str]) -> bool {
     };
     let list_flags = rest.is_empty() || rest == ["--json"];
     match (*family, *subcommand) {
-        ("library", "list") => list_flags,
+        ("library", "list")
+        | ("task", "list")
+        | ("board", "list")
+        | ("bot", "list")
+        | ("computer", "list")
+        | ("automation", "list")
+        | ("group", "list")
+        | ("skill", "list") => list_flags,
         ("page", "list") => list_flags || matches!(rest, ["--bot", id] if safe_cli_value(id)),
         ("page", "show") => matches!(rest, [id] if safe_cli_value(id)),
         _ => false,
@@ -1333,6 +1351,177 @@ fn powershell_directory_list_is_read_only(args: &[&str]) -> bool {
         }
     }
     true
+}
+
+/// The Windows PowerShell cmdlets whose whole output is a read of the machine.
+///
+/// Each cmdlet carries its own small parameter whitelist below: a switch that
+/// can write (`-OutFile`), capture output into a variable (`-OutVariable`), or
+/// is unknown fails closed.
+#[derive(Clone, Copy)]
+enum PowerShellReadOnlyCmdlet {
+    GetContent,
+    SelectString,
+    GetLocation,
+    TestPath,
+    GetItem,
+    MeasureObject,
+}
+
+/// The parameters one read-only PowerShell cmdlet accepts.
+struct PowerShellParameters {
+    switches: &'static [&'static str],
+    values: &'static [&'static str],
+    positional: bool,
+}
+
+impl PowerShellReadOnlyCmdlet {
+    /// Reads one cmdlet name, ignoring ASCII case as PowerShell does.
+    fn parse(command: &str) -> Option<Self> {
+        [
+            ("get-content", Self::GetContent),
+            ("select-string", Self::SelectString),
+            ("get-location", Self::GetLocation),
+            ("test-path", Self::TestPath),
+            ("get-item", Self::GetItem),
+            ("measure-object", Self::MeasureObject),
+        ]
+        .into_iter()
+        .find_map(|(name, cmdlet)| command.eq_ignore_ascii_case(name).then_some(cmdlet))
+    }
+
+    /// Returns whether the arguments stay inside this cmdlet's read-only
+    /// whitelist.
+    fn parameters(self) -> PowerShellParameters {
+        match self {
+            Self::GetContent => PowerShellParameters {
+                switches: &["raw", "asbytestream"],
+                values: &[
+                    "path",
+                    "literalpath",
+                    "totalcount",
+                    "head",
+                    "tail",
+                    "first",
+                    "last",
+                    "readcount",
+                    "encoding",
+                    "delimiter",
+                    "filter",
+                    "include",
+                    "exclude",
+                    "erroraction",
+                ],
+                positional: true,
+            },
+            Self::SelectString => PowerShellParameters {
+                switches: &[
+                    "simplematch",
+                    "casesensitive",
+                    "notmatch",
+                    "allmatches",
+                    "quiet",
+                    "list",
+                    "raw",
+                    "noemphasis",
+                ],
+                values: &[
+                    "pattern",
+                    "path",
+                    "literalpath",
+                    "include",
+                    "exclude",
+                    "encoding",
+                    "context",
+                    "culture",
+                    "erroraction",
+                ],
+                positional: true,
+            },
+            Self::GetLocation => PowerShellParameters {
+                switches: &["stack"],
+                values: &["psprovider", "psdrive", "erroraction"],
+                positional: false,
+            },
+            Self::TestPath => PowerShellParameters {
+                switches: &["isvalid"],
+                values: &[
+                    "path",
+                    "literalpath",
+                    "pathtype",
+                    "filter",
+                    "include",
+                    "exclude",
+                    "newerthan",
+                    "olderthan",
+                    "erroraction",
+                ],
+                positional: true,
+            },
+            Self::GetItem => PowerShellParameters {
+                switches: &["force"],
+                values: &[
+                    "path",
+                    "literalpath",
+                    "filter",
+                    "include",
+                    "exclude",
+                    "stream",
+                    "erroraction",
+                ],
+                positional: true,
+            },
+            Self::MeasureObject => PowerShellParameters {
+                switches: &[
+                    "line",
+                    "word",
+                    "character",
+                    "ignorewhitespace",
+                    "ignorecase",
+                    "allstats",
+                    "sum",
+                    "average",
+                    "maximum",
+                    "minimum",
+                    "standarddeviation",
+                ],
+                values: &["property", "erroraction"],
+                positional: true,
+            },
+        }
+    }
+
+    /// Returns whether one cmdlet call names only read-only parameters.
+    fn arguments_are_read_only(self, args: &[&str]) -> bool {
+        let spec = self.parameters();
+        let mut index = 0;
+        while let Some(arg) = args.get(index).copied() {
+            if arg.is_empty() || arg.starts_with('/') || arg.starts_with("--") {
+                return false;
+            }
+            if let Some(name) = arg.strip_prefix('-') {
+                let name = name.to_ascii_lowercase();
+                if spec.switches.contains(&name.as_str()) {
+                    index += 1;
+                } else if spec.values.contains(&name.as_str()) {
+                    let Some(value) = args.get(index + 1).copied() else {
+                        return false;
+                    };
+                    if !safe_cli_value(value) {
+                        return false;
+                    }
+                    index += 2;
+                } else {
+                    return false;
+                }
+            } else if spec.positional {
+                index += 1;
+            } else {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Returns whether a CLI argument is a plain value rather than an option.
@@ -1871,14 +2060,18 @@ pub fn rule_matches_at_for(
     rule_matches_at_for_target(rule, call, cwd, script, style, false)
 }
 
-/// Matches one rule on a target whose Allow semantics differ from Local/Hosted.
+/// Matches one rule on one target.
+///
+/// An Allow shell prefix uses the same word-boundary and safe-form judgment on
+/// Local, Hosted, and SSH targets; the `_ssh` argument stays for the existing
+/// call sites. An Ask rule keeps the wider textual prefix.
 pub fn rule_matches_at_for_target(
     rule: &RuleView,
     call: &LoopCall,
     cwd: Option<&str>,
     script: Option<&ScriptCall>,
     style: PathStyle,
-    ssh: bool,
+    _ssh: bool,
 ) -> bool {
     if rule.tool != neha_loop::tools::approval_tool(&call.tool) || rule.server.is_some() {
         return false;
@@ -1899,12 +2092,12 @@ pub fn rule_matches_at_for_target(
         // An Ask rule is a textual prefix: broadening its reach only asks
         // more, and existing records may contain partial command words. Only
         // an Allow rule can silently widen permission, so only it needs the
-        // command-word boundary.
-        return if rule.effect == RuleEffect::Allow && ssh {
-            command_prefix_matches(command, prefix)
+        // command-word boundary and the safe-form judgment, on every target.
+        return if rule.effect == RuleEffect::Allow {
+            allow_command_matches(command, prefix, style)
         } else {
-            // Ask rules and every Local/Hosted rule keep the recorded textual
-            // prefix, including a partial command word.
+            // Ask rules keep the recorded textual prefix, including a partial
+            // command word.
             command.trim_start().starts_with(prefix.as_str())
         };
     }
@@ -1943,6 +2136,317 @@ fn command_prefix_matches(command: &str, prefix: &str) -> bool {
         || rest.starts_with([' ', '\t'])
         || prefix.ends_with(' ')
         || prefix.ends_with('\t')
+}
+
+/// Returns whether an Allow shell prefix covers one command.
+///
+/// The command must be a single safe statement, a safe POSIX stderr redirect,
+/// or a pipeline whose right-hand stages are proven read-only. The prefix then
+/// has to match at a command-word boundary against the command as written. On
+/// Windows, where command names ignore ASCII case, the comparison folds case so
+/// a lowercase derived prefix still covers `Get-ChildItem`; the command's path
+/// is never folded, so `./git` or `C:\tmp\git.exe` stays a different command.
+fn allow_command_matches(command: &str, prefix: &str, style: PathStyle) -> bool {
+    let Some(first_stage) = allow_shell_first_stage(command, style) else {
+        return false;
+    };
+    if command_prefix_matches(&first_stage, prefix) {
+        return true;
+    }
+    style == PathStyle::Windows
+        && command_prefix_matches(&fold_first_word(&first_stage), &fold_first_word(prefix))
+}
+
+/// Lowercases ASCII letters in the leading shell word only.
+///
+/// Windows resolves command names case-insensitively, while a subcommand or
+/// argument after the first space keeps its exact spelling.
+fn fold_first_word(text: &str) -> String {
+    let text = text.trim_start_matches([' ', '\t']);
+    match text.find([' ', '\t']) {
+        Some(index) => format!("{}{}", text[..index].to_ascii_lowercase(), &text[index..]),
+        None => text.to_ascii_lowercase(),
+    }
+}
+
+/// Returns the first stage of a shell command whose whole form an Allow prefix
+/// may cover, or `None` when the form needs a one-time User answer.
+///
+/// A safe form is one statement (with POSIX `2>&1` or `2>/dev/null` redirected
+/// away) or a pipeline whose stages after the first are each proven read-only.
+/// Any other statement separator, backgrounding, substitution, redirection,
+/// parenthesis, or unbalanced quote is refused rather than judged by a prefix.
+fn allow_shell_first_stage(command: &str, style: PathStyle) -> Option<String> {
+    if style == PathStyle::Windows && command.contains('\'') {
+        return None;
+    }
+    if has_ambiguous_shell_character(command) {
+        return None;
+    }
+    let stripped = if style == PathStyle::Posix {
+        strip_posix_safe_redirections(command)
+    } else {
+        command.to_owned()
+    };
+    if stripped.trim().is_empty() {
+        return None;
+    }
+    let mut single = false;
+    let mut double = false;
+    let mut pipes = Vec::new();
+    let mut characters = stripped.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        if single {
+            if character == '\'' {
+                single = false;
+            }
+            continue;
+        }
+        if double {
+            match character {
+                '"' => double = false,
+                '`' => return None,
+                '$' if characters.peek().is_some_and(|&(_, next)| next == '(') => {
+                    return None;
+                }
+                '\\' if style == PathStyle::Posix => {
+                    characters.next()?;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            '`' | ';' | '&' | '>' | '<' | '(' | ')' | '\n' | '\r' => return None,
+            '$' if characters.peek().is_some_and(|&(_, next)| next == '(') => {
+                return None;
+            }
+            '\\' if style == PathStyle::Posix => {
+                characters.next()?;
+            }
+            '|' => {
+                if characters.peek().is_some_and(|&(_, next)| next == '|') {
+                    return None;
+                }
+                pipes.push(index);
+            }
+            other
+                if other != ' '
+                    && other != '\t'
+                    && (other.is_whitespace() || other.is_control()) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    if single || double {
+        return None;
+    }
+    let mut stage_start = 0;
+    let mut first = None;
+    for pipe in pipes {
+        let stage = stripped[stage_start..pipe].trim();
+        if stage.is_empty() {
+            return None;
+        }
+        if first.is_none() {
+            first = Some(stage.to_owned());
+        } else if !is_read_only_shell_command_for(stage, style) {
+            return None;
+        }
+        stage_start = pipe + 1;
+    }
+    let stage = stripped[stage_start..].trim();
+    if stage.is_empty() {
+        return None;
+    }
+    match first {
+        Some(first) => {
+            if !is_read_only_shell_command_for(stage, style) {
+                return None;
+            }
+            Some(first)
+        }
+        None => Some(stage.to_owned()),
+    }
+}
+
+/// The canonical first word of one command path.
+///
+/// The basename follows the target's path style, then folds ASCII case (a
+/// Windows command name is case-insensitive, and a POSIX prefix records the
+/// same name for `/usr/bin/git` and `git`), drops a trailing `.exe`, and drops
+/// a trailing version suffix such as `python3.12` or `node20`. An empty result
+/// names nothing.
+fn normalize_shell_word(word: &str, style: PathStyle) -> Option<String> {
+    let base = match style {
+        PathStyle::Posix => word.rsplit('/').next()?,
+        PathStyle::Windows => word.rsplit(['/', '\\']).next()?,
+    };
+    let mut name = base.to_ascii_lowercase();
+    if let Some(stripped) = name.strip_suffix(".exe") {
+        name = stripped.to_owned();
+    }
+    let version_start = name
+        .char_indices()
+        .rev()
+        .take_while(|&(_, character)| character.is_ascii_digit() || character == '.')
+        .last()
+        .map(|(index, _)| index)
+        .unwrap_or(name.len());
+    let suffix = &name[version_start..];
+    if !suffix.is_empty() && suffix.chars().any(|character| character.is_ascii_digit()) {
+        name.truncate(version_start);
+    }
+    if name.is_empty()
+        || !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | '+')
+        })
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Returns whether a normalized first word must never become a lasting rule.
+///
+/// Interpreters, wrappers, and destructive programs can run or destroy whatever
+/// a later word names, so consenting to the program once authorizes far more
+/// than the action the User saw. Shell builtins that change the shell's own
+/// state are refused for the same reason.
+fn unsafe_shell_word(word: &str) -> bool {
+    matches!(
+        word,
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "node"
+            | "ruby"
+            | "perl"
+            | "rm"
+            | "mv"
+            | "dd"
+            | "curl"
+            | "wget"
+            | "sudo"
+            | "env"
+            | "xargs"
+            | "nohup"
+            | "timeout"
+            | "exec"
+            | "eval"
+            | "open"
+            | "start"
+            | "command"
+            | "cd"
+            | "export"
+            | "unset"
+            | "set"
+            | "source"
+            | "alias"
+            | "unalias"
+            | "trap"
+            | "builtin"
+            | "kill"
+            | "time"
+            | "watch"
+            | "nice"
+            | "stdbuf"
+            | "setsid"
+            | "npx"
+            | "pnpx"
+            | "parallel"
+            | "ssh"
+    ) || word.starts_with("python")
+        || word.starts_with("powershell")
+        || word.starts_with("start-")
+}
+
+/// Returns whether a leading shell word is an environment assignment.
+fn looks_like_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// Returns whether a later word names a plain subcommand a lasting prefix can
+/// carry.
+fn safe_prefix_word(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+}
+
+/// The flat subcommand-style CLIs whose lasting prefix carries one subcommand.
+///
+/// `docker` (with its `compose` family) and `neha` (with its family and
+/// subcommand) are handled separately because their prefixes carry three words.
+const SUBCOMMAND_CLIS: [&str; 7] = ["git", "cargo", "npm", "pnpm", "yarn", "kubectl", "gh"];
+
+/// Returns the shell prefix an "Always allow" records for one command.
+///
+/// This is the one authority for both the Approval card's lasting scope and the
+/// Rule it writes. A command that is compound, prefixed by an environment
+/// assignment, starts with an interpreter/wrapper/destructive program, or names
+/// a subcommand CLI without its subcommand (or with a global option before it)
+/// makes no lasting rule at all.
+fn lasting_shell_prefix(command: &str, style: PathStyle) -> Option<String> {
+    let first_stage = allow_shell_first_stage(command, style)?;
+    let words = shell_words(first_stage.trim(), style)?;
+    let first = words.first()?;
+    if looks_like_env_assignment(first) {
+        return None;
+    }
+    let word = normalize_shell_word(first, style)?;
+    if unsafe_shell_word(&word) {
+        return None;
+    }
+    if word == "neha" {
+        let family = words.get(1)?;
+        let subcommand = words.get(2)?;
+        if !safe_prefix_word(family) || !safe_prefix_word(subcommand) {
+            return None;
+        }
+        return Some(format!("{word} {family} {subcommand}"));
+    }
+    if word == "docker" {
+        let subcommand = words.get(1)?;
+        if !safe_prefix_word(subcommand) {
+            return None;
+        }
+        if subcommand.eq_ignore_ascii_case("compose") {
+            let nested = words.get(2)?;
+            if !safe_prefix_word(nested) {
+                return None;
+            }
+            return Some(format!("{word} {subcommand} {nested}"));
+        }
+        return Some(format!("{word} {subcommand}"));
+    }
+    if SUBCOMMAND_CLIS.contains(&word.as_str()) {
+        let subcommand = words.get(1)?;
+        if !safe_prefix_word(subcommand) {
+            return None;
+        }
+        return Some(format!("{word} {subcommand}"));
+    }
+    Some(word)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2514,8 +3018,9 @@ mod tests {
     use neha_record::state::RuleView;
 
     use super::{
-        DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, mcp_tool_is_read_only, rule_covers,
-        rule_covers_for_target, rule_matches, rule_matches_at_for_target,
+        DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, derived_rule, lasting_scope_at,
+        mcp_tool_is_read_only, recorded_derived_rule, rule_covers, rule_covers_for_target,
+        rule_matches, rule_matches_at_for, rule_matches_at_for_target,
     };
 
     fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
@@ -2600,8 +3105,9 @@ mod tests {
             )
         };
 
-        // Local/Hosted keep the textual-prefix contract: a prefix covers its
-        // longer commands and its own exact command word.
+        // A prefix covers a longer Ask at a word boundary. A Local or Hosted
+        // equal-prefix Ask is replaced by the Always allow answer it raised;
+        // SSH keeps it because its textual Ask also covers longer words.
         assert!(covers(
             "shell",
             Some("git"),
@@ -2614,18 +3120,31 @@ mod tests {
             None,
             &ask("shell", Some("git"), None)
         ));
+        assert!(!rule_covers_for_target(
+            &derived("shell", Some("git"), None),
+            &ask("shell", Some("git"), None),
+            PathStyle::Posix,
+            true
+        ));
         assert!(!covers(
             "shell",
             Some("git status"),
             None,
             &ask("shell", Some("git"), None)
         ));
-        // Local/Hosted prefixes are textual, so `git` does cover `github`.
-        assert!(covers(
+        // The Allow `git` no longer matches `github`, so it cannot cover it.
+        assert!(!covers(
             "shell",
             Some("git"),
             None,
             &ask("shell", Some("github"), None)
+        ));
+        // An Ask naming an unsafe form is never covered by a safe Allow.
+        assert!(!covers(
+            "shell",
+            Some("echo"),
+            None,
+            &ask("shell", Some("echo $(rm x)"), None)
         ));
 
         // A tool-only ask is covered only by a tool-only allow.
@@ -2733,25 +3252,87 @@ mod tests {
             command_prefix: Some(prefix.to_owned()),
             ..ask(neha_loop::tools::SHELL, None, None)
         };
-        let matches = |prefix: &str, command: &str| {
+        let matches_for = |prefix: &str, command: &str, style: PathStyle, ssh: bool| {
             rule_matches_at_for_target(
                 &allow(prefix),
                 &call(neha_loop::tools::SHELL, json!({"command": command})),
                 None,
                 None,
-                neha::folder::PathStyle::Posix,
-                true,
+                style,
+                ssh,
             )
         };
+        let matches =
+            |prefix: &str, command: &str| matches_for(prefix, command, PathStyle::Posix, false);
 
-        assert!(matches("ls", "ls"));
-        assert!(matches("ls", "ls /var/log"));
-        assert!(
-            matches("ls", "  ls /var/log"),
-            "leading whitespace stays ignored"
-        );
-        assert!(!matches("ls", "lsof"));
-        assert!(!matches("ls", "lsblk"));
+        // Local/Hosted and SSH share the same Allow judgment.
+        for (style, ssh) in [
+            (PathStyle::Posix, false),
+            (PathStyle::Posix, true),
+            (PathStyle::Windows, false),
+            (PathStyle::Windows, true),
+        ] {
+            assert!(matches_for("ls", "ls", style, ssh));
+            assert!(matches_for("ls", "ls /var/log", style, ssh));
+            assert!(
+                matches_for("ls", "  ls /var/log", style, ssh),
+                "leading whitespace stays ignored"
+            );
+            assert!(!matches_for("ls", "lsof", style, ssh));
+            assert!(!matches_for("ls", "lsblk", style, ssh));
+            assert!(
+                !matches_for("ls", "ls /var/log && id", style, ssh),
+                "an Allow rule never covers a compound command"
+            );
+            assert!(!matches_for("ls", "ls; rm -rf /", style, ssh));
+            assert!(!matches_for("ls", "ls || id", style, ssh));
+            assert!(!matches_for("ls", "ls $(id)", style, ssh));
+            assert!(!matches_for("ls", "ls `id`", style, ssh));
+            assert!(!matches_for("ls", "ls > /tmp/out", style, ssh));
+            assert!(!matches_for("ls", "ls < notes.txt", style, ssh));
+            assert!(!matches_for("ls", "ls\nid", style, ssh));
+            assert!(!matches_for("ls", "ls &", style, ssh));
+            assert!(!matches_for("ls", "ls | sh", style, ssh));
+            assert!(!matches_for("ls", "ls | rm -rf /", style, ssh));
+        }
+        assert!(matches("ls", "ls 2>&1"));
+        assert!(matches("ls", "ls 2>/dev/null"));
+        assert!(matches("ls", "ls 2>&1 | tail -n 20"));
+        assert!(matches("ls", "ls 2>/dev/null | head -40"));
+        assert!(matches("ls", "ls | head"));
+        assert!(matches("ls", "ls | tail -n 20"));
+        assert!(matches("ls", "ls | grep foo"));
+        assert!(matches("ls", "ls | rg foo"));
+        assert!(matches("ls", "ls | wc -l"));
+        assert!(matches("ls", "ls | sort"));
+        assert!(matches("ls", "ls | sort | head"));
+        assert!(matches("cargo test", "cargo test 2>&1 | tail -n 20"));
+        assert!(matches(
+            "cargo test",
+            "cargo test -- --nocapture 2>&1 | tail -n 20"
+        ));
+        assert!(!matches("cargo test", "cargo testx"));
+        // Quoted operators are arguments, not separators.
+        assert!(matches("ls", "ls \"a; b\""));
+        assert!(matches("ls", "ls 'a && b'"));
+        assert!(!matches("ls", "ls \"$(id)\""));
+        assert!(matches("ls", "ls '$(id)'"));
+        // Matching stays on the command as written: a rule for one path does
+        // not cover a different executable that shares its basename.
+        assert!(matches(
+            "/usr/bin/git status",
+            "/usr/bin/git status --short"
+        ));
+        assert!(!matches("git status", "/usr/bin/git status --short"));
+        assert!(!matches("git status", "./git status"));
+        // Windows command names are case-insensitive, so a lowercase derived
+        // prefix covers a differently cased cmdlet.
+        assert!(matches_for(
+            "get-childitem",
+            r"Get-ChildItem C:\Users",
+            PathStyle::Windows,
+            false
+        ));
         // An Ask rule keeps the recorded textual-prefix meaning; broadening an
         // ask is safe and older records may contain a partial command word.
         let ask_rule = RuleView {
@@ -2787,9 +3368,6 @@ mod tests {
         // A prefix that itself contains whitespace keeps its own meaning.
         assert!(matches("git status", "git status --short"));
         assert!(matches("ls ", "ls /var/log"));
-        // The prefix still judges the first word of a compound command; the
-        // SSH guard, not the match, is what turns that command into a card.
-        assert!(matches("ls", "ls /var/log && id"));
     }
 
     #[test]
@@ -3137,11 +3715,28 @@ mod tests {
             ),
             "another command's rule does not"
         );
+        let allow_git = RuleView {
+            effect: RuleEffect::Allow,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("git".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(
+            rule_matches_at_for(&allow_git, &start, None, None, PathStyle::Posix),
+            "an Allow shell rule covers the same managed start at a word boundary"
+        );
+        let compound = call(
+            neha_loop::tools::PROCESS_START,
+            serde_json::json!({"command": "git status; rm -rf /"}),
+        );
+        assert!(
+            !rule_matches_at_for(&allow_git, &compound, None, None, PathStyle::Posix),
+            "the managed start gets the same compound-form refusal"
+        );
     }
 
-    #[test]
-    fn an_always_allow_on_process_start_writes_a_shell_rule() {
-        let view = neha_record::state::ApprovalView {
+    fn shell_view(tool: &str, command: &str) -> neha_record::state::ApprovalView {
+        neha_record::state::ApprovalView {
             approval: Id::new(),
             run: Id::new(),
             bot: Id::new(),
@@ -3154,10 +3749,10 @@ mod tests {
             index: 0,
             step: 1,
             call: "c1".to_owned(),
-            tool: neha_loop::tools::PROCESS_START.to_owned(),
-            arguments: serde_json::json!({"command": "npm test"}),
+            tool: tool.to_owned(),
+            arguments: serde_json::json!({ "command": command }),
             summary: "run".to_owned(),
-            reason: neha::record::ApprovalReason::FirstUseLocal,
+            reason: neha::record::ApprovalReason::Rule,
             ambiguous: false,
             rule: None,
             lasting_scope: None,
@@ -3175,22 +3770,229 @@ mod tests {
             transfer_from_settings: None,
             ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
-            decided: Some(true),
+            decided: None,
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
             decided_outgoing_draft: None,
             expired: false,
             handoff: false,
             seq: Seq::from_i64(2).unwrap(),
-        };
+        }
+    }
+
+    #[test]
+    fn an_always_allow_on_process_start_writes_a_shell_rule() {
+        let mut view = shell_view(neha_loop::tools::PROCESS_START, "npm test");
+        view.reason = neha::record::ApprovalReason::FirstUseLocal;
+        view.decided = Some(true);
         let rule = super::derived_rule(&view, None, PathStyle::Posix).expect("a rule");
         assert_eq!(
             rule.tool,
             neha_loop::tools::SHELL,
             "the lasting answer is a shell rule, so one consent covers both tools"
         );
-        assert_eq!(rule.command_prefix.as_deref(), Some("npm"));
+        assert_eq!(rule.command_prefix.as_deref(), Some("npm test"));
+
+        // A card resumed after a restart reads its recorded scope, including a
+        // managed start's scope, without re-deriving it.
+        view.lasting_scope = Some(neha::record::ApprovalScope::Shell {
+            prefix: "make".to_owned(),
+        });
+        let recorded = recorded_derived_rule(&view, PathStyle::Posix).expect("recorded rule");
+        assert_eq!(recorded.tool, neha_loop::tools::SHELL);
+        assert_eq!(recorded.command_prefix.as_deref(), Some("make"));
+
+        // Without a recorded scope a managed start still offers no lasting rule.
+        view.lasting_scope = None;
+        assert!(recorded_derived_rule(&view, PathStyle::Posix).is_err());
+    }
+
+    #[test]
+    fn shell_prefix_derivation_is_tight_and_shared_with_the_card_scope() {
+        use neha::record::ApprovalScope;
+
+        let cases: &[(&str, PathStyle, Option<&str>)] = &[
+            ("git status", PathStyle::Posix, Some("git status")),
+            ("git status --short", PathStyle::Posix, Some("git status")),
+            ("/usr/bin/git status", PathStyle::Posix, Some("git status")),
+            ("cargo test", PathStyle::Posix, Some("cargo test")),
+            ("npm test", PathStyle::Posix, Some("npm test")),
+            ("pnpm install", PathStyle::Posix, Some("pnpm install")),
+            ("yarn build", PathStyle::Posix, Some("yarn build")),
+            ("kubectl get pods", PathStyle::Posix, Some("kubectl get")),
+            ("gh pr view 1", PathStyle::Posix, Some("gh pr")),
+            ("docker run alpine", PathStyle::Posix, Some("docker run")),
+            (
+                "docker compose up -d",
+                PathStyle::Posix,
+                Some("docker compose up"),
+            ),
+            (
+                "neha task list --json",
+                PathStyle::Posix,
+                Some("neha task list"),
+            ),
+            (
+                "neha page show abc",
+                PathStyle::Posix,
+                Some("neha page show"),
+            ),
+            ("make all", PathStyle::Posix, Some("make")),
+            ("/usr/bin/make all", PathStyle::Posix, Some("make")),
+            (
+                "cargo test 2>&1 | tail -n 20",
+                PathStyle::Posix,
+                Some("cargo test"),
+            ),
+            ("echo 'a; b'", PathStyle::Posix, Some("echo")),
+            (
+                r"C:\tools\git.exe status",
+                PathStyle::Windows,
+                Some("git status"),
+            ),
+            (
+                r"Get-ChildItem C:\Users",
+                PathStyle::Windows,
+                Some("get-childitem"),
+            ),
+            ("", PathStyle::Posix, None),
+            ("   ", PathStyle::Posix, None),
+            ("sh -c 'echo hi'", PathStyle::Posix, None),
+            ("bash script.sh", PathStyle::Posix, None),
+            ("zsh", PathStyle::Posix, None),
+            ("fish -c ls", PathStyle::Posix, None),
+            ("cmd /c dir", PathStyle::Posix, None),
+            ("powershell -Command dir", PathStyle::Posix, None),
+            ("pwsh.exe -c ls", PathStyle::Windows, None),
+            ("python3.12 script.py", PathStyle::Posix, None),
+            ("/usr/bin/python3.12 script.py", PathStyle::Posix, None),
+            ("node app.js", PathStyle::Posix, None),
+            ("ruby x.rb", PathStyle::Posix, None),
+            ("perl x.pl", PathStyle::Posix, None),
+            ("rm -rf target", PathStyle::Posix, None),
+            ("/bin/rm target", PathStyle::Posix, None),
+            ("mv a b", PathStyle::Posix, None),
+            ("dd if=a of=b", PathStyle::Posix, None),
+            ("curl https://example.com", PathStyle::Posix, None),
+            ("wget https://example.com", PathStyle::Posix, None),
+            ("sudo ls", PathStyle::Posix, None),
+            ("env FOO=bar ls", PathStyle::Posix, None),
+            ("xargs rm", PathStyle::Posix, None),
+            ("nohup make", PathStyle::Posix, None),
+        ];
+        for &(command, style, expected) in cases {
+            let card = lasting_scope_at(
+                &call(
+                    neha_loop::tools::SHELL,
+                    serde_json::json!({"command": command}),
+                ),
+                None,
+                style,
+            );
+            let derived = derived_rule(&shell_view(neha_loop::tools::SHELL, command), None, style);
+            match expected {
+                Some(prefix) => {
+                    assert_eq!(
+                        card,
+                        Some(ApprovalScope::Shell {
+                            prefix: prefix.to_owned()
+                        }),
+                        "card scope for {command:?}"
+                    );
+                    let derived = derived.unwrap_or_else(|error| panic!("{command:?}: {error}"));
+                    assert_eq!(derived.tool, neha_loop::tools::SHELL, "{command:?}");
+                    assert_eq!(
+                        derived.command_prefix.as_deref(),
+                        Some(prefix),
+                        "derived rule for {command:?}"
+                    );
+                }
+                None => {
+                    assert_eq!(card, None, "card scope for {command:?}");
+                    assert!(derived.is_err(), "{command:?} must derive no lasting rule");
+                }
+            }
+        }
+
+        // The remaining refusals: wrappers the first matrix left out, leading
+        // environment assignments, unsafe compound syntax, and subcommand CLIs
+        // without a clean subcommand.
+        for command in [
+            "timeout 5 make",
+            "time make",
+            "npx cowsay hi",
+            "exec make",
+            "eval make",
+            "open file",
+            "start calc",
+            "command rm -rf /",
+            "cd /tmp",
+            "export PATH=/tmp",
+            "FOO=bar git status",
+            "FOO=1 make",
+            "git status; rm -rf /",
+            "git status && rm x",
+            "git status || true",
+            "git status $(rm x)",
+            "git status `whoami`",
+            "git status > out",
+            "git status < in",
+            "git status | sh",
+            "git status | rm x",
+            "git status\nrm x",
+            "git",
+            "git -C /repo status",
+            "git --version",
+            "npm --prefix /tmp test",
+            "docker compose",
+            "docker compose -f x up",
+            "neha",
+            "neha task",
+            "neha --help",
+            "neha task --bad",
+            "$CMD foo",
+            "! git status",
+        ] {
+            let style = PathStyle::Posix;
+            assert_eq!(
+                lasting_scope_at(
+                    &call(
+                        neha_loop::tools::SHELL,
+                        serde_json::json!({"command": command})
+                    ),
+                    None,
+                    style,
+                ),
+                None,
+                "{command:?} must offer no lasting scope"
+            );
+            assert!(
+                derived_rule(&shell_view(neha_loop::tools::SHELL, command), None, style).is_err(),
+                "{command:?} must derive no lasting rule"
+            );
+        }
+
+        // PROCESS_START shares the same prefix and persists as a shell rule.
+        let start = call(
+            neha_loop::tools::PROCESS_START,
+            serde_json::json!({"command": "git status"}),
+        );
+        assert_eq!(
+            lasting_scope_at(&start, None, PathStyle::Posix),
+            Some(ApprovalScope::Shell {
+                prefix: "git status".to_owned()
+            })
+        );
+        let derived = derived_rule(
+            &shell_view(neha_loop::tools::PROCESS_START, "git status"),
+            None,
+            PathStyle::Posix,
+        )
+        .expect("a managed start derives a rule");
+        assert_eq!(derived.tool, neha_loop::tools::SHELL);
+        assert_eq!(derived.command_prefix.as_deref(), Some("git status"));
     }
 }
 
@@ -3574,6 +4376,8 @@ mod read_tests {
             "git branch --list",
             "git branch --list -a",
             "grep -R todo src && wc -l src/lib.rs",
+            "ls | sort",
+            "sort -r",
             "find . -name '*.rs'",
             "grep -R 'todo' src",
             "env",
@@ -3662,6 +4466,9 @@ mod read_tests {
             "git branch --list -f main",
             "git branch --list -u origin/main",
             "git branch --list -aD main",
+            "sort -o out.txt",
+            "sort -oout.txt",
+            "sort --output=out.txt",
             "date 010100002026",
             "",
         ] {
@@ -4062,6 +4869,15 @@ mod read_tests {
             "neha page list --json",
             "neha page list --bot 0195a3c4-7b1e-7000-8000-000000000001",
             "neha page show 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha task list",
+            "neha task list --json",
+            "neha board list",
+            "neha board list --json",
+            "neha bot list",
+            "neha computer list",
+            "neha automation list",
+            "neha group list",
+            "neha skill list",
         ] {
             assert!(
                 super::is_read_only_shell_command(command),
@@ -4088,6 +4904,14 @@ mod read_tests {
             "neha page list --bot -x",
             "neha page list --target elsewhere",
             "neha library list --target elsewhere",
+            "neha task",
+            "neha task get abc",
+            "neha task create",
+            "neha task list --bad",
+            "neha task list extra",
+            "neha board delete abc",
+            "neha bot list --json extra",
+            "neha skill list --json x",
             "neha library list; rm -rf /",
             "neha library list > out.txt",
             "sudo neha library list",
@@ -4186,6 +5010,70 @@ mod read_tests {
             !super::is_read_only_shell_command_for(r"Get-ChildItem C:\Users", PathStyle::Posix),
             "a PowerShell cmdlet is not a POSIX read-only command"
         );
+    }
+
+    #[test]
+    fn windows_powershell_read_only_cmdlets_accept_only_safe_parameters() {
+        for command in [
+            r"Get-Content C:\Users\Ada\notes.txt",
+            r#"get-content -Path "C:\Users\Ada\notes.txt" -TotalCount 10"#,
+            r#"Get-Content -LiteralPath "C:\Users\""#,
+            r"Get-Content C:\Users\Ada\notes.txt -Raw",
+            r"Get-Content -Tail 5 C:\logs\app.log",
+            r"Get-Content C:\Users\Ada\notes.txt | Select-String -Pattern foo",
+            r#"Select-String -Pattern "error" -Path C:\logs\app.log"#,
+            r"Get-Location",
+            r"Get-Location -Stack",
+            r"Test-Path C:\Users",
+            r#"Test-Path -LiteralPath "C:\Users\Program Files" -PathType Container"#,
+            r"Get-Item C:\Users\Ada\notes.txt",
+            r"Get-Item -Path C:\Users\Ada\notes.txt -Force",
+            r"Measure-Object -Line -Word -Character",
+            r"Get-Content C:\Users\Ada\notes.txt | Measure-Object -Line",
+        ] {
+            assert!(
+                super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "{command:?} is a read-only PowerShell cmdlet call"
+            );
+        }
+        for command in [
+            r"Get-Content -OutFile out.txt C:\Users\Ada\notes.txt",
+            r"Get-Content -OutVariable captured C:\Users\Ada\notes.txt",
+            r"Get-Content -Wait C:\Users\Ada\notes.txt",
+            r"Get-Content -Path",
+            r"Get-Content -Path -OutFile x",
+            r"Get-Content /s C:\Users",
+            r"Get-Content @args",
+            r"Get-Content 'C:\Users\Ada\notes.txt'",
+            r"Get-Content C:\Users\Ada\notes.txt; Remove-Item C:\Users\Ada\notes.txt",
+            r"Get-Content C:\Users\Ada\notes.txt | Remove-Item",
+            r"Get-Content C:\Users\Ada\notes.txt > out.txt",
+            r"Select-String -OutVariable captured -Pattern foo C:\a.txt",
+            r"Select-String -OutFile out.txt -Pattern foo C:\a.txt",
+            r"Select-String -Pattern -OutFile x",
+            r"Get-Location C:\Users",
+            r"Get-Location -Path C:\Users",
+            r"Test-Path -OutFile out.txt C:\Users",
+            r"Test-Path -OutVariable captured C:\Users",
+            r"Get-Item -OutFile out.txt C:\Users\Ada",
+            r"Measure-Object -OutFile out.txt",
+            r"Measure-Object -OutVariable captured -Line",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "{command:?} must not classify as read-only"
+            );
+        }
+        for command in [
+            r"Get-Content C:\Users\Ada\notes.txt",
+            r"Get-Location",
+            r"Test-Path C:\Users",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Posix),
+                "a PowerShell cmdlet is not a POSIX read-only command: {command:?}"
+            );
+        }
     }
 
     #[test]

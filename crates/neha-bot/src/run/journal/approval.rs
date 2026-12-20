@@ -87,25 +87,31 @@ fn script_metadata<'a>(
 
 /// Returns whether Minimal prompts may skip a routine card for this Run.
 ///
-/// The low-friction answer belongs to an attended private conversation a
-/// person is watching: a 1:1 Chat, or a non-public Group/Board whose only
-/// human member is the acting User. A shared container, another User's Run,
-/// and an unattended Run keep their cards.
+/// The low-friction answer belongs only to the owner's watched solo work
+/// ([`neha_record::state::LocalTrustTier::OwnerWatched`]): a shared container,
+/// another User's Run, a Watcher, and an unattended Schedule keep their cards.
+/// A clean owner Schedule skips only its Local machine actions, in the local
+/// planner and only under the machine's `Allow` policy; it never takes the
+/// generic Minimal skip for Space MCP, management, or Automation writes.
 pub fn minimal_prompts_may_skip(state: &State, run: &neha_record::state::RunView) -> bool {
-    // A Local Computer belongs to its owner. Another User's Run there never
-    // takes the low-friction shortcut, whatever conversation it runs in.
-    if let Some(bot) = state.bots.get(&run.bot) {
-        let home = crate::computer_access::home_computer(run, bot);
-        if state
-            .computers
-            .get(&home)
-            .is_some_and(|computer| computer.kind == "local" && computer.owner != run.acting)
-        {
-            return false;
-        }
-    }
-    state.attended_for_management(run)
-        && neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
+    minimal_prompts_may_skip_with_taint(state, run, run.external_taint == Some(true))
+}
+
+/// Returns whether Minimal prompts may skip a routine card when the caller
+/// knows the Run's live external taint.
+///
+/// External taint is still accepted by callers for future tightening; today
+/// only `OwnerWatched` qualifies and it never skips a tainted Automation
+/// create or update (that hard rule lives with the caller).
+pub fn minimal_prompts_may_skip_with_taint(
+    state: &State,
+    run: &neha_record::state::RunView,
+    _external: bool,
+) -> bool {
+    matches!(
+        state.local_trust_tier(run),
+        neha_record::state::LocalTrustTier::OwnerWatched
+    )
 }
 
 /// Why a Local action another User cannot have answered is refused outright.
@@ -583,8 +589,28 @@ fn plan_approval_bound_with_taint(
     // Space MCP, open web, Library Pages, externalRead scripts, SSH hosts,
     // Watcher/ProcessEvent input, or a Subagent carrying external taint.
     // Reading a Hosted or Local Computer never sets it.
-    let external =
-        crate::computer_access::tainted_outside_computer_with_cold(state, &run, outside_external);
+    let external = run.external_taint == Some(true)
+        || crate::computer_access::tainted_outside_computer_with_cold(
+            state,
+            &run,
+            outside_external,
+        );
+    // One tier decides every Local shortcut and the SSH runtime Allow: the
+    // owner's own watched or scheduled work on their own solo machine. A
+    // schedule that read outside the Space's own machines loses its tier.
+    let tier = if run.acting != computer_view.owner {
+        neha_record::state::LocalTrustTier::Shared
+    } else {
+        match state.local_trust_tier(&run) {
+            neha_record::state::LocalTrustTier::OwnerSchedule if external => {
+                neha_record::state::LocalTrustTier::UnattendedExternal
+            }
+            other => other,
+        }
+    };
+    let watched = tier == neha_record::state::LocalTrustTier::OwnerWatched;
+    let scheduled = tier == neha_record::state::LocalTrustTier::OwnerSchedule;
+    let owner_trusted = watched || scheduled;
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
     // process-write gate below uses it too: a background process outlives the
@@ -595,7 +621,12 @@ fn plan_approval_bound_with_taint(
         && !state.local_run_allowed(log.run);
     let approval_mode = state.approval_mode(log.acting);
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk
-        && minimal_prompts_may_skip(state, &run);
+        && match tier {
+            neha_record::state::LocalTrustTier::OwnerWatched => true,
+            neha_record::state::LocalTrustTier::OwnerSchedule => !external,
+            neha_record::state::LocalTrustTier::UnattendedExternal
+            | neha_record::state::LocalTrustTier::Shared => false,
+        };
     // A transfer that reads from an un-first-used AskFirst Local source asks
     // that source's owner once, unless Minimal prompts already skips routine
     // first-use cards in the owner's watched solo conversation. A target on
@@ -782,10 +813,58 @@ fn plan_approval_bound_with_taint(
         // per-machine policy, a shared container, and an unattended Run.
         if local && writes {
             let policy = state.effective_local_execution_policy(&computer_view);
-            let solo = neha_record::state::StateAccess::is_solo_owner_container(
-                state, run.chat, run.acting,
-            );
-            let attended = state.attended_for_management(&run);
+            let solo = tier != neha_record::state::LocalTrustTier::Shared;
+            // The owner's own Schedule has its own three-mode rule below; the
+            // owner's watched solo work keeps the attended policy shortcut.
+            if scheduled {
+                if cross_run_background && first_use && !never_ask {
+                    return Ok(process_card(
+                        ApprovalReason::Rule,
+                        lasting_scope_at(judged, judged_cwd, style),
+                        false,
+                        false,
+                    ));
+                }
+                if never_ask && policy == LocalExecutionPolicy::Allow {
+                    return Ok(ApprovalPlan::Allow(Dispatched {
+                        script: None,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                        effective_arguments: None,
+                    }));
+                }
+                if approval_mode != neha::record::ApprovalMode::Auto && {
+                    let process_tool = neha_loop::tools::approval_tool(&call.tool);
+                    let process_rules: Vec<RuleView> = state
+                        .rules_of(bot.id)
+                        .into_iter()
+                        .filter(|rule| rule.user == log.acting && rule.tool == process_tool)
+                        .filter(|rule| match rule.computer.or(rule.app_computer) {
+                            Some(covered) => covered == computer,
+                            None => computer == home,
+                        })
+                        .filter(|rule| {
+                            rule_matches_at_for_target(rule, judged, judged_cwd, None, style, false)
+                        })
+                        .cloned()
+                        .collect();
+                    decisive_rule(&process_rules) == Some(Decision::Allow)
+                } {
+                    return Ok(ApprovalPlan::Allow(Dispatched {
+                        script: None,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                        effective_arguments: None,
+                    }));
+                }
+                return Ok(process_card(
+                    ApprovalReason::Rule,
+                    lasting_scope_at(judged, judged_cwd, style),
+                    approval_mode == neha::record::ApprovalMode::Auto,
+                    false,
+                ));
+            }
+            let attended = watched || state.attended_for_management(&run);
             if first_use
                 && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst)
                 && !never_ask
@@ -965,15 +1044,30 @@ fn plan_approval_bound_with_taint(
     // still respect. The ordinary rule logic below answers it.
     // On an SSH Computer only a rule bound to that Computer takes part in the
     // judgement, and the target is the path the host really reaches.
+    // A safe form that a stored Allow rule matches is already judged: the
+    // Allow matcher rejects every compound form and accepts a read-only
+    // pipeline only for its safe first stage, so a wider Ask rule must not
+    // force that pipeline back to a card. A compound form still matches no
+    // Allow rule and keeps the ambiguous guard below.
+    // Only an Allow rule with a command prefix went through that safe-form
+    // check. A whole-tool Allow (no prefix) matches every shell action, so it
+    // must never make a compound form look judged for a wider Ask rule.
+    let safe_allow_form = matches!(
+        call.tool.as_str(),
+        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START
+    ) && matching
+        .iter()
+        .any(|rule| rule.effect == RuleEffect::Allow && rule.command_prefix.is_some());
     let ambiguous_form = if ssh {
         // The SSH guard asks for every execution and write by itself, so no
         // Ask rule signals that a form defeats a prefix. A lasting Allow rule
         // for one command (`ls`) must not cover a compound one (`ls; rm -rf /`):
         // the guard checks the shell form whether or not a rule exists.
-        (ssh_guard && ambiguous_ssh_shell(call))
-            || ambiguous_rule_at(judged, &covering, judged_cwd, style)
+        ((ssh_guard && ambiguous_ssh_shell(call))
+            || ambiguous_rule_at(judged, &covering, judged_cwd, style))
+            && !safe_allow_form
     } else {
-        ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style)
+        ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style) && !safe_allow_form
     };
     // Blind typing a secret into a screen or desktop app resolves every named
     // entry before Approval. Current-Run submissions and grants were just
@@ -1032,8 +1126,7 @@ fn plan_approval_bound_with_taint(
         // A 1:1 Chat and a non-public single-owner Group or Board carry the
         // same trust. A shared container, another User's message, and an
         // unattended Run never take the owner's Allow shortcut.
-        let solo =
-            neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting);
+        let solo = tier != neha_record::state::LocalTrustTier::Shared;
         // The policy dimension: every execution or write changes the machine,
         // including a shell pipeline the classifier proves read-only (it still
         // starts a process). The taint dimension is narrower: a read-only
@@ -1072,10 +1165,12 @@ fn plan_approval_bound_with_taint(
                           review_only: bool| {
             // A Run nobody watches may not answer a rule, review, or
             // first-use card with persistent whole-machine trust. The
-            // owner answers an unattended first-use card once; a watcher
-            // check still records the Bot's first use on replay, but the
-            // card itself offers no lasting machine consent.
-            let lasting = if attended { lasting } else { None };
+            // owner's watched and scheduled solo Runs may; the schedule's
+            // cards carry only narrowed scopes, never whole-machine trust.
+            // The machine owner's first-use answer in a shared Group may
+            // still set that machine's policy, as before.
+            let may_last = owner_trusted || (reason == ApprovalReason::FirstUseLocal && attended);
+            let lasting = if may_last { lasting } else { None };
             let lasting_scope_display = lasting.as_ref().map(display_scope);
             ApprovalPlan::Wait(Box::new(ApprovalCard {
                 bot: bot.id,
@@ -1120,7 +1215,7 @@ fn plan_approval_bound_with_taint(
             // the User answering "Always allow" widens exactly that prefix,
             // and the Ask rule it cannot cover stays for other forms. An
             // unattended Run's answer never lasts.
-            let lasting = attended
+            let lasting = owner_trusted
                 .then(|| lasting_scope_at(judged, judged_cwd, style))
                 .flatten();
             let lasting_scope_display = lasting.as_ref().map(display_scope);
@@ -1181,6 +1276,20 @@ fn plan_approval_bound_with_taint(
             let first_use_read =
                 first_use && policy == LocalExecutionPolicy::AskFirst && !never_ask;
             if first_use_read {
+                if scheduled {
+                    // Auto review leaves the owner's own scheduled reads and
+                    // read-only commands card-free; Standard asks with a
+                    // narrowed rule card instead of a first-use boundary.
+                    if approval_mode == neha::record::ApprovalMode::Auto {
+                        return Ok(ApprovalPlan::Allow(local_dispatched()));
+                    }
+                    return Ok(local_card(
+                        ApprovalReason::Rule,
+                        lasting_scope_at(judged, judged_cwd, style),
+                        false,
+                        false,
+                    ));
+                }
                 return Ok(local_card(
                     ApprovalReason::FirstUseLocal,
                     Some(ApprovalScope::LocalComputer { computer }),
@@ -1190,12 +1299,45 @@ fn plan_approval_bound_with_taint(
             }
             return Ok(ApprovalPlan::Allow(local_dispatched()));
         }
+        // (b2) The owner's own scheduled Run follows three explicit modes:
+        // Auto review hands every mutation (and never a read-only command) to
+        // the reviewer against the schedule prompt; Minimal prompts runs
+        // routines silently after the hard red lines above; Standard reuses
+        // the owner's Allow rules and otherwise asks with a narrowed rule
+        // card that "Always allow" can keep. It never raises a FirstUseLocal,
+        // FirstScriptRun, or Review card, and never offers whole-machine
+        // lasting trust.
+        if scheduled {
+            if approval_mode == neha::record::ApprovalMode::Auto {
+                if !tainted_mutation {
+                    return Ok(ApprovalPlan::Allow(local_dispatched()));
+                }
+                return Ok(local_card(
+                    ApprovalReason::Rule,
+                    lasting_scope_at(judged, judged_cwd, style),
+                    true,
+                    false,
+                ));
+            }
+            if never_ask && policy == LocalExecutionPolicy::Allow {
+                return Ok(ApprovalPlan::Allow(local_dispatched()));
+            }
+            if rule_decision == Some(Decision::Allow) {
+                return Ok(ApprovalPlan::Allow(local_dispatched()));
+            }
+            return Ok(local_card(
+                ApprovalReason::Rule,
+                lasting_scope_at(judged, judged_cwd, style),
+                false,
+                false,
+            ));
+        }
         // A first use the owner must answer is a hard human boundary: external
         // taint can only tighten an approval, never turn this card into an
         // auto-reviewed one. Minimal prompts skips the first-use card of a
         // paired Local Computer only in the owner's watched solo conversation.
         let first_use_card = first_use
-            && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst)
+            && (!solo || !watched || policy == LocalExecutionPolicy::AskFirst)
             && !never_ask;
         if first_use_card {
             return Ok(local_card(
@@ -1210,7 +1352,7 @@ fn plan_approval_bound_with_taint(
         // it; a shared or unattended Run keeps its own boundary card below.
         if script_first
             && !explicit_ask
-            && attended
+            && watched
             && solo
             && policy == LocalExecutionPolicy::AskEvery
             && rule_decision.is_none()
@@ -1233,7 +1375,7 @@ fn plan_approval_bound_with_taint(
         // retired first-use consent as a silent pass, even in the owner's
         // solo conversation. Its stored Allow rules still decide; otherwise
         // the mutation asks, and a configured reviewer may judge it.
-        if !attended {
+        if !watched {
             // A read-only pipeline is not a mutation: a Watcher's fixed `cat`
             // check keeps running without a card.
             if !tainted_mutation {
@@ -1430,6 +1572,56 @@ fn plan_approval_bound_with_taint(
         // A lasting Allow rule bound to this (Bot, acting User, Computer) is
         // the one answer that covers it; a User's Ask rule or a form the prefix
         // cannot judge keeps its ordinary card below.
+        // The owner's "Run directly" policy covers this execution only on
+        // their own solo machine, and only for watched or scheduled work. An
+        // external-tainted write under Auto review still goes to the reviewer.
+        let ssh_runtime_allows = owner_trusted
+            && run.acting == computer_view.owner
+            && neha_record::state::StateAccess::is_solo_owner_container(
+                state, run.chat, run.acting,
+            )
+            && state.effective_local_execution_policy(&computer_view)
+                == LocalExecutionPolicy::Allow;
+        if ssh_runtime_allows {
+            if approval_mode == neha::record::ApprovalMode::Auto && external {
+                return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                    bot: bot.id,
+                    computer,
+                    path_style: style,
+                    chat: run.chat,
+                    reason: ApprovalReason::Review,
+                    ambiguous: false,
+                    rule: None,
+                    lasting_scope: None,
+                    lasting_scope_display: None,
+                    grant_folder: None,
+                    read_grant_folder: None,
+                    transfer_from,
+                    cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
+                    ssh_settings: computer_view.ssh.as_ref().map(|config| {
+                        log.plane
+                            .computer
+                            .ssh_settings_digest(config, &computer_view.workspace)
+                    }),
+                    transfer_from_settings: transfer_from_settings.clone(),
+                    auto_review: true,
+                    review_only: true,
+                    dispatched: Dispatched {
+                        script: identity,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                        effective_arguments: None,
+                    },
+                    outgoing_draft: None,
+                })));
+            }
+            return Ok(ApprovalPlan::Allow(Dispatched {
+                script: identity,
+                mcp: None,
+                computer: (computer != home).then_some(computer),
+                effective_arguments: None,
+            }));
+        }
         match decisive_rule(&matching) {
             Some(Decision::Wait) => {
                 let rule = matching

@@ -195,15 +195,17 @@ proptest! {
             None,
         );
 
-        // On SSH, an equal prefix Ask (`git`) also covers `github` while Allow (`git`)
-        // matches at word boundaries only — so equal prefix MUST NOT be covered.
-        if ssh && ask_prefix == allow_prefix {
-            prop_assert!(!rule_covers_for_target(&derived, &ask_rule, PathStyle::Posix, true));
-        }
-
-        // Soundness: if `derived` claims to cover `ask_rule`, then any command that
-        // matches `ask_rule` MUST also match an Allow rule constructed from `derived`.
-        if rule_covers_for_target(&derived, &ask_rule, PathStyle::Posix, ssh) {
+        // A Local/Hosted equal-prefix Ask is replaced by the Allow an Always
+        // allow writes; on SSH an equal prefix Ask (`git`) also covers `github`
+        // while Allow (`git`) matches at word boundaries only, so it must stay.
+        if ask_prefix == allow_prefix {
+            prop_assert_eq!(
+                rule_covers_for_target(&derived, &ask_rule, PathStyle::Posix, ssh),
+                !ssh
+            );
+        } else if rule_covers_for_target(&derived, &ask_rule, PathStyle::Posix, ssh) {
+            // Soundness: for a strictly longer Ask the Allow must cover every
+            // command the textual-prefix Ask still catches.
             let allow_rule = rule(
                 RuleEffect::Allow,
                 &derived.tool,

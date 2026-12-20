@@ -7,11 +7,31 @@
 
 use neha::record::{
     ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, Author, Event, RuleAdded,
-    RuleRemoved,
+    RuleRemoved, RunOrigin, StandingTrigger,
 };
 
 use super::waits::{self, WaitTransition};
 use super::*;
+
+/// How much quiet trust one Local Computer action carries.
+///
+/// The tier is the one authority for the low-friction Local shortcuts and the
+/// SSH Allow rule. It never replaces [`State::attended_for_management`], which
+/// still guards application control and Space management writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalTrustTier {
+    /// The owner's own watched work in a solo container: a 1:1 Chat, a solo
+    /// Board Task, or a Subagent / `SubagentDelivery` derived from one.
+    OwnerWatched,
+    /// The owner's own scheduled Standing Work (a Schedule, never a Watcher or
+    /// quiet check) and the Subagents it derives, without external taint.
+    OwnerSchedule,
+    /// A Run nobody watches in the owner's solo container: another User, a
+    /// Watcher, a process wake, or an external-tainted schedule.
+    UnattendedExternal,
+    /// A shared container or another User's Run on the owner's machine.
+    Shared,
+}
 
 /// Whether a card is an older Computer MCP card whose summary names its server.
 ///
@@ -166,6 +186,7 @@ where
         decided: None,
         expires_at: data.expires_at,
         review_reason: data.review_reason,
+        review_unavailable: data.review_unavailable,
         outgoing_draft: data.outgoing_draft,
         decided_outgoing_draft: None,
         expired: false,
@@ -326,6 +347,29 @@ where
     // acting User: an answer covers that User's Bots, never the answerer's.
     let group = state.is_threaded_container(chat);
     let solo = crate::state::StateAccess::is_solo_owner_container(state, chat, data.user);
+    // The owner's own Schedule run may answer a legacy first-use card (from a
+    // record written before Schedule runs got their narrowed Rule card)
+    // without a lasting whole-machine offer; its one answer still retires the
+    // Bot's first-use question so the question does not repeat.
+    let owner_schedule = {
+        let run = run_at(state, cold, data.run)?;
+        run.is_some_and(|run| {
+            run.origin == RunOrigin::StandingWork
+                && run.external_taint != Some(true)
+                && run
+                    .origin_standing_work
+                    .or(run.standing_work)
+                    .and_then(|id| state.standing_work_item(&id))
+                    .is_some_and(|work| {
+                        matches!(work.trigger, StandingTrigger::Schedule(_))
+                            && !run.quiet
+                            && work.bot == run.bot
+                            && work.conversation == run.chat
+                            && work.creator == run.acting
+                            && work.prompt_author == Some(run.acting)
+                    })
+        })
+    };
     let run = run_mut_at(
         state,
         cold,
@@ -368,7 +412,8 @@ where
             let consent_owner = state.computer(&consent_computer).map(|view| view.owner);
             if solo
                 && (offered.is_some()
-                    || (quiet_watcher && local_ends.iter().any(|(_, owner)| *owner == acting)))
+                    || (quiet_watcher && local_ends.iter().any(|(_, owner)| *owner == acting))
+                    || owner_schedule)
             {
                 state.insert_first_use_allowed((bot, acting, consent_computer));
             } else {
@@ -795,6 +840,62 @@ impl State {
         waits::run_is_attended(self, run)
     }
 
+    /// Returns the Local trust tier one Run carries on its Home Computer.
+    ///
+    /// The answer is recomputed from the projection on every call, never
+    /// cached, so a roster change tightens or widens it immediately. A Run on
+    /// another User's machine or in a shared container is
+    /// [`LocalTrustTier::Shared`]; the owner's own solo work is watched or
+    /// scheduled only when its origin and captured derivation prove it.
+    /// `attended` for a User Run reads the derived attended set, so a Bot
+    /// handoff never receives the owner's trust.
+    #[must_use]
+    pub fn local_trust_tier(&self, run: &RunView) -> LocalTrustTier {
+        let Some(bot) = self.bots.get(&run.bot) else {
+            return LocalTrustTier::UnattendedExternal;
+        };
+        let home = run.computer.unwrap_or(bot.computer);
+        let owned = self
+            .computers
+            .get(&home)
+            .is_some_and(|computer| computer.owner == run.acting);
+        if !owned || !self.is_solo_owner_container(run.chat, run.acting) {
+            return LocalTrustTier::Shared;
+        }
+        match run.origin {
+            RunOrigin::User if self.attended(run) => LocalTrustTier::OwnerWatched,
+            RunOrigin::BoardTask => LocalTrustTier::OwnerWatched,
+            RunOrigin::Subagent | RunOrigin::SubagentDelivery if run.origin_attended => {
+                LocalTrustTier::OwnerWatched
+            }
+            RunOrigin::StandingWork | RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
+                if run.external_taint == Some(true) {
+                    return LocalTrustTier::UnattendedExternal;
+                }
+                let work_id = run.origin_standing_work.or_else(|| {
+                    (run.origin == RunOrigin::StandingWork)
+                        .then_some(run.standing_work)
+                        .flatten()
+                });
+                match work_id.and_then(|id| self.standing_work.get(&id)) {
+                    Some(work)
+                        if matches!(work.trigger, StandingTrigger::Schedule(_))
+                            && !run.quiet
+                            && !crate::state::taint::watcher_trigger(run)
+                            && work.bot == run.bot
+                            && work.conversation == run.chat
+                            && work.creator == run.acting
+                            && work.prompt_author == Some(run.acting) =>
+                    {
+                        LocalTrustTier::OwnerSchedule
+                    }
+                    _ => LocalTrustTier::UnattendedExternal,
+                }
+            }
+            RunOrigin::User | RunOrigin::ProcessEvent => LocalTrustTier::UnattendedExternal,
+        }
+    }
+
     /// Returns the bounded projection of one Approval whose Run still waits.
     ///
     /// `can_answer` is decided by [`State::approval_refusal`], the one rule the
@@ -832,6 +933,7 @@ impl State {
             reason: view.reason,
             ambiguous: Some(view.ambiguous),
             review_reason: view.review_reason.clone(),
+            review_unavailable: view.review_unavailable,
             outgoing_draft: view.outgoing_draft.clone(),
             decided_outgoing_draft: view.decided_outgoing_draft.clone(),
             cautions: view.cautions.clone(),

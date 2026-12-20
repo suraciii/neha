@@ -941,6 +941,8 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         task: id,
         group,
         root_message: old_thread,
+        origin_message: None,
+        external_taint: None,
         thread: old_thread,
         owner: Id::new(),
         assignee: None,

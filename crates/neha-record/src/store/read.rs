@@ -1025,6 +1025,17 @@ impl StoreReader {
             .memories()
     }
 
+    /// Counts each Bot's active Owner-scoped Memory entries for `owner`.
+    ///
+    /// One grouped read answers every Bot the User owns, so a Bot list never
+    /// queries once per Bot.
+    pub async fn owner_memory_counts(&self, owner: Id) -> Result<HashMap<Id, u32>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::OwnerMemoryCounts { owner })
+            .await?
+            .owner_memory_counts()
+    }
+
     /// Point-reads one Memory entry by primary key.
     pub async fn memory(&self, memory: Id) -> Result<Option<crate::state::MemoryView>, StoreError> {
         self.backend
@@ -1751,6 +1762,9 @@ pub enum ReadRequest {
         bot: Id,
         active_only: bool,
     },
+    OwnerMemoryCounts {
+        owner: Id,
+    },
     Memory {
         memory: Id,
     },
@@ -1853,6 +1867,7 @@ pub enum ReadResponse {
     ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
     Memories(Vec<crate::state::MemoryView>),
     Memory(Box<Option<crate::state::MemoryView>>),
+    OwnerMemoryCounts(HashMap<Id, u32>),
     VaultRequest(Box<Option<crate::state::VaultRequestView>>),
     VaultRequests(Vec<crate::state::VaultRequestView>),
     VaultUses(Vec<Id>),
@@ -2302,6 +2317,13 @@ impl ReadResponse {
         match self {
             Self::Memory(memory) => Ok(*memory),
             _ => Err(Self::wrong_response("Memory")),
+        }
+    }
+
+    pub fn owner_memory_counts(self) -> Result<HashMap<Id, u32>, StoreError> {
+        match self {
+            Self::OwnerMemoryCounts(counts) => Ok(counts),
+            _ => Err(Self::wrong_response("Owner Memory counts")),
         }
     }
 
@@ -2811,6 +2833,8 @@ impl TaskRow {
             assignee: optional_id(self.assignee_id)?,
             tags: json(&self.tags_json)?,
             needs: json(&self.needs_json)?,
+            origin_message: None,
+            external_taint: None,
             state: scalar(self.state)?,
             active_run: optional_id(self.active_run_id)?,
             claimed_by: optional_id(self.claimed_by_id)?,
@@ -2873,6 +2897,8 @@ impl RunRow {
             settles_command: false,
             allow_silent: false,
             origin: scalar(self.origin)?,
+            origin_attended: false,
+            origin_standing_work: None,
             standing_work: optional_id(self.standing_work_id)?,
             quiet: boolean(self.quiet)?,
             standing_command: self.standing_command,

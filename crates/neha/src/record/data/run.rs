@@ -133,6 +133,15 @@ pub struct RunQueued {
     /// The Standing Work that owns this run, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing_work: Option<Id>,
+    /// The Schedule Standing Work a derived Subagent or Delivery came from,
+    /// when one did.
+    ///
+    /// A Subagent inherits it from its parent at queue time; an ordinary
+    /// `SubagentDelivery` carries it so the owner's Schedule keeps its trust
+    /// after the starting Run leaves Hot state. Older records carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin_standing_work: Option<Id>,
     /// Whether this is a quiet Watcher check: no Message, Working state, or push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
@@ -182,6 +191,15 @@ pub struct RunQueued {
     /// tag. Older records and Runs without a UI sender have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    /// Whether this Run starts already tainted by external content.
+    ///
+    /// A Board Task created in a Run that read outside the Space's own
+    /// machines passes its taint to the Run claiming it, so review and the
+    /// taint scans see it from enqueue on. Older records and ordinary Runs
+    /// carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_taint: Option<bool>,
 }
 
 /// The default for record fields written before command snapshots existed.

@@ -234,8 +234,8 @@ impl State {
         StateAccess::may_remove_memory(self, entry, acting)
     }
 
-    /// Returns the bytes of one kind one Bot's memory holds in one scope,
-    /// computed over SQL-fetched memory rows or a cold snapshot.
+    /// Returns the Unicode characters of one kind one Bot's memory holds in
+    /// one scope, computed over SQL-fetched memory rows or a cold snapshot.
     #[must_use]
     pub fn memory_used_in_entries<'a>(
         &self,
@@ -255,7 +255,7 @@ impl State {
                     && entry.scope == scope
                     && entry.scope_id == scope_id
             })
-            .map(|entry| entry.text.len())
+            .map(|entry| entry.text.chars().count())
             .sum()
     }
 

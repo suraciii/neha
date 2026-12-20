@@ -1814,6 +1814,8 @@ impl BoardHarness {
             task: self.task_id,
             group: self.group,
             root_message: self.thread,
+            origin_message: None,
+            external_taint: None,
             thread: self.thread,
             owner: self.owner,
             assignee: Some(self.bot),

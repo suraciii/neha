@@ -116,7 +116,7 @@ pub mod access;
 pub mod approvals;
 pub mod board;
 pub mod overlay;
-pub use approvals::{ApprovalRefusal, GroupApprovalFacts};
+pub use approvals::{ApprovalRefusal, GroupApprovalFacts, LocalTrustTier};
 pub use board::forms_cycle;
 pub mod bots;
 pub mod chats;
@@ -2190,6 +2190,7 @@ mod cold_state_tests {
             decided: None,
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
             decided_outgoing_draft: None,
             expired: false,
@@ -3360,6 +3361,8 @@ mod cold_state_tests {
             task,
             group: chat,
             root_message: chat,
+            origin_message: None,
+            external_taint: None,
             thread: chat,
             owner,
             assignee: None,

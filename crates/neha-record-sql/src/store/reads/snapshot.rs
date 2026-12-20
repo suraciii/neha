@@ -1232,6 +1232,24 @@ pub async fn read_projection_snapshot(
                 .transpose()?;
             Ok(ReadResponse::Memory(Box::new(view)))
         }
+        ReadRequest::OwnerMemoryCounts { owner } => {
+            let mut q = exec.sql();
+            q.push("SELECT m.bot_id, COUNT(*) AS count FROM memories m JOIN bots b ON ")
+                .join_space("b", "m")
+                .push("b.bot_id = m.bot_id WHERE ")
+                .where_space_of("m")
+                .push("b.owner_id = ")
+                .bind(owner)
+                .push(" AND m.superseded = 0 AND m.scope = 'owner' GROUP BY m.bot_id");
+            let mut counts = HashMap::new();
+            for row in exec.fetch_all(q).await? {
+                let bot = required_id(row.get_str("bot_id")?)?;
+                let count = u32::try_from(row.get_i64("count")?)
+                    .map_err(|_| corrupt("Owner Memory count is out of range"))?;
+                counts.insert(bot, count);
+            }
+            Ok(ReadResponse::OwnerMemoryCounts(counts))
+        }
         ReadRequest::VaultRequest { request } => {
             let mut q = exec.sql();
             q.push("SELECT ")

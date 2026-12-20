@@ -1787,3 +1787,163 @@ mod journal_dependency_guard {
         );
     }
 }
+
+#[test]
+fn minimal_prompts_never_skip_a_tainted_automation_write() {
+    use neha::record::{ApprovalMode, ComputerSharing, LocalExecutionPolicy, RunStatus};
+    use neha_record::state::{BotView, ChatView, State};
+
+    let owner = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let computer = neha::id::Id::new();
+    let mut state = State::default();
+    state.bots.insert(
+        bot,
+        serde_json::from_value::<BotView>(serde_json::json!({
+            "id": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": computer,
+            "chat": chat,
+        }))
+        .unwrap(),
+    );
+    state.computers.insert(
+        computer,
+        neha_record::entities::recorded_computer(
+            computer,
+            owner,
+            "local".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "Mac".to_owned(),
+            ComputerSharing::Exclusive,
+            false,
+            None,
+            Some(LocalExecutionPolicy::Allow),
+            None,
+        )
+        .unwrap(),
+    );
+    let chat_view: ChatView = serde_json::from_value(serde_json::json!({
+        "id": chat,
+        "owner": owner,
+        "bot": bot,
+    }))
+    .unwrap();
+    state.chats.insert(chat, chat_view);
+    let run = neha::id::Id::new();
+    let mut run_view: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+        "id": run,
+        "chat": chat,
+        "bot": bot,
+        "acting": owner,
+        "command": neha::id::Id::new(),
+        "message": neha::id::Id::new(),
+        "seq": "1",
+        "status": RunStatus::Running,
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
+    .unwrap();
+    run_view.computer = Some(computer);
+    run_view.origin = neha::record::RunOrigin::User;
+    state.runs.insert(run, run_view.clone());
+    state.attended_runs.insert(run);
+
+    let skips = |state: &State, run: &neha_record::state::RunView, tool: &str, mode| {
+        super::review::minimal_prompts_skips_tainted_write(state, run, tool, mode)
+    };
+    assert!(
+        !skips(
+            &state,
+            &run_view,
+            neha_loop::tools::AUTOMATION_CREATE,
+            ApprovalMode::NeverAsk
+        ),
+        "Minimal prompts never skips a tainted automation_create"
+    );
+    assert!(
+        !skips(
+            &state,
+            &run_view,
+            neha_loop::tools::AUTOMATION_UPDATE,
+            ApprovalMode::NeverAsk
+        ),
+        "Minimal prompts never skips a tainted automation_update"
+    );
+    assert!(
+        skips(&state, &run_view, "remember", ApprovalMode::NeverAsk),
+        "a routine tainted write in owner-watched solo work keeps its skip"
+    );
+    assert!(
+        !skips(&state, &run_view, "remember", ApprovalMode::Standard),
+        "Standard never skips a tainted Standing Work write"
+    );
+    // A clean OwnerSchedule never takes the generic Minimal skip: its Local
+    // machine actions are handled by the local planner under the Allow policy
+    // only, and unattended Space MCP, management, or Automation writes keep
+    // their cards.
+    let work = neha::id::Id::new();
+    state.standing_work.insert(
+        work,
+        neha_record::state::StandingWorkView {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Daily".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+            prompt: "check".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let mut schedule = run_view.clone();
+    schedule.id = neha::id::Id::new();
+    schedule.origin = neha::record::RunOrigin::StandingWork;
+    schedule.standing_work = Some(work);
+    schedule.origin_standing_work = Some(work);
+    assert!(
+        !super::approval::minimal_prompts_may_skip_with_taint(&state, &schedule, false),
+        "a clean OwnerSchedule never takes the generic Minimal skip"
+    );
+    assert!(
+        !super::approval::minimal_prompts_may_skip_with_taint(&state, &schedule, true),
+        "an externally tainted OwnerSchedule never skips in Minimal prompts"
+    );
+    // A shared container keeps its card even in Minimal prompts.
+    state.chats.get_mut(&chat).unwrap().owner = neha::id::Id::new();
+    assert!(!skips(
+        &state,
+        &run_view,
+        "remember",
+        ApprovalMode::NeverAsk
+    ));
+}

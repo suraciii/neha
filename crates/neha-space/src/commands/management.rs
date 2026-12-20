@@ -27,7 +27,53 @@ use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{HasGrants, State, StateAccess, TaskView};
 
+use super::board::{BotTaskOrigin, task_create_from_bot};
 use crate::commands::viewed_computer;
+
+/// Reads the provenance one Bot Run passes to a Task it creates.
+///
+/// The source Message is the Run's own Thread root only when the record proves
+/// its author is the acting User; a Bot-written anchor or synthetic
+/// Automation Message never becomes a trusted Task origin. The external taint
+/// is the Run's current Hot taint level.
+async fn task_origin_for_run(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+) -> Result<BotTaskOrigin, ApiError> {
+    let (message, chat, external_taint) = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let external_taint = neha_record::state::taint::run_external_tainted_hot(&state, log.run);
+        match state.runs.get(&log.run) {
+            Some(run) => (Some(run.message), Some(run.chat), external_taint),
+            None => (None, None, external_taint),
+        }
+    };
+    let origin_message = match (message, chat) {
+        (Some(message), Some(chat)) => match log
+            .store()
+            .reader()
+            .message_by_id(message)
+            .await
+            .map_err(crate::commands::store_error)?
+        {
+            Some(view)
+                if view.chat == chat && view.author == neha::record::Author::User(log.acting) =>
+            {
+                Some(message)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(BotTaskOrigin {
+        bot: log.bot,
+        origin_message,
+        external_taint,
+    })
+}
 
 /// Serves one management call after rechecking the Run's current authority.
 ///
@@ -240,8 +286,16 @@ async fn serve(
         SpaceManagementCall::CreateBoard(_)
         | SpaceManagementCall::UpdateBoard(_)
         | SpaceManagementCall::RouteToBoard(_) => {
-            let (result, queued) =
-                run_composed(&context, &account, action, &fingerprint, &call_for_steps).await;
+            let task_origin = task_origin_for_run(plane, log).await?;
+            let (result, queued) = run_composed(
+                &context,
+                &account,
+                action,
+                &fingerprint,
+                &call_for_steps,
+                task_origin,
+            )
+            .await;
             let result = record_composed(plane, log, command, &fingerprint, result).await;
             (result, queued)
         }
@@ -736,6 +790,7 @@ fn validate_composed_description(call: &SpaceManagementCall) -> Result<(), ApiEr
 }
 
 /// Runs one step of a composed Board write through the real Board handler.
+#[allow(clippy::too_many_arguments)]
 async fn run_board_step(
     context: &crate::commands::CommandContext<'_>,
     account: &crate::identity::Account,
@@ -744,6 +799,7 @@ async fn run_board_step(
     call: &SpaceManagementCall,
     board: Option<Id>,
     step: BoardStep,
+    task_origin: BotTaskOrigin,
 ) -> Result<crate::commands::Outcome, ApiError> {
     let command = step_command(action, &step.label());
     match (call, step) {
@@ -774,13 +830,14 @@ async fn run_board_step(
         (SpaceManagementCall::CreateBoard(arguments), BoardStep::Task(index)) => {
             let board = board.ok_or_else(|| ApiError::internal("the created Board is missing"))?;
             let task = &arguments.tasks[index];
-            crate::commands::task_create(
+            task_create_from_bot(
                 envelope(context, account, command, fingerprint),
                 board,
                 task.text.clone(),
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
+                task_origin,
             )
             .await
         }
@@ -846,13 +903,14 @@ async fn run_board_step(
                 .task
                 .as_ref()
                 .ok_or_else(|| ApiError::internal("the Task step has no Task"))?;
-            crate::commands::task_create(
+            task_create_from_bot(
                 envelope(context, account, command, fingerprint),
                 arguments.board,
                 task.text.clone(),
                 task.assignee,
                 task.tags.clone(),
                 task.needs.clone(),
+                task_origin,
             )
             .await
         }
@@ -870,6 +928,7 @@ async fn run_composed(
     action: Id,
     fingerprint: &str,
     call: &SpaceManagementCall,
+    task_origin: BotTaskOrigin,
 ) -> (Result<Value, ApiError>, Vec<Id>) {
     let Some(steps) = board_steps(call) else {
         return (
@@ -887,8 +946,17 @@ async fn run_composed(
     let mut results = Vec::new();
     let mut committed = Vec::new();
     for step in steps {
-        let outcome =
-            run_board_step(context, account, action, fingerprint, call, board, step).await;
+        let outcome = run_board_step(
+            context,
+            account,
+            action,
+            fingerprint,
+            call,
+            board,
+            step,
+            task_origin,
+        )
+        .await;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {

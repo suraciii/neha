@@ -1,14 +1,14 @@
 //! Personal Model admission.
 //!
 //! A Personal Provider belongs to one User, and the Models it serves belong to
-//! that User's private Bots. The Space can turn Personal Providers off, and a
-//! shared Bot or a Group cannot use one at all. This module owns those three
-//! questions so a Run, a selection, a share, and a Group join cannot answer
-//! them differently.
+//! that User's private Bots. The Space can turn Personal Providers off, a
+//! shared Bot cannot select one, and a Run may use one only for its owner in a
+//! solo owner container. This module owns those questions so a Run, a
+//! selection, and a share cannot answer them differently.
 
 use neha::id::Id;
 
-use neha_record::state::{BotView, ModelView, ProviderView, State};
+use neha_record::state::{BotView, ModelView, ProviderView, State, StateAccess};
 
 /// The refusal a Space gives when it turned Personal Providers off.
 pub(crate) const DISABLED_MESSAGE: &str = "Personal Providers are disabled in this Space";
@@ -20,7 +20,8 @@ pub(crate) enum Refusal {
     Disabled,
     /// The acting User does not own the Model's Provider.
     NotOwner,
-    /// The Bot is shared or joins a Group.
+    /// The Run's container is not the owner's solo 1:1 Chat, solo Group, or
+    /// solo Board.
     NotPrivate,
 }
 
@@ -45,8 +46,13 @@ pub(crate) fn is_personal(model: &ModelView, provider: &ProviderView) -> bool {
     provider.owner.is_some() || model.scope == neha::usage::ProviderScope::Personal
 }
 
-/// Checks whether `bot` may run its selected Personal Model for `acting`.
-pub(crate) fn admit(state: &State, bot: &BotView, acting: Id) -> Result<(), Refusal> {
+/// Checks whether `bot` may run its selected Personal Model in `chat` for
+/// `acting`.
+///
+/// The container decides, not the Bot's memberships: a Bot that belongs to a
+/// shared Group or Board still uses its Personal Model in its own 1:1 Chat,
+/// and the shared container's Run is refused here at the boundary.
+pub(crate) fn admit(state: &State, bot: &BotView, chat: Id, acting: Id) -> Result<(), Refusal> {
     let Some(model) = bot.model.and_then(|model_id| state.models.get(&model_id)) else {
         return Ok(());
     };
@@ -59,8 +65,7 @@ pub(crate) fn admit(state: &State, bot: &BotView, acting: Id) -> Result<(), Refu
     if owner != bot.owner || bot.owner != acting {
         return Err(Refusal::NotOwner);
     }
-    // An owner-only Board can stay private. A single shared Grant changes that.
-    if !state.bot_is_private(bot) {
+    if !state.is_solo_owner_container(chat, acting) {
         return Err(Refusal::NotPrivate);
     }
     Ok(())

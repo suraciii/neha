@@ -995,9 +995,10 @@ impl<'a> StandingOps<'a> {
             command,
             message: standing_run_id(work.work, scheduled_at, true),
             settles_command: false,
-            allow_silent: quiet,
+            allow_silent: true,
             origin: RunOrigin::StandingWork,
             standing_work: Some(work.work),
+            origin_standing_work: None,
             quiet,
             standing_command: if quiet {
                 match &work.trigger {
@@ -1025,6 +1026,7 @@ impl<'a> StandingOps<'a> {
             subagent_title: None,
             subagent_parent: None,
             input: None,
+            external_taint: None,
         };
         Ok(EventDraft::new(
             EventKind::RunQueued,
@@ -1319,7 +1321,11 @@ impl<'a> StandingOps<'a> {
             .await?;
             return Ok(());
         }
-        let Some(before) = previous else {
+        // A first check that exits non-zero is already a finding, not a
+        // baseline: wake the normal Run with its output instead of recording
+        // the failing output as the comparison baseline and staying quiet.
+        let first_check_failed = current.exit_code.is_some_and(|code| code != 0);
+        if previous.is_none() && !first_check_failed {
             self.append(
                 fire_command(work_id, scheduled_at),
                 format!("standing-fire:{work_id}:{scheduled_at}"),
@@ -1335,7 +1341,8 @@ impl<'a> StandingOps<'a> {
             )
             .await?;
             return Ok(());
-        };
+        }
+        let before = previous.as_ref();
         let admission = self.admission(&work, true, Some(check), true).await?;
         if !matches!(admission, Admission::Ready) {
             self.skip_admission(
@@ -1363,9 +1370,9 @@ impl<'a> StandingOps<'a> {
                     &work,
                     scheduled_at,
                     self.expiry.clock().now(),
-                    Some(&before.stdout),
+                    before.map(|shell| shell.stdout.as_str()),
                     Some(&current.stdout),
-                    before.exit_code,
+                    before.and_then(|shell| shell.exit_code),
                     current.exit_code,
                     false,
                 ),
@@ -1407,9 +1414,10 @@ impl<'a> StandingOps<'a> {
             command,
             message: standing_run_id(work.work, scheduled_at, true),
             settles_command: false,
-            allow_silent: false,
+            allow_silent: true,
             origin: RunOrigin::StandingWork,
             standing_work: Some(work.work),
+            origin_standing_work: None,
             quiet: false,
             standing_command: None,
             standing_interval: None,
@@ -1423,6 +1431,7 @@ impl<'a> StandingOps<'a> {
             subagent_title: None,
             subagent_parent: None,
             input: None,
+            external_taint: None,
         };
         Ok(EventDraft::new(
             EventKind::RunQueued,
@@ -1670,27 +1679,38 @@ fn standing_instruction(
 ) -> String {
     if quiet {
         return format!(
-            "Standing Work Watcher check for {}. Original scheduled time: {}. Check time: {}. Run the configured command once and do not start any other work.",
+            "Automation Watcher check for {}. Original scheduled time: {}. Check time: {}. Run the configured command once and do not start any other work.",
             work.name, scheduled_at, now
         );
     }
     let mut text = format!(
-        "Standing Work {} was triggered. Original scheduled time: {}. Current time: {}. Work on this without asking for attendance; requests expire under the unattended policy.\n\nStanding Work instruction:\n{}",
+        "Automation {} was triggered. Original scheduled time: {}. Current time: {}. Work on this without asking for attendance; requests expire under the unattended policy. If nothing needs the user's attention, reply with NO_REPLY and end quietly.\n\nAutomation instruction:\n{}",
         work.name, scheduled_at, now, work.prompt
     );
-    if let (Some(before), Some(after)) = (before, after) {
-        text.push_str("\n\nThe Watcher command output changed.");
-        if before_exit != after_exit {
-            text.push_str(&format!(
-                "\n\nexit code changed from {} to {}.",
-                before_exit.map_or_else(|| "none".to_owned(), |code| code.to_string()),
-                after_exit.map_or_else(|| "none".to_owned(), |code| code.to_string())
-            ));
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            text.push_str("\n\nThe Watcher command output changed.");
+            if before_exit != after_exit {
+                text.push_str(&format!(
+                    "\n\nexit code changed from {} to {}.",
+                    before_exit.map_or_else(|| "none".to_owned(), |code| code.to_string()),
+                    after_exit.map_or_else(|| "none".to_owned(), |code| code.to_string())
+                ));
+            }
+            text.push_str("\n\nPrevious output (data):\n");
+            text.push_str(before);
+            text.push_str("\n\nCurrent output (data):\n");
+            text.push_str(after);
         }
-        text.push_str("\n\nPrevious output (data):\n");
-        text.push_str(before);
-        text.push_str("\n\nCurrent output (data):\n");
-        text.push_str(after);
+        (None, Some(after)) => {
+            text.push_str("\n\nThe first Watcher check failed.");
+            if let Some(code) = after_exit {
+                text.push_str(&format!("\n\nexit code: {code}."));
+            }
+            text.push_str("\n\nCurrent output (data):\n");
+            text.push_str(after);
+        }
+        _ => {}
     }
     text
 }

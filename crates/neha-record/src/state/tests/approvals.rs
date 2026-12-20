@@ -2148,3 +2148,481 @@ fn a_denied_mcp_call_keeps_its_complete_arguments() {
         })
     );
 }
+
+#[test]
+fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
+    use crate::state::LocalTrustTier;
+    use neha::record::StandingTrigger;
+
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    a_user(&mut state, owner, 4);
+    let computer = state.hot.bots[&bot].computer;
+    state
+        .hot
+        .computers
+        .get_mut(&computer)
+        .expect("the Computer")
+        .owner = owner;
+
+    // A 1:1 User message is attended only while the derived attended set holds
+    // the Run: a Bot handoff or a removed mark never receives owner trust.
+    let user_message = Id::new();
+    let user_run = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": user_message,
+                "chat": chat,
+                "text": "check",
+                "run": user_run,
+            }),
+            10,
+        ))
+        .unwrap();
+    let mut data = run_data(chat, bot, user_run);
+    data["message"] = serde_json::json!(user_message);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            11,
+        ))
+        .unwrap();
+    let tier = |state: &ReplayState, run: Id| state.hot.local_trust_tier(&state.hot.runs[&run]);
+    assert_eq!(tier(&state, user_run), LocalTrustTier::OwnerWatched);
+    state.hot.attended_runs.remove(&user_run);
+    assert_eq!(
+        tier(&state, user_run),
+        LocalTrustTier::UnattendedExternal,
+        "a User origin without the derived attended mark is unattended"
+    );
+
+    // An attended parent's Subagent and its Delivery inherit watched trust
+    // even after the parent leaves Hot state; an unattended parent's do not.
+    state.hot.attended_runs.insert(user_run);
+    let child = Id::new();
+    let mut child_data = run_data(chat, bot, child);
+    child_data["origin"] = serde_json::json!("subagent");
+    child_data["subagent"] = serde_json::json!(Id::new());
+    child_data["subagent_parent"] = serde_json::json!(user_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            child_data,
+            12,
+        ))
+        .unwrap();
+    assert!(state.hot.runs[&child].origin_attended);
+    assert_eq!(tier(&state, child), LocalTrustTier::OwnerWatched);
+
+    let delivery = Id::new();
+    let mut delivery_data = run_data(chat, bot, delivery);
+    delivery_data["origin"] = serde_json::json!("subagent_delivery");
+    delivery_data["subagent_parent"] = serde_json::json!(user_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            delivery_data,
+            13,
+        ))
+        .unwrap();
+    assert!(state.hot.runs[&delivery].origin_attended);
+    assert_eq!(tier(&state, delivery), LocalTrustTier::OwnerWatched);
+
+    state.hot.attended_runs.remove(&user_run);
+    let untracked_child = Id::new();
+    let mut child_data = run_data(chat, bot, untracked_child);
+    child_data["origin"] = serde_json::json!("subagent");
+    child_data["subagent"] = serde_json::json!(Id::new());
+    child_data["subagent_parent"] = serde_json::json!(user_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            child_data,
+            14,
+        ))
+        .unwrap();
+    assert!(!state.hot.runs[&untracked_child].origin_attended);
+    assert_eq!(
+        tier(&state, untracked_child),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // A solo Board Task is watched; adding a second human makes it shared.
+    let board = Id::new();
+    state
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Work",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+            15,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+            16,
+        ))
+        .unwrap();
+    let board_run = Id::new();
+    let mut board_data = run_data(board, bot, board_run);
+    board_data["origin"] = serde_json::json!("board_task");
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            board_data,
+            17,
+        ))
+        .unwrap();
+    assert_eq!(tier(&state, board_run), LocalTrustTier::OwnerWatched);
+    let other = Id::new();
+    a_user(&mut state, other, 17);
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "principal": {"kind": "user", "id": other},
+                "role": "read",
+            }),
+            18,
+        ))
+        .unwrap();
+    assert_eq!(tier(&state, board_run), LocalTrustTier::Shared);
+
+    // Another User's action on the owner's machine is shared trust.
+    let mut acting_run = state.hot.runs[&user_run].clone();
+    state.hot.attended_runs.insert(user_run);
+    acting_run.acting = other;
+    assert_eq!(
+        state.hot.local_trust_tier(&acting_run),
+        LocalTrustTier::Shared
+    );
+    let mut computer_owned = state.hot.runs[&user_run].clone();
+    state
+        .hot
+        .computers
+        .get_mut(&computer)
+        .expect("the Computer")
+        .owner = other;
+    assert_eq!(
+        state.hot.local_trust_tier(&computer_owned),
+        LocalTrustTier::Shared
+    );
+    computer_owned.computer = Some(computer);
+    state
+        .hot
+        .computers
+        .get_mut(&computer)
+        .expect("the Computer")
+        .owner = owner;
+    assert_eq!(
+        state.hot.local_trust_tier(&computer_owned),
+        LocalTrustTier::OwnerWatched
+    );
+
+    // The owner's own Schedule is scheduled trust, never for a Watcher, a
+    // quiet check, an externally tainted Run, or a prompt edited by another.
+    let work = Id::new();
+    state.hot.standing_work.insert(
+        work,
+        crate::state::StandingWorkView {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Daily".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+            prompt: "check the build".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::from_i64(19).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let schedule_run = Id::new();
+    let mut schedule_data = run_data(chat, bot, schedule_run);
+    schedule_data["origin"] = serde_json::json!("standing_work");
+    schedule_data["standing_work"] = serde_json::json!(work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            schedule_data,
+            20,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.hot.runs[&schedule_run].origin_standing_work,
+        Some(work)
+    );
+    assert_eq!(tier(&state, schedule_run), LocalTrustTier::OwnerSchedule);
+
+    let derived = Id::new();
+    let mut derived_data = run_data(chat, bot, derived);
+    derived_data["origin"] = serde_json::json!("subagent");
+    derived_data["subagent"] = serde_json::json!(Id::new());
+    derived_data["subagent_parent"] = serde_json::json!(schedule_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            derived_data,
+            21,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.hot.runs[&derived].origin_standing_work,
+        Some(work),
+        "a Subagent inherits its parent's Schedule"
+    );
+    assert_eq!(tier(&state, derived), LocalTrustTier::OwnerSchedule);
+
+    state
+        .hot
+        .runs
+        .get_mut(&schedule_run)
+        .unwrap()
+        .external_taint = Some(true);
+    assert_eq!(
+        tier(&state, schedule_run),
+        LocalTrustTier::UnattendedExternal,
+        "an externally tainted Schedule loses scheduled trust"
+    );
+    state
+        .hot
+        .runs
+        .get_mut(&schedule_run)
+        .unwrap()
+        .external_taint = None;
+    state.hot.runs.get_mut(&schedule_run).unwrap().quiet = true;
+    assert_eq!(
+        tier(&state, schedule_run),
+        LocalTrustTier::UnattendedExternal
+    );
+    state.hot.runs.get_mut(&schedule_run).unwrap().quiet = false;
+    state
+        .hot
+        .standing_work
+        .get_mut(&work)
+        .unwrap()
+        .prompt_author = Some(other);
+    assert_eq!(
+        tier(&state, schedule_run),
+        LocalTrustTier::UnattendedExternal
+    );
+    state
+        .hot
+        .standing_work
+        .get_mut(&work)
+        .unwrap()
+        .prompt_author = Some(owner);
+    state.hot.standing_work.get_mut(&work).unwrap().trigger =
+        StandingTrigger::Watch(neha::record::StandingWatch {
+            command: "true".to_owned(),
+            every_seconds: 300,
+        });
+    assert_eq!(
+        tier(&state, schedule_run),
+        LocalTrustTier::UnattendedExternal,
+        "a Watcher never carries scheduled trust"
+    );
+}
+
+#[test]
+fn owner_schedule_first_use_answer_retires_the_bots_first_use() {
+    use neha::record::{RunOrigin, StandingTrigger};
+
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    state.hot.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let work = Id::new();
+    state.hot.standing_work.insert(
+        work,
+        crate::state::StandingWorkView {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Daily".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+            prompt: "check the build".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::from_i64(2).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let run = Id::new();
+    let mut queued = run_data(chat, bot, run);
+    queued["origin"] = serde_json::json!("standing_work");
+    queued["standing_work"] = serde_json::json!(work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            queued,
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            11,
+        ))
+        .unwrap();
+    let mut requested = approval_requested(chat, bot, computer, owner, run, Id::new());
+    requested["reason"] = serde_json::json!("first_use_local");
+    requested["tool"] = serde_json::json!("shell");
+    let approval = serde_json::from_value(requested["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            12,
+        ))
+        .unwrap();
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        13,
+    );
+    assert!(
+        state
+            .hot
+            .first_use_allowed
+            .contains(&(bot, owner, computer)),
+        "an OwnerSchedule first-use answer retires the Bot first use instead of looping"
+    );
+    assert!(!state.hot.local_run_allowed(run));
+    assert!(state.hot.owner_computer_allowed.is_empty());
+    assert_eq!(state.hot.runs[&run].origin, RunOrigin::StandingWork);
+}
+
+#[test]
+fn approval_review_unavailable_projects_and_old_records_default_false() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let approval = Id::new();
+    let mut data = approval_requested(chat, bot, computer, owner, run, approval);
+    data["review_reason"] = serde_json::json!("the reviewer was unavailable");
+    data["review_unavailable"] = serde_json::json!(true);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let view = state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == approval)
+        .cloned()
+        .expect("the approval");
+    assert!(view.review_unavailable);
+    let audience = state
+        .hot
+        .approval_audience(&view, owner)
+        .expect("the audience view");
+    assert!(audience.review_unavailable);
+
+    // A record written before the field existed reads false.
+    let old_run = Id::new();
+    seq = start_run(&mut state, bot, owner, chat, old_run, seq);
+    let old_approval = Id::new();
+    let old = approval_requested(chat, bot, computer, owner, old_run, old_approval);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            old,
+            seq,
+        ))
+        .unwrap();
+    let old_view = state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == old_approval)
+        .cloned()
+        .expect("the old approval");
+    assert!(!old_view.review_unavailable);
+    assert!(
+        !state
+            .hot
+            .approval_audience(&old_view, owner)
+            .expect("the old audience view")
+            .review_unavailable
+    );
+}

@@ -80,6 +80,24 @@ pub struct TaskCreated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source_message: Option<Id>,
+    /// The verified User Message the Task was created from, when it came from
+    /// one.
+    ///
+    /// Only a Message authored by the acting User is recorded; a Bot-written
+    /// Thread root or Task text is never trusted as the origin. A record
+    /// written before the field existed reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin_message: Option<Id>,
+    /// Whether the creating Run had read external content.
+    ///
+    /// A Bot Run that read outside the Space's own machines passes the taint
+    /// to the Task it creates, so a later Run claiming the Task stays external
+    /// from enqueue on. A record written before the field existed reads as
+    /// false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_taint: Option<bool>,
 }
 
 /// The data of `neha.task.updated`.

@@ -1183,6 +1183,7 @@ impl BotModelPort for BareModelClient {
         _store: Option<&'a dyn RecordBackend>,
         _state: StateRef<'a>,
         _bot: &'a BotView,
+        _chat: Id,
         _acting: Id,
         _default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
@@ -1317,7 +1318,7 @@ impl PlaneModel {
                 "this Bot uses a Personal Model that is only usable by its owner",
             ),
             Refusal::NotPrivate => BotError::invalid_argument(
-                "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
+                "a Personal Model can only run in the owner's own Chat, solo Group, or solo Board; switch this Bot to a Space or Deployment Model",
             ),
         }
     }
@@ -1327,6 +1328,7 @@ impl PlaneModel {
         store: Option<&dyn neha_record_sql::store::RecordBackend>,
         state: StateRef<'_>,
         bot: &BotView,
+        chat: Id,
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> Result<ResolvedRunModel, BotError> {
@@ -1345,7 +1347,7 @@ impl PlaneModel {
                         "the Bot's Model has no Provider; choose another Model",
                     )
                 })?;
-            crate::model::personal::admit(&state, bot, acting)
+            crate::model::personal::admit(&state, bot, chat, acting)
                 .map_err(|refusal| self.personal_refusal(refusal))?;
             Ok(Some((model, provider)))
         };
@@ -1591,10 +1593,11 @@ impl BotModelPort for PlaneModel {
         store: Option<&'a dyn neha_record_sql::store::RecordBackend>,
         state: StateRef<'a>,
         bot: &'a BotView,
+        chat: Id,
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
-        Box::pin(self.resolve_run_model(store, state, bot, acting, default_thinking))
+        Box::pin(self.resolve_run_model(store, state, bot, chat, acting, default_thinking))
     }
 }
 

@@ -33,6 +33,8 @@ fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state
         command: Id::new(),
         settles_command: true,
         origin: neha::record::RunOrigin::User,
+        origin_attended: false,
+        origin_standing_work: None,
         standing_work: None,
         quiet: false,
         standing_command: None,

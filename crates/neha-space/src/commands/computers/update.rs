@@ -845,12 +845,13 @@ pub(crate) async fn computer_rename(
     })
 }
 
-/// Chooses how much a Local Computer's owner lets their Bots do there.
+/// Chooses how much a Local or SSH Computer's owner lets their Bots do there.
 ///
 /// The machine runs actions natively as its own user, so the policy is the
 /// owner's standing consent for it. Only the owner records one, and only for a
-/// Local Computer: a Hosted Computer is fenced by its container, and an SSH
-/// Computer has no Neha runtime whose conduct a policy could describe.
+/// Local or SSH Computer: a Hosted Computer is fenced by its container. An SSH
+/// Computer offers asking every time or running directly; it has no first-use
+/// question, so it refuses the Local-only ask-once policy.
 pub(crate) async fn computer_execution_policy_set(
     context: &CommandContext<'_>,
     account: &Account,
@@ -863,11 +864,6 @@ pub(crate) async fn computer_execution_policy_set(
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
-    }
-    if policy == neha::record::LocalExecutionPolicy::Disabled {
-        return Err(ApiError::invalid_argument(
-            "the Paused execution policy was removed; use allow, ask_first, or ask_every",
-        ));
     }
     let current = {
         let state = context
@@ -882,13 +878,25 @@ pub(crate) async fn computer_execution_policy_set(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        if view.kind != "local" {
+        if !matches!(view.kind.as_str(), "local" | "ssh") {
             return Err(ApiError::invalid_argument(
-                "only a Local Computer has an execution policy",
+                "only a Local or SSH Computer has an execution policy",
             ));
         }
         view
     };
+    if policy == neha::record::LocalExecutionPolicy::Disabled {
+        return Err(ApiError::invalid_argument(if current.kind == "ssh" {
+            "the Paused execution policy was removed; use allow or ask_every"
+        } else {
+            "the Paused execution policy was removed; use allow, ask_first, or ask_every"
+        }));
+    }
+    if current.kind == "ssh" && policy == neha::record::LocalExecutionPolicy::AskFirst {
+        return Err(ApiError::invalid_argument(
+            "an SSH Computer cannot use ask_first; use allow or ask_every",
+        ));
+    }
     let mut updated = current;
     updated.execution_policy = Some(policy);
     let result = json!(viewed_computer(

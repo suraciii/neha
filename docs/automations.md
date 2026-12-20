@@ -15,7 +15,7 @@ A Schedule can also repeat at a local time on a workday calendar. Ask for a Chin
 
 Each Space node reads `NEHA_WORKDAY_CALENDARS` from its own environment when it computes the next run, so a Cluster must name the same file on every node. A node with a different file or none at all schedules a different time for the same Automation. A file that is malformed or cannot be read is reported in the log when the node starts and is not used.
 
-A Watcher runs one command on the Bot's Computer. Its first check saves a baseline. Later checks compare standard output and the exit code with that baseline.
+A Watcher runs one command on the Bot's Computer. Its first check saves a baseline, unless that first check exits with a non-zero code and starts a normal Run with the output. Later checks compare standard output and the exit code with that baseline.
 
 An unchanged Watcher check starts no Bot work, writes no Message, changes no Working or unread state, sends no Notification, uses no Model, and counts as no failure. When the output or exit code changes, the Bot starts one normal Run and receives the values from before and after the change.
 
@@ -60,6 +60,8 @@ A Firing is `skipped` when an earlier Run is still active, the Automation is pau
 Every started Firing runs as the User who created the Automation. Its result returns to the Chat or Group where you created it, and its Notification goes to you.
 
 A Bot Message that reports an Automation's result carries one quiet line above its bubble, `Automation · <name>`. Every reader of the Chat or Group sees the line. It names the Automation as the Message recorded it, so renaming or deleting the Automation changes no Message already written.
+
+A Run that finds nothing the User needs to know replies with `NO_REPLY` and ends silently: no Bot Message appears, no Notification or channel push is sent, and the Firing history still records the Run as succeeded. A failed Run always reports its failure.
 
 These Runs are Unattended Runs. An Approval, Question, or Credential request expires after 30 minutes by default; the Space's Operator can change that period. See [Approvals](approvals.md#if-nobody-answers).
 

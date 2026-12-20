@@ -350,15 +350,15 @@ async fn an_ambiguous_form_asks_before_the_first_use_card() {
     wait_status(&mut local.socket, run, "waiting").await;
 
     // The explicit Ask rule outranks the machine's first-use question: the
-    // compound form cannot be judged by a prefix and must ask. The answer may
-    // still widen the first word it names, while the Ask rule it cannot cover
-    // stays for other forms.
+    // compound form cannot be judged by a prefix and must ask. It cannot make
+    // a lasting prefix, so the card offers no Always allow and the answer
+    // covers this one action only.
     let approval = approval_for_run(&mut local.socket, run).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["ambiguous"], true);
     assert!(
-        approval["lasting_scope"].get("shell").is_some(),
-        "the card names the prefix an Always allow would widen: {approval}"
+        approval["lasting_scope"].is_null(),
+        "a compound command offers no lasting scope: {approval}"
     );
     decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
     let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;

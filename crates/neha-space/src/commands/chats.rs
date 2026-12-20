@@ -67,6 +67,7 @@ pub(crate) async fn group_create(
     if bots.len() > 10 {
         return Err(ApiError::invalid_argument("a Group holds at most ten Bots"));
     }
+    let shared = arguments.public || !users.is_empty();
     {
         let state = context
             .state
@@ -78,7 +79,7 @@ pub(crate) async fn group_create(
             }
         }
         for bot in &bots {
-            require_group_bot_access(&state, *bot, account.id)?;
+            require_group_bot_access(&state, *bot, account.id, shared)?;
         }
     }
     let description = super::check_description(arguments.description, false)?;
@@ -245,7 +246,7 @@ pub(crate) async fn group_member_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    {
+    let was_shared = {
         let state = context
             .state
             .read()
@@ -277,7 +278,7 @@ pub(crate) async fn group_member_add(
                 }
             }
             GroupMemberRef::Bot { id } => {
-                require_group_bot_access(&state, id, account.id)?;
+                require_group_bot_access(&state, id, account.id, state.is_shared_container(group))?;
                 if view
                     .members
                     .iter()
@@ -289,7 +290,8 @@ pub(crate) async fn group_member_add(
                 }
             }
         }
-    }
+        state.is_shared_container(group)
+    };
     let principal = match member {
         GroupMemberRef::User { id } => GroupPrincipal::User { id },
         GroupMemberRef::Bot { id } => GroupPrincipal::Bot { id },
@@ -316,6 +318,18 @@ pub(crate) async fn group_member_add(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    // A group that just gained another human stops the background processes
+    // its Bots kept on Granted Computers; Home Computer processes keep running.
+    if !was_shared && {
+        context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .is_shared_container(group)
+    } {
+        crate::commands::computers::stop_granted_computer_background_processes(context, group)
+            .await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1389,7 +1403,7 @@ pub(crate) async fn group_grant_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let affected = {
+    let (affected, was_shared) = {
         let state = context
             .state
             .read()
@@ -1428,11 +1442,17 @@ pub(crate) async fn group_grant_set(
                 if role != GroupRole::Post {
                     return Err(ApiError::invalid_argument("a Bot holds Post"));
                 }
-                require_group_bot_access(&state, id, account.id)?;
-                if !view
+                let already_member = view
                     .members
                     .iter()
-                    .any(|member| matches!(member.member, GroupMemberRef::Bot { id: held } if held == id))
+                    .any(|member| matches!(member.member, GroupMemberRef::Bot { id: held } if held == id));
+                require_group_bot_access(
+                    &state,
+                    id,
+                    account.id,
+                    !already_member && state.is_shared_container(group),
+                )?;
+                if !already_member
                     && view
                         .members
                         .iter()
@@ -1473,7 +1493,7 @@ pub(crate) async fn group_grant_set(
                 }
             }
         }
-        affected
+        (affected, state.is_shared_container(group))
     };
     let (mut drafts, confirmations, _guards) = match &affected {
         Some(StopGroup::User(id)) => {
@@ -1518,6 +1538,18 @@ pub(crate) async fn group_grant_set(
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    // A Group that just became shared stops the background processes its Bots
+    // kept on Granted Computers; Home Computer processes keep running.
+    if !was_shared && {
+        context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .is_shared_container(group)
+    } {
+        crate::commands::computers::stop_granted_computer_background_processes(context, group)
+            .await;
     }
     // Lowering a Group role ends the background processes of the Users who
     // lost Post as well as the Runs the cascade above stopped. An Owner and an
@@ -2094,4 +2126,257 @@ pub(crate) async fn conversation_read(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::surface::CommandCall;
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    use super::*;
+    use crate::commands::execute;
+    use crate::commands::fixtures::TestSpace;
+    use crate::identity::{Account, Session};
+
+    fn process_row(
+        computer: Id,
+        bot: Id,
+        chat: Id,
+        acting: Id,
+        session: &str,
+    ) -> BackgroundProcessRow {
+        BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session.to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: acting,
+            owner_key: "owner".to_owned(),
+            label: String::new(),
+            command_summary: "sleep 5".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        }
+    }
+
+    struct SharedTransitionFixture {
+        space: TestSpace,
+        owner: Account,
+        other: Account,
+        home: Id,
+        granted: Id,
+        bot: Id,
+        group: Id,
+    }
+
+    async fn shared_transition_fixture() -> SharedTransitionFixture {
+        let space = TestSpace::open().await;
+        let (owner, other, home, granted, bot, chat, group) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        space
+            .record(
+                Id::new(),
+                "solo-group-shared-transition",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(other),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": home, "owner": owner, "kind": "local",
+                            "workspace": "/tmp/home", "name": "Home",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": granted, "owner": owner, "kind": "local",
+                            "workspace": "/tmp/granted", "name": "Granted",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot, "owner": owner, "name": "Scout",
+                            "computer": home, "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerGrantAdded,
+                        Author::User(owner),
+                        json!({"computer": granted, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Solo"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        SharedTransitionFixture {
+            space,
+            owner: Account {
+                id: owner,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                is_admin: true,
+            },
+            other: Account {
+                id: other,
+                display_name: "Bo".to_owned(),
+                role: neha::role::Role::Member,
+                is_admin: false,
+            },
+            home,
+            granted,
+            bot,
+            group,
+        }
+    }
+
+    fn session() -> Session {
+        Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn sharing_a_solo_group_stops_only_processes_on_granted_computers() {
+        let fixture = shared_transition_fixture().await;
+        let store = &fixture.space.plane.store;
+        for (computer, session) in [
+            (fixture.granted, "granted-process"),
+            (fixture.home, "home-process"),
+        ] {
+            store
+                .insert_background_process(process_row(
+                    computer,
+                    fixture.bot,
+                    fixture.group,
+                    fixture.owner.id,
+                    session,
+                ))
+                .await
+                .unwrap();
+        }
+        execute(
+            &fixture.space.context(),
+            &fixture.owner,
+            &session(),
+            Id::new(),
+            CommandCall::GroupMemberAdd {
+                group: fixture.group,
+                member: GroupMemberRef::User {
+                    id: fixture.other.id,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .background_process(fixture.granted, "granted-process".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "a newly shared Group stops processes on Granted Computers"
+        );
+        assert!(
+            store
+                .background_process(fixture.home, "home-process".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "a Home Computer process keeps running"
+        );
+    }
+
+    #[tokio::test]
+    async fn making_a_solo_group_public_stops_its_granted_computer_processes() {
+        let fixture = shared_transition_fixture().await;
+        let store = &fixture.space.plane.store;
+        store
+            .insert_background_process(process_row(
+                fixture.granted,
+                fixture.bot,
+                fixture.group,
+                fixture.owner.id,
+                "public-group-process",
+            ))
+            .await
+            .unwrap();
+        execute(
+            &fixture.space.context(),
+            &fixture.owner,
+            &session(),
+            Id::new(),
+            CommandCall::GroupGrantSet {
+                group: fixture.group,
+                principal: GroupPrincipal::Everyone,
+                role: GroupRole::Read,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .background_process(fixture.granted, "public-group-process".to_owned())
+                .await
+                .unwrap()
+                .is_none(),
+            "an Everyone Grant makes the Group shared and stops its granted processes"
+        );
+    }
 }

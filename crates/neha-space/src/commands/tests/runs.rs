@@ -6289,6 +6289,8 @@ mod read_details {
                         description: None,
                         id: bot,
                         owner: owner.id,
+                        owner_memory_count: None,
+                        uses_personal_model: None,
                         ..bot_view()
                     },
                 );
@@ -7789,6 +7791,8 @@ mod read_details {
                 description: None,
                 id: created,
                 owner: details.owner.id,
+                owner_memory_count: None,
+                uses_personal_model: None,
                 ..bot_view()
             },
         );

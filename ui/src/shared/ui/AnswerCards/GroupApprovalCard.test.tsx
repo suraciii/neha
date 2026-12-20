@@ -83,6 +83,20 @@ describe("GroupApprovalCard", () => {
     expect(section.container.textContent).not.toContain("\u0000");
   });
 
+  it("says when Auto review had no model and switched to human confirmation", () => {
+    const unavailable = {
+      ...review,
+      review_unavailable: true,
+    } as unknown as ApprovalAudienceView;
+    const section = render(() => (
+      <GroupApprovalCard approval={unavailable} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+
+    expect(section.container.textContent).toContain(
+      "Review model unavailable — switched to human confirmation",
+    );
+  });
+
   it("shows the Bot note and folds a low-risk command until asked, remembering the choice", () => {
     localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
     const section = render(() => (

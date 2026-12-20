@@ -10,6 +10,137 @@ use neha_record::state::schedule::{
 use neha_record::state::{ColdSnapshot, ReplayState, StandingWorkFireView, State};
 use std::time::Duration;
 
+/// An append seam that records the events a Standing Work operation writes.
+struct RecordingStore {
+    events: std::sync::Mutex<Vec<Event>>,
+    next_seq: std::sync::atomic::AtomicI64,
+}
+
+impl RecordingStore {
+    fn new() -> Self {
+        Self {
+            events: std::sync::Mutex::new(Vec::new()),
+            next_seq: std::sync::atomic::AtomicI64::new(1000),
+        }
+    }
+
+    fn recorded(&self) -> Vec<Event> {
+        self.events.lock().expect("recorded events").clone()
+    }
+}
+
+impl StandingAppend for RecordingStore {
+    fn append_for_standing(
+        &self,
+        request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        Box::pin(async move {
+            use std::sync::atomic::Ordering;
+
+            let AppendRequest {
+                command,
+                events: drafts,
+                result,
+                at,
+                ..
+            } = request;
+            let at = at.unwrap_or(Timestamp::UNIX_EPOCH);
+            let mut seq = self.next_seq.load(Ordering::SeqCst);
+            let mut events = Vec::with_capacity(drafts.len());
+            for draft in drafts {
+                events.push(Event {
+                    seq: Seq::from_i64(seq).expect("test sequence"),
+                    kind: draft.kind,
+                    version: draft.version,
+                    at,
+                    author: draft.author,
+                    acting: draft.acting,
+                    command: Some(command),
+                    data: draft.data,
+                });
+                seq += 1;
+            }
+            self.next_seq.store(seq, Ordering::SeqCst);
+            self.events
+                .lock()
+                .expect("recorded events")
+                .extend(events.iter().cloned());
+            Ok((
+                AppendResult {
+                    events,
+                    last_seq: Seq::from_i64(seq - 1).expect("test sequence"),
+                    existing: false,
+                    result,
+                },
+                false,
+            ))
+        })
+    }
+}
+
+/// One Space with a real Hot State and a recording append seam.
+struct StandingHarness {
+    state: neha_record::state::SharedState,
+    store: RecordingStore,
+    runs: crate::run::RunQueue,
+    links: TestLinks,
+    expiry: Expiry,
+    control: StandingControl,
+    events: tokio::sync::broadcast::Sender<Event>,
+    user: Id,
+    bot: Id,
+    chat: Id,
+}
+
+impl StandingHarness {
+    fn new() -> Self {
+        let (state, user, bot, chat) = base_state();
+        let (events, _) = tokio::sync::broadcast::channel(256);
+        Self {
+            state,
+            store: RecordingStore::new(),
+            runs: crate::run::RunQueue::new(),
+            links: TestLinks::default(),
+            expiry: Expiry::with_clock(
+                Arc::new(neha_record::clock::ManualClock::default()),
+                Duration::from_secs(30 * 60),
+            ),
+            control: StandingControl::new(LimitsConfig::default()),
+            events,
+            user,
+            bot,
+            chat,
+        }
+    }
+
+    fn ops(&self) -> StandingOps<'_> {
+        StandingOps {
+            store: &self.store,
+            state: &self.state,
+            events: &self.events,
+            runs: &self.runs,
+            links: &self.links,
+            expiry: &self.expiry,
+            control: &self.control,
+            server: None,
+            quota: None,
+        }
+    }
+
+    fn insert_work(&self, trigger: StandingTrigger) -> StandingWorkView {
+        let mut view = work(trigger, None);
+        view.bot = self.bot;
+        view.conversation = self.chat;
+        view.creator = self.user;
+        self.state
+            .write()
+            .expect("state")
+            .standing_work
+            .insert(view.work, view.clone());
+        view
+    }
+}
+
 fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
@@ -85,6 +216,8 @@ fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
             picture: None,
             response_mode: neha::surface::BotResponseMode::Mentions,
             usage: Default::default(),
+            owner_memory_count: None,
+            uses_personal_model: None,
 
             instructions: None,
             computer_access: Default::default(),
@@ -138,6 +271,8 @@ fn run_view(
         settles_command: false,
         allow_silent: false,
         origin: RunOrigin::StandingWork,
+        origin_attended: false,
+        origin_standing_work: None,
         standing_work: Some(work),
         quiet: false,
         standing_command: None,
@@ -654,6 +789,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         decided: None,
         expires_at: Some(due),
         review_reason: None,
+        review_unavailable: false,
         outgoing_draft: None,
         decided_outgoing_draft: None,
         expired: false,
@@ -668,5 +804,272 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
     assert_eq!(
         next_wakeup_at_with_cold(state.hot(), state.cold(), at("2025-01-01T00:00:00Z")),
         Some(due)
+    );
+}
+
+#[test]
+fn standing_instruction_uses_automation_copy_and_guides_no_reply() {
+    let view = work(daily("09:00"), None);
+    let at = at("2026-01-01T09:00:00Z");
+
+    let normal = standing_instruction(&view, at, at, None, None, None, None, false);
+    assert!(
+        normal.contains("Automation test was triggered."),
+        "{normal}"
+    );
+    assert!(
+        normal.contains("Automation instruction:\ndo the work"),
+        "{normal}"
+    );
+    assert!(normal.contains("NO_REPLY"), "{normal}");
+    assert!(normal.contains("end quietly"), "{normal}");
+    assert!(!normal.contains("Standing Work"), "{normal}");
+
+    let quiet = standing_instruction(&view, at, at, None, None, None, None, true);
+    assert!(
+        quiet.contains("Automation Watcher check for test."),
+        "{quiet}"
+    );
+    assert!(!quiet.contains("Standing Work"), "{quiet}");
+
+    let changed = standing_instruction(
+        &view,
+        at,
+        at,
+        Some("old"),
+        Some("new"),
+        Some(0),
+        Some(2),
+        false,
+    );
+    assert!(
+        changed.contains("The Watcher command output changed."),
+        "{changed}"
+    );
+    assert!(
+        changed.contains("exit code changed from 0 to 2."),
+        "{changed}"
+    );
+    assert!(
+        changed.contains("Previous output (data):\nold"),
+        "{changed}"
+    );
+    assert!(changed.contains("Current output (data):\nnew"), "{changed}");
+    assert!(changed.contains("NO_REPLY"), "{changed}");
+
+    let first_failed =
+        standing_instruction(&view, at, at, None, Some("after"), None, Some(1), false);
+    assert!(
+        first_failed.contains("The first Watcher check failed."),
+        "{first_failed}"
+    );
+    assert!(first_failed.contains("exit code: 1."), "{first_failed}");
+    assert!(
+        first_failed.contains("Current output (data):\nafter"),
+        "{first_failed}"
+    );
+    assert!(!first_failed.contains("Previous output"), "{first_failed}");
+    assert!(first_failed.contains("NO_REPLY"), "{first_failed}");
+}
+
+fn queued_runs(events: &[Event]) -> Vec<RunQueued> {
+    events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunQueued)
+        .map(|event| serde_json::from_value(event.data.clone()).expect("a queued Run"))
+        .collect()
+}
+
+#[tokio::test]
+async fn schedule_and_manual_runs_allow_silent_completion() {
+    for manual in [false, true] {
+        let harness = StandingHarness::new();
+        let work = harness.insert_work(daily("09:00"));
+        let at = harness.expiry.clock().now();
+        let result = harness
+            .ops()
+            .fire(
+                work.work,
+                at,
+                manual,
+                Id::new(),
+                Some(format!("fire-{manual}")),
+                None,
+            )
+            .await
+            .expect("fire the schedule");
+        let run = match result {
+            FireResult::Fired(StandingOutcome::Started { run, .. }) => run,
+            other => panic!("a Schedule must start a normal Run: {other:?}"),
+        };
+        let queued = queued_runs(&harness.store.recorded());
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].run, run);
+        assert_eq!(queued[0].origin, RunOrigin::StandingWork);
+        assert!(!queued[0].quiet);
+        assert!(queued[0].allow_silent, "manual={manual}");
+        assert_eq!(queued[0].standing_manual, manual);
+        let instruction = queued[0]
+            .standing_instruction
+            .as_deref()
+            .expect("a Schedule run carries its instruction");
+        assert!(instruction.contains("Automation"), "{instruction}");
+        assert!(instruction.contains("NO_REPLY"), "{instruction}");
+    }
+}
+
+async fn complete_first_watch_check(exit_code: Option<i32>, stdout: &str) -> (Id, Id, Vec<Event>) {
+    let harness = StandingHarness::new();
+    let view = harness.insert_work(StandingTrigger::Watch(neha::record::StandingWatch {
+        command: "check".to_owned(),
+        every_seconds: 300,
+    }));
+    let scheduled_at = harness.expiry.clock().now();
+    let mut current = quiet_shell_run(
+        view.work,
+        harness.bot,
+        harness.chat,
+        harness.user,
+        scheduled_at,
+        1,
+        stdout,
+    );
+    if let Some(shell) = current.actions[0].shell.as_deref_mut() {
+        shell.exit_code = exit_code;
+    }
+    harness
+        .state
+        .write()
+        .expect("state")
+        .runs
+        .insert(current.id, current.clone());
+    harness
+        .ops()
+        .complete_check(current.id)
+        .await
+        .expect("complete the first check");
+    (view.work, current.id, harness.store.recorded())
+}
+
+#[tokio::test]
+async fn a_first_watch_check_that_exits_non_zero_wakes_a_normal_run() {
+    for code in [1, 127] {
+        let (_work, check, events) = complete_first_watch_check(Some(code), "disk full").await;
+        let queued = queued_runs(&events);
+        assert_eq!(queued.len(), 1, "exit code {code}");
+        assert_eq!(queued[0].origin, RunOrigin::StandingWork);
+        assert!(!queued[0].quiet);
+        assert!(queued[0].allow_silent);
+        let instruction = queued[0]
+            .standing_instruction
+            .as_deref()
+            .expect("a wake carries its instruction");
+        assert!(
+            instruction.contains("The first Watcher check failed."),
+            "{instruction}"
+        );
+        assert!(
+            instruction.contains(&format!("exit code: {code}.")),
+            "{instruction}"
+        );
+        assert!(
+            instruction.contains("Current output (data):\ndisk full"),
+            "{instruction}"
+        );
+        assert!(!instruction.contains("Previous output"), "{instruction}");
+        assert!(
+            events
+                .iter()
+                .any(|event| event.kind == EventKind::StandingWorkFingerprint),
+            "the wake records the new fingerprint"
+        );
+        let fired = events
+            .iter()
+            .find(|event| event.kind == EventKind::StandingWorkFired)
+            .expect("the wake records its firing");
+        let fired: StandingWorkFired =
+            serde_json::from_value(fired.data.clone()).expect("a firing");
+        assert!(matches!(
+            fired.outcome,
+            StandingOutcome::Started { run, check: Some(recorded) }
+                if run == queued[0].run && recorded == check
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_first_watch_check_without_a_non_zero_exit_records_only_the_baseline() {
+    for code in [Some(0), None] {
+        let (_work, check, events) = complete_first_watch_check(code, "all good").await;
+        assert!(
+            queued_runs(&events).is_empty(),
+            "exit code {code:?} must record a baseline instead of waking"
+        );
+        let kinds: Vec<EventKind> = events.iter().map(|event| event.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                EventKind::StandingWorkFingerprint,
+                EventKind::StandingWorkFired
+            ]
+        );
+        let fired: StandingWorkFired =
+            serde_json::from_value(events[1].data.clone()).expect("a firing");
+        assert!(matches!(
+            fired.outcome,
+            StandingOutcome::Checked { run } if run == check
+        ));
+    }
+}
+
+#[test]
+fn a_standing_work_shell_check_can_end_silently_on_no_reply() {
+    let (state, user, bot, chat) = base_state();
+    let work_id = Id::new();
+    let mut run = run_view(work_id, bot, chat, user, RunStatus::Running);
+    run.allow_silent = true;
+    run.actions.push(neha_record::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "shell".to_owned(),
+        arguments: json!({"command": "check"}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: "ok".to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+        computer: None,
+    });
+    let run_id = run.id;
+    state.write().expect("state").runs.insert(run_id, run);
+
+    let may_end = {
+        let state = state.read().expect("state");
+        state.view_may_end_silently(&state.runs[&run_id])
+    };
+    assert!(
+        may_end,
+        "a Standing Work Run's shell check must not force a visible reply"
+    );
+    assert_eq!(
+        neha_loop::silent::classify_final_reply(neha_loop::silent::NO_REPLY, may_end),
+        neha_loop::silent::FinalReply::Silent
+    );
+    state
+        .write()
+        .expect("state")
+        .addressed_by_steer_runs
+        .insert(run_id);
+    let state = state.read().expect("state");
+    assert!(
+        !state.view_may_end_silently(&state.runs[&run_id]),
+        "a Standing Work Run addressed by a steer still answers"
     );
 }
