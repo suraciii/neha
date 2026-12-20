@@ -22,15 +22,16 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import {
   vendorDocUrl as catalogVendorDocUrl,
+  deprecated,
+  metadataUnavailable,
   POPULAR_VENDOR_ORDER,
   popularVendorLimit,
   popularVendorOrder,
   vendorDisplayName,
   vendorMatchesQuery,
-} from "@/shared/lib/domain/cnProviders";
+} from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";

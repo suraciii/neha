@@ -3658,3 +3658,77 @@ describe("ComputersSection transient detail state", () => {
     expect(detailNow().textContent).not.toContain("opened the permission guide");
   });
 });
+
+// A list refresh replaces the Computer objects in the model. The open detail
+// page owns its DOM, focus, and folded regions, so it must follow the
+// refreshed record in place instead of remounting the whole page.
+describe("ComputersSection detail identity", () => {
+  it("keeps the detail and an open Details fold mounted when the Computer is replaced", () => {
+    const [computers, setComputers] = createSignal<Computer[]>([
+      makeComputer({ kind: "hosted", name: "Work", workspace: "/srv/one" }),
+    ]);
+    const props = defaults({});
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Work");
+    const summary = detail.querySelector<HTMLElement>(".computer-device__details summary");
+    if (!summary) throw new Error("no Details fold");
+    press(summary);
+    const disclosure = detail.querySelector<HTMLDetailsElement>(".computer-device__details");
+    if (!disclosure) throw new Error("no Details disclosure");
+    expect(disclosure.open).toBe(true);
+    expect(detail.textContent).toContain("/srv/one");
+
+    setComputers([
+      makeComputer({
+        kind: "hosted",
+        name: "Renamed Work",
+        online: false,
+        workspace: "/srv/two",
+      }),
+    ]);
+    flush();
+
+    expect(view.container.querySelector(".computers-detail")).toBe(detail);
+    expect(disclosure.isConnected).toBe(true);
+    expect(disclosure.open).toBe(true);
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
+    expect(detail.querySelector(".computers-detail__name")?.textContent).toBe("Renamed Work");
+    expect(detail.textContent).toContain("/srv/two");
+    expect(detail.textContent).not.toContain("/srv/one");
+  });
+
+  it("keeps the focused workspace editor mounted when the Computer is replaced", () => {
+    const local = (overrides: Partial<Computer> = {}) =>
+      makeComputer({
+        kind: "local",
+        name: "Work",
+        screen: false,
+        sandboxed: false,
+        workspace: "/workspace/first",
+        ...overrides,
+      });
+    const [computers, setComputers] = createSignal<Computer[]>([local()]);
+    const props = defaults({});
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Work");
+    press(within(detail).getByRole("button", { name: "Change" }));
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    setComputers([local({ online: false, workspace: "/workspace/second" })]);
+    flush();
+
+    expect(view.container.querySelector(".computers-detail")).toBe(detail);
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBe(input);
+    expect(input.isConnected).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(detail.textContent).toContain("You can change this when the computer is online.");
+
+    press(within(detail).getByRole("button", { name: "Cancel" }));
+    expect(detail.querySelector(".computer-working-dir__path")?.textContent).toBe(
+      "/workspace/second",
+    );
+  });
+});

@@ -134,7 +134,7 @@ describe("the Screen panel's chunk", () => {
       }
       return { default: () => null };
     });
-    const { installPreloadReload } = await import("@/shared/lib/browser/pwa/shellReload");
+    const { installPreloadReload } = await import("@/shared/lib/browser");
     const fresh = await import("./preloadScreenPanel");
     const reload = vi.fn();
     let listener: ((event: Event) => void) | undefined;

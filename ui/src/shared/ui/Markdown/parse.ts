@@ -1,1 +1,1 @@
-export * from "@/shared/lib/format/markdown/parse";
+export { MARKDOWN_TEXT_LIMIT, type ParsedMarkdown, parseMarkdown } from "@/shared/lib/format";

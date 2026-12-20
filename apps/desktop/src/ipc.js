@@ -161,6 +161,7 @@ function reservedDeviceStem(name) {
  * space, is not `shared`, and does not name a Windows reserved device before
  * its first `.` (ignoring spaces before that dot).
  * @param {unknown} name
+ * @returns {name is string}
  */
 function isSafeBotFolderName(name) {
   if (typeof name !== "string" || name === "") return false;
@@ -521,7 +522,7 @@ function isPathInside(parent, child) {
 }
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 function createIpc({ ctx, electron, lib }) {
   const { dialog, ipcMain, protocol, session, shell, Notification } = electron;
@@ -538,7 +539,7 @@ function createIpc({ ctx, electron, lib }) {
    */
   function keyOf(sender) {
     for (const entry of ctx.spaces.values()) {
-      if (entry.view.webContents === sender) return entry.key;
+      if (entry.view?.webContents === sender) return entry.key;
     }
     return null;
   }
@@ -744,16 +745,17 @@ function createIpc({ ctx, electron, lib }) {
    * @param {unknown} workspace
    */
   function workspaceMountProblem(workspace) {
+    const value = typeof workspace === "string" ? workspace : "";
     const stat = (/** @type {string} */ value) => fs.statSync(value);
-    const problem = mountProblem(workspace, process.platform, stat);
+    const problem = mountProblem(value, process.platform, stat);
     if (problem !== null) return problem;
     let resolved;
     try {
-      resolved = fs.realpathSync(workspace);
+      resolved = fs.realpathSync(value);
     } catch {
       return null;
     }
-    if (resolved === workspace) return null;
+    if (resolved === value) return null;
     return mountProblem(resolved, process.platform, stat);
   }
 
@@ -1265,8 +1267,9 @@ function createIpc({ ctx, electron, lib }) {
           void ctx
             .showSpace(key)
             .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
-          if (!entry.view.webContents.isDestroyed()) {
-            entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+          const view = entry.view;
+          if (view && !view.webContents.isDestroyed()) {
+            view.webContents.send(CHANNELS.notificationOpen, { chat, message });
           }
         });
         // Constructing a Notification only prepares it; the operating system shows
@@ -1358,6 +1361,7 @@ function createIpc({ ctx, electron, lib }) {
       if (folderPickerOpen) return null;
       folderPickerOpen = true;
       try {
+        /** @type {import("electron").OpenDialogOptions} */
         const options = { properties: ["openDirectory"] };
         const result = ctx.mainWindow
           ? await dialog.showOpenDialog(ctx.mainWindow, options)

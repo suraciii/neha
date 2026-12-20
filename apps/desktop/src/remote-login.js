@@ -20,7 +20,7 @@ const CONNECT_TIMEOUT_MS = 8_000;
 /** @typedef {{ status: string, root: string, target: unknown, bootstrap: any, token?: string, device: string, expiresIn: number, interval: number, waiters: Array<(result: LoginResult) => void>, abort: AbortController }} PendingLogin */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any>, pollFloorMs?: number, pollTimeoutMs?: number }} deps
+ * @param {import("./shell-context").ShellDeps & { pollFloorMs?: number, pollTimeoutMs?: number }} deps
  */
 module.exports = function createRemoteLogin({
   ctx,
@@ -47,6 +47,7 @@ module.exports = function createRemoteLogin({
    * @param {string} path
    * @param {JsonRequestInit} [init]
    * @param {AbortSignal} [signal]
+   * @returns {Promise<{ ok: true, body: Record<string, unknown> } | { ok: false, status: number }>}
    */
   async function jsonRequest(origin, path, init = {}, signal) {
     const response = await session.defaultSession.fetch(`${origin}${path}`, {

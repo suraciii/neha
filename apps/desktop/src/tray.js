@@ -153,7 +153,7 @@ function createTray({
 /**
  * The menu, tray, and updater surfaces the trusted shell owns.
  *
- * @param {{ ctx: import("./shell-context").ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 function createTrayShell({ ctx, electron, lib }) {
   const { app, dialog, Menu, shell, Tray } = electron;
@@ -187,13 +187,13 @@ function createTrayShell({ ctx, electron, lib }) {
       label = copy.updateChecking;
       enabled = false;
     } else if (state.status === "downloading") {
-      label = copy.updateDownloading(state.availableVersion, Math.round(state.progress));
+      label = copy.updateDownloading(state.availableVersion ?? "", Math.round(state.progress));
       enabled = false;
     } else if (state.status === "available") {
-      label = copy.updateDownloadEllipsis(state.availableVersion);
+      label = copy.updateDownloadEllipsis(state.availableVersion ?? "");
       click = () => void ctx.downloadUpdateFromMenu();
     } else if (state.status === "ready") {
-      label = copy.updateRestartEllipsis(state.availableVersion);
+      label = copy.updateRestartEllipsis(state.availableVersion ?? "");
       click = () => void ctx.installUpdateFromMenu();
     } else if (state.status === "installing") {
       label = copy.updateInstalling;
@@ -213,11 +213,11 @@ function createTrayShell({ ctx, electron, lib }) {
           label: copy.updateAvailable,
           submenu: [
             {
-              label: copy.updateDownload(state.availableVersion),
+              label: copy.updateDownload(state.availableVersion ?? ""),
               click: () => void ctx.downloadUpdateFromMenu(),
             },
             { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
-            { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
+            { label: copy.updateNotNow, click: () => ctx.desktopUpdater?.dismiss() },
           ],
         },
       ];
@@ -228,11 +228,11 @@ function createTrayShell({ ctx, electron, lib }) {
         label: copy.updateAvailable,
         submenu: [
           {
-            label: copy.updateRestart(state.availableVersion),
+            label: copy.updateRestart(state.availableVersion ?? ""),
             click: () => void ctx.installUpdateFromMenu(),
           },
           { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
-          { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
+          { label: copy.updateNotNow, click: () => ctx.desktopUpdater?.dismiss() },
         ],
       },
     ];
@@ -283,7 +283,7 @@ function createTrayShell({ ctx, electron, lib }) {
         defaultId: 1,
         cancelId: 0,
         noLink: true,
-        message: copy.updateBetaAvailable(state.availableVersion),
+        message: copy.updateBetaAvailable(state.availableVersion ?? ""),
         detail: copy.updateBetaDetail,
       });
       if (answer.response === 1) await ctx.downloadUpdateFromMenu();
@@ -328,7 +328,7 @@ function createTrayShell({ ctx, electron, lib }) {
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: copy.updateRestartConfirm(state.availableVersion),
+        message: copy.updateRestartConfirm(state.availableVersion ?? ""),
         detail: first.remoteSession ? copy.updateStopDetailRemote : copy.updateStopDetail,
       });
       if (answer.response !== 1) return;
@@ -355,21 +355,24 @@ function createTrayShell({ ctx, electron, lib }) {
   function installMenu() {
     const locale = ctx.effectiveLocale();
     const copy = desktopMessages(locale);
-    const spaceItems = ctx.model.remotes.map(
+    const spaceItems = ctx.model.remotes.flatMap(
       (/** @type {{ url: string, label?: string, name?: string }} */ entry) => {
         const key = selection.originKey(entry.url);
+        if (key === null) return [];
         const known = ctx.spaces.get(key);
-        return {
-          label: `${ctx.labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
-          type: "radio",
-          checked: ctx.activeKey === key,
-          click: () => {
-            ctx.showMainWindow();
-            void ctx
-              .showSpace(key)
-              .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+        return [
+          {
+            label: `${ctx.labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,
+            type: "radio",
+            checked: ctx.activeKey === key,
+            click: () => {
+              ctx.showMainWindow();
+              void ctx
+                .showSpace(key)
+                .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+            },
           },
-        };
+        ];
       },
     );
     if (ctx.model.local) {

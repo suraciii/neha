@@ -39,7 +39,7 @@ const { messages: desktopMessages } = require("./i18n");
  * The desktop process lifecycle: startup, shutdown, cleanup, and the
  * screenshot helper the capture harness uses.
  *
- * @param {{ ctx: import("./shell-context").ShellContext, electron: Record<string, any>, electronModule: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellLifecycleDeps} deps
  */
 function createLifecycle({ ctx, electron, electronModule, lib }) {
   const { app, dialog, shell } = electron;
@@ -281,7 +281,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               cleanupDone: ctx.cleanupDone,
               userQuitting: ctx.userQuitting,
             }),
-            setQuitState: (/** @type {{ quitting?: boolean, cleanupDone?: boolean }} */ next) => {
+            setQuitState: (/** @type {{ quitting: boolean, cleanupDone: boolean }} */ next) => {
               ctx.quitting = next.quitting;
               ctx.cleanupDone = next.cleanupDone;
             },

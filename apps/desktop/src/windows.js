@@ -13,12 +13,12 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
  * @typedef {import("./shell-context").ShellContext} ShellContext
- * @typedef {{ key: string, view: any, origin: string, url?: string, waiting?: number, online?: boolean, lastUsed?: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null }} SpaceEntry
- * @typedef {{ webContents?: any }} ViewLike
+ * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null }} SpaceEntry
+ * @typedef {import("electron").WebContentsView} ViewLike
  */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 module.exports = function createWindows({ ctx, electron, lib }) {
   const {
@@ -136,28 +136,29 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         preload: path.join(__dirname, "preload.js"),
       },
     });
+    const window = ctx.mainWindow;
     ctx.installMenu();
 
     // The operating-system language may have changed while the app was in the
     // background. A window is recreated when it was closed, so its focus handler
     // is registered here rather than once for the process.
-    ctx.mainWindow.on("focus", () => ctx.refreshSystemLocale?.());
-    ctx.mainWindow.on("resize", () => ctx.layout());
-    ctx.mainWindow.on("close", (/** @type {{ preventDefault(): void }} */ event) => {
+    window.on("focus", () => ctx.refreshSystemLocale?.());
+    window.on("resize", () => ctx.layout());
+    window.on("close", (/** @type {{ preventDefault(): void }} */ event) => {
       if (
         hidesOnClose({
           platform: process.platform,
           quitting: ctx.quitting,
           quitOnClose: ctx.model.quitOnClose,
-          capture: process.env.NEHA_DESKTOP_CAPTURE,
+          capture: Boolean(process.env.NEHA_DESKTOP_CAPTURE),
         })
       ) {
         event.preventDefault();
-        ctx.mainWindow.hide();
+        window.hide();
         showKeepRunningNotice();
       }
     });
-    ctx.mainWindow.on("closed", () => {
+    window.on("closed", () => {
       ctx.mainWindow = null;
     });
     session.defaultSession.setPermissionRequestHandler(
@@ -552,6 +553,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // neither settles the address nor marks the Space online.
     if (typeof url === "string" && url.startsWith("data:")) return;
     const shownOrigin = selection.originKey(url);
+    if (shownOrigin === null) return;
     // The root sign-in page is a page for this Space, but it is not the Space's
     // origin. Keep the saved address, its cookies, and its saved row bound to the
     // Space; a root page must never settle into another entry.
@@ -620,7 +622,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
    */
   function isExternalHttp(value) {
     try {
-      return new URL(value).protocol === "https:";
+      return new URL(String(value)).protocol === "https:";
     } catch {
       return false;
     }
@@ -655,13 +657,14 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const [width, height] = ctx.mainWindow.getContentSize();
     const active = ctx.liveView(ctx.activeView());
     if (active) active.setBounds({ x: 0, y: 0, width, height });
-    if (ctx.pickerOpen && ctx.liveView(ctx.pickerView)) {
+    const picker = ctx.pickerView;
+    if (ctx.pickerOpen && picker && ctx.liveView(picker)) {
       // Cover the whole window with a transparent overlay so clicking anywhere
       // outside the floating panel dismisses it, and desktop windows keep their
       // true viewport width instead of tripping phone breakpoints.
-      ctx.pickerView.setBounds({ x: 0, y: 0, width, height });
+      picker.setBounds({ x: 0, y: 0, width, height });
       const bounds = ctx.pickerBounds(width, height);
-      ctx.pickerView.webContents.send(CHANNELS.spacesLayout, bounds);
+      picker.webContents.send(CHANNELS.spacesLayout, bounds);
     }
   }
 
@@ -674,7 +677,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const margin = ctx.PICKER_MARGIN;
     const panelWidth = Math.min(ctx.PICKER_WIDTH, Math.max(240, width - margin * 2));
     const panelX = anchor ? anchor.x - 4 : Math.round((width - panelWidth) / 2);
-    const panelY = anchor ? anchor.y + anchor.height + ctx.PICKER_GAP : 56;
+    const panelY = anchor ? anchor.y + (anchor.height ?? 0) + ctx.PICKER_GAP : 56;
     const x = Math.max(margin, Math.min(panelX, Math.max(margin, width - panelWidth - margin)));
     const y = Math.max(margin, Math.min(panelY, Math.max(margin, height - 220)));
     const maxHeight = Math.min(ctx.PICKER_HEIGHT, Math.max(180, height - y - margin));
@@ -722,7 +725,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   function activeView() {
     if (ctx.rootActive) return ctx.rootView ?? null;
     if (ctx.activeKey === ctx.LAUNCHER_KEY) return ctx.launcherView ?? null;
-    const entry = ctx.spaces.get(ctx.activeKey);
+    const activeKey = ctx.activeKey;
+    if (activeKey === null) return null;
+    const entry = ctx.spaces.get(activeKey);
     return entry ? entry.view : null;
   }
 
@@ -736,14 +741,13 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     for (const known of ctx.allViews()) {
       if (known !== view) ctx.removeView(known);
     }
-    if (ctx.pickerOpen && ctx.liveView(ctx.pickerView))
-      ctx.mainWindow.contentView.addChildView(ctx.pickerView);
+    const picker = ctx.pickerView;
+    if (ctx.pickerOpen && picker && ctx.liveView(picker))
+      ctx.mainWindow.contentView.addChildView(picker);
     ctx.layout();
   }
 
-  /**
-   * @param {unknown} view
-   */
+  /** @param {ViewLike | null | undefined} view */
   function removeView(view) {
     if (!ctx.mainWindow || !view) return;
     try {
@@ -762,12 +766,16 @@ module.exports = function createWindows({ ctx, electron, lib }) {
 
   function showLauncher() {
     if (!ctx.mainWindow) throw new Error("the desktop window is not open");
-    if (!ctx.liveView(ctx.launcherView)) ctx.launcherView = ctx.createView(ctx.LAUNCHER_URL);
+    let launcher = ctx.liveView(ctx.launcherView);
+    if (!launcher) {
+      launcher = ctx.createView(ctx.LAUNCHER_URL);
+      ctx.launcherView = launcher;
+    }
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
     ctx.log("loading the Space chooser");
-    ctx.attach(ctx.launcherView);
-    void ctx.launcherView.webContents.loadURL(launcherPageUrl(false));
+    ctx.attach(launcher);
+    void launcher.webContents.loadURL(launcherPageUrl(false));
     ctx.mainWindow.setTitle("Neha");
     ctx.installMenu();
     ctx.maybeCapture();
@@ -785,12 +793,16 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // the page it shows changes.
     ctx.showMainWindow();
     if (!ctx.mainWindow || ctx.mainWindow.isDestroyed()) return;
-    if (!ctx.liveView(ctx.launcherView)) ctx.launcherView = ctx.createView(ctx.LAUNCHER_URL);
+    let launcher = ctx.liveView(ctx.launcherView);
+    if (!launcher) {
+      launcher = ctx.createView(ctx.LAUNCHER_URL);
+      ctx.launcherView = launcher;
+    }
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
     ctx.log("loading the Space chooser at Remote Access settings");
-    ctx.attach(ctx.launcherView);
-    void ctx.launcherView.webContents.loadURL(launcherPageUrl(true));
+    ctx.attach(launcher);
+    void launcher.webContents.loadURL(launcherPageUrl(true));
     ctx.mainWindow.setTitle("Neha");
     ctx.installMenu();
     ctx.maybeCapture();
@@ -890,9 +902,11 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     await ctx.showSpace(key, null, true);
     const entry = ctx.spaces.get(key);
     if (!entry) return;
+    const view = entry.view;
+    if (!view) return;
     let current = null;
     try {
-      current = new URL(entry.view.webContents.getURL());
+      current = new URL(view.webContents.getURL());
     } catch {
       current = null;
     }
@@ -909,7 +923,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       return;
     }
     try {
-      await entry.view.webContents.loadURL(target.href);
+      await view.webContents.loadURL(target.href);
     } catch (error) {
       ctx.logLoadError("could not show that Space page", key, error);
     }
@@ -1053,14 +1067,16 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     entry.lastUsed = Date.now();
     ctx.rootActive = false;
     ctx.activeKey = key;
-    ctx.attach(entry.view);
+    const view = entry.view;
+    if (!view) throw new Error("the Space view is unavailable");
+    ctx.attach(view);
     // A hidden Space may have reached the root sign-in while another Space was
     // on screen. Returning to it moves that sign-in into the independent root
     // view before the root can hand a code back.
     if (!fresh && handoff === null) {
-      const current = entry.view.webContents.getURL();
+      const current = view.webContents.getURL();
       const root = selection.savedRootFor(ctx.model, entry.key);
-      if (selection.canonicalRootLogin(root, current)) {
+      if (root !== null && selection.canonicalRootLogin(root, current)) {
         ctx.writeModel({ ...ctx.model, last: entry.key });
         await ctx.openRoot(root, current, entry.key);
         return;
@@ -1075,7 +1091,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       const fragment = key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
       const target = handoffUrl ?? entry.url;
       try {
-        await entry.view.webContents.loadURL(
+        await view.webContents.loadURL(
           fragment === null ? target : initialLoadUrl(target, fragment),
           handoffUrl === null ? undefined : { httpReferrer: `${handoffRoot}/` },
         );
@@ -1135,7 +1151,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
    * @param {SpaceEntry} entry
    */
   function watchTitle(entry) {
-    entry.view.webContents.on(
+    const view = entry.view;
+    if (!view) return;
+    view.webContents.on(
       "page-title-updated",
       (/** @type {{ preventDefault(): void }} */ event, /** @type {unknown} */ title) => {
         event.preventDefault();
@@ -1158,8 +1176,13 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.mainWindow.setTitle("Neha");
       return;
     }
-    const entry = ctx.spaces.get(ctx.activeKey);
-    const label = ctx.labelFor(ctx.activeKey);
+    const activeKey = ctx.activeKey;
+    if (activeKey === null) {
+      ctx.mainWindow.setTitle("Neha");
+      return;
+    }
+    const entry = ctx.spaces.get(activeKey);
+    const label = ctx.labelFor(activeKey);
     const waiting = entry?.waiting ?? 0;
     ctx.mainWindow.setTitle(
       label ? `${waiting > 0 ? `(${waiting}) ` : ""}${label} — Neha` : "Neha",
@@ -1168,7 +1191,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
 
   /** Tells the active Space how much work waits in the others. */
   function pushAttention() {
-    const entry = ctx.spaces.get(ctx.activeKey);
+    const activeKey = ctx.activeKey;
+    if (activeKey === null) return;
+    const entry = ctx.spaces.get(activeKey);
     if (!entry || !entry.view || !ctx.mainWindow) return;
     let waiting = 0;
     for (const [key, other] of ctx.spaces) {
@@ -1178,7 +1203,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // and the window title change without the page reloading.
     entry.view.webContents.send(CHANNELS.spaceAttention, {
       waiting,
-      label: ctx.labelFor(ctx.activeKey),
+      label: ctx.labelFor(activeKey),
     });
   }
 
@@ -1208,7 +1233,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       if (!entry) return;
       ctx.log(`dropping the saved view for ${key}`);
       ctx.spaces.delete(key);
-      entry.view.webContents.close();
+      entry.view?.webContents.close();
     }
   }
 
@@ -1284,15 +1309,17 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.pickerLocale = safeLocale;
     }
     const effectivePickerLocale = savedLocale ?? safeLocale ?? ctx.pickerLocale;
-    if (!ctx.pickerView) {
-      ctx.pickerView = ctx.createView(ctx.SPACES_URL);
+    const existingPicker = ctx.pickerView;
+    const picker = existingPicker ?? ctx.createView(ctx.SPACES_URL);
+    if (!existingPicker) {
+      ctx.pickerView = picker;
       // The panel floats over the Space's page; everything around it is transparent.
-      ctx.pickerView.setBackgroundColor("#00000000");
-      ctx.pickerView.webContents.on("did-finish-load", () => {
+      picker.setBackgroundColor("#00000000");
+      picker.webContents.on("did-finish-load", () => {
         ctx.refreshPicker();
-        if (ctx.pickerOpen && ctx.mainWindow && ctx.liveView(ctx.pickerView)) {
+        if (ctx.pickerOpen && ctx.mainWindow && ctx.liveView(picker)) {
           const [width, height] = ctx.mainWindow.getContentSize();
-          ctx.pickerView.webContents.send(CHANNELS.spacesLayout, ctx.pickerBounds(width, height));
+          picker.webContents.send(CHANNELS.spacesLayout, ctx.pickerBounds(width, height));
         }
       });
     }
@@ -1302,11 +1329,11 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const bounds = ctx.pickerBounds(width, height);
     const base = ctx.activeView() ?? ctx.launcherView;
     if (base) ctx.attach(base);
-    else if (ctx.mainWindow) ctx.mainWindow.contentView.addChildView(ctx.pickerView);
-    await ctx.pickerView.webContents.loadURL(pickerPageUrl(bounds, effectivePickerLocale));
-    if (!ctx.pickerOpen || !ctx.liveView(ctx.pickerView)) return;
+    else ctx.mainWindow.contentView.addChildView(picker);
+    await picker.webContents.loadURL(pickerPageUrl(bounds, effectivePickerLocale));
+    if (!ctx.pickerOpen || !ctx.liveView(picker)) return;
     ctx.layout();
-    ctx.pickerView.webContents.focus();
+    picker.webContents.focus();
   }
 
   function closePicker() {

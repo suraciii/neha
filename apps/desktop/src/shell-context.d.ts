@@ -3,301 +3,656 @@
 // before startup work runs, so the interface requires them; a function's
 // declared parameters make `tsc` reject a ctx call with the wrong arguments,
 // and an unknown name is not part of this interface.
+
+/** The saved Space list, validated and normalized by `selection`. */
+type SavedModel = import("./selection").Model;
+/** A Computer controller as the Computer domain owns it. */
+type ComputerController = import("./computer").ComputerController;
+/** One in-flight pairing consent prompt. */
+type PairingRequest = import("./computer").PairingRequest;
+/** One in-flight Local Computer pairing transaction. */
+type PairingSession = import("./computer").PairingSession;
+/** The Local Space child process as the Local Space domain sees it. */
+type SpaceChild = import("./local-space").SpaceChild;
+/** One Space's live view and what the shell knows about it. */
+type SpaceEntry = import("./windows").SpaceEntry;
+/** One saved Computer pairing record from the CLI table. */
+type PairingRecord = import("./local-computer").PairingRecord;
+/** One Space view as Electron mounts it. */
+type WebContentsView = import("electron").WebContentsView;
+/** The desktop window Electron opens. */
+type BrowserWindow = import("electron").BrowserWindow;
+/** The main-process invoke event an IPC handler receives. */
+type IpcMainInvokeEvent = import("electron").IpcMainInvokeEvent;
+/** The native dialog options the shell fills in. */
+type MessageBoxOptions = import("electron").MessageBoxOptions;
+/** The native dialog answer the shell reads. */
+type MessageBoxReturnValue = import("electron").MessageBoxReturnValue;
+/** The live desktop updater the lifecycle owns. */
+type DesktopUpdater = ReturnType<typeof import("./updater").createDesktopUpdater>;
+/** The configured desktop log (electron-log). */
+type DesktopLog = ReturnType<typeof import("./logs").configure>;
+
+/** One row a trusted Spaces list renders. */
+export interface SpaceListEntry {
+  key: string;
+  label: string;
+  host: string;
+  kind: "local" | "remote";
+  active: boolean;
+  waiting: number;
+  online: boolean;
+  thisComputer: boolean;
+  computerOnline: boolean;
+}
+
+/** The deployment facts `/api/host/config` reports when reachable. */
+export interface HostConfig {
+  address_mode?: string;
+  deployment_mode?: string;
+  initialized?: boolean;
+  account?: unknown;
+}
+
+/** A Space's validated `/api/space/bootstrap` claim. */
+export interface SpaceBootstrap {
+  addressMode: "single_origin" | "subdomain";
+  rootOrigin: string | null;
+  deploymentMode?: "local" | "standalone" | "cluster";
+}
+
+/** This computer's saved language and time zone, plus the system values. */
+export interface PreferencesView {
+  locale: "en-US" | "zh-CN" | null;
+  timeZone: string | null;
+  systemLocale: "en-US" | "zh-CN";
+  systemTimeZone: string | null;
+}
+
+/** What the native menu and tray read to label Remote Access. */
+export interface RemoteAccessStatus {
+  enabled: boolean;
+  mode: import("./selection").RemoteAccessMode;
+  relayUrl: string;
+  port: number;
+  hasLocalSpace: boolean;
+  relayStatus: string | null;
+  relayProbeStatus: string | null;
+}
+
+/** The trusted launcher's Remote Access view. */
+export interface RemoteAccessView {
+  enabled: boolean;
+  mode: import("./selection").RemoteAccessMode;
+  relayUrl: string;
+  externalOrigin: string;
+  port: number;
+  preventSleep: boolean;
+  trustedProxies: string;
+  localOrigin: string | null;
+  running: boolean;
+  quitOnClose: boolean;
+  hasRelayToken: boolean;
+  relayStatus: string | null;
+  relayOrigin: string | null;
+  relayLatencyMs: number | null;
+  relayProbeStatus: string | null;
+  relayProbeReason: string | null;
+}
+
+/** A Remote Access save: a refusal, or the updated view plus an optional warning. */
+export type RemoteAccessSaveResult =
+  | { ok: false; message: string }
+  | { ok: true; view: RemoteAccessView; warning?: string };
+
+/** The sleep-prevention holder the Remote Access domain keeps. */
+export interface SleepBlocker {
+  apply(state: {
+    remoteEnabled?: boolean;
+    preventSleep?: boolean;
+    spaceRunning?: boolean;
+  }): boolean;
+  release(): boolean;
+  active(): boolean;
+  id(): number | null;
+}
+
+/** What the Local Space reports to the launcher about its relay link. */
+export interface RelayReporter {
+  connecting(): void;
+  connected(origin?: string): void;
+  disconnected(): void;
+  authFailed(): void;
+  reset(): void;
+}
+
 export interface ShellContext {
-  activeComputerState: () => any;
-  activeView: () => any;
-  addRemoteSpace: (input: any, probedBootstrap?: any) => Promise<any>;
-  aggregateComputerStatus: () => any;
-  aggregateDriverState: () => any;
-  allViews: () => any;
-  applyWindowTitle: () => any;
-  archiveLegacyAutoAdmin: () => any;
-  archiveLegacyData: () => any;
-  archiveLegacySpaceHome: () => any;
-  attach: (view: any) => any;
-  beginLocalComputerPairing: (controller: any, origin: any, request: any) => Promise<any>;
-  beginRemoteConnect: (url: any) => Promise<any>;
-  binaryPath: () => any;
-  broadcastPreferencesChanged: () => any;
-  broadcastUpdaterState: () => any;
-  handleDesktopLink: (url: any) => any;
-  markDesktopLinkReady: () => any;
-  cancelRemoteLogin: () => any;
-  cancelOfficeRuntime: () => any;
-  checkForUpdateFromMenu: () => Promise<any>;
-  cleanup: () => any;
-  clearSpaceCookies: (origin: any, onlyName?: any) => Promise<any>;
-  clearOpenedFiles: () => any;
-  cliComputerConfigFile: () => any;
-  closePicker: () => any;
-  closeSpace: (child: any) => Promise<any>;
-  computerConfigFile: () => any;
-  computerController: (key: any) => any;
-  computerEnv: () => any;
-  computerHome: () => any;
-  computerRestartDelay: (attempt: any) => number;
-  computerSpaceVisibility: () => any;
-  computerWorkspaceFor: (controller: any) => any;
-  connectPhoneFromMenu: () => Promise<{ ok: boolean; message?: string }>;
-  connectLocalComputer: (key: any) => Promise<any>;
-  controllerBusy: (controller: any) => any;
-  controllerDaemonLive: (controller: any) => any;
-  controllerInUse: (controller: any, now?: any) => any;
-  controllerOnline: (controller: any) => any;
-  createView: (url: any, entry?: any, kind?: any, knownRoot?: any) => any;
-  createWindow: () => any;
-  desktopSessionTicketFileFor: (origin: any) => any;
-  desktopUpdateAvailableMenu: () => any;
-  desktopUpdateMenuItems: () => any;
-  discoverOrigin: (loopback: any) => Promise<any>;
-  downloadUpdateFromMenu: () => Promise<any>;
-  dropCatalogSpace: (key: any) => Promise<any>;
-  effectiveLocale: () => "en-US" | "zh-CN";
-  emitComputerState: (controller: any, phase: any, message?: any) => any;
+  // --- Constants and composition-root state (filled by main.js) -----------
+  REPO_ROOT: string;
+  START_TIMEOUT_MS: number;
+  COMPUTER_RESTART_BASE_MS: number;
+  COMPUTER_RESTART_MAX_MS: number;
+  COMPUTER_CONNECT_TIMEOUT_MS: number;
+  SPACE_STOP_TIMEOUT_MS: number;
+  READY_GRACE_MS: number;
+  REMOTE_ACTION_ACTIVE_MS: number;
+  UI_SCHEME: string;
+  LAUNCHER_URL: string;
+  SPACES_URL: string;
+  LAUNCHER_KEY: string;
+  MAX_RESIDENT: number;
+  PICKER_WIDTH: number;
+  PICKER_HEIGHT: number;
+  PICKER_MARGIN: number;
+  PICKER_GAP: number;
+  QUIESCE_MAX_ROUNDS: number;
+  server: import("node:child_process").ChildProcess | undefined;
+  driverTask: Promise<unknown>;
+  driverTasksRunning: number;
+  officeTask: Promise<unknown>;
+  officeTasksRunning: number;
+  mainWindow: BrowserWindow | null | undefined;
+  tray: ReturnType<typeof import("./tray").createTray> | undefined;
+  launcherView: WebContentsView | undefined;
+  pickerView: WebContentsView | undefined;
+  rootView: WebContentsView | undefined;
+  rootOrigin: string | null;
+  rootActive: boolean;
+  rootReturnKey: string | null;
+  localOrigin: string | null | undefined;
+  localUrl: string | null;
+  localListening: string | null | undefined;
+  spaceStopTask: Promise<void> | null;
+  localRecoveryTask: Promise<void> | null;
+  localSpaceNeedsStart: boolean;
+  activeKey: string | null;
+  pickerOpen: boolean;
+  pickerAnchor: { x: number; y: number; height?: number } | null;
+  pickerLocale: "en-US" | "zh-CN" | null;
+  lastSystemLocale: "en-US" | "zh-CN" | null;
+  quitting: boolean;
+  userQuitting: boolean;
+  cleanupDone: boolean;
+  cleanupTask: Promise<void> | null;
+  cleanupGeneration: number;
+  desktopUpdater: DesktopUpdater | null;
+  confirmingInstall: boolean;
+  computerControllers: Map<string, ComputerController>;
+  pairingSessions: Set<PairingSession>;
+  removingSpaces: Set<string>;
+  spaces: Map<string, SpaceEntry>;
+  model: SavedModel;
+  desktopLog: DesktopLog;
+  catalogSync: Promise<boolean> | null;
+  lastCatalogSync: number;
+  relayReporter: RelayReporter;
+  sleepBlocker: SleepBlocker;
+
+  // --- Windows, views, and navigation (windows.js) ------------------------
+  activeView: () => WebContentsView | null;
+  allViews: () => WebContentsView[];
+  applyWindowTitle: () => void;
+  attach: (view: WebContentsView | null | undefined) => void;
+  clearSpaceCookies: (origin: string, onlyName?: string | null) => Promise<boolean>;
+  closePicker: () => void;
+  createView: (
+    url: string,
+    entry?: SpaceEntry | null,
+    kind?: string,
+    knownRoot?: string | null,
+  ) => WebContentsView;
+  createWindow: () => void;
+  evictBeyondCap: () => void;
+  isExternalHttp: (value: unknown) => boolean;
+  layout: () => void;
+  liveView: <T>(view: T | null | undefined) => T | null;
+  navigationAllowed: (
+    spaceKey: string | null,
+    value: string,
+    viewRoot?: string | null,
+    knownRoot?: string | null,
+  ) => boolean;
+  notePage: (entry: SpaceEntry, url: unknown) => void;
+  openPicker: (
+    anchor: { x: number; y: number; height?: number } | null,
+    locale?: unknown,
+  ) => Promise<void>;
+  openRoot: (
+    value: string,
+    url?: string,
+    returnKey?: string | null,
+    options?: { rememberRoot?: boolean },
+  ) => Promise<void>;
+  openRootHandoff: (
+    handoff: { key: string; url: string },
+    rootOrigin?: string | null,
+  ) => Promise<void>;
+  pickerBounds: (
+    width: number,
+    height: number,
+  ) => {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  pushAttention: () => void;
+  refreshPicker: () => void;
+  refreshSpaceLists: () => void;
+  removeView: (view: WebContentsView | null | undefined) => void;
+  returnToRootSpace: () => Promise<void>;
+  returnToRootSpaceAt: (url: unknown) => Promise<void>;
+  setOnline: (entry: SpaceEntry, online: boolean) => void;
+  settleEntry: (entry: SpaceEntry, url: string) => void;
+  showLauncher: () => void;
+  showMainWindow: () => void;
+  showRemoteAccessSettings: () => void;
+  showSpace: (
+    key: string,
+    handoffUrl?: string | null,
+    fromRoot?: boolean,
+    options?: {
+      rootOrigin?: string | null;
+      bootstrapProbed?: boolean;
+      fromRestart?: boolean;
+      fragment?: string | null;
+    },
+  ) => Promise<void>;
+  spaceEntries: () => { spaces: SpaceListEntry[]; last: string | null };
+  watchTitle: (entry: SpaceEntry) => void;
+
+  // --- Local Space child (local-space.js) ---------------------------------
+  closeSpace: (child: SpaceChild | null | undefined) => Promise<void>;
+  computerEnv: () => NodeJS.ProcessEnv;
+  discoverOrigin: (loopback: string) => Promise<string>;
+  ensureLocalSession: (origin: unknown) => Promise<boolean>;
   ensureLocalSpace: (options?: { fromRestart?: boolean }) => Promise<string>;
-  ensureLocalSession: (origin: any) => Promise<boolean>;
-  exchangeDesktopSessionTicket: (origin: any) => Promise<boolean>;
-  evictBeyondCap: () => any;
-  fail: (error: any) => any;
-  fetchHostConfig: (origin: any) => Promise<any>;
-  fetchSpaceBootstrap: (origin: any) => Promise<any>;
-  finishLocalComputerPairing: (session: any, computer: any) => Promise<any>;
-  forgetComputerController: (key: any) => Promise<any>;
-  forgetOwnedPairing: (controller: any, key: any) => Promise<any>;
-  hasLocalServices: () => any;
-  hasRelayToken: () => boolean;
-  healSavedModel: (model: any) => any;
-  hostedComputerWorkspace: (key: any) => any;
-  installDriver: (controller: any) => any;
-  installMenu: () => any;
-  installTray: () => any;
-  installUiProtocol: () => any;
-  installUpdateFromMenu: () => Promise<any>;
-  invalidateCleanup: () => any;
-  isExternalHttp: (value: any) => any;
-  isTrustedPage: (sender: any) => any;
-  isUpdaterSender: (event: any) => any;
-  keyOf: (sender: any) => any;
-  killTree: (child: any, signal?: string) => any;
-  labelFor: (key: any) => any;
-  layout: () => any;
-  legacyAccountFile: () => any;
-  legacyLocalComputerWorkspace: () => any;
-  liveView: (view: any) => any;
-  localComputerWorkspace: () => any;
+  exchangeDesktopSessionTicket: (origin: unknown) => Promise<boolean>;
+  killTree: (child: SpaceChild | null | undefined, signal?: NodeJS.Signals) => void;
+  localSpaceTransitionsPending: () => boolean;
+  openLocalSpace: () => Promise<void>;
+  recoverLocalSpaceAfterAbortedInstall: () => void;
+  restartLocalSpace: () => Promise<boolean>;
+  spaceEnv: () => NodeJS.ProcessEnv;
+  startSpace: () => Promise<{
+    child: import("node:child_process").ChildProcess;
+    listening: string | undefined;
+    setup: string | undefined;
+    browser: string | undefined;
+  }>;
+  stopSpace: () => Promise<void>;
+  waitForChildClose: (child: SpaceChild | null | undefined) => Promise<void>;
+  waitForLocalSpaceTransitions: () => Promise<void>;
+
+  // --- Local Computer control (computer.js) -------------------------------
+  activeComputerState: () => {
+    key: string;
+    label: string;
+    status: string;
+    inUse: boolean;
+  } | null;
+  aggregateComputerStatus: () => string;
+  aggregateDriverState: () => "installed" | "installing" | "unavailable" | undefined;
+  beginLocalComputerPairing: (
+    controller: ComputerController,
+    origin: string,
+    request: PairingRequest,
+  ) => Promise<{ device: string; code: string; expiresIn: number; interval: number }>;
+  cancelOfficeRuntime: () => void;
+  computerController: (key: string) => ComputerController;
+  computerRestartDelay: (attempt: number) => number;
+  computerSpaceVisibility: () => Record<string, { thisComputer: boolean; computerOnline: boolean }>;
+  computerWorkspaceFor: (controller: ComputerController) => string;
+  connectLocalComputer: (key: string) => Promise<{
+    ok: boolean;
+    code?: string;
+    expiresIn?: number;
+    message?: string;
+    cancelled?: boolean;
+  }>;
+  controllerBusy: (controller: ComputerController) => boolean;
+  controllerDaemonLive: (controller: ComputerController) => boolean;
+  controllerInUse: (controller: ComputerController, now?: number) => boolean;
+  controllerOnline: (controller: ComputerController) => boolean;
+  emitComputerState: (
+    controller: ComputerController,
+    phase: string,
+    message?: string | null,
+  ) => void;
+  finishLocalComputerPairing: (session: PairingSession, computer: string) => Promise<void>;
+  forgetComputerController: (key: string) => Promise<void>;
+  forgetOwnedPairing: (controller: ComputerController, key: string) => Promise<void>;
+  installDriver: (controller: ComputerController) => void;
   localComputerStatusForPage: () => {
     paired: boolean;
     online: boolean;
     phase: string;
     message: string | null;
   };
-  log: (...args: any[]) => any;
-  logLoadError: (message: any, origin: any, error: any) => any;
-  markKeepRunningNoticeSeen: () => boolean;
-  markLocalServiceStarted: () => any;
-  maybeCapture: () => any;
-  navigationAllowed: (spaceKey: any, value: any, viewRoot?: any, knownRoot?: any) => any;
-  navigationError: (error: any) => any;
-  notePage: (entry: any, url: any) => any;
-  openLocalSpace: () => Promise<any>;
-  openLocalSpaceInBrowser: () => Promise<{ ok: boolean; message?: string }>;
-  openLocalSpaceInBrowserFromMenu: () => void;
-  openedFilesRoot: () => any;
-  openPicker: (anchor: any, locale?: any) => Promise<any>;
-  officeTask: Promise<any>;
-  officeTasksRunning: any;
-  openReleaseNotesFromMenu: () => Promise<any>;
-  openRoot: (
-    value: any,
-    url?: any,
-    returnKey?: any,
-    options?: { rememberRoot?: boolean },
-  ) => Promise<any>;
-  openRootHandoff: (handoff: any, rootOrigin?: any) => Promise<any>;
-  openSavedSpace: () => Promise<any>;
-  pairingCancelled: (controller: any) => any;
-  pairingFor: (controller: any) => any;
-  pairingKeyFor: (controller: any) => any;
-  pairingState: (controller: any) => any;
-  pickerBounds: (width: any, height: any) => any;
-  pickerRoot: () => any;
-  preferencesView: () => {
-    locale: "en-US" | "zh-CN" | null;
-    timeZone: string | null;
-    systemLocale: "en-US" | "zh-CN";
-    systemTimeZone: string | null;
-  };
-  prepareRelayToken: () => { ok: boolean; message?: string };
-  pushAttention: () => any;
-  quiesce: () => Promise<any>;
-  readLimited: (response: any, limit: any) => Promise<any>;
-  readModel: () => any;
-  recoverLocalSpaceAfterAbortedInstall: () => any;
-  refreshPicker: () => any;
-  refreshSpaceLists: () => any;
-  refreshSystemLocale: () => any;
-  relayReporter: {
-    connecting(): void;
-    connected(origin: string): void;
-    disconnected(): void;
-    authFailed(): void;
-    reset(): void;
-  };
-  relayTokenFile: () => string;
-  remoteAccessStatus: () => any;
-  remoteAccessView: () => any;
-  registerIpc: () => any;
-  rememberRoot: (value: any) => any;
-  removeSpace: (key: any) => Promise<any>;
-  removeView: (view: any) => any;
-  renameSpace: (key: any, label: any) => any;
-  requestIsLive: (request: any) => any;
+  pairingCancelled: (controller: ComputerController) => { ok: false; cancelled: true };
+  pairingFor: (controller: ComputerController) => PairingRecord | null;
+  pairingKeyFor: (controller: ComputerController) => string | null;
+  pairingState: (controller: ComputerController) => { paired: boolean; error: unknown };
+  requestIsLive: (request: PairingRequest) => boolean;
   requestTicket: (
     origin: string,
     cookie: { name: string; value: string },
     signal: AbortSignal,
   ) => Promise<string>;
+  restartControllerDaemon: (controller: ComputerController) => void;
+  resumeComputerControllers: () => void;
+  resumeLocalComputer: () => void;
   retryLocalComputer: (
     origin: string,
     cookie: { name: string; value: string },
-  ) => Promise<{ ok: boolean; message?: string; status?: number; cancelled?: boolean }>;
-  restartLocalSpace: () => Promise<any>;
-  restartControllerDaemon: (controller: any) => any;
-  resumeComputerControllers: () => any;
-  resumeLocalComputer: () => any;
-  retryDriverInstallation: () => any;
-  returnToRootSpace: () => Promise<any>;
-  returnToRootSpaceAt: (url: any) => Promise<any>;
-  rootForSender: (sender: any) => any;
-  runLocalComputer: (controller: any, spaceUrl: any) => any;
+  ) => Promise<{
+    ok: boolean;
+    message?: string;
+    status?: number;
+    paired?: boolean;
+    cancelled?: boolean;
+  }>;
+  runLocalComputer: (controller: ComputerController, spaceUrl: string) => void;
   runPairing: (
-    controller: any,
+    controller: ComputerController,
     spaceUrl: string,
     ticketFile: string,
     signal: AbortSignal,
   ) => Promise<boolean>;
-  selectionFile: () => any;
-  sessionCookieName: (origin: any) => any;
-  sessionIsLive: (session: any) => any;
-  setLocale: (locale: unknown, options: unknown) => { ok: boolean; locale?: "en-US" | "zh-CN" };
-  setRemoteAccess: (config: any) => Promise<any>;
-  setTimeZone: (timeZone: unknown) => {
-    ok: boolean;
-    timeZone?: string | null;
-    systemTimeZone?: string | null;
-  };
-  setControllerStatus: (controller: any, status: any) => any;
-  setOnline: (entry: any, online: any) => any;
-  settleEntry: (entry: any, url: any) => any;
-  showAfterDrop: () => Promise<any>;
-  showLauncher: () => any;
-  showLocalStartFailure: (error: any) => any;
-  showMainWindow: () => any;
-  showMessageDialog: (options: object) => Promise<any>;
-  showRemoteAccessSettings: () => any;
-  showSpace: (key: any, handoffUrl?: any, fromRoot?: boolean, options?: any) => Promise<any>;
-  sleepBlocker: any;
-  spaceEntries: () => any;
-  spaceEnv: () => any;
-  spaceHome: () => any;
-  spaceOriginFor: (key: any) => any;
-  stalePairing: () => any;
-  standardConfigDirectory: () => any;
-  startCatalogSync: () => any;
-  startControllerDaemon: (controller: any, spaceUrl: any) => any;
+  sessionCookieName: (origin: string) => string;
+  sessionIsLive: (session: PairingSession) => boolean;
+  setControllerStatus: (controller: ComputerController, status: string) => void;
+  showLocalStartFailure: (error: unknown) => void;
+  spaceOriginFor: (key: string | null) => string | null;
+  stalePairing: () => Error & { code: string };
+  startControllerDaemon: (
+    controller: ComputerController,
+    spaceUrl: string,
+  ) => Promise<import("node:child_process").ChildProcess>;
   startLocalComputer: (
-    controller: any,
+    controller: ComputerController,
     origin: string,
     cookie: { name: string; value: string },
     signal: AbortSignal,
     options?: { rePair?: boolean },
-  ) => Promise<{ ok: boolean; message?: string; status?: number; paired?: boolean }>;
+  ) => Promise<{
+    ok: boolean;
+    message?: string;
+    status?: number;
+    paired?: boolean;
+    cancelled?: boolean;
+  }>;
   startSavedComputerControllers: () => void;
-  startSpace: () => Promise<any>;
-  stopAllLocalComputers: (p0?: any) => any;
-  stopController: (controller: any, p1?: any) => any;
-  stopSpace: () => any;
-  syncCatalog: (force?: boolean) => any;
-  syncCatalogNow: () => Promise<any>;
-  systemLocale: () => "en-US" | "zh-CN";
-  testRemoteAccess: (origin?: any) => Promise<any>;
-  ticketFileFor: (origin: any) => any;
-  turnOffRemoteAccess: () => Promise<any>;
-  uiDir: () => any;
-  updateSleepPrevention: () => any;
-  updaterLocalState: () => any;
-  userDataDir: () => any;
-  wait: (ms: any, signal: any) => any;
-  waitForChildClose: (child: any) => any;
-  waitForLocalSpaceTransitions: () => Promise<any>;
-  waitForLocalComputerApproval: (session: any) => Promise<any>;
-  watchForLocalLogin: (origin: any) => any;
-  watchTitle: (entry: any) => any;
-  workspaceConflict: (controller: any, workspace: any) => any;
-  workspaceMountProblem: (workspace: any) => any;
-  waitRemoteLogin: () => Promise<any>;
-  writeModel: (next: any) => any;
+  stopAllLocalComputers: (options?: { force?: boolean }) => Promise<void>;
+  stopController: (
+    controller: ComputerController,
+    options?: { force?: boolean; preservePairingRequest?: boolean },
+  ) => Promise<void>;
+  wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  waitForLocalComputerApproval: (session: PairingSession) => Promise<{
+    ok: boolean;
+    computer?: string;
+    message?: string;
+    cancelled?: boolean;
+  }>;
+  watchForLocalLogin: (origin: string) => void;
+  workspaceConflict: (controller: ComputerController, workspace: string) => boolean;
   writeTicketFile: (origin: string, ticket: string) => Promise<string>;
 
-  // Live state and configuration the composition root fills in.
-  LAUNCHER_KEY: any;
-  LAUNCHER_URL: any;
-  MAX_RESIDENT: any;
-  PICKER_GAP: any;
-  PICKER_HEIGHT: any;
-  PICKER_MARGIN: any;
-  PICKER_WIDTH: any;
-  QUIESCE_MAX_ROUNDS: any;
-  READY_GRACE_MS: any;
-  REMOTE_ACTION_ACTIVE_MS: any;
-  REPO_ROOT: any;
-  SPACES_URL: any;
-  SPACE_STOP_TIMEOUT_MS: any;
-  START_TIMEOUT_MS: any;
-  COMPUTER_RESTART_BASE_MS: any;
-  COMPUTER_RESTART_MAX_MS: any;
-  COMPUTER_CONNECT_TIMEOUT_MS: any;
-  UI_SCHEME: any;
-  activeKey: any;
-  catalogSync: any;
-  cleanupDone: any;
-  cleanupGeneration: any;
-  cleanupTask: any;
-  computerControllers: any;
-  confirmingInstall: any;
-  desktopLog: any;
-  desktopUpdater: any;
-  driverTask: any;
-  driverTasksRunning: any;
-  lastCatalogSync: any;
-  launcherView: any;
-  lastSystemLocale: any;
-  localListening: any;
-  localOrigin: any;
-  localRecoveryTask: any;
-  localSpaceNeedsStart: any;
-  localSpaceTransitionsPending: () => any;
-  localUrl: any;
-  mainWindow: any;
-  model: any;
-  pairingSessions: any;
-  pickerAnchor: any;
-  pickerLocale: any;
-  pickerOpen: any;
-  pickerView: any;
-  quitting: any;
-  removingSpaces: any;
-  rootActive: any;
-  rootOrigin: any;
-  rootReturnKey: any;
-  rootView: any;
-  server: any;
-  spaceStopTask: any;
-  spaces: any;
-  tray: any;
-  userQuitting: any;
-  broadcastRemoteAccessChanged: (view: unknown) => void;
-  installDeepLinks: () => void;
+  // --- Shell configuration, saved list, and Space services (space-store.js) -
+  addRemoteSpace: (input: unknown, probedBootstrap?: unknown) => Promise<void>;
+  archiveLegacyAutoAdmin: () => void;
+  archiveLegacyData: () => void;
+  archiveLegacySpaceHome: () => void;
+  binaryPath: () => string;
+  broadcastPreferencesChanged: () => void;
+  cliComputerConfigFile: () => string | null;
+  computerConfigFile: () => string;
+  computerHome: () => string;
+  desktopSessionTicketFileFor: (origin: string) => string | null;
+  dropCatalogSpace: (key: string) => Promise<boolean>;
+  effectiveLocale: () => "en-US" | "zh-CN";
+  fetchHostConfig: (origin: unknown) => Promise<HostConfig | null>;
+  fetchSpaceBootstrap: (origin: unknown) => Promise<SpaceBootstrap | null>;
+  healSavedModel: (model: SavedModel) => SavedModel;
+  hostedComputerWorkspace: (key: string) => string;
+  labelFor: (key: string | null) => string;
+  legacyAccountFile: () => string;
+  legacyLocalComputerWorkspace: () => string;
+  localComputerWorkspace: () => string;
+  log: (...args: unknown[]) => void;
+  logLoadError: (message: string, origin: unknown, error: unknown) => void;
+  navigationError: (error: unknown) => string;
+  openSavedSpace: () => Promise<void>;
+  preferencesView: () => PreferencesView;
+  readLimited: (response: Response, limit: number) => Promise<string>;
+  readModel: () => SavedModel;
+  refreshSystemLocale: () => void;
+  rememberRoot: (value: unknown) => void;
+  removeSpace: (key: string) => Promise<{ ok: boolean; message?: string }>;
+  renameSpace: (key: string, label: unknown) => { ok: boolean; message?: string };
+  selectionFile: () => string;
+  setLocale: (
+    locale: unknown,
+    options?: unknown,
+  ) => { ok: true; locale: "en-US" | "zh-CN" } | { ok: false };
+  setTimeZone: (timeZone: unknown) =>
+    | {
+        ok: true;
+        timeZone: string | null;
+        systemTimeZone: string | null;
+      }
+    | { ok: false };
+  showAfterDrop: () => Promise<void>;
+  spaceHome: () => string;
+  standardConfigDirectory: () => string | null;
+  startCatalogSync: () => Promise<boolean>;
+  syncCatalog: (force?: boolean) => Promise<boolean>;
+  syncCatalogNow: () => Promise<boolean>;
+  systemLocale: () => "en-US" | "zh-CN";
+  ticketFileFor: (origin: string) => string | null;
+  uiDir: () => string;
+  userDataDir: () => string;
+  writeModel: (next: SavedModel) => SavedModel;
+
+  // --- Remote Access (remote-access.js) -----------------------------------
+  broadcastRemoteAccessChanged: (view: RemoteAccessView) => void;
+  connectPhoneFromMenu: () => Promise<{ ok: boolean; message?: string }>;
+  hasRelayToken: () => boolean;
+  prepareRelayToken: () => { ok: boolean; message?: string };
+  relayTokenFile: () => string;
+  remoteAccessStatus: () => RemoteAccessStatus;
+  remoteAccessView: () => RemoteAccessView;
+  setRemoteAccess: (config: unknown) => Promise<RemoteAccessSaveResult>;
+  testRemoteAccess: (
+    origin?: unknown,
+  ) => Promise<
+    | { ok: true; latencyMs: number }
+    | { ok: false; reason: "invalid" | "tls" | "host" | "timeout" | "unreachable" }
+  >;
+  turnOffRemoteAccess: () => Promise<RemoteAccessSaveResult>;
+  updateSleepPrevention: () => void;
+
+  // --- Remote browser sign-in (remote-login.js) ---------------------------
+  beginRemoteConnect: (url: unknown) => Promise<{
+    status: string;
+    bootstrap?: SpaceBootstrap | null;
+    host?: string;
+  }>;
+  waitRemoteLogin: () => Promise<{ status: string; message?: string }>;
+  cancelRemoteLogin: () => { status: string };
+
+  // --- Native menu, tray, and updater (tray.js) ---------------------------
+  broadcastUpdaterState: () => void;
+  checkForUpdateFromMenu: () => Promise<void>;
+  desktopUpdateAvailableMenu: () => {
+    label: string;
+    submenu: { label: string; click: () => void }[];
+  }[];
+  desktopUpdateMenuItems: () => { label: string; enabled: boolean; click?: () => void }[];
+  downloadUpdateFromMenu: () => Promise<void>;
+  installMenu: () => void;
+  installTray: () => void;
+  installUpdateFromMenu: () => Promise<void>;
+  markKeepRunningNoticeSeen: () => boolean;
+  openReleaseNotesFromMenu: () => Promise<void>;
+  retryDriverInstallation: () => void;
+  showMessageDialog: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>;
+  trayIconPath: () => string;
+
+  // --- Process lifecycle (lifecycle.js) -----------------------------------
+  cleanup: () => Promise<void>;
+  fail: (error: unknown) => void;
+  hasLocalServices: () => boolean;
+  invalidateCleanup: () => void;
+  maybeCapture: () => void;
+  markLocalServiceStarted: () => void;
+  quiesce: () => Promise<void>;
+  updaterLocalState: () => {
+    spaceRunning: boolean;
+    computerRunning: boolean;
+    remoteSession: boolean;
+  };
+
+  // --- IPC and custom protocols (ipc.js) ----------------------------------
+  clearOpenedFiles: () => void;
+  isTrustedPage: (sender: unknown) => boolean;
+  isUpdaterSender: (event: IpcMainInvokeEvent) => boolean;
+  keyOf: (sender: unknown) => string | null;
+  openedFilesRoot: () => string;
+  pickerRoot: () => { root: string; key: string | null } | null;
+  registerIpc: () => void;
+  rootForSender: (sender: unknown) => { key: string; root: string } | null;
+  workspaceMountProblem: (workspace: unknown) => string | null;
+
+  // --- Trusted links and protocols (deep-link.js, desktop-link.js) --------
   handleDeepLinkArgv: (argv: unknown) => void;
+  installDeepLinks: () => void;
+  installUiProtocol: () => void;
   isSetupPath: (url: unknown) => boolean;
+  openLocalSpaceInBrowser: () => Promise<{ ok: boolean; message?: string }>;
+  openLocalSpaceInBrowserFromMenu: () => void;
+  handleDesktopLink: (value: unknown) => void;
+  markDesktopLinkReady: () => void;
+}
+
+/**
+ * The Electron modules the shell's domain modules call.
+ *
+ * The composition root passes the subset of `require("electron")` that the
+ * desktop main process uses, typed with Electron's own declarations so a
+ * deleted or renamed API fails `tsc` instead of surfacing at runtime.
+ */
+export interface ShellElectron {
+  app: import("electron").App;
+  BrowserWindow: typeof import("electron").BrowserWindow;
+  dialog: import("electron").Dialog;
+  ipcMain: import("electron").IpcMain;
+  Menu: typeof import("electron").Menu;
+  net: import("electron").Net;
+  Notification: typeof import("electron").Notification;
+  nativeTheme: import("electron").NativeTheme;
+  powerSaveBlocker: import("electron").PowerSaveBlocker;
+  protocol: import("electron").Protocol;
+  session: typeof import("electron").session;
+  shell: import("electron").Shell;
+  Tray: typeof import("electron").Tray;
+  WebContentsView: typeof import("electron").WebContentsView;
+}
+
+/**
+ * The Node modules, globals, and pure helpers the composition root injects
+ * into every domain module. Tests replace these with fakes; production passes
+ * the real bindings, so the types are the real signatures.
+ */
+export interface ShellLib {
+  spawn: typeof import("node:child_process").spawn;
+  spawnSync: typeof import("node:child_process").spawnSync;
+  randomBytes: typeof import("node:crypto").randomBytes;
+  fs: typeof import("node:fs");
+  os: typeof import("node:os");
+  path: typeof import("node:path");
+  readline: typeof import("node:readline");
+  pathToFileURL: typeof import("node:url").pathToFileURL;
+  selection: typeof import("./selection");
+  probe: typeof import("./probe").probe;
+  sendSpaceRequest: typeof import("./probe").request;
+  send: typeof import("./probe").send;
+  parseSpaceTitle: typeof import("./title").parseSpaceTitle;
+  parseStartupLine: typeof import("./startup").parseStartupLine;
+  startupUrl: typeof import("./startup").startupUrl;
+  archiveLegacyHome: typeof import("./data-layout").archiveLegacyHome;
+  hasLegacyLayout: typeof import("./data-layout").hasLegacyLayout;
+  applyPairing: typeof import("./local-computer").applyPairing;
+  findPairing: typeof import("./local-computer").findPairing;
+  localComputerId: typeof import("./local-computer").localComputerId;
+  localComputerStatus: typeof import("./local-computer").localComputerStatus;
+  isLocalComputerAction: typeof import("./local-computer").isLocalComputerAction;
+  localComputerActionPhase: typeof import("./local-computer").localComputerActionPhase;
+  localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;
+  CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
+  machineName: typeof import("./local-computer").machineName;
+  migratePairing: typeof import("./local-computer").migratePairing;
+  migrationCandidate: typeof import("./local-computer").migrationCandidate;
+  prefetchPairings: typeof import("./local-computer").prefetchPairings;
+  pairingWorkspace: typeof import("./local-computer").pairingWorkspace;
+  pathsOverlap: typeof import("./local-computer").pathsOverlap;
+  pollRemotePairing: typeof import("./local-computer").pollRemotePairing;
+  randomSecret: typeof import("./local-computer").randomSecret;
+  readPairings: typeof import("./local-computer").readPairings;
+  refreshPairing: typeof import("./local-computer").refreshPairing;
+  removePairing: typeof import("./local-computer").removePairing;
+  shortDigest: typeof import("./local-computer").shortDigest;
+  spaceKey: typeof import("./local-computer").spaceKey;
+  startRemotePairing: typeof import("./local-computer").startRemotePairing;
+  stopComputerDaemon: typeof import("./local-computer").stopComputerDaemon;
+  workspaceSlug: typeof import("./local-computer").workspaceSlug;
+  ACTION_TARGET: typeof import("./local-computer").ACTION_TARGET;
+  STATUS_TARGET: typeof import("./local-computer").STATUS_TARGET;
+  ensureAgentDesktop: typeof import("./agent-desktop").ensureAgentDesktop;
+  MANIFEST: typeof import("./agent-desktop").MANIFEST;
+  ensureOfficeRuntime: typeof import("./office-runtime").ensureOfficeRuntime;
+  OFFICE_RUNTIME_MANIFEST: typeof import("./office-runtime").MANIFEST;
+  logs: typeof import("./logs");
+  updater: typeof import("./updater");
+  hidesOnClose: (options: {
+    platform: string;
+    quitting?: boolean;
+    quitOnClose?: boolean;
+    capture?: boolean;
+  }) => boolean;
+  quitsWhenAllWindowsClosed: (options: {
+    platform: string;
+    quitOnClose?: boolean;
+    quitting?: boolean;
+  }) => boolean;
+  buildMenuTemplate: typeof import("./menu").buildMenuTemplate;
+  createTray: typeof import("./tray").createTray;
+  cliInvocation: typeof import("./cli-process").cliInvocation;
+  process: NodeJS.Process;
+  fetch: typeof globalThis.fetch;
+  setTimeout: typeof globalThis.setTimeout;
+  Date: DateConstructor;
+  clearTimeout: typeof globalThis.clearTimeout;
+  setInterval: typeof globalThis.setInterval;
+  clearInterval: typeof globalThis.clearInterval;
+  setImmediate: typeof globalThis.setImmediate;
+  AbortController: typeof globalThis.AbortController;
+  AbortSignal: typeof globalThis.AbortSignal;
+  URL: typeof globalThis.URL;
+  Response: typeof globalThis.Response;
+  TextDecoder: typeof globalThis.TextDecoder;
+  console: Console;
+}
+
+/** What every domain module receives from the composition root. */
+export interface ShellDeps {
+  ctx: ShellContext;
+  electron: ShellElectron;
+  lib: ShellLib;
+}
+
+/** The lifecycle module also receives the complete Electron module. */
+export interface ShellLifecycleDeps extends ShellDeps {
+  electronModule: typeof import("electron");
 }

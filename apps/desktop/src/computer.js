@@ -30,7 +30,7 @@ function errorMessage(error) {
  * any existing environment alone. Once a new environment is published, every
  * live Local Computer daemon is restarted so its next Hello advertises the
  * managed office Python.
- * @param {{ ctx: ShellContext, app: any, path: any, process: any, ensure: any, manifest: string }} deps
+ * @param {{ ctx: ShellContext, app: import("electron").App, path: typeof import("node:path"), process: NodeJS.Process, ensure: typeof import("./office-runtime").ensureOfficeRuntime, manifest: string }} deps
  */
 function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, manifest }) {
   if (!ctx.officeTask) ctx.officeTask = Promise.resolve();
@@ -90,7 +90,7 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
  */
 
 /**
- * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ * @param {import("./shell-context").ShellDeps} deps
  */
 function createComputer({ ctx, electron, lib }) {
   const { app, dialog, protocol, session } = electron;
@@ -249,7 +249,7 @@ function createComputer({ ctx, electron, lib }) {
    */
   function spaceOriginFor(key) {
     if (key === selection.LOCAL_KEY) return ctx.localOrigin ?? null;
-    const live = ctx.spaces.get(key)?.origin;
+    const live = key === null ? undefined : ctx.spaces.get(key)?.origin;
     if (typeof live === "string") return live;
     const saved = key === null ? null : selection.addressOf(ctx.model, key);
     return saved === null ? null : selection.originKey(saved);
@@ -1879,7 +1879,7 @@ function createComputer({ ctx, electron, lib }) {
           );
         }
       }
-      if (saved) {
+      if (saved && record.spaceKey !== null) {
         try {
           await removePairing(ctx.binaryPath(), controller.home, record.spaceKey, {
             computer: record.computer,

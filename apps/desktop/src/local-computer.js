@@ -19,7 +19,7 @@ const PAIRING_DEVICE_LENGTH = 22;
 /** @typedef {{ space_key: string, space_url: string, computer: string, workspace: string }} PairingRecord */
 /** @typedef {{ pid: number, parent: number, group: number, start: string }} ProcessRow */
 /** @typedef {{ version: number, spaces: PairingRecord[] }} PairingTable */
-/** @typedef {{ pid?: number, exitCode?: number | null, signalCode?: string | null, stdin?: { writableEnded?: boolean, end?(): void }, once(event: string, listener: (...args: any[]) => void): void }} DaemonChild */
+/** @typedef {{ pid?: number, exitCode?: number | null, signalCode?: string | null, stdin?: { writableEnded?: boolean, end?(): void } | null, once(event: string, listener: (...args: any[]) => void): void }} DaemonChild */
 
 /** @type {Map<string, { stamp: string, table: PairingTable }>} */
 const pairingTables = new Map();
