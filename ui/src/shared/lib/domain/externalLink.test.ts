@@ -11,8 +11,10 @@ describe("externalLink", () => {
       ["http://app.localhost:3000/", "http://app.localhost:3000/"],
       ["mailto:user@example.com", "mailto:user@example.com"],
       ["mailto:user@example.com?subject=Hello", "mailto:user@example.com?subject=Hello"],
+      ["mailto:a@b?subject=x", "mailto:a@b?subject=x"],
       ["mailto:?subject=Hello", "mailto:?subject=Hello"],
       ["mailto:a@b.example,c@d.example", "mailto:a@b.example,c@d.example"],
+      ["mailto:a@b%2Cc@d", "mailto:a@b%2Cc@d"],
     ];
     for (const [input, expected] of allowed) {
       expect(externalLink(input), input).toBe(expected);
@@ -57,6 +59,12 @@ describe("externalLink", () => {
       "mailto:-x@y?subject=1",
       "mailto:a@b,//x@y",
       "mailto:a@b,",
+      "mailto:a@b%2C-evil@x",
+      "mailto:a@b%2c-evil@x?subject=1",
+      "mailto:a@b%2C",
+      "mailto:a@b%2C%2Ftmp@x",
+      "mailto:a@b%ZZ",
+      "mailto:a@b%2",
       "mailto:user@example.com%0aBcc:x@y.com",
       "mailto:user@example.com%0DBcc:x@y.com",
       "mailto:user@example.com%00",

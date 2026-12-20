@@ -21,28 +21,27 @@ function isSafeMailto(parsed: URL, raw: string): boolean {
   const path = parsed.pathname;
   if (path.startsWith("/") || path.startsWith("\\")) return false;
   if (path === "") return parsed.search.length > 1;
-  const recipients: string[] = [];
-  for (const recipient of path.split(",")) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(recipient);
-    } catch {
-      return false;
-    }
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(path);
+  } catch {
+    return false;
+  }
+  const recipients = decodedPath.split(",");
+  for (const recipient of recipients) {
     if (
-      decoded === "" ||
-      decoded.startsWith("-") ||
-      decoded.startsWith("/") ||
-      decoded.startsWith("\\") ||
-      /\s/.test(decoded) ||
-      CONTROL_CHARACTERS.test(decoded)
+      recipient === "" ||
+      recipient.startsWith("-") ||
+      recipient.startsWith("/") ||
+      recipient.startsWith("\\") ||
+      /\s/.test(recipient) ||
+      CONTROL_CHARACTERS.test(recipient)
     ) {
       return false;
     }
-    recipients.push(decoded);
   }
   if (parsed.search.length > 1) return true;
-  return recipients.every((decoded) => decoded.includes("@"));
+  return recipients.every((recipient) => recipient.includes("@"));
 }
 
 export function externalLink(url: unknown): string | null {
