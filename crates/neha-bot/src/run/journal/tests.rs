@@ -367,186 +367,6 @@ fn a_handoff_name_shared_with_the_source_resolves_the_other_bot() {
     );
 }
 
-/// A fake Run redactor that records the summaries and limits it was asked
-/// about and returns one scripted answer per call.
-struct FakeSummaryRedactor {
-    answer: Option<String>,
-    seen: std::sync::Mutex<Vec<(String, usize)>>,
-}
-
-impl FakeSummaryRedactor {
-    fn new(answer: Option<&str>) -> Self {
-        Self {
-            answer: answer.map(str::to_owned),
-            seen: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    fn seen(&self) -> Vec<(String, usize)> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-impl super::super::ReasoningRedactor for FakeSummaryRedactor {
-    fn row(
-        &self,
-        _capture: neha_loop::model::ReasoningCapture,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
-                > + Send
-                + '_,
-        >,
-    > {
-        Box::pin(async {
-            Err(neha_loop::LoopError::Record(
-                "a summary test records no reasoning".to_owned(),
-            ))
-        })
-    }
-
-    fn review_texts<'a>(
-        &'a self,
-        _texts: Vec<String>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>> {
-        Box::pin(async { None })
-    }
-
-    fn scrub_summary<'a>(
-        &'a self,
-        text: &'a str,
-        limit: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        self.seen.lock().unwrap().push((text.to_owned(), limit));
-        let answer = self.answer.clone();
-        Box::pin(async move { answer })
-    }
-}
-
-#[tokio::test]
-async fn a_builtin_summary_and_a_process_label_are_cleaned_for_the_event_copy() {
-    use serde_json::json;
-
-    use super::recorder::record_arguments;
-
-    let redactor = FakeSummaryRedactor::new(Some("cleaned intent"));
-    let shell = json!({
-        "command": "rm -rf build",
-        "summary": "raw\nintent",
-        "timeout_ms": 10,
-    });
-    let recorded = record_arguments(Some(&redactor), None, "shell", &shell).await;
-    assert_eq!(
-        recorded.as_ref(),
-        &json!({
-            "command": "rm -rf build",
-            "summary": "cleaned intent",
-            "timeout_ms": 10,
-        })
-    );
-    assert_eq!(
-        shell["summary"],
-        json!("raw\nintent"),
-        "the loop's arguments keep their original value"
-    );
-
-    let start = json!({"command": "sleep 1", "background": true, "label": "raw label"});
-    let recorded = record_arguments(Some(&redactor), None, "process_start", &start).await;
-    assert_eq!(
-        recorded.as_ref(),
-        &json!({
-            "command": "sleep 1",
-            "background": true,
-            "label": "cleaned intent",
-        })
-    );
-    let seen = redactor.seen();
-    assert_eq!(
-        seen,
-        vec![
-            (
-                "raw\nintent".to_owned(),
-                neha_loop::tools::MAX_SUMMARY_CHARS
-            ),
-            (
-                "raw label".to_owned(),
-                neha_loop::tools::MAX_PROCESS_LABEL_CHARS
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_rejected_or_missing_display_summary_is_dropped_from_the_event_copy() {
-    use serde_json::json;
-
-    use super::recorder::record_arguments;
-
-    let refusing = FakeSummaryRedactor::new(None);
-    let arguments = json!({"command": "true", "summary": "secret value"});
-    let recorded = record_arguments(Some(&refusing), None, "shell", &arguments).await;
-    assert_eq!(recorded.as_ref(), &json!({"command": "true"}));
-
-    let label = json!({"command": "sleep 1", "label": "secret label"});
-    let recorded = record_arguments(Some(&refusing), None, "process_start", &label).await;
-    assert_eq!(recorded.as_ref(), &json!({"command": "sleep 1"}));
-
-    // Without a redactor the pure sanitizer still strips controls and folds
-    // the summary to one bounded line.
-    let no_redactor = json!({"command": "true", "summary": "  a\n\u{202e}b  "});
-    let recorded = record_arguments(None, None, "shell", &no_redactor).await;
-    assert_eq!(
-        recorded.as_ref(),
-        &json!({"command": "true", "summary": "a b"})
-    );
-}
-
-#[tokio::test]
-async fn an_mcp_calls_summary_is_never_cleaned_or_dropped() {
-    use neha::id::Id;
-    use serde_json::json;
-
-    use super::recorder::record_arguments;
-
-    let redactor = FakeSummaryRedactor::new(Some("must not be used"));
-    let server = Id::new();
-    let arguments = json!({
-        "query": "docs",
-        "summary": "server's own summary field",
-        "label": "server's own label field",
-    });
-    let recorded = record_arguments(Some(&redactor), Some(server), "shell", &arguments).await;
-    assert_eq!(recorded.as_ref(), &arguments);
-    assert!(
-        redactor.seen().is_empty(),
-        "an MCP argument never reaches the summary redactor"
-    );
-    let recorded =
-        record_arguments(Some(&redactor), Some(server), "process_start", &arguments).await;
-    assert_eq!(recorded.as_ref(), &arguments);
-    assert!(redactor.seen().is_empty());
-}
-
-#[tokio::test]
-async fn tools_without_a_display_summary_keep_their_arguments_unchanged() {
-    use serde_json::json;
-
-    use super::recorder::record_arguments;
-
-    let redactor = FakeSummaryRedactor::new(Some("must not be used"));
-    let arguments = json!({"path": "notes.md", "summary": "not a summary tool"});
-    let recorded = record_arguments(Some(&redactor), None, "read_file", &arguments).await;
-    assert_eq!(recorded.as_ref(), &arguments);
-    assert!(redactor.seen().is_empty());
-
-    // Only a string field is cleaned; a malformed one is left untouched.
-    let malformed = json!({"command": "true", "summary": {"nested": true}});
-    let recorded = record_arguments(Some(&redactor), None, "shell", &malformed).await;
-    assert_eq!(recorded.as_ref(), &malformed);
-    assert!(redactor.seen().is_empty());
-}
-
 mod space_management_boundaries {
     use std::collections::HashSet;
 
@@ -1857,5 +1677,64 @@ mod space_management_boundaries {
             "the card never prints a foreign Computer identifier: {summary}"
         );
         assert!(summary.contains("on a Computer"), "{summary}");
+    }
+}
+
+mod journal_dependency_guard {
+    use std::path::Path;
+
+    fn journal_source(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/run/journal")
+            .join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    }
+
+    #[test]
+    fn the_approval_card_is_a_leaf_and_no_approval_flow_imports_another() {
+        let card = journal_source("approval_card.rs");
+        assert!(
+            !card.contains("super::recorder") && !card.contains("super::call_approval"),
+            "approval_card must stay a leaf of the journal"
+        );
+        let recorder = journal_source("recorder.rs");
+        assert!(
+            !recorder.contains("call_approval"),
+            "the recorder must not import an approval flow"
+        );
+        for flow in ["management.rs", "review.rs"] {
+            assert!(
+                !journal_source(flow).contains("call_approval"),
+                "{flow} must not import call_approval"
+            );
+        }
+        for flow in [
+            "recorder.rs",
+            "call_approval.rs",
+            "management.rs",
+            "review.rs",
+        ] {
+            assert!(
+                !journal_source(flow).contains("add_approval_skips"),
+                "{flow} must write the typed card, not raw skip fields"
+            );
+        }
+    }
+
+    #[test]
+    fn every_approval_card_writer_uses_the_typed_card() {
+        for flow in ["recorder.rs", "management.rs", "review.rs"] {
+            assert!(
+                journal_source(flow).contains("record_approval_requested("),
+                "{flow} must write its card through record_approval_requested"
+            );
+        }
+        let mcp = journal_source("call_approval.rs");
+        assert_eq!(
+            mcp.matches("record_approval_requested(").count(),
+            2,
+            "approve_mcp and approve_computer_mcp both write the typed card"
+        );
     }
 }

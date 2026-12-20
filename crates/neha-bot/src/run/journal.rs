@@ -13,6 +13,7 @@ use crate::runtime::SharedRuntime;
 
 mod answers;
 mod approval;
+mod approval_card;
 mod call_approval;
 mod compaction;
 mod guards;
@@ -42,6 +43,7 @@ pub use approval::{
     ApprovalCard, ApprovalPlan, LOCAL_OWNER_ONLY_REFUSAL, explicit_ask_rule_matches,
     minimal_prompts_may_skip, plan_approval_async, plan_approval_bound,
 };
+pub use approval_card::ReasoningRedactor;
 #[cfg(any(test, feature = "test-support"))]
 pub use compaction::snapshot_bot_replied_since;
 pub use compaction::{
@@ -57,7 +59,7 @@ pub use mcp::{
 };
 #[cfg(feature = "test-support")]
 pub use pause::{memory_pause, subagent_pause};
-pub use recorder::{ReasoningRedactor, RunRecorder, deliveries_in_thread};
+pub use recorder::{RunRecorder, deliveries_in_thread};
 pub use state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 pub use subagents::{subagent_id, subagent_run_id};
 

@@ -1,0 +1,809 @@
+//! The approval card one Run records, and the Auto review gate before it.
+//!
+//! This module is a pure leaf of the journal: it owns the typed card record,
+//! its argument sanitization, the edited-draft application an approval answer
+//! uses, and the one Auto review decision path. It does not depend on the
+//! recorder or on any approval flow, so the five card writers and the recorder
+//! share one card shape without a dependency cycle.
+
+use std::borrow::Cow;
+
+use neha::folder::PathStyle;
+use neha::id::Id;
+use neha::record::{
+    ApprovalReason, ApprovalRequested, ApprovalScope, Caution, EventKind, OutgoingDraft,
+    SkippedCall,
+};
+use neha_loop::{LoopError, RecordedCall as LoopCall};
+use neha_record::state::ApprovalView;
+use serde_json::Value;
+
+use crate::run::auto_review::{self, ApprovalGate, ReviewDecision};
+use crate::run::redaction::{Scrubbed, sanitize_summary};
+
+use super::log::RunLog;
+
+/// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
+pub trait ReasoningRedactor: Send + Sync {
+    /// Returns the bounded storage row with every applicable secret removed.
+    fn row(
+        &self,
+        capture: neha_loop::model::ReasoningCapture,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<neha_record::store::ReasoningRow, LoopError>>
+                + Send
+                + '_,
+        >,
+    >;
+
+    /// Returns `texts` with every Vault value the Run may reach removed.
+    ///
+    /// `None` means the Space cannot name every value the Run's Computer holds,
+    /// so the caller must not send the texts anywhere and asks the User instead.
+    fn review_texts<'a>(
+        &'a self,
+        texts: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
+
+    /// Returns the cleaned display summary, or `None` when it must be
+    /// dropped.
+    ///
+    /// `None` means the text matched a secret the Run must not record, or
+    /// nothing displayable remained, so the caller falls back to its
+    /// deterministic rule summary.
+    fn scrub_summary<'a>(
+        &'a self,
+        text: &'a str,
+        limit: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// Sanitizes one free-text display field for the event copy of a call.
+///
+/// Only a built-in call's `summary` (on the tools that accept it) and
+/// `process_start.label` are touched. An MCP server owns its arguments, so
+/// they are returned unchanged. A value that cannot be kept is dropped from
+/// the copy so readers fall back to the deterministic rule summary; the
+/// loop's own call arguments keep their original semantics.
+pub(super) async fn record_arguments<'a>(
+    redactor: Option<&dyn ReasoningRedactor>,
+    server: Option<Id>,
+    tool: &str,
+    arguments: &'a Value,
+) -> Cow<'a, Value> {
+    if server.is_some() {
+        return Cow::Borrowed(arguments);
+    }
+    let summary = neha_loop::tools::takes_summary(tool);
+    let label = tool == neha_loop::tools::PROCESS_START;
+    if !summary && !label {
+        return Cow::Borrowed(arguments);
+    }
+    let Value::Object(entries) = arguments else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut cleaned = Vec::new();
+    if summary && let Some(text) = entries.get("summary").and_then(Value::as_str) {
+        cleaned.push((
+            "summary",
+            scrub_display_text(redactor, text, neha_loop::tools::MAX_SUMMARY_CHARS).await,
+        ));
+    }
+    if label && let Some(text) = entries.get("label").and_then(Value::as_str) {
+        cleaned.push((
+            "label",
+            scrub_display_text(redactor, text, neha_loop::tools::MAX_PROCESS_LABEL_CHARS).await,
+        ));
+    }
+    if cleaned.is_empty() {
+        return Cow::Borrowed(arguments);
+    }
+    let mut entries = entries.clone();
+    for (key, value) in cleaned {
+        match value {
+            Some(value) => {
+                entries.insert(key.to_owned(), Value::String(value));
+            }
+            None => {
+                entries.remove(key);
+            }
+        }
+    }
+    Cow::Owned(Value::Object(entries))
+}
+
+/// Cleans one display string through the Run's Vault redactor, if any.
+async fn scrub_display_text(
+    redactor: Option<&dyn ReasoningRedactor>,
+    text: &str,
+    limit: usize,
+) -> Option<String> {
+    match redactor {
+        Some(redactor) => redactor.scrub_summary(text, limit).await,
+        None => sanitize_summary(text, &Scrubbed::empty(), limit),
+    }
+}
+
+/// Returns one approved action with its edited outgoing draft applied.
+///
+/// The recorded approval carries the final draft values after the User's
+/// answer; applying them to the original recorded call yields the effective
+/// arguments the action starts and records with. A draft that no longer
+/// matches its own tool call is refused instead of running unedited.
+pub(super) fn allow_for_approval(
+    approval: &ApprovalView,
+    call: &LoopCall,
+    mut dispatched: neha_loop::Dispatched,
+) -> Result<neha_loop::Authorization, LoopError> {
+    if let Some(draft) = &approval.outgoing_draft {
+        let values = approval
+            .decided_outgoing_draft
+            .as_ref()
+            .unwrap_or(&draft.values);
+        let arguments = neha::record::apply_outgoing_draft_override(&call.arguments, draft, values)
+            .map_err(LoopError::Record)?;
+        dispatched.effective_arguments = Some(arguments);
+    }
+    Ok(neha_loop::Authorization::Allow(dispatched))
+}
+
+/// The content one caller decides about an approval card.
+///
+/// The shared writer adds the Run's identity, decision, expiry, and the call
+/// position, then serializes the typed [`ApprovalRequested`] record.
+pub(super) struct ApprovalCardDraft {
+    /// The Bot the Run works for.
+    pub(super) bot: Id,
+    /// The Computer the card names as the action's target.
+    pub(super) computer: Id,
+    /// The Chat the Run works in.
+    pub(super) chat: Id,
+    /// The tool name the record stores.
+    pub(super) tool: String,
+    /// The short text the User reads.
+    pub(super) summary: String,
+    /// Why this Run asks.
+    pub(super) reason: ApprovalReason,
+    /// The cautions the User reads before allowing the action.
+    pub(super) cautions: Vec<Caution>,
+    /// Whether a command form defeated the rules and forced the ask.
+    pub(super) ambiguous: bool,
+    /// The rule that asked, when a rule did.
+    pub(super) rule: Option<Id>,
+    /// What an "Always allow" would allow.
+    pub(super) lasting_scope: Option<ApprovalScope>,
+    /// The sanitized scope text shown to a reader, when the card wrote one.
+    pub(super) lasting_scope_display: Option<ApprovalScope>,
+    /// The folder a grant answer covers, when the reason is a grant.
+    pub(super) grant_folder: Option<String>,
+    /// The folder a read-only grant answer covers, when the reason is a read
+    /// grant.
+    pub(super) read_grant_folder: Option<String>,
+    /// The source Computer a `transfer_file` card records.
+    pub(super) transfer_from: Option<Id>,
+    /// The directory the Run works in, when it named one.
+    pub(super) cwd: Option<String>,
+    /// The target Computer's path style when the card was written.
+    pub(super) path_style: Option<PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written.
+    pub(super) ssh_settings: Option<String>,
+    /// The digest of the source SSH Computer's settings when a `transfer_file`
+    /// card records one.
+    pub(super) transfer_from_settings: Option<String>,
+    /// The host key fingerprint a primary Bot probed for an SSH Computer it is
+    /// about to create.
+    pub(super) ssh_host_key_fingerprint: Option<String>,
+    /// The MCP server the action calls, when its tool belongs to one.
+    pub(super) server: Option<Id>,
+    /// The skill a `run_skill_script` action runs.
+    pub(super) skill: Option<Id>,
+    /// The script's file name within that skill.
+    pub(super) script: Option<String>,
+    /// The digest of the skill's script the card was made for.
+    pub(super) script_sha256: Option<String>,
+    /// The sentence Auto review gave for asking, when it raised the card.
+    pub(super) review_reason: Option<String>,
+    /// The editable outgoing draft, when this card asks to send externally.
+    pub(super) outgoing_draft: Option<OutgoingDraft>,
+}
+
+impl ApprovalCardDraft {
+    /// Starts a card for one target with every other fact unset.
+    pub(super) fn new(
+        bot: Id,
+        computer: Id,
+        chat: Id,
+        tool: String,
+        summary: String,
+        reason: ApprovalReason,
+        cautions: Vec<Caution>,
+    ) -> Self {
+        Self {
+            bot,
+            computer,
+            chat,
+            tool,
+            summary,
+            reason,
+            cautions,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            transfer_from: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            review_reason: None,
+            outgoing_draft: None,
+        }
+    }
+}
+
+/// Where one card sits in its step, and what the step skipped before it.
+#[derive(Clone, Copy)]
+pub(super) struct ApprovalCardCall<'a> {
+    /// The Model's recorded call the card asks about.
+    pub(super) call: &'a LoopCall,
+    /// The step the call belongs to.
+    pub(super) step: u32,
+    /// The action the answer will authorize.
+    pub(super) action: Id,
+    /// The call's position among the step's calls, from zero.
+    pub(super) index: u32,
+    /// The calls of the step already recorded as skipped before this wait.
+    pub(super) skipped: &'a [SkippedCall],
+    /// Whether the waiting reply was made before a User held the screen.
+    pub(super) handoff: bool,
+}
+
+/// Recorded arguments of one card, scrubbed for the identity they carry.
+///
+/// The card's own server wins when it names one (an MCP tool's call may carry
+/// no server identity on the Model's call); otherwise the Model call's server
+/// keeps an MCP-style summary untouched.
+async fn approval_arguments<'a>(
+    redactor: Option<&dyn ReasoningRedactor>,
+    draft: &ApprovalCardDraft,
+    call: &'a LoopCall,
+) -> Cow<'a, Value> {
+    record_arguments(
+        redactor,
+        draft.server.or(call.server),
+        &call.tool,
+        &call.arguments,
+    )
+    .await
+}
+
+/// Serializes one approval card for the event append.
+fn approval_requested_value(
+    requested: &ApprovalRequested,
+    handoff: bool,
+) -> Result<Value, LoopError> {
+    let mut value =
+        serde_json::to_value(requested).map_err(|error| LoopError::Record(error.to_string()))?;
+    // The shared record type keeps `handoff` on its production serialization,
+    // and its generated TypeScript must not drift. A card written before a
+    // handoff omits the key, so remove it from the card value instead.
+    if !handoff && let Some(object) = value.as_object_mut() {
+        object.remove("handoff");
+    }
+    Ok(value)
+}
+
+/// Appends one approval request card for a Model call.
+///
+/// Every card writer goes through the typed [`ApprovalRequested`] record, so
+/// the fields one site forgets cannot differ from the ones another site writes.
+pub(super) async fn record_approval_requested(
+    log: &RunLog<'_>,
+    redactor: Option<&dyn ReasoningRedactor>,
+    card: ApprovalCardCall<'_>,
+    draft: ApprovalCardDraft,
+) -> Result<(), LoopError> {
+    let arguments = approval_arguments(redactor, &draft, card.call).await;
+    let requested = ApprovalRequested {
+        approval: Id::new(),
+        run: log.run,
+        bot: draft.bot,
+        computer: draft.computer,
+        transfer_from: draft.transfer_from,
+        chat: draft.chat,
+        acting: log.acting,
+        action: card.action,
+        index: card.index,
+        step: card.step,
+        call: card.call.call.clone(),
+        tool: draft.tool,
+        arguments: arguments.into_owned(),
+        summary: draft.summary,
+        reason: draft.reason,
+        ambiguous: draft.ambiguous,
+        rule: draft.rule,
+        lasting_scope: draft.lasting_scope,
+        lasting_scope_display: draft.lasting_scope_display,
+        cwd: draft.cwd,
+        path_style: draft.path_style,
+        ssh_settings: draft.ssh_settings,
+        transfer_from_settings: draft.transfer_from_settings,
+        ssh_host_key_fingerprint: draft.ssh_host_key_fingerprint,
+        server: draft.server,
+        skill: draft.skill,
+        script: draft.script,
+        script_sha256: draft.script_sha256,
+        grant_folder: draft.grant_folder,
+        read_grant_folder: draft.read_grant_folder,
+        cautions: draft.cautions,
+        skipped: card.skipped.to_vec(),
+        handoff: card.handoff,
+        decision: log.decision(),
+        expires_at: log.expires_at().await?,
+        review_reason: draft.review_reason,
+        outgoing_draft: draft.outgoing_draft,
+    };
+    let data = approval_requested_value(&requested, card.handoff)?;
+    log.append(vec![log.bot_draft(EventKind::ApprovalRequested, data)])
+        .await
+}
+
+/// How one caller treats a missing reviewer and a reviewer failure.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AutoReviewPolicy {
+    /// Whether a call with no usable review Model runs instead of asking.
+    pub(super) allow_without_target: bool,
+    /// Whether a reviewer error or timeout lets the call run instead of asking.
+    pub(super) allow_on_error: bool,
+}
+
+impl AutoReviewPolicy {
+    /// The outcome when no review Model resolves for the acting User.
+    fn without_target(self) -> AutoReviewOutcome {
+        if self.allow_without_target {
+            AutoReviewOutcome::Allow { reviewed: false }
+        } else {
+            AutoReviewOutcome::Ask { reason: None }
+        }
+    }
+
+    /// The outcome when the reviewer could not give a valid answer.
+    fn after_error(self) -> AutoReviewOutcome {
+        if self.allow_on_error {
+            AutoReviewOutcome::Allow { reviewed: false }
+        } else {
+            AutoReviewOutcome::Ask { reason: None }
+        }
+    }
+}
+
+/// What the Auto review gate and review decided for one call.
+pub(super) enum AutoReviewOutcome {
+    /// The call may run without a card.
+    ///
+    /// `reviewed` is true only when a review Model allowed it, so the caller
+    /// rechecks the state the Model judged before trusting that answer.
+    Allow {
+        /// Whether a review Model actually allowed this call.
+        reviewed: bool,
+    },
+    /// The User answers a card; the reason is the reviewer's sentence, when it
+    /// gave one.
+    Ask {
+        /// The reviewer's sentence for asking, when it gave one.
+        reason: Option<String>,
+    },
+}
+
+/// Runs the Auto review gate and review for one call.
+///
+/// Each caller keeps its own taint level, its own gate conditions, and its own
+/// stale-state recheck after [`AutoReviewOutcome::Allow`] with
+/// `reviewed: true`; only the `effective_gate -> review_call` decision and its
+/// policy fallbacks live here.
+pub(super) async fn run_auto_review(
+    log: &RunLog<'_>,
+    redactor: Option<&dyn ReasoningRedactor>,
+    meter: Option<&neha_record::billing::RunUsageMeter>,
+    tool: &str,
+    server: Option<&str>,
+    arguments: &Value,
+    policy: AutoReviewPolicy,
+) -> Result<AutoReviewOutcome, LoopError> {
+    let target = match auto_review::effective_gate(Some(log.deps), log.acting).await {
+        ApprovalGate::Auto(target) => Some(target),
+        ApprovalGate::Standard | ApprovalGate::NeverAsk => None,
+    };
+    let Some(target) = target else {
+        return Ok(policy.without_target());
+    };
+    let decision = auto_review::review_call(
+        log.deps, log, redactor, &target, meter, tool, server, arguments,
+    )
+    .await?;
+    Ok(match decision {
+        ReviewDecision::Allow => AutoReviewOutcome::Allow { reviewed: true },
+        ReviewDecision::Ask { reason } => AutoReviewOutcome::Ask { reason },
+        ReviewDecision::Error => policy.after_error(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use neha::id::Id;
+    use neha::record::{ApprovalReason, ApprovalRequested, SkippedCall};
+    use neha_loop::RecordedCall as LoopCall;
+    use serde_json::{Value, json};
+
+    use super::{
+        ApprovalCardDraft, ReasoningRedactor, approval_arguments, approval_requested_value,
+    };
+
+    struct FakeSummaryRedactor {
+        answer: Option<String>,
+        seen: Mutex<Vec<(String, usize)>>,
+    }
+
+    impl FakeSummaryRedactor {
+        fn new(answer: Option<&str>) -> Self {
+            Self {
+                answer: answer.map(str::to_owned),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn seen(&self) -> Vec<(String, usize)> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl ReasoningRedactor for FakeSummaryRedactor {
+        fn row(
+            &self,
+            _capture: neha_loop::model::ReasoningCapture,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async {
+                Err(neha_loop::LoopError::Record(
+                    "a summary test records no reasoning".to_owned(),
+                ))
+            })
+        }
+
+        fn review_texts<'a>(
+            &'a self,
+            _texts: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn scrub_summary<'a>(
+            &'a self,
+            text: &'a str,
+            limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            self.seen.lock().unwrap().push((text.to_owned(), limit));
+            let answer = self.answer.clone();
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn minimal_requested() -> ApprovalRequested {
+        ApprovalRequested {
+            approval: Id::new(),
+            run: Id::new(),
+            bot: Id::new(),
+            computer: Id::new(),
+            transfer_from: None,
+            chat: Id::new(),
+            acting: Id::new(),
+            action: Id::new(),
+            index: 1,
+            step: 2,
+            call: "call".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "true"}),
+            summary: "shell".to_owned(),
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cautions: Vec::new(),
+            skipped: Vec::new(),
+            handoff: false,
+            decision: None,
+            expires_at: None,
+            review_reason: None,
+            outgoing_draft: None,
+        }
+    }
+
+    fn loop_call(server: Option<Id>, arguments: Value) -> LoopCall {
+        LoopCall {
+            call: "call".to_owned(),
+            tool: "shell".to_owned(),
+            server,
+            tool_name: None,
+            arguments,
+            refused: None,
+        }
+    }
+
+    #[test]
+    fn a_card_keeps_the_typed_shape_and_omits_handoff_only_when_false() {
+        let requested = minimal_requested();
+        let production = serde_json::to_value(&requested).unwrap();
+        assert_eq!(
+            production["handoff"],
+            json!(false),
+            "the production serialization of ApprovalRequested keeps handoff"
+        );
+        assert!(
+            !production.as_object().unwrap().contains_key("skipped"),
+            "an empty skipped list is omitted"
+        );
+
+        let mut plain = requested.clone();
+        let value = approval_requested_value(&plain, false).unwrap();
+        assert!(!value.as_object().unwrap().contains_key("handoff"));
+        assert_eq!(value["cautions"], json!([]));
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "acting",
+                "action",
+                "ambiguous",
+                "approval",
+                "arguments",
+                "bot",
+                "call",
+                "cautions",
+                "chat",
+                "computer",
+                "cwd",
+                "expires_at",
+                "index",
+                "lasting_scope",
+                "reason",
+                "rule",
+                "run",
+                "step",
+                "summary",
+                "tool",
+            ],
+            "optional facts stay absent when the card did not write them"
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequested>(value).unwrap(),
+            requested,
+            "the card value decodes through the shared wire type"
+        );
+
+        plain.handoff = true;
+        plain.skipped.push(SkippedCall {
+            call: "skipped".to_owned(),
+            text: "skipped by the user".to_owned(),
+            index: Some(0),
+        });
+        let value = approval_requested_value(&plain, true).unwrap();
+        assert_eq!(value["handoff"], json!(true));
+        assert_eq!(
+            value["skipped"],
+            json!([{"call": "skipped", "text": "skipped by the user", "index": 0}])
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequested>(value).unwrap(),
+            plain
+        );
+    }
+
+    #[tokio::test]
+    async fn a_card_uses_its_own_server_before_the_model_calls_server() {
+        let draft_server = Id::new();
+        let call_server = Id::new();
+        let redactor = FakeSummaryRedactor::new(Some("cleaned intent"));
+        let arguments = json!({
+            "command": "rm -rf build",
+            "summary": "raw\nintent",
+        });
+
+        // The MCP sites name the server on the card while the Model's call
+        // carries no server identity; its own summary field stays untouched.
+        let draft = ApprovalCardDraft {
+            server: Some(draft_server),
+            ..ApprovalCardDraft::new(
+                Id::new(),
+                Id::new(),
+                Id::new(),
+                "send_email".to_owned(),
+                "fastmail: send_email".to_owned(),
+                ApprovalReason::FirstMcpCall,
+                Vec::new(),
+            )
+        };
+        let call = loop_call(None, arguments.clone());
+        let recorded = approval_arguments(Some(&redactor), &draft, &call).await;
+        assert_eq!(recorded.as_ref(), &arguments);
+        assert!(redactor.seen().is_empty());
+
+        // A call that names its server on the Model call keeps it even when
+        // the card itself names none.
+        let draft = ApprovalCardDraft::new(
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            "send_email".to_owned(),
+            "fastmail: send_email".to_owned(),
+            ApprovalReason::Rule,
+            Vec::new(),
+        );
+        let call = loop_call(Some(call_server), arguments.clone());
+        let recorded = approval_arguments(Some(&redactor), &draft, &call).await;
+        assert_eq!(recorded.as_ref(), &arguments);
+        assert!(redactor.seen().is_empty());
+
+        // With neither server, the built-in summary is scrubbed for the event.
+        let call = loop_call(None, arguments);
+        let recorded = approval_arguments(Some(&redactor), &draft, &call).await;
+        assert_eq!(
+            recorded.as_ref(),
+            &json!({"command": "rm -rf build", "summary": "cleaned intent"})
+        );
+        assert_eq!(
+            redactor.seen(),
+            vec![(
+                "raw\nintent".to_owned(),
+                neha_loop::tools::MAX_SUMMARY_CHARS
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_builtin_summary_and_a_process_label_are_cleaned_for_the_event_copy() {
+        let redactor = FakeSummaryRedactor::new(Some("cleaned intent"));
+        let shell = json!({
+            "command": "rm -rf build",
+            "summary": "raw\nintent",
+            "timeout_ms": 10,
+        });
+        let recorded = super::record_arguments(Some(&redactor), None, "shell", &shell).await;
+        assert_eq!(
+            recorded.as_ref(),
+            &json!({
+                "command": "rm -rf build",
+                "summary": "cleaned intent",
+                "timeout_ms": 10,
+            })
+        );
+        assert_eq!(
+            shell["summary"],
+            json!("raw\nintent"),
+            "the loop's arguments keep their original value"
+        );
+
+        let start = json!({"command": "sleep 1", "background": true, "label": "raw label"});
+        let recorded =
+            super::record_arguments(Some(&redactor), None, "process_start", &start).await;
+        assert_eq!(
+            recorded.as_ref(),
+            &json!({
+                "command": "sleep 1",
+                "background": true,
+                "label": "cleaned intent",
+            })
+        );
+        let seen = redactor.seen();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "raw\nintent".to_owned(),
+                    neha_loop::tools::MAX_SUMMARY_CHARS
+                ),
+                (
+                    "raw label".to_owned(),
+                    neha_loop::tools::MAX_PROCESS_LABEL_CHARS
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_or_missing_display_summary_is_dropped_from_the_event_copy() {
+        let refusing = FakeSummaryRedactor::new(None);
+        let arguments = json!({"command": "true", "summary": "secret value"});
+        let recorded = super::record_arguments(Some(&refusing), None, "shell", &arguments).await;
+        assert_eq!(recorded.as_ref(), &json!({"command": "true"}));
+
+        let label = json!({"command": "sleep 1", "label": "secret label"});
+        let recorded =
+            super::record_arguments(Some(&refusing), None, "process_start", &label).await;
+        assert_eq!(recorded.as_ref(), &json!({"command": "sleep 1"}));
+
+        // Without a redactor the pure sanitizer still strips controls and folds
+        // the summary to one bounded line.
+        let no_redactor = json!({"command": "true", "summary": "  a\n\u{202e}b  "});
+        let recorded = super::record_arguments(None, None, "shell", &no_redactor).await;
+        assert_eq!(
+            recorded.as_ref(),
+            &json!({"command": "true", "summary": "a b"})
+        );
+    }
+
+    #[tokio::test]
+    async fn an_mcp_calls_summary_is_never_cleaned_or_dropped() {
+        let redactor = FakeSummaryRedactor::new(Some("must not be used"));
+        let server = Id::new();
+        let arguments = json!({
+            "query": "docs",
+            "summary": "server's own summary field",
+            "label": "server's own label field",
+        });
+        let recorded =
+            super::record_arguments(Some(&redactor), Some(server), "shell", &arguments).await;
+        assert_eq!(recorded.as_ref(), &arguments);
+        assert!(
+            redactor.seen().is_empty(),
+            "an MCP argument never reaches the summary redactor"
+        );
+        let recorded =
+            super::record_arguments(Some(&redactor), Some(server), "process_start", &arguments)
+                .await;
+        assert_eq!(recorded.as_ref(), &arguments);
+        assert!(redactor.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tools_without_a_display_summary_keep_their_arguments_unchanged() {
+        let redactor = FakeSummaryRedactor::new(Some("must not be used"));
+        let arguments = json!({"path": "notes.md", "summary": "not a summary tool"});
+        let recorded =
+            super::record_arguments(Some(&redactor), None, "read_file", &arguments).await;
+        assert_eq!(recorded.as_ref(), &arguments);
+        assert!(redactor.seen().is_empty());
+
+        // Only a string field is cleaned; a malformed one is left untouched.
+        let malformed = json!({"command": "true", "summary": {"nested": true}});
+        let recorded = super::record_arguments(Some(&redactor), None, "shell", &malformed).await;
+        assert_eq!(recorded.as_ref(), &malformed);
+        assert!(redactor.seen().is_empty());
+    }
+}
