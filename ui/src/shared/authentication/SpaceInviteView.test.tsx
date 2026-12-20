@@ -319,6 +319,16 @@ describe("Space invitation", () => {
     ));
 
     await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    const email = view.getByLabelText("Email");
+    const send = view.getByRole<HTMLButtonElement>("button", { name: "Send verification code" });
+    expect(email.closest(".auth__email-row")?.contains(send)).toBe(true);
+    expect(send.className).toContain("btn--soft");
+    expect(
+      view.getByText("Request a verification code for this email before creating your account."),
+    ).toBeTruthy();
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create Account" }).disabled).toBe(
+      true,
+    );
     flush(() =>
       fireEvent.input(view.getByLabelText("Email"), { target: { value: "grace@example.test" } }),
     );
@@ -333,10 +343,14 @@ describe("Space invitation", () => {
       await vi.advanceTimersByTimeAsync(0);
       flush();
 
-      expect(
-        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (60s)" })
-          .disabled,
-      ).toBe(true);
+      const resend = view.getByRole<HTMLButtonElement>("button", {
+        name: "Resend verification code (60s)",
+      });
+      expect(resend.disabled).toBe(true);
+      expect(resend.className).toContain("btn--quiet");
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Create Account" }).disabled).toBe(
+        false,
+      );
 
       vi.advanceTimersByTime(1_000);
       flush();
@@ -665,5 +679,79 @@ describe("Space invitation external sign-in", () => {
         "neha://join?code=handoff-code-1234&origin=https%3A%2F%2Facme.example",
       ),
     );
+  });
+
+  it("offers the browser first on a phone, even without a stored preference", async () => {
+    window.localStorage.clear();
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      );
+    try {
+      const signedIn = {
+        id: "a1",
+        email: "ada@example.test",
+        username: null,
+        email_verified: true,
+        display_name: "Ada",
+        is_operator: false,
+        space_quota: 1,
+        status: "active",
+        created_at: 0,
+      };
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+      const view = render(() => (
+        <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+      ));
+
+      const browser = await view.findByRole("button", { name: "Join in browser" });
+      expect(browser.className).toContain("btn--primary");
+      const desktop = view.getByRole("button", { name: "Open in Neha Desktop" });
+      expect(desktop.className).toContain("btn--quiet");
+      expect(desktop.className).not.toContain("btn--primary");
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("treats a coarse, hoverless pointer as a phone browser", async () => {
+    window.localStorage.clear();
+    const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) =>
+        ({
+          matches: query === "(pointer: coarse) and (hover: none)",
+          media: query,
+        }) as MediaQueryList,
+    });
+    try {
+      const signedIn = {
+        id: "a1",
+        email: "ada@example.test",
+        username: null,
+        email_verified: true,
+        display_name: "Ada",
+        is_operator: false,
+        space_quota: 1,
+        status: "active",
+        created_at: 0,
+      };
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+      const view = render(() => (
+        <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+      ));
+
+      const browser = await view.findByRole("button", { name: "Join in browser" });
+      expect(browser.className).toContain("btn--primary");
+      expect(view.getByRole("button", { name: "Open in Neha Desktop" }).className).toContain(
+        "btn--quiet",
+      );
+    } finally {
+      if (previous) Object.defineProperty(window, "matchMedia", previous);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
   });
 });

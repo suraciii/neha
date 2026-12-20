@@ -196,6 +196,7 @@ function defaults(): Props {
       onRefreshRules: async () => {},
       onRemoveRules: async () => true,
       onClose: () => {},
+      requestAccountFocus: () => {},
       onCreate: async () => true,
       onRename: async () => true,
       onSetDesktopQuotas: async () => true,

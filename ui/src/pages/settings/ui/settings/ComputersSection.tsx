@@ -287,6 +287,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         backLabel: t("common.back"),
         onBack: addOrigin() === "add" ? backFromAdd : closeSshStage,
         backDisabled: headBusy(),
+        subpageDepth: addOrigin() === "edit" || addStage() !== "choose" ? 2 : 1,
       };
     }
     if (selected()) {
@@ -295,6 +296,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         backLabel: t("settings.computers.backToComputers"),
         onBack: closeDetail,
         backDisabled: headBusy(),
+        subpageDepth: 1,
       };
     }
     return props.onHead ? { action: listAddAction() } : null;

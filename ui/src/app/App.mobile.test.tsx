@@ -483,12 +483,14 @@ describe("the mobile client", () => {
     expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
     expect(history.state?.section).toBe("computers");
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
+    // Restoring the older entry adds no history step of its own.
+    expect(history.length).toBe(before);
     const settings = within(element<HTMLElement>(view, ".settings"));
     flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
     flush(() => fireEvent.click(settings.getByRole("button", { name: /command line/i })));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
-    expect(history.length).toBe(before);
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(2));
   });
 
   it("restores the Space Computers history without adding a step", async () => {
@@ -941,6 +943,163 @@ describe("the mobile client", () => {
       expect(sessionStorage.getItem("neha.connect.homeScreenHint")).toBeNull();
     } finally {
       sessionStorage.clear();
+    }
+  });
+
+  it("steps back through Settings subpages with the top Back and the system Back", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+    await openComputers(view);
+    await openComputer(view, "p1");
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+
+    // The top Back steps out of the Computer page, leaving Settings open.
+    flush(() => fireEvent.click(element(view, ".settings .dialog__head .settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    expect(view.baseElement.querySelector(".settings")).toBeTruthy();
+    expect(history.state?.nehaSettingsSubpage).toBeUndefined();
+
+    // Opening Add, then its second step, stacks two more pages.
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Add a computer" })),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-add")).toBeTruthy());
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", {
+          name: "Add another computer or server (command line)",
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(2));
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__head .settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull());
+    expect(view.baseElement.querySelector(".computers-add__options")).toBeTruthy();
+    expect(history.state?.nehaSettingsSubpage?.depth).toBe(1);
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__head .settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-add")).toBeNull());
+    expect(view.baseElement.querySelector(".computers-add-trigger")).toBeTruthy();
+    expect(history.state?.nehaSettingsSubpage).toBeUndefined();
+
+    // Once no subpage is open, the system Back closes the dialog over the roster.
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("closes the whole Settings dialog in one step from a subpage", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    fireEvent.click(rosterRow(view, "Scout"));
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
+    openSettings(view);
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Personal Computers")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".computers-add-trigger")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Add a computer" })),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".computers-add")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", {
+          name: "Add another computer or server (command line)",
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(2));
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+    // The dialog left all its subpage steps and its own step behind: the Chat
+    // stays on screen, and the next Back returns to the roster.
+    expect(view.baseElement.querySelector(".app--detail")).toBeTruthy();
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(history.state?.settings).toBe(false);
+    expect(history.state?.nehaSettingsSubpage).toBeUndefined();
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("keeps a pending subpage write open when the system Back is pressed", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const desktop = {
+      ...space.hostedComputer,
+      id: "d-rename",
+      name: "Work",
+      space: false,
+      screen: true,
+      online: false,
+      asleep: true,
+      starting: false,
+    };
+    space.computers = [desktop];
+    space.computersCapability = {
+      desktops: true,
+      limit: 3,
+      used: 0,
+      space_limit: 10,
+      space_used: 0,
+      always_on: false,
+    };
+    const release = space.holdCommand("computer_rename");
+    try {
+      const view = renderApp();
+      await openComputers(view);
+      await openComputer(view, "d-rename");
+      await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+
+      const menu = element<HTMLButtonElement>(view, '.computers-detail [aria-haspopup="menu"]');
+      await waitFor(() => expect(menu.disabled).toBe(false));
+      flush(() => fireEvent.click(menu));
+      const rename = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((item) => item.textContent?.trim() === "Rename");
+      if (!rename) throw new Error("the Rename menu item is missing");
+      flush(() => fireEvent.click(rename));
+      const input = await waitFor(() => {
+        const found = view.baseElement.querySelector<HTMLInputElement>('[name="computer_rename"]');
+        expect(found).toBeTruthy();
+        return found as HTMLInputElement;
+      });
+      flush(() => fireEvent.input(input, { target: { value: "Work 2" } }));
+      fireEvent.keyDown(input, { key: "Enter" });
+      const back = () =>
+        element<HTMLButtonElement>(view, ".settings .dialog__head .settings__back");
+      await waitFor(() => expect(back().disabled).toBe(true));
+
+      const push = vi.spyOn(window.history, "pushState");
+      history.back();
+      await waitFor(() => expect(push).toHaveBeenCalled());
+      expect(view.baseElement.querySelector(".computers-detail")).toBeTruthy();
+      expect(history.state?.nehaSettingsSubpage?.depth).toBe(1);
+
+      release();
+      await waitFor(() =>
+        expect(space.computerRenames).toContainEqual({ computer: "d-rename", name: "Work 2" }),
+      );
+      await waitFor(() => expect(back().disabled).toBe(false));
+      flush(() => fireEvent.click(back()));
+      await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
+    } finally {
+      release();
     }
   });
 });

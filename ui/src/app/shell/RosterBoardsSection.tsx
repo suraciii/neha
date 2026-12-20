@@ -39,7 +39,7 @@ export default function RosterBoardsSection(props: {
   };
 
   return (
-    <Show when={hasActive()}>
+    <Show when={hasActive() || hasArchived()}>
       <div class="roster__boards-head">
         <h2 class="roster__group-heading">{t("boards.title")}</h2>
         <Show when={hasArchived()}>

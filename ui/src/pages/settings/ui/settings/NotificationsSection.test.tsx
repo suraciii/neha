@@ -1,7 +1,7 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardView, Bot, NotificationScope } from "@/shared/api";
+import type { BoardView, Bot, Group, NotificationScope } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import type { DevicePushSettingController, DevicePushState } from "./DevicePushSetting";
 import NotificationsSection from "./NotificationsSection";
@@ -81,7 +81,7 @@ describe("NotificationsSection", () => {
     await waitFor(() => expect(deviceText(view)).toContain("Only this browser."));
   });
 
-  it("lists individually muted Bots and Boards and unmutes them through the same state", async () => {
+  it("lists individually muted Bots, Boards, and Groups and unmutes them through the same state", async () => {
     const onNotificationMute = vi.fn(async () => true);
     const view = render(() => (
       <NotificationsSection
@@ -92,20 +92,32 @@ describe("NotificationsSection", () => {
         devicePush={controller("off")}
         bots={[{ id: "b1", name: "Scout" } as unknown as Bot]}
         boards={[{ board: "board1", name: "Launch Board" } as unknown as BoardView]}
+        groups={[{ id: "g1", name: "Launch Group" } as unknown as Group]}
         notificationMuted={(scope: NotificationScope) =>
           scope.kind === "bot"
             ? scope.bot === "b1"
-            : scope.kind === "board" && scope.board === "board1"
+            : scope.kind === "board"
+              ? scope.board === "board1"
+              : scope.kind === "group" && scope.group === "g1"
         }
         onNotificationMute={onNotificationMute}
       />
     ));
     expect(view.container.textContent).toContain("Scout");
     expect(view.container.textContent).toContain("Launch Board");
+    const groupRow = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".row")).find(
+      (row) => row.querySelector(".row__name")?.textContent === "Launch Group",
+    );
+    if (!groupRow) throw new Error("the muted Group row is missing");
+    expect(groupRow.querySelector(".row__meta")?.textContent).toContain("Group");
     expect(view.container.textContent).toContain("Only me");
     flush(() => fireEvent.click(view.getAllByRole("button", { name: "Unmute" })[0]!));
     await waitFor(() =>
       expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false),
+    );
+    flush(() => fireEvent.click(within(groupRow).getByRole("button", { name: "Unmute" })));
+    await waitFor(() =>
+      expect(onNotificationMute).toHaveBeenCalledWith({ kind: "group", group: "g1" }, false),
     );
   });
 

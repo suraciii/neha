@@ -1563,23 +1563,18 @@
   }
 
   @media (max-width: 560px) {
-    .bot-model__trigger--capsule {
+    /* Only an inherited default or single usable Model collapses to the
+       compact glyph on a phone. A chosen overridden Model keeps its truncated
+       name so it never reads as the same bare CPU icon as the default. */
+    .bot-model__trigger--capsule.bot-model__trigger--compact {
       justify-content: center;
       width: var(--h-ctl-md);
       padding: 0;
     }
-    .bot-model__trigger--capsule > span,
-    .bot-model__trigger--capsule > .icon:last-child {
-      display: none;
-    }
-    .bot-model__trigger--capsule .bot-model__compact-icon {
-      display: block;
-      width: 18px;
-      height: 18px;
-    }
     /* The one action an unavailable Model makes stays a worded capsule on a
        phone: the reader must see what the press will do. */
     .bot-model__trigger--capsule.bot-model__trigger--choose {
+      justify-content: center;
       width: auto;
       padding: 0 var(--sp-2);
     }

@@ -179,6 +179,9 @@ export function createRoute(deps: RouteDeps) {
   // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
   // or the task boards.
   const [view, setView] = createSignal<ShellView>("chats");
+  // The surface a Board was opened from, so its Back returns there instead of
+  // always landing on the Boards list.
+  let boardReturnView: ShellView = "boards";
   // The Board the Board view shows. It is set when a Board opens, restored from
   // the phone's history entry, and cleared by any other surface.
   const [board, setBoard] = createSignal<string | null>(null);
@@ -293,6 +296,10 @@ export function createRoute(deps: RouteDeps) {
     } = {},
   ) {
     noteNavigation();
+    const source = view();
+    if (source !== "board") {
+      boardReturnView = source === "boards" || source === "all-tasks" ? source : "chats";
+    }
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setBoard(id);
     setBoardReveal(null);
@@ -319,14 +326,18 @@ export function createRoute(deps: RouteDeps) {
     showView("board");
   }
 
-  // Leaves the Board for the Boards surface, which owns creation and the
-  // archived list.
+  // Leaves the Board for the view it was opened from; a phone steps back
+  // through the history entry that opened it.
   function closeBoard() {
     noteNavigation();
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
     setBoard(null);
     setBoardReveal(null);
     setBoardFocus(null);
-    selectView("boards");
+    selectView(boardReturnView);
   }
 
   // BoardView consumes a focus request it has applied, so a later remount
@@ -600,6 +611,7 @@ export function createRoute(deps: RouteDeps) {
     clearStrayPage();
     returnFocus = null;
     returnToOverview = false;
+    boardReturnView = "boards";
     setView("chats");
     setBoard(null);
     setBoardReveal(null);
@@ -723,6 +735,13 @@ export function createRoute(deps: RouteDeps) {
     // A dialog opened straight from a Settings address owns that address: put
     // the Space root back, so a reload does not reopen the dialog.
     if (atSettingsAddress()) history.replaceState(null, "", "/");
+  }
+
+  // A close path that walks the phone's history itself still owes the account
+  // menu the keyboard when Settings leaves the screen; only the wish is set
+  // here, the caller owns the history step.
+  function requestAccountFocus(): void {
+    accountWanted = true;
   }
 
   // Leaves Settings for a screen without leaving a step the phone's pending
@@ -1272,6 +1291,7 @@ export function createRoute(deps: RouteDeps) {
     openSettingsLink,
     settingsSectionAtAddress,
     closeSettings,
+    requestAccountFocus,
     leaveSettingsTo,
     openSearch,
     closeSearch,

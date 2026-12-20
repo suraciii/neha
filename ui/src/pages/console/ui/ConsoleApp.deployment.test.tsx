@@ -3635,4 +3635,245 @@ describe("Console navigation", () => {
     });
     expect(back.textContent).toContain("Back to Space");
   });
+
+  it("leads the brand home to the single-origin Console's default section", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockHostApi({
+      account,
+      quota: 1,
+      uxMode: "single",
+      addressMode: "single_origin",
+      deploymentMode: "standalone",
+      consoleCapabilities: { ...declared(), default_section: "account" },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const brand = required(
+      view.baseElement.querySelector<HTMLAnchorElement>("a.console__brand"),
+      "the brand link is missing",
+    );
+    expect(brand.getAttribute("href")).toBe("/console/account");
+    flush(() => fireEvent.click(brand));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
+  });
+});
+
+describe("ConsoleApp Your Spaces empty state", () => {
+  const account: TestAccount = {
+    id: "owner-empty",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+
+  it("leads an empty Your Spaces with one primary Create Space action and restores its focus", async () => {
+    mockHostApi({ account, quota: 2, spaces: [] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    const createButtons = () =>
+      Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).filter(
+        (button) => button.textContent?.trim() === "Create Space",
+      );
+    const primary = () => {
+      const buttons = createButtons();
+      expect(buttons).toHaveLength(1);
+      const button = buttons[0] as HTMLButtonElement;
+      expect(button.classList.contains("btn--primary")).toBe(true);
+      expect(button.closest(".empty-state")).toBeTruthy();
+      return button;
+    };
+    expect(view.baseElement.querySelector(".host__spaces-actions button")).toBeNull();
+
+    flush(() => fireEvent.click(primary()));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector('.host__create input[placeholder="Work"]'),
+      ),
+    );
+
+    flush(() => fireEvent.click(buttonByText(view.baseElement, "Cancel") as HTMLButtonElement));
+    await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(primary()));
+
+    flush(() => fireEvent.click(primary()));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(primary()));
+  });
+});
+
+describe("ConsoleApp return to Space", () => {
+  const account: TestAccount = {
+    id: "account-return",
+    email: "owner@example.test",
+    email_verified: true,
+    display_name: "Owner",
+    is_operator: false,
+    space_quota: 2,
+  };
+  const work: TestAdminSpace = {
+    id: "space-work",
+    owner_account_id: account.id,
+    address: "work",
+    name: "Work",
+    owner_email: account.email,
+    status: "active",
+  };
+  const paused: TestAdminSpace = {
+    id: "space-old",
+    owner_account_id: account.id,
+    address: "old",
+    name: "Old",
+    owner_email: account.email,
+    status: "disabled",
+  };
+
+  beforeEach(() => window.sessionStorage.clear());
+  afterEach(() => window.sessionStorage.clear());
+
+  function backTo(name: string): HTMLButtonElement | null {
+    return (
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+        button.textContent?.includes(`Back to ${name}`),
+      ) ?? null
+    );
+  }
+
+  async function signIn(view: ReturnType<typeof render>, email: string): Promise<void> {
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    const form = formWithInput(view.baseElement, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+  }
+
+  it("offers the active Space a subdomain Console link came from and opens it again", async () => {
+    window.history.replaceState(null, "", "/console/account?from=work");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({ account, quota: 2, spaces: [work, paused] });
+    const view = render(() => <ConsoleApp />);
+
+    const back = await waitFor(() => {
+      const found = backTo("Work");
+      expect(found).toBeTruthy();
+      return found as HTMLButtonElement;
+    });
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+    expect(back.classList.contains("console__back")).toBe(true);
+
+    flush(() => fireEvent.click(back));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        "https://space-work.example.test/__auth?code=handoff-code",
+      ),
+    );
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/host/spaces/space-work/enter" && init?.method === "POST",
+      ),
+    ).toBe(true);
+    expect(view.baseElement.querySelector(".console__back")).not.toBeNull();
+  });
+
+  it("ignores an unknown or inactive return Space", async () => {
+    window.history.replaceState(null, "", "/console/spaces?from=old");
+    mockHostApi({ account, quota: 2, spaces: [work, paused] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(backTo("Old")).toBeNull();
+    expect(view.baseElement.querySelector(".console__back")).toBeNull();
+  });
+
+  it("remembers the return Space for the Account across Console pages in the tab", async () => {
+    window.history.replaceState(null, "", "/console/account?from=work");
+    mockHostApi({ account, quota: 2, spaces: [work] });
+    const first = render(() => <ConsoleApp />);
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    first.unmount();
+
+    window.history.replaceState(null, "", "/console/spaces");
+    mockHostApi({ account, quota: 2, spaces: [work] });
+    const second = render(() => <ConsoleApp />);
+    await waitFor(() => expect(second.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+  });
+
+  it("remembers the return Space after signing in from a Console Account link", async () => {
+    window.history.replaceState(null, "", "/console/account?from=work");
+    mockHostApi({ account: null, loginAccount: account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.search).toBe("?from=work");
+
+    await signIn(view, account.email);
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+  });
+
+  it("strips from when login restores a return_to address", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `/login?return_to=${encodeURIComponent("/console/account?from=work")}`,
+    );
+    mockHostApi({ account: null, loginAccount: account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await signIn(view, account.email);
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+  });
+
+  it("strips from when a signed-in return_to lands on the Console Account page", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `/login?return_to=${encodeURIComponent("/console/account?from=work")}`,
+    );
+    mockHostApi({ account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+  });
 });

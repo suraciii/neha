@@ -269,7 +269,9 @@ export default function Roster(props: RosterProps) {
     () => {
       const boardId = props.activeBoardId;
       if (boardId) {
-        const listed = hasActiveBoards() && boardRows().some((known) => known.board === boardId);
+        const listed =
+          (hasActiveBoards() || hasArchivedBoards()) &&
+          boardRows().some((known) => known.board === boardId);
         return listed ? `board:${boardId}` : null;
       }
       const groupId = props.activeGroup?.id;

@@ -800,24 +800,6 @@
       min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
     }
-
-    /* The phone sheet floats its title as a pill beside the close circle.
-       A credential request is a form the User reads before answering, so its
-       title stays a plain heading that wraps instead of truncating; the
-       other sheets keep the pill. */
-    .credential-dialog .dialog__title {
-      display: block;
-      height: auto;
-      padding: 0;
-      overflow: visible;
-      border: 0;
-      border-radius: 0;
-      background: transparent;
-      line-height: 1.3;
-      text-overflow: clip;
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
   }
 
   /* Approval actions can carry long policy labels. Questions instead keep

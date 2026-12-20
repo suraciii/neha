@@ -136,6 +136,8 @@ const core = {
   "auth.totp.timeout": "The sign-in timed out. Enter your password again.",
   "auth.totp.title": "Enter the code from your Authenticator",
   "auth.verification.code": "Verification code",
+  "auth.verification.hint":
+    "Request a verification code for this email before creating your account.",
   "auth.verification.invalid": "The verification code is not correct or has expired.",
   "auth.verification.resend": "Resend verification code",
   "auth.verification.send": "Send verification code",

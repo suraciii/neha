@@ -61,6 +61,49 @@ describe("ChatView stylesheet", () => {
     expect(identity.get("height")).toBe("40px");
   });
 
+  it("keeps the phone header on one row and sizes the single Chat More control", () => {
+    const phoneRules = rulesWhere(
+      (rule) =>
+        rule.parent?.type === "atrule" &&
+        /max-width:\s*560px/.test(rule.parent.params) &&
+        rule.selectors.some((selector) => selector === ".chat__head" || selector === ".chat__more"),
+    );
+    const head = phoneRules.find((rule) => rule.selectors.includes(".chat__head"));
+    if (!head) throw new Error("missing phone header rule");
+    expect(declarationsOf(head).get("flex-wrap")).toBe("nowrap");
+    const more = phoneRules.find((rule) => rule.selectors.includes(".chat__more"));
+    if (!more) throw new Error("missing phone More rule");
+    expect(declarationsOf(more).get("width")).toBe("var(--h-ctl-md)");
+    expect(declarationsOf(more).get("height")).toBe("var(--h-ctl-md)");
+  });
+
+  it("keeps the phone Group header name readable and hides its description", () => {
+    const phoneRules = rulesWhere(
+      (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
+    );
+    const hiddenDescription = rulesWhere(
+      (rule) =>
+        rule.selectors.includes(".chat__head--group .chat__group-description") &&
+        declarationsOf(rule).get("display") === "none",
+    );
+    expect(hiddenDescription).toHaveLength(1);
+    expect(hiddenDescription[0]?.parent).toMatchObject({
+      type: "atrule",
+      params: expect.stringMatching(/max-width:\s*560px/),
+    });
+    const phoneDescription = phoneRules.find((rule) =>
+      rule.selectors.includes(".chat__head--group .chat__group-description"),
+    );
+    if (!phoneDescription) throw new Error("missing phone Group description rule");
+    expect(declarationsOf(phoneDescription).get("display")).toBe("none");
+
+    const phoneName = phoneRules.find(
+      (rule) => rule.selectors.includes(".chat__name") && declarationsOf(rule).has("min-width"),
+    );
+    if (!phoneName) throw new Error("missing phone .chat__name width floor");
+    expect(declarationsOf(phoneName).get("min-width")).toBe("var(--h-ctl-md)");
+  });
+
   it("lets the composer pill own the focus ring instead of stacking a second one", () => {
     const input = declarationsOf(
       ruleFor((rule) => rule.selectors.includes(".composer:focus-within .composer__input")),

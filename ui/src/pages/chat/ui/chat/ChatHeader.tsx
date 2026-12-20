@@ -12,6 +12,7 @@ import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList } from "@/shared/lib/computers";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { createMediaQuery } from "@/shared/lib/interaction";
 import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
@@ -344,26 +345,52 @@ export function SubagentPanel(props: {
           {props.items.length}
         </span>
       </button>
-      <Popover
+      <SubagentSurface
         anchor={trigger}
         open={open()}
         onClose={close}
-        align="end"
-        minWidth={180}
-        maxWidth={280}
-        role="dialog"
-        label={t("chat.subagent.title")}
         id={panelId}
-        class="chat__background-panel"
-      >
-        <SubagentList
-          items={props.items}
-          commands={props.commands}
-          accountId={props.accountId}
-          onChanged={props.onChanged}
-        />
-      </Popover>
+        items={props.items}
+        commands={props.commands}
+        accountId={props.accountId}
+        onChanged={props.onChanged}
+      />
     </div>
+  );
+}
+
+// The portaled Subagent list under whichever control opened it: the header's
+// own pill on desktop, or a phone's overflow menu trigger.
+function SubagentSurface(props: {
+  anchor?: HTMLElement;
+  open: boolean;
+  onClose: () => void;
+  id: string;
+  items: SubagentItem[];
+  commands: Commands;
+  accountId: string;
+  onChanged?: () => void;
+}) {
+  return (
+    <Popover
+      anchor={props.anchor}
+      open={props.open}
+      onClose={props.onClose}
+      align="end"
+      minWidth={180}
+      maxWidth={280}
+      role="dialog"
+      label={t("chat.subagent.title")}
+      id={props.id}
+      class="chat__background-panel"
+    >
+      <SubagentList
+        items={props.items}
+        commands={props.commands}
+        accountId={props.accountId}
+        onChanged={props.onChanged}
+      />
+    </Popover>
   );
 }
 
@@ -382,8 +409,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
   }));
   const runningProcessesHere = processList.running;
 
-  const [groupMenu, setGroupMenu] = createSignal(false);
-  let groupMenuTrigger: HTMLButtonElement | undefined;
+  const phone = createMediaQuery("(max-width: 560px)");
+  const [moreMenu, setMoreMenu] = createSignal(false);
+  const [moreMenuTrigger, setMoreMenuTrigger] = createSignal<HTMLButtonElement>();
+  const [phoneSubagentsOpen, setPhoneSubagentsOpen] = createSignal(false);
+  const [phoneProcessesOpen, setPhoneProcessesOpen] = createSignal(false);
+  const phoneSubagentsPanelId = createUniqueId();
   const available = () => props.chat?.bot_usable !== false;
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
@@ -435,6 +466,165 @@ export default function ChatHeader(props: ChatHeaderProps) {
     }
     return readOnly() ? t("chat.screen.watchAria", { name: status.title() }) : t("chat.screen");
   };
+  const singleHasSecondary = () =>
+    phone() &&
+    !props.group &&
+    ((available() && props.bot && screenReady()) ||
+      background().length > 0 ||
+      runningProcessesHere().length > 0);
+  const menuLabel = () =>
+    props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
+
+  // A phone's overflow menu owns the secondary popovers. Leaving the phone
+  // band or switching Conversations closes them so no layer outlives its
+  // trigger.
+  createEffect(
+    () => phone(),
+    (isPhone) => {
+      if (isPhone) return;
+      setMoreMenu(false);
+      setPhoneSubagentsOpen(false);
+      setPhoneProcessesOpen(false);
+    },
+  );
+  createEffect(
+    () => [background().length, runningProcessesHere().length] as const,
+    ([backgroundCount, processCount]) => {
+      if (backgroundCount === 0) setPhoneSubagentsOpen(false);
+      if (processCount === 0) setPhoneProcessesOpen(false);
+    },
+  );
+  createEffect(
+    () => props.conversationId,
+    (key, previous) => {
+      if (previous === undefined || key === previous) return;
+      setMoreMenu(false);
+      setPhoneSubagentsOpen(false);
+      setPhoneProcessesOpen(false);
+    },
+  );
+
+  function closePhoneSubagents() {
+    const panel = document.getElementById(phoneSubagentsPanelId);
+    const restore = panel?.contains(document.activeElement) === true;
+    setPhoneSubagentsOpen(false);
+    if (restore) queueMicrotask(() => moreMenuTrigger()?.focus());
+  }
+
+  // On a phone the same overflow control carries the Group actions on a
+  // Group, and the secondary actions a single Chat would otherwise show as
+  // more unlabeled header circles. Desktop keeps the Group menu unchanged.
+  const overflowMenu = (wrapClass: string) => (
+    <div class={wrapClass}>
+      <IconButton
+        class={props.group ? "chat__group-more" : "chat__more"}
+        icon="more"
+        label={menuLabel()}
+        ref={(element) => setMoreMenuTrigger(element)}
+        size="lg"
+        shape="circle"
+        variant="outline"
+        ariaHasPopup="menu"
+        ariaExpanded={moreMenu()}
+        onClick={() => setMoreMenu((open) => !open)}
+      />
+      <MenuPanel
+        anchor={moreMenuTrigger()}
+        open={moreMenu()}
+        onClose={() => setMoreMenu(false)}
+        align="end"
+        minWidth={180}
+        maxWidth={260}
+        label={menuLabel()}
+        class="chat__group-menu"
+      >
+        <Show when={props.group}>
+          {(_group) => (
+            <>
+              <MenuItem
+                icon="message"
+                label={t("group.menu.threads")}
+                data-group-action="threads"
+                onSelect={() => props.onGroupView("threads")}
+              />
+              <Show when={phone() && available()}>
+                <MenuItem
+                  icon="book"
+                  label={t("group.view.canvas")}
+                  data-phone-action="canvas"
+                  onSelect={props.onCanvasToggle}
+                />
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={phone() && available() && props.bot && screenReady()}>
+          <MenuItem
+            icon="monitor"
+            label={screenLabel()}
+            data-phone-action="screen"
+            onSelect={() => {
+              warmScreen();
+              props.onScreenToggle();
+            }}
+          />
+        </Show>
+        <Show when={phone() && background().length > 0}>
+          <MenuItem
+            icon="branch"
+            label={t("chat.subagent.title")}
+            count={background().length}
+            data-phone-action="subagents"
+            onSelect={() => setPhoneSubagentsOpen(true)}
+          />
+        </Show>
+        <Show when={phone() && runningProcessesHere().length > 0}>
+          <MenuItem
+            icon="terminal"
+            label={t("chat.processes.title")}
+            count={runningProcessesHere().length}
+            data-phone-action="processes"
+            onSelect={() => {
+              processList.refresh();
+              setPhoneProcessesOpen(true);
+            }}
+          />
+        </Show>
+        <Show when={props.group}>
+          {(group) => (
+            <>
+              <MenuItem
+                icon="bell"
+                label={
+                  groupNotifications.muted()
+                    ? t("notify.group.unmute", { name: group().name })
+                    : t("notify.group.mute", { name: group().name })
+                }
+                data-group-action="mute"
+                disabled={groupNotifications.busy()}
+                onSelect={() => void groupNotifications.toggle()}
+              />
+              <Show when={group().owner === props.account.id || group().everyone === undefined}>
+                <MenuItem
+                  icon={group().owner === props.account.id ? "trash" : "arrow-right"}
+                  danger
+                  label={
+                    group().owner === props.account.id
+                      ? t("group.delete.action")
+                      : t("group.leave.action")
+                  }
+                  data-group-action={group().owner === props.account.id ? "delete" : "leave"}
+                  onSelect={() =>
+                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
+                  }
+                />
+              </Show>
+            </>
+          )}
+        </Show>
+      </MenuPanel>
+    </div>
+  );
 
   return (
     <header
@@ -536,7 +726,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           )}
         </Show>
       </div>
-      <Show when={background().length > 0}>
+      <Show when={!phone() && background().length > 0}>
         <SubagentPanel
           items={background()}
           commands={props.commands}
@@ -547,78 +737,46 @@ export default function ChatHeader(props: ChatHeaderProps) {
         />
       </Show>
       {/* The pill stays mounted while a wide terminal dialog is open, even
-          after the last process ends, so the reader can finish reading it. */}
-      <BackgroundProcessPill
-        items={runningProcessesHere()}
-        allItems={processList.items()}
-        resetKey={props.conversationId}
-        commands={props.commands}
-        onOpen={processList.refresh}
-        onChanged={processList.refresh}
-      />
-      <Show when={props.group}>
-        {(group) => (
-          <div class="chat__group-menu-wrap">
-            <IconButton
-              class="chat__group-more"
-              icon="more"
-              label={t("group.more", { name: group().name })}
-              ref={(element) => {
-                groupMenuTrigger = element;
-              }}
-              size="lg"
-              shape="circle"
-              variant="outline"
-              ariaHasPopup="menu"
-              ariaExpanded={groupMenu()}
-              onClick={() => setGroupMenu((open) => !open)}
-            />
-            <MenuPanel
-              anchor={groupMenuTrigger}
-              open={groupMenu()}
-              onClose={() => setGroupMenu(false)}
-              align="end"
-              minWidth={180}
-              maxWidth={260}
-              label={t("group.more", { name: group().name })}
-              class="chat__group-menu"
-            >
-              <MenuItem
-                icon="message"
-                label={t("group.menu.threads")}
-                data-group-action="threads"
-                onSelect={() => props.onGroupView("threads")}
-              />
-              <MenuItem
-                icon="bell"
-                label={
-                  groupNotifications.muted()
-                    ? t("notify.group.unmute", { name: group().name })
-                    : t("notify.group.mute", { name: group().name })
-                }
-                data-group-action="mute"
-                disabled={groupNotifications.busy()}
-                onSelect={() => void groupNotifications.toggle()}
-              />
-              <Show when={group().owner === props.account.id || group().everyone === undefined}>
-                <MenuItem
-                  icon={group().owner === props.account.id ? "trash" : "arrow-right"}
-                  danger
-                  label={
-                    group().owner === props.account.id
-                      ? t("group.delete.action")
-                      : t("group.leave.action")
-                  }
-                  data-group-action={group().owner === props.account.id ? "delete" : "leave"}
-                  onSelect={() =>
-                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
-                  }
-                />
-              </Show>
-            </MenuPanel>
-          </div>
-        )}
+          after the last process ends, so the reader can finish reading it.
+          On a phone it stays mounted too: the pill hides its own trigger and
+          popover when no process is running, while the menu item is gated by
+          the running list above. */}
+      <Show when={!phone()}>
+        <BackgroundProcessPill
+          items={runningProcessesHere()}
+          allItems={processList.items()}
+          resetKey={props.conversationId}
+          commands={props.commands}
+          onOpen={processList.refresh}
+          onChanged={processList.refresh}
+        />
       </Show>
+      <Show when={phone()}>
+        <BackgroundProcessPill
+          hideTrigger
+          anchor={moreMenuTrigger()}
+          open={phoneProcessesOpen()}
+          onOpenChange={(open) => setPhoneProcessesOpen(open)}
+          items={runningProcessesHere()}
+          allItems={processList.items()}
+          resetKey={props.conversationId}
+          commands={props.commands}
+          onOpen={processList.refresh}
+          onChanged={processList.refresh}
+        />
+      </Show>
+      <Show when={phone() && background().length > 0}>
+        <SubagentSurface
+          anchor={moreMenuTrigger()}
+          open={phoneSubagentsOpen()}
+          onClose={closePhoneSubagents}
+          id={phoneSubagentsPanelId}
+          items={background()}
+          commands={props.commands}
+          accountId={props.account.id}
+        />
+      </Show>
+      {props.group ? overflowMenu("chat__group-menu-wrap") : null}
       <Show when={available() && state().tone === "attention"}>
         {/* A single Chat names its wait once, on the jobline above the composer;
             its header pill stays as the compact jump-to-the-Card control. A
@@ -656,7 +814,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         </Show>
       </Show>
       <div class="chat__tools">
-        <Show when={available() && props.group}>
+        <Show when={available() && props.group && !phone()}>
           <button
             class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
             id="group-view-canvas"
@@ -679,7 +837,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </Show>
           </button>
         </Show>
-        <Show when={available() && props.bot && screenReady()}>
+        <Show when={available() && props.bot && screenReady() && !phone()}>
           <button
             class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
             type="button"
@@ -694,6 +852,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <span class="sr-only">{screenLabel()}</span>
           </button>
         </Show>
+        <Show when={phone() && singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
         {/* A single Chat keeps its Stop on the jobline above the composer,
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}

@@ -84,6 +84,19 @@ function inPanel<T extends Element>(selector: string): T {
   return found;
 }
 
+function phoneViewport() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 560px)",
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  }));
+}
+
 function header(
   options: {
     account?: Account;
@@ -102,11 +115,27 @@ function header(
     onCanvasToggle?: HeaderProps["onCanvasToggle"];
     computer?: Computer | null;
     localComputerId?: string | null;
-    processes?: CommandResultMap["process_session_list"]["sessions"];
+    processes?:
+      | CommandResultMap["process_session_list"]["sessions"]
+      | (() => CommandResultMap["process_session_list"]["sessions"]);
+    processSnapshot?:
+      | CommandResultMap["process_session_inspect"]
+      | (() => CommandResultMap["process_session_inspect"]);
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
-    if (name === "process_session_list") return { sessions: options.processes ?? [] };
+    if (name === "process_session_list") {
+      return {
+        sessions:
+          typeof options.processes === "function" ? options.processes() : (options.processes ?? []),
+      };
+    }
+    if (name === "process_session_inspect") {
+      if (!options.processSnapshot) throw new Error("no process snapshot fixture");
+      return typeof options.processSnapshot === "function"
+        ? options.processSnapshot()
+        : options.processSnapshot;
+    }
     if (name === "process_session_stop") {
       return { session_id: args?.session_id ?? "", stopped: true };
     }
@@ -203,11 +232,21 @@ function header(
       />
     );
   };
-  return { ...render(Harness), command, setConversationId, onGroupView, onCanvasToggle };
+  return {
+    ...render(Harness),
+    command,
+    commands,
+    setConversationId,
+    onGroupView,
+    onCanvasToggle,
+    onScreenToggle: base.onScreenToggle,
+    onStop: base.onStop,
+  };
 }
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   flush(() => setLocale("en-US"));
 });
 
@@ -705,5 +744,208 @@ describe("ChatHeader unified control geometry", () => {
     const label = element(fixed.container, ".chat__attention");
     expect(label.tagName).not.toBe("BUTTON");
     expect(label.getAttribute("role")).toBe("status");
+  });
+});
+
+describe("ChatHeader narrow controls", () => {
+  const screenComputer = {
+    id: "p1",
+    owner: "u1",
+    kind: "local",
+    screen: true,
+    online: true,
+    supports_local_viewing: true,
+    supports_local_control: true,
+  } as unknown as Computer;
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+  const running: CommandResultMap["process_session_list"]["sessions"][number] = {
+    session_id: "s1",
+    computer: "p1",
+    bot: "b1",
+    status: "running",
+    started_at: "2026-01-01T09:30:00.000Z",
+    can_inspect: true,
+    can_stop: true,
+    label: "Dev server",
+    command: "bun dev",
+    cwd: "/workspace/neha/ui",
+    pty: true,
+  };
+
+  it("keeps only primary actions direct and folds the Group's secondary controls into More", async () => {
+    phoneViewport();
+    const view = header({
+      computer: screenComputer,
+      group,
+      status: "waiting",
+      busy: true,
+      canStop: true,
+      processes: [running],
+    });
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+    );
+
+    expect(element(view.container, ".chat__attention")).toBeTruthy();
+    expect(element(view.container, ".chat__stop")).toBeTruthy();
+    expect(view.container.querySelector(".chat__background")).toBeNull();
+    expect(view.container.querySelector(".chat__processes")).toBeNull();
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(view.container.querySelector("#group-view-canvas")).toBeNull();
+    expect(view.container.querySelector(".chat__more")).toBeNull();
+
+    const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
+    expect(more.getAttribute("aria-label")).toBe("More actions for Launch");
+    flush(() => fireEvent.click(more));
+    const item = (action: string) =>
+      element<HTMLButtonElement>(view.baseElement, `[data-phone-action="${action}"]`);
+
+    await waitFor(() => expect(item("canvas").textContent).toBe("Canvas"));
+    expect(item("screen").textContent).toBe("Screen");
+    expect(item("subagents").querySelector(".action-menu__count")?.textContent).toBe("2");
+    expect(item("processes").querySelector(".action-menu__count")?.textContent).toBe("1");
+    expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-group-action="mute"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-group-action="delete"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(item("canvas")));
+    expect(view.onCanvasToggle).toHaveBeenCalledTimes(1);
+
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(item("screen")).toBeTruthy());
+    flush(() => fireEvent.click(item("screen")));
+    expect(view.onScreenToggle).toHaveBeenCalledTimes(1);
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
+
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(item("subagents")).toBeTruthy());
+    flush(() => fireEvent.click(item("subagents")));
+    const subagents = await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".chat__background-panel");
+      if (!panel) throw new Error("no Subagent panel");
+      return panel;
+    });
+    expect(subagents.querySelectorAll(".chat__agent")).toHaveLength(2);
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector(".chat__background-panel")).toBeNull());
+
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(item("processes")).toBeTruthy());
+    flush(() => fireEvent.click(item("processes")));
+    const processes = await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!panel) throw new Error("no background process panel");
+      return panel;
+    });
+    expect(processes.textContent).toContain("Dev server");
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector(".chat__processes-panel")).toBeNull());
+  });
+
+  it("folds a single Chat's secondary actions into a compact More menu", async () => {
+    phoneViewport();
+    const view = header({ computer: screenComputer, background: [] });
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(view.container.querySelector(".chat__group-more")).toBeNull();
+    const more = element<HTMLButtonElement>(view.container, ".chat__more");
+    expect(more.getAttribute("aria-label")).toBe("More actions");
+    flush(() => fireEvent.click(more));
+    const screen = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, '[data-phone-action="screen"]'),
+    );
+    expect(view.baseElement.querySelector('[data-phone-action="canvas"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-phone-action="subagents"]')).toBeNull();
+    flush(() => fireEvent.click(screen));
+    expect(view.onScreenToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds no overflow trigger to a quiet single Chat with no secondary controls", () => {
+    phoneViewport();
+    const view = header({ background: [] });
+    expect(view.container.querySelector(".chat__more")).toBeNull();
+    expect(view.container.querySelector(".chat__group-more")).toBeNull();
+  });
+
+  it("keeps the terminal dialog open when the last running process exits on a phone", async () => {
+    phoneViewport();
+    let sessions: CommandResultMap["process_session_list"]["sessions"] = [running];
+    let status: "running" | "exited" = "running";
+    let output = "$ bun dev\nready on :4000";
+    const view = header({
+      background: [],
+      processes: () => sessions,
+      processSnapshot: () => ({
+        session_id: "s1",
+        computer: "p1",
+        bot: "b1",
+        status,
+        pty: true,
+        can_stop: status === "running",
+        label: "Dev server",
+        command: "bun dev",
+        cwd: "/workspace/neha/ui",
+        started_at: "2026-01-01T09:30:00.000Z",
+        screen: {
+          columns: 80,
+          rows: 24,
+          cursor_row: 1,
+          cursor_col: 0,
+          content: output,
+        },
+      }),
+    });
+
+    const more = await waitFor(() => element<HTMLButtonElement>(view.container, ".chat__more"));
+    flush(() => fireEvent.click(more));
+    const processesItem = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, '[data-phone-action="processes"]'),
+    );
+    flush(() => fireEvent.click(processesItem));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!found) throw new Error("no background process panel");
+      return found;
+    });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open")));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dialog");
+      if (!found) throw new Error("the terminal dialog did not open");
+      return found;
+    });
+    await waitFor(() =>
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
+        "ready on :4000",
+      ),
+    );
+
+    // The process ends while the dialog is open: the header loses its last
+    // running process and More trigger, but the phone pill stays mounted with
+    // the terminal dialog showing the exited status and the final read.
+    status = "exited";
+    output = "$ bun dev\nready on :4000\nfinal output";
+    sessions = [{ ...running, status: "exited", exit_code: 0 }];
+    view.commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() => {
+      expect(dialog.querySelector(".process-meta")?.textContent).toContain("Exited");
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
+        "final output",
+      );
+    });
+    expect(document.querySelector(".dialog")).toBe(dialog);
+    expect(view.container.querySelector(".chat__more")).toBeNull();
+    expect(document.querySelector(".chat__processes-panel")).toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no dialog close");
+    flush(() => fireEvent.click(close));
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
   });
 });
