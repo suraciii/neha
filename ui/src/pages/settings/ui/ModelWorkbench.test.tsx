@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ModelWorkbench from "./ModelWorkbench";
 import { createModelSectionState } from "./settings/sectionState";
@@ -134,5 +135,37 @@ describe("ModelWorkbench personal Provider policy", () => {
     expect(view.container.querySelector(".settings-policies .badge")).toBeNull();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
+  });
+});
+
+describe("ModelWorkbench approval model boundary", () => {
+  it("leaves the Space review model picker to Approvals, even for an Admin", () => {
+    const model = {
+      id: "m1",
+      provider: "v1",
+      name: "Atlas",
+      display_name: "Atlas",
+      tools: true,
+      is_default: true,
+      scope: "space",
+    } as unknown as Model;
+    const provider = {
+      id: "v1",
+      name: "Vendor",
+      kind: "openai",
+      base_url: "https://example.test",
+      protocol: "chat_completions",
+      models: [],
+      has_key: true,
+      enabled: true,
+      scope: "space",
+    } as unknown as Provider;
+    const view = renderWorkbench({
+      admin: true,
+      models: [model],
+      providers: [provider],
+    });
+    expect(view.queryByText("Approval model")).toBeNull();
+    expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
   });
 });

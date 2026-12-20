@@ -1620,6 +1620,217 @@ fn a_users_approval_mode_is_a_state_delta() {
 }
 
 #[test]
+fn approval_exceptions_apply_coalesce_and_leave_with_their_user() {
+    use neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID;
+
+    let owner = Id::new();
+    let member = Id::new();
+    let custom_late = "7d5c4b4a-0000-4000-8000-000000000001";
+    let custom_early = "7d5c4b4a-0000-4000-8000-000000000002";
+    let member_rule = "7d5c4b4a-0000-4000-8000-000000000003";
+    let base = State::default();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    let apply = |direct: &mut State, overlay: &mut OverlayState<'_>, event: Event| {
+        apply_both_ok(direct, overlay, &event);
+    };
+    let added = |user: Id, id: &str, text: &str, created_at: i64, seq: i64| {
+        event(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(user),
+            serde_json::json!({
+                "user": user,
+                "id": id,
+                "effect": "ask",
+                "text": text,
+                "enabled": true,
+                "created_at": created_at,
+            }),
+            seq,
+        )
+    };
+    let toggled = |user: Id, id: &str, enabled: bool, seq: i64| {
+        event(
+            EventKind::ApprovalExceptionToggled,
+            Author::User(user),
+            serde_json::json!({"user": user, "id": id, "enabled": enabled}),
+            seq,
+        )
+    };
+
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserJoined,
+            Author::User(member),
+            serde_json::json!({"display_name": "Member", "is_admin": false}),
+            2,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        added(owner, custom_late, "before emailing", 200, 3),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        added(owner, custom_early, "before deleting", 100, 4),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        toggled(owner, custom_late, false, 5),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        toggled(owner, BUILTIN_PAYMENTS_EXCEPTION_ID, false, 6),
+    );
+    let disabled_builtin = direct
+        .approval_exception_row(owner, BUILTIN_PAYMENTS_EXCEPTION_ID)
+        .expect("turning the payment exception off stores its disabled row");
+    assert!(!disabled_builtin.enabled);
+    assert_eq!(disabled_builtin.effect, neha::record::RuleEffect::Ask);
+    assert!(disabled_builtin.text.is_empty());
+    assert_eq!(disabled_builtin.created_at, 0);
+    apply(
+        &mut direct,
+        &mut overlay,
+        toggled(owner, BUILTIN_PAYMENTS_EXCEPTION_ID, true, 7),
+    );
+    assert!(
+        direct
+            .approval_exception_row(owner, BUILTIN_PAYMENTS_EXCEPTION_ID)
+            .is_none(),
+        "turning the payment exception back on removes its override row"
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        added(member, member_rule, "ask before sharing", 150, 8),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            9,
+        ),
+    );
+
+    assert_eq!(direct.custom_approval_exception_count(owner), 2);
+    assert_eq!(direct.custom_approval_exception_count(member), 0);
+    assert!(direct.approval_exception_row(member, member_rule).is_none());
+    assert!(direct.has_approval_exception(owner, BUILTIN_PAYMENTS_EXCEPTION_ID));
+    assert!(!direct.has_approval_exception(owner, "missing"));
+    let exceptions = direct.approval_exceptions_of(owner);
+    assert_eq!(
+        exceptions
+            .iter()
+            .map(|exception| exception.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![BUILTIN_PAYMENTS_EXCEPTION_ID, custom_early, custom_late]
+    );
+    assert!(exceptions[0].enabled);
+    assert!(exceptions[1].enabled);
+    assert!(!exceptions[2].enabled);
+    assert_eq!(exceptions[1].text, "before deleting");
+    let member_exceptions = direct.approval_exceptions_of(member);
+    assert_eq!(member_exceptions.len(), 1);
+    assert_eq!(member_exceptions[0].id, BUILTIN_PAYMENTS_EXCEPTION_ID);
+    assert_eq!(
+        direct.approval_exceptions,
+        overlay.materialize().approval_exceptions
+    );
+}
+
+#[test]
+fn approval_exception_reducer_rejects_wrong_authors_duplicates_and_unknown_toggles() {
+    use neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID;
+
+    let owner = Id::new();
+    let other = Id::new();
+    let mut state = State::default();
+    for event in [
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "user": owner,
+                "id": "custom-1",
+                "effect": "ask",
+                "text": "ask before emailing",
+                "enabled": true,
+                "created_at": 10,
+            }),
+            2,
+        ),
+    ] {
+        state.apply(&event).expect("the setup event applies");
+    }
+    let duplicate = event(
+        EventKind::ApprovalExceptionAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "user": owner,
+            "id": "custom-1",
+            "effect": "allow",
+            "text": "another rule",
+            "enabled": true,
+            "created_at": 11,
+        }),
+        3,
+    );
+    assert!(state.apply(&duplicate).is_err());
+    let unknown_toggle = event(
+        EventKind::ApprovalExceptionToggled,
+        Author::User(owner),
+        serde_json::json!({"user": owner, "id": "missing", "enabled": false}),
+        4,
+    );
+    assert!(state.apply(&unknown_toggle).is_err());
+    let wrong_author = event(
+        EventKind::ApprovalExceptionToggled,
+        Author::User(other),
+        serde_json::json!({
+            "user": owner,
+            "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+            "enabled": false,
+        }),
+        5,
+    );
+    assert!(state.apply(&wrong_author).is_err());
+    let removal = event(
+        EventKind::ApprovalExceptionRemoved,
+        Author::User(owner),
+        serde_json::json!({"user": owner, "id": "custom-1"}),
+        6,
+    );
+    state.apply(&removal).expect("removal applies");
+    assert_eq!(state.custom_approval_exception_count(owner), 0);
+}
+
+#[test]
 fn a_provider_update_is_a_state_delta() {
     let (base, owner, _bot, _chat) = vault_state();
     let provider = Id::new();

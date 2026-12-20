@@ -29,6 +29,7 @@ function host(known: Bot) {
     computers: { refreshComputers: vi.fn() },
     scheduler: { queueAttentionRefresh: vi.fn() },
     chat: { bots: [known], activeBot: known, pageBot: known },
+    accountId: () => "u1",
     pageBotId: () => null,
     updateChat,
     setRuleEvents,
@@ -595,6 +596,49 @@ describe("Settings events", () => {
     expect(world.setRuleEvents).toHaveBeenCalledTimes(1);
     const update = world.setRuleEvents.mock.calls[0]?.[0] as (count: number) => number;
     expect(update(4)).toBe(5);
+  });
+
+  it("announces the User's own approval exception changes through the Settings counter", () => {
+    for (const [kind, data] of [
+      [
+        "neha.approval_exception.added",
+        {
+          user: "u1",
+          id: "e1",
+          effect: "ask",
+          text: "Ask before deleting files",
+          enabled: true,
+          created_at: 1,
+        },
+      ],
+      ["neha.approval_exception.removed", { user: "u1", id: "e1" }],
+      ["neha.approval_exception.toggled", { user: "u1", id: "builtin:payments", enabled: false }],
+    ] as const) {
+      const world = host(bot("Old"));
+      handleRecordEvent(world.host, {
+        seq: "9",
+        kind,
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        data,
+      } as unknown as RecordEvent);
+      expect(world.setRuleEvents).toHaveBeenCalledTimes(1);
+      const update = world.setRuleEvents.mock.calls[0]?.[0] as (count: number) => number;
+      expect(update(6)).toBe(7);
+      expect(world.refreshRules).not.toHaveBeenCalled();
+    }
+
+    const foreign = host(bot("Old"));
+    handleRecordEvent(foreign.host, {
+      seq: "10",
+      kind: "neha.approval_exception.toggled",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u2" },
+      data: { user: "u2", id: "builtin:payments", enabled: false },
+    } as unknown as RecordEvent);
+    expect(foreign.setRuleEvents).not.toHaveBeenCalled();
   });
 });
 

@@ -22,7 +22,7 @@ pub(super) async fn preference_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let (mode, approval_mode) = {
+    let (mode, approval_mode, approval_exceptions) = {
         let state = context
             .state
             .read()
@@ -30,6 +30,7 @@ pub(super) async fn preference_list(
         (
             state.in_flight_mode(account.id),
             state.approval_mode(account.id),
+            state.approval_exceptions_of(account.id),
         )
     };
     let resolution = crate::commands::bot_ports::ReviewSource {
@@ -55,6 +56,7 @@ pub(super) async fn preference_list(
         result: json!({
             "in_flight_mode": mode,
             "approval_mode": approval_mode,
+            "approval_exceptions": approval_exceptions,
             "auto_review_available": auto_review_available,
             "review_model_configured": review_model_configured,
             "review_model_effective": review_model_effective,

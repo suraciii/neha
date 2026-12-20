@@ -292,6 +292,7 @@ where
     state.remove_user(&user);
     state.retain_user_order(|known| *known != user);
     state.retain_notification_mutes(|(owner, _), _| *owner != user);
+    state.retain_approval_exceptions(|(owner, _), _| *owner != user);
     state.remove_in_flight_mode(&user);
     state.remove_approval_mode(&user);
     state.remove_primary_bot(&user);

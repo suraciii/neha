@@ -1787,6 +1787,7 @@ export default function App() {
                                   </Loading>
                                 )}
                                 onOpenDesktop={(bot) => void openDesktop(bot)}
+                                onOpenPlugins={manageMcpCredentials}
                                 onSessionExpired={leaveSession}
                                 onLeaveSpace={completeSpaceLeave}
                                 onEnterDeviceCode={openDeviceEntry}

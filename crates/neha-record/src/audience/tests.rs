@@ -588,6 +588,7 @@ fn candidates(viewer: Id, audience: &Audience) -> bool {
 fn all_capabilities() -> HashSet<String> {
     [
         neha::surface::APPROVAL_MODE_CAPABILITY,
+        neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY,
         neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
         neha::surface::BOT_MANAGEMENT_CAPABILITY,
         neha::surface::BOT_PICTURE_CAPABILITY,
@@ -752,13 +753,16 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
-        | EventKind::UserPrimaryBotSet => Kind::Own,
+        | EventKind::UserPrimaryBotSet
+        | EventKind::ApprovalExceptionAdded
+        | EventKind::ApprovalExceptionRemoved
+        | EventKind::ApprovalExceptionToggled => Kind::Own,
     }
 }
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 126);
+    assert_eq!(EventKind::ALL.len(), 129);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

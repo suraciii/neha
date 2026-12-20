@@ -4627,7 +4627,11 @@ async fn upgrades_a_version_fifty_six_database_to_schema_fifty_seven_backfilling
 
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        56,
+        "a database older than N-2 upgrades but keeps its existing reader gate"
+    );
 
     let unpruned_finished: Option<i64> =
         sqlx::query_scalar("SELECT finished_at FROM runs WHERE run_id = 'run-unpruned'")
@@ -4780,4 +4784,120 @@ async fn upgrades_a_version_fifty_seven_database_to_schema_fifty_eight_and_adds_
     migrate(&mut legacy).await.unwrap();
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
     assert_eq!(pin_shape(&mut legacy).await, (fresh_columns, fresh_ddl));
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_eight_database_to_schema_fifty_nine_and_adds_approval_exceptions()
+{
+    async fn exception_shape(
+        connection: &mut SqliteConnection,
+    ) -> (Vec<(String, String, i64, i64)>, String) {
+        let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('approval_exceptions') \
+             ORDER BY cid",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'table' AND name = 'approval_exceptions'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        (
+            columns,
+            ddl.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    }
+
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let (fresh_columns, fresh_ddl) = exception_shape(&mut fresh).await;
+    assert_eq!(
+        fresh_columns,
+        vec![
+            ("user_id".to_owned(), "TEXT".to_owned(), 1, 1),
+            ("id".to_owned(), "TEXT".to_owned(), 1, 2),
+            ("effect".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("text".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("enabled".to_owned(), "INTEGER".to_owned(), 1, 0),
+            ("created_at".to_owned(), "BIGINT".to_owned(), 1, 0),
+        ],
+        "a fresh schema carries the approval_exceptions projection table"
+    );
+    assert!(
+        !fresh_ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+        "approval_exceptions keeps the standard rowid so the offline migrator can page it: {fresh_ddl}"
+    );
+    let rowid: i64 = sqlx::query_scalar(
+        "INSERT INTO approval_exceptions \
+         (user_id, id, effect, text, enabled, created_at) \
+         VALUES ('u', 'builtin:payments', 'ask', '', 1, 1) RETURNING rowid",
+    )
+    .fetch_one(&mut fresh)
+    .await
+    .unwrap();
+    assert_eq!(rowid, 1);
+
+    // Simulate a schema 58 database that predates the exception table. The
+    // upgrade starts it empty, ahead of any schema 59 approval-exception event.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query("DROP TABLE approval_exceptions")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    assert!(
+        !table_exists(&mut legacy, "approval_exceptions").await,
+        "a schema 58 database has no exception table"
+    );
+    sqlx::query("PRAGMA user_version = 58")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '58' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        exception_shape(&mut legacy).await,
+        (fresh_columns.clone(), fresh_ddl.clone()),
+        "the v58 -> v59 upgrade must produce the fresh table shape"
+    );
+
+    // Re-running is idempotent, a stored rule survives it, and a current
+    // database that lost the table is repaired in place.
+    sqlx::query(
+        "INSERT INTO approval_exceptions \
+         (user_id, id, effect, text, enabled, created_at) \
+         VALUES ('u', 'rule-1', 'allow', 'Check invoices', 1, 2)",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    let rules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approval_exceptions")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(
+        rules, 1,
+        "a repeated migrate keeps the stored exception rule"
+    );
+    sqlx::query("DROP TABLE approval_exceptions")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        exception_shape(&mut legacy).await,
+        (fresh_columns, fresh_ddl)
+    );
 }

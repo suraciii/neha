@@ -183,6 +183,7 @@ function defaults(): Props {
       autoReviewAvailable: null,
       reviewModelConfigured: null,
       reviewModelEffective: null,
+      approvalExceptions: [],
       rules: [],
       rulesStatus: "ready",
       busy: false,
@@ -193,8 +194,13 @@ function defaults(): Props {
       onInFlightMode: async () => true,
       onApprovalMode: async () => true,
       onReviewModel: async () => true,
+      onAddException: async () => true,
+      onRemoveException: async () => true,
+      onToggleException: async () => true,
       onRefreshRules: async () => {},
       onRemoveRules: async () => true,
+      onAddRule: async () => true,
+      onOpenPlugins: () => {},
       onClose: () => {},
       requestAccountFocus: () => {},
       onCreate: async () => true,
@@ -525,6 +531,47 @@ describe("SettingsDialog section boundaries", () => {
     );
     expect(field(view.baseElement, "allow_personal_providers")).toBeTruthy();
     expect(onRefreshPolicies).not.toHaveBeenCalled();
+  });
+
+  it("keeps the review model picker inline in Approvals and wires the Plugins entry", () => {
+    const onOpenPlugins = vi.fn();
+    const view = renderDialog("approvals", {
+      state: {
+        approvalMode: "auto",
+        models: [
+          {
+            id: "m1",
+            provider: "v1",
+            name: "Atlas",
+            display_name: "Atlas",
+            tools: true,
+            is_default: true,
+            scope: "space",
+          } as unknown as Model,
+        ],
+        providers: [
+          {
+            id: "v1",
+            name: "Vendor",
+            kind: "openai",
+            base_url: "https://example.test",
+            protocol: "chat_completions",
+            models: [],
+            has_key: true,
+            enabled: true,
+            scope: "space",
+          } as unknown as Provider,
+        ],
+      },
+      actions: { onOpenPlugins },
+    });
+    expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain("Plugins & tools");
+    fireEvent.click(button(view.baseElement, "Open plugins"));
+    expect(onOpenPlugins).toHaveBeenCalledOnce();
+
+    view.open("models");
+    expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeNull();
   });
 
   it("shows the policy read failure with a policies-only Retry", async () => {

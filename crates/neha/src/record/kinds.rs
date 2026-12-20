@@ -334,5 +334,11 @@ event_kinds! {
         UserApprovalMode(super::UserApprovalMode) => "neha.user.approval_mode",
         /// A User chose the Bot that is their default entry point.
         UserPrimaryBotSet(super::UserPrimaryBotSet) => "neha.user.primary_bot_set",
+        /// A User added a plain-language approval exception.
+        ApprovalExceptionAdded(super::ApprovalExceptionAdded) => "neha.approval_exception.added",
+        /// A User removed a plain-language approval exception.
+        ApprovalExceptionRemoved(super::ApprovalExceptionRemoved) => "neha.approval_exception.removed",
+        /// A User turned a plain-language approval exception on or off.
+        ApprovalExceptionToggled(super::ApprovalExceptionToggled) => "neha.approval_exception.toggled",
     }
 }

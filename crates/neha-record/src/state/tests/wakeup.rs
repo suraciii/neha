@@ -2013,6 +2013,9 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::NotificationMuted
             | EventKind::UserInFlightMode
             | EventKind::UserPrimaryBotSet
+            | EventKind::ApprovalExceptionAdded
+            | EventKind::ApprovalExceptionRemoved
+            | EventKind::ApprovalExceptionToggled
             | EventKind::PagePublicLinkEnabled
             | EventKind::PagePublicLinkRevoked
             | EventKind::SpaceReviewModel => (false, false),

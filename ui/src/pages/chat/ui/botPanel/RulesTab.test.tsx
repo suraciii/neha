@@ -1,10 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer, MemoryList, Rule } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
-import type { Draft, RuleTargetState } from "../../model/botPanel";
-import { ruleTargetState } from "../../model/botPanel";
 import RulesTab from "./RulesTab";
 
 const home = {
@@ -15,11 +13,7 @@ const home = {
   name: "Studio Laptop",
 } as Computer;
 const laptop = { ...home, id: "p2", online: false, name: "My MacBook" } as Computer;
-// An SSH Computer runs Ask and Allow rules itself, so BotPanel passes
-// hosted={false} for it like a Local Computer.
 const sshHome = { ...home, id: "s1", name: "Build Box", kind: "ssh" } as Computer;
-// A Hosted Home runs Computer actions only on its granted Computers.
-const hostedHome = { ...home, id: "h1", name: "Neha Cloud", kind: "hosted" } as Computer;
 
 const bot = {
   id: "b1",
@@ -51,70 +45,35 @@ function rule(overrides: Partial<Rule> = {}): Rule {
 interface TabOptions {
   bot?: Bot;
   computers?: Computer[];
-  hosted?: boolean;
-  ruleComputer?: string;
-  ruleComputerStale?: boolean;
-  tool?: string;
   memories?: MemoryList;
+  parts?: "all" | "rules" | "memory";
+  isOwner?: boolean;
   onRulesRemove?: (rules: string[]) => unknown;
+  onOpenApprovals?: () => void;
 }
 
 function renderTab(rules: Rule[], options: TabOptions = {}) {
   const currentBot = options.bot ?? bot;
   const computers = options.computers ?? [home];
-  const [target, setTarget] = createSignal(options.ruleComputer ?? currentBot.computer);
-  const [stale, setStale] = createSignal(options.ruleComputerStale ?? false);
-  const [tool, setTool] = createSignal(options.tool ?? "");
-  const [command, setCommand] = createSignal("");
-  const [path, setPath] = createSignal("");
-  const [effect, setEffect] = createSignal<Rule["effect"]>("ask");
-  const addRule = vi.fn(async () => {});
   const onRulesRemove = vi.fn(options.onRulesRemove ?? (async () => {}));
-  const patch = (write: Partial<Draft>) => {
-    if (write.effect !== undefined) setEffect(write.effect);
-    if (write.tool !== undefined) setTool(write.tool);
-    if (write.command !== undefined) setCommand(write.command);
-    if (write.path !== undefined) setPath(write.path);
-  };
-  const readiness = (): RuleTargetState =>
-    stale() ? "stale" : ruleTargetState(currentBot, target(), computers);
+  const onOpenApprovals = vi.fn(options.onOpenApprovals ?? (() => {}));
   const view = render(() => (
     <RulesTab
       bot={() => currentBot}
       computers={() => computers}
       boards={() => []}
-      isOwner={() => true}
+      isOwner={() => options.isOwner ?? true}
       rules={() => rules}
       memories={() => options.memories ?? memories}
-      hosted={() => options.hosted ?? false}
       busy={() => false}
-      effect={effect}
-      tool={tool}
-      command={command}
-      path={path}
-      ruleComputer={target}
-      ruleComputerStale={stale}
-      ruleTargetState={readiness}
-      chooseRuleTarget={(computer) => {
-        setTarget(computer);
-        setStale(false);
-      }}
-      patch={patch}
-      addRule={addRule}
       onRulesRemove={onRulesRemove}
       onMemorySave={vi.fn(async () => true)}
       onMemoryRemove={vi.fn(async () => {})}
+      parts={options.parts}
+      onOpenApprovals={onOpenApprovals}
     />
   ));
-  return Object.assign(view, { target, stale, tool, command, path, addRule, onRulesRemove });
-}
-
-function addButton(view: { container: HTMLElement }): HTMLButtonElement {
-  const button = view.container.querySelector<HTMLButtonElement>(
-    'form.bot-form button[type="submit"]',
-  );
-  if (!button) throw new Error("no Add rule button");
-  return button;
+  return Object.assign(view, { onRulesRemove, onOpenApprovals });
 }
 
 beforeAll(async () => {
@@ -124,27 +83,41 @@ beforeAll(async () => {
 beforeEach(() => setLocale("en-US"));
 afterEach(cleanup);
 
-describe("RulesTab tool names", () => {
+describe("RulesTab rule list", () => {
+  it("renders current Bot rules read-only with a manage link to Approvals", () => {
+    const view = renderTab([rule()], { parts: "rules" });
+    expect(view.getByRole("heading", { name: "Approval rules" })).toBeTruthy();
+    expect(view.container.textContent).toContain("Create automation");
+    expect(view.container.querySelector(".chip--ask")).toBeNull();
+    expect(view.container.querySelector(".chip--allow")).toBeNull();
+    expect(view.container.querySelector(".badge")?.textContent).toBe("Ask");
+    // The rules page no longer edits rules; Settings → Approvals owns that.
+    expect(view.container.querySelector("form")).toBeNull();
+    expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
+    expect(view.container.querySelector('input[name="rule_command"]')).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Approvals" })));
+    expect(view.onOpenApprovals).toHaveBeenCalledOnce();
+  });
+
+  it("shows the empty state and no add form when no rule is saved", () => {
+    const view = renderTab([], { parts: "rules" });
+    expect(view.getByText("No rule is set.")).toBeTruthy();
+    expect(view.container.querySelector("form")).toBeNull();
+    expect(view.getByRole("button", { name: "Manage in Approvals" })).toBeTruthy();
+  });
+
   it("names a rule's built-in tool in the reader's language", () => {
-    const view = renderTab([rule()]);
+    const view = renderTab([rule()], { parts: "rules" });
     expect(view.container.textContent).toContain("Create automation");
     expect(view.container.textContent).not.toContain("automation_create");
   });
 
   it("keeps an external MCP tool's own name", () => {
-    const view = renderTab([rule({ tool: "mcp_write", server: "s1", server_name: "Files" })]);
+    const view = renderTab([rule({ tool: "mcp_write", server: "s1", server_name: "Files" })], {
+      parts: "rules",
+    });
     expect(view.container.textContent).toContain("mcp_write");
     expect(view.container.textContent).not.toContain("Create automation");
-  });
-
-  it("offers the add form's built-in tools with their reader's names", () => {
-    const view = renderTab([]);
-    const options = [...view.container.querySelectorAll("option")].map(
-      (option) => option.textContent,
-    );
-    expect(options).toContain("Shell command");
-    expect(options).toContain("Read file");
-    expect(options).not.toContain("shell");
   });
 });
 
@@ -170,7 +143,7 @@ describe("RulesTab memory scopes", () => {
       used: { note: 12 },
       limits: { note: 1024 },
     } as unknown as MemoryList;
-    const view = renderTab([], { memories: boardMemory });
+    const view = renderTab([], { memories: boardMemory, parts: "memory" });
     expect(view.container.textContent).toContain("Notes · Board (bd123456)");
     expect(view.container.textContent).toContain("Board");
   });
@@ -217,7 +190,7 @@ describe("RulesTab Computers", () => {
   it("names the Computer a rule covers and leaves a Home rule plain", () => {
     const view = renderTab(
       [rule({ rule: "r1", tool: "shell", computer: "p2" }), rule({ rule: "r2", tool: "shell" })],
-      { bot: grantedBot, computers: [home, laptop] },
+      { bot: grantedBot, computers: [home, laptop], parts: "rules" },
     );
     const names = [...view.container.querySelectorAll(".row__name")].map(
       (node) => node.textContent,
@@ -225,116 +198,11 @@ describe("RulesTab Computers", () => {
     expect(names).toEqual(["Shell command · My MacBook", "Shell command"]);
   });
 
-  it("binds the chosen Computer instead of sending a Home sentinel", () => {
-    const view = renderTab([], {
-      bot: grantedBot,
-      computers: [home, laptop],
-      tool: "shell",
-    });
-    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    expect(select).not.toBeNull();
-    expect([...(select?.options ?? [])].map((option) => option.textContent)).toEqual([
-      "Studio Laptop (Home)",
-      "My MacBook",
-    ]);
-    expect(select?.value).toBe("p1");
-    flush(() => fireEvent.change(select as HTMLSelectElement, { target: { value: "p2" } }));
-    expect(view.target()).toBe("p2");
-    expect(select?.value).toBe("p2");
-  });
-
-  it("keeps the Home Computer explicit on a single-Computer Bot", () => {
-    const view = renderTab([], { bot, computers: [home] });
-    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    expect(select).not.toBeNull();
-    expect(select?.value).toBe("p1");
-    expect([...(select?.options ?? [])].map((option) => option.textContent)).toEqual([
-      "Studio Laptop (Home)",
-    ]);
-  });
-
-  it("offers a Hosted Bot only the Local Computers it was granted", () => {
-    const view = renderTab([], {
-      bot: { ...bot, computer: "h1", granted_computers: ["p2"] } as Bot,
-      computers: [hostedHome, laptop],
-      hosted: true,
-      ruleComputer: "p2",
-    });
-    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    expect([...(select?.options ?? [])].map((option) => option.textContent)).toEqual([
-      "My MacBook",
-    ]);
-    expect(view.container.textContent).not.toContain("Neha Cloud");
-  });
-
-  it("keeps the add form for an SSH Computer's rules", () => {
-    const view = renderTab([], {
-      bot: { ...bot, computer: "s1" } as Bot,
-      computers: [sshHome],
-      hosted: false,
-    });
-    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    expect(select?.value).toBe("s1");
-    expect([...(select?.options ?? [])].map((option) => option.textContent)).toEqual([
-      "Build Box (Home)",
-    ]);
-    expect(view.container.textContent).not.toContain(t("bot.rules.hosted"));
-  });
-
-  it("shows only the scope the chosen tool reads", () => {
-    const shell = renderTab([], { tool: "shell" });
-    expect(shell.container.querySelector('[name="rule_command"]')).not.toBeNull();
-    expect(shell.container.querySelector('[name="rule_path"]')).toBeNull();
-    cleanup();
-
-    const files = renderTab([], { tool: "read_file" });
-    expect(files.container.querySelector('[name="rule_path"]')).not.toBeNull();
-    expect(files.container.querySelector('[name="rule_command"]')).toBeNull();
-    cleanup();
-
-    const none = renderTab([], { tool: "" });
-    expect(none.container.querySelector('[name="rule_path"]')).toBeNull();
-    expect(none.container.querySelector('[name="rule_command"]')).toBeNull();
-    // The old explanation is gone; the boundary note stays only where it says
-    // something the form cannot.
-    expect(none.container.textContent).not.toContain(t("bot.rules.hint"));
-  });
-
-  it("keeps a revoked target's name and draft, and blocks adding", () => {
-    const view = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
-      bot,
-      computers: [home, laptop],
-      ruleComputer: "p2",
-      ruleComputerStale: true,
-      tool: "shell",
-    });
-    expect(view.container.textContent).toContain("My MacBook · Access revoked");
-    expect(view.container.querySelector('input[name="rule_command"]')).not.toBeNull();
-    expect(addButton(view).disabled).toBe(true);
-  });
-
-  it("still asks for the target again after the grant returns", () => {
-    const view = renderTab([], {
-      bot: grantedBot,
-      computers: [home, laptop],
-      ruleComputer: "p2",
-      ruleComputerStale: true,
-      tool: "shell",
-    });
-    expect(view.container.textContent).toContain("My MacBook · Confirm again");
-    expect(addButton(view).disabled).toBe(true);
-    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
-    expect(select?.value).toBe("");
-    expect([...(select?.options ?? [])].map((option) => option.value)).toEqual(["", "p1", "p2"]);
-    flush(() => fireEvent.change(select as HTMLSelectElement, { target: { value: "p2" } }));
-    expect(view.target()).toBe("p2");
-    expect(addButton(view).disabled).toBe(false);
-  });
-
   it("says why a saved rule cannot act until the grant returns", () => {
     const revoked = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
       bot,
       computers: [home, laptop],
+      parts: "rules",
     });
     expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
     cleanup();
@@ -342,6 +210,7 @@ describe("RulesTab Computers", () => {
     const restored = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
       bot: grantedBot,
       computers: [home, laptop],
+      parts: "rules",
     });
     expect(restored.container.textContent).not.toContain("not in effect");
     expect(restored.container.textContent).toContain("Shell command · My MacBook");
@@ -351,6 +220,7 @@ describe("RulesTab Computers", () => {
     const view = renderTab([rule({ rule: "r1", tool: "search", server: "s1", computer: "p2" })], {
       bot,
       computers: [home, laptop],
+      parts: "rules",
     });
     // The Space answers a server's tool itself; only a Computer action depends
     // on the Computer Grant.
@@ -364,6 +234,7 @@ describe("RulesTab Computers", () => {
     const view = renderTab([rule({ rule: "r1", tool: "search", server: "s1", computer: "s1" })], {
       bot: grantedBot,
       computers: [home, laptop],
+      parts: "rules",
     });
     expect(view.container.querySelector(".row__name")?.textContent).toBe("s1 · search");
     expect(view.container.textContent).not.toContain("Removed Computer");
@@ -373,7 +244,7 @@ describe("RulesTab Computers", () => {
   it("uses the app Computer a consent rule names for its name and warning", () => {
     const view = renderTab(
       [rule({ rule: "r1", tool: "app_click", computer: null, app_computer: "p2" })],
-      { bot, computers: [home, laptop] },
+      { bot, computers: [home, laptop], parts: "rules" },
     );
     expect(view.container.querySelector(".row__name")?.textContent).toContain("My MacBook");
     expect(view.container.textContent).toContain("Computer access revoked · not in effect");
@@ -383,6 +254,7 @@ describe("RulesTab Computers", () => {
     const gone = renderTab([rule({ rule: "r1", tool: "shell", computer: "p9" })], {
       bot,
       computers: [home],
+      parts: "rules",
     });
     expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
     cleanup();
@@ -391,14 +263,11 @@ describe("RulesTab Computers", () => {
     const loading = renderTab([rule({ rule: "r1", tool: "shell", computer: "p9" })], {
       bot,
       computers: [],
-      ruleComputer: "p9",
+      parts: "rules",
     });
     expect(loading.container.textContent).not.toContain("not in effect");
     expect(loading.container.querySelector(".row__name")?.textContent).toBe("Shell command");
     expect(loading.container.textContent).not.toContain("Removed Computer");
-    expect(
-      loading.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]')?.disabled,
-    ).toBe(true);
   });
 
   it("marks a Computer that lost its pairing, but not an older answer without the field", () => {
@@ -406,6 +275,7 @@ describe("RulesTab Computers", () => {
     const lost = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
       bot: grantedBot,
       computers: [home, unpaired],
+      parts: "rules",
     });
     expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
     cleanup();
@@ -415,6 +285,7 @@ describe("RulesTab Computers", () => {
     const older = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
       bot: grantedBot,
       computers: [home, laptop],
+      parts: "rules",
     });
     expect(older.container.textContent).not.toContain("not in effect");
   });
@@ -424,13 +295,8 @@ describe("RulesTab Computers", () => {
     const view = renderTab([rule({ rule: "r1", tool: "shell", computer: "p3" })], {
       bot: { ...bot, granted_computers: ["p3"] } as Bot,
       computers: [home, twin],
+      parts: "rules",
     });
-    const options = [
-      ...(view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]')
-        ?.options ?? []),
-    ].map((option) => option.textContent);
-    expect(new Set(options).size).toBe(2);
-    expect(options.every((label) => label?.includes("Studio Laptop"))).toBe(true);
     const name = view.container.querySelector(".row__name")?.textContent ?? "";
     expect(name).toContain("Studio Laptop · ");
     expect(name).toContain("p3");
@@ -440,6 +306,7 @@ describe("RulesTab Computers", () => {
     const view = renderTab([rule({ rule: "r1", tool: "shell" })], {
       bot: { ...bot, computer: "s1" } as Bot,
       computers: [sshHome],
+      parts: "rules",
     });
     expect(view.container.textContent).toContain("No SSH Computer named · not in effect");
   });
@@ -452,7 +319,7 @@ describe("RulesTab rule families", () => {
         rule({ rule: "r1", tool: "left_click", computer: null }),
         rule({ rule: "r2", tool: "screenshot", screen: true, computer: "p1" }),
       ],
-      { bot, computers: [home] },
+      { bot, computers: [home], parts: "rules" },
     );
     expect(
       [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
@@ -472,7 +339,7 @@ describe("RulesTab rule families", () => {
         rule({ rule: "r1", tool: "left_click", computer: "p1" }),
         rule({ rule: "r2", tool: "double_click", computer: "p1" }),
       ],
-      { onRulesRemove },
+      { onRulesRemove, parts: "rules" },
     );
     expect(
       [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
@@ -494,7 +361,7 @@ describe("RulesTab rule families", () => {
         rule({ rule: "r1", tool: "app_click", app_computer: "p2" }),
         rule({ rule: "r2", tool: "app_type", app_computer: "p2" }),
       ],
-      { bot, computers: [home, laptop] },
+      { bot, computers: [home, laptop], parts: "rules" },
     );
     expect(view.container.querySelector(".row__name")?.textContent).toBe(
       "App control · My MacBook",
@@ -509,6 +376,7 @@ describe("RulesTab historical screen rules", () => {
     const gone = renderTab([rule({ rule: "r1", tool: "left_click", computer: "p9" })], {
       bot,
       computers: [home],
+      parts: "rules",
     });
     expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
     cleanup();
@@ -516,6 +384,7 @@ describe("RulesTab historical screen rules", () => {
     const revoked = renderTab([rule({ rule: "r1", tool: "left_click", computer: "p2" })], {
       bot,
       computers: [home, laptop],
+      parts: "rules",
     });
     expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
     cleanup();
@@ -524,6 +393,7 @@ describe("RulesTab historical screen rules", () => {
     const lost = renderTab([rule({ rule: "r1", tool: "left_mouse_up", computer: "p2" })], {
       bot: grantedBot,
       computers: [home, unpaired],
+      parts: "rules",
     });
     expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
   });
@@ -534,19 +404,23 @@ describe("RulesTab historical screen rules", () => {
       rule({ rule: "r2", tool: "double_click", computer }),
     ];
 
-    const gone = renderTab(family("p9"), { bot, computers: [home] });
+    const gone = renderTab(family("p9"), { bot, computers: [home], parts: "rules" });
     expect(gone.container.querySelector(".row__name")?.textContent).toBe(
       "Screen control · Removed Computer",
     );
     expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
     cleanup();
 
-    const revoked = renderTab(family("p2"), { bot, computers: [home, laptop] });
+    const revoked = renderTab(family("p2"), { bot, computers: [home, laptop], parts: "rules" });
     expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
     cleanup();
 
     const unpaired = { ...laptop, paired: false } as Computer;
-    const lost = renderTab(family("p2"), { bot: grantedBot, computers: [home, unpaired] });
+    const lost = renderTab(family("p2"), {
+      bot: grantedBot,
+      computers: [home, unpaired],
+      parts: "rules",
+    });
     expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
   });
 });

@@ -74,7 +74,7 @@ describe("the Settings dialog", () => {
     expect(panelText(view, "Approvals")).toContain("Approval mode");
   });
 
-  it("saves the Space review Model from the Models section linked by Approvals", async () => {
+  it("saves the Space review Model inline from Approvals", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
     space.approvalMode = "auto";
@@ -86,17 +86,13 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    flush(() => fireEvent.click(button(view, "Open model settings")));
-    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
     await waitFor(() => expect(select.options).toHaveLength(3));
-    await waitFor(() => expect(document.activeElement).toBe(select));
 
     flush(() => fireEvent.change(select, { target: { value: "m2" } }));
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
     await waitFor(() =>
       expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
     );
@@ -115,8 +111,6 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    flush(() => fireEvent.click(button(view, "Open model settings")));
-    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
@@ -125,7 +119,7 @@ describe("the Settings dialog", () => {
     space.refuse.space_review_model_set = new Error("denied");
     flush(() => fireEvent.change(select, { target: { value: "m2" } }));
     await waitFor(() =>
-      expect(panelText(view, "Models")).toContain("The review model was not saved."),
+      expect(panelText(view, "Approvals")).toContain("The review model was not saved."),
     );
     await waitFor(() => expect(select.value).toBe(""));
     expect(space.reviewModelSets).toEqual([]);
@@ -143,12 +137,12 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    flush(() => fireEvent.click(button(view, "Open model settings")));
-    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
-    await waitFor(() => expect(document.activeElement).toBe(select));
+    expect(select).toBeTruthy();
+    // A personal Model is never offered as the Space's review Model.
+    expect([...select.options].map((option) => option.value)).toEqual([""]);
   });
 
   it("keeps Approvals working for an older Space that omits the review Model fields", async () => {
@@ -177,6 +171,154 @@ describe("the Settings dialog", () => {
       ),
     );
     expect(panelText(view, "Approvals")).not.toContain("No usable review model");
+  });
+
+  it("toggles the payment confirmation and adds and removes a plain-language exception", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    const payments = within(scope).getByRole("switch", {
+      name: "Ask before paying, ordering, or transferring money",
+    }) as HTMLInputElement;
+    await waitFor(() => expect(payments.checked).toBe(true));
+    flush(() => fireEvent.click(payments));
+    await waitFor(() =>
+      expect(space.exceptionToggles).toEqual([{ id: "builtin:payments", enabled: false }]),
+    );
+    await waitFor(() => expect(payments.checked).toBe(false));
+
+    const ask = within(scope)
+      .getByRole("heading", { name: "Ask first" })
+      .closest<HTMLElement>(".approvals-exceptions__group");
+    if (!ask) throw new Error("no Ask first group");
+    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add rule" })));
+    const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
+    if (!input) throw new Error("no Ask first input");
+    fireEvent.input(input, { target: { value: "Ask before sending invoices" } });
+    flush();
+    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await waitFor(() =>
+      expect(space.exceptionAdds).toEqual([{ effect: "ask", text: "Ask before sending invoices" }]),
+    );
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Ask before sending invoices"),
+    );
+
+    const row = within(scope).getByText("Ask before sending invoices").closest<HTMLElement>(".row");
+    if (!row) throw new Error("no exception row");
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove rule" })));
+    await waitFor(() => expect(space.exceptionRemoves).toEqual(["exception-1"]));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).not.toContain("Ask before sending invoices"),
+    );
+  });
+
+  it("offers a one-click switch to Auto review after adding a Never ask rule elsewhere", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    const never = within(scope)
+      .getByRole("heading", { name: "Never ask" })
+      .closest<HTMLElement>(".approvals-exceptions__group");
+    if (!never) throw new Error("no Never ask group");
+    flush(() => fireEvent.click(within(never).getByRole("button", { name: "+ Add rule" })));
+    const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
+    if (!input) throw new Error("no Never ask input");
+    fireEvent.input(input, { target: { value: "Allow routine status updates" } });
+    flush();
+    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await waitFor(() =>
+      expect(space.exceptionAdds).toEqual([
+        { effect: "allow", text: "Allow routine status updates" },
+      ]),
+    );
+    await waitFor(() =>
+      expect(within(never).getByText("Allow routine status updates")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(within(never).getByRole("button", { name: "Switch to Auto review" })),
+    );
+    await waitFor(() => expect(space.approvalMode).toBe("auto"));
+    await waitFor(() =>
+      expect(within(scope).getByRole("radio", { name: /Auto review/ })).toHaveProperty(
+        "checked",
+        true,
+      ),
+    );
+  });
+
+  it("adds a deterministic rule from the Advanced form in Approvals", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    flush(() => fireEvent.click(within(scope).getByRole("button", { name: /Advanced/ })));
+    const form = scope.querySelector<HTMLFormElement>("form.approvals-rule-form");
+    if (!form) throw new Error("no Advanced rule form");
+    await waitFor(() =>
+      expect(form.querySelector<HTMLSelectElement>('select[name="rule_bot"]')?.value).toBe(
+        space.bot.id,
+      ),
+    );
+    flush(() =>
+      fireEvent.change(form.querySelector('select[name="rule_tool"]') as HTMLSelectElement, {
+        target: { value: "shell" },
+      }),
+    );
+    const command = form.querySelector<HTMLInputElement>('input[name="rule_command"]');
+    if (!command) throw new Error("no command prefix input");
+    fireEvent.input(command, { target: { value: "git status" } });
+    flush();
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(space.ruleAdds).toEqual([
+        {
+          bot: space.bot.id,
+          effect: "ask",
+          tool: "shell",
+          command_prefix: "git status",
+          path_prefix: null,
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Shell command · git status"),
+    );
+  });
+
+  it("opens the installed plugins and Bot tools surface from Approvals", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    flush(() => fireEvent.click(within(scope).getByRole("button", { name: "Open plugins" })));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
+  });
+
+  it("changes a Local Computer's execution policy inline from Approvals", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    const select = within(scope).getByRole("combobox", {
+      name: "Execution policy for Workstation",
+    }) as HTMLSelectElement;
+    expect(select.value).toBe("ask_first");
+    flush(() => fireEvent.change(select, { target: { value: "allow" } }));
+    await waitFor(() =>
+      expect(space.computerPolicies).toEqual([{ computer: "p1", policy: "allow" }]),
+    );
+    await waitFor(() => expect(select.value).toBe("allow"));
   });
 
   it("removes a saved rule from Approvals", async () => {
@@ -319,8 +461,6 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    flush(() => fireEvent.click(button(view, "Open model settings")));
-    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
@@ -361,6 +501,34 @@ describe("the Settings dialog", () => {
         }),
       ).toHaveProperty("checked", true),
     );
+  });
+
+  it("follows another client's approval exception change while Approvals is open", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    const payments = within(scope).getByRole("switch", {
+      name: "Ask before paying, ordering, or transferring money",
+    }) as HTMLInputElement;
+    await waitFor(() => expect(payments.checked).toBe(true));
+
+    space.approvalExceptions = [
+      {
+        id: "builtin:payments",
+        effect: "ask",
+        text: "",
+        enabled: false,
+        created_at: 0,
+      },
+    ];
+    record("neha.approval_exception.toggled", {
+      user: space.account.id,
+      id: "builtin:payments",
+      enabled: false,
+    });
+    await waitFor(() => expect(payments.checked).toBe(false));
   });
 
   it("is a modal dialog that opens on its Close control", async () => {

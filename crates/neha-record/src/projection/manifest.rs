@@ -189,6 +189,7 @@ pub struct HotProjectionRows {
     pub vault_entries: Vec<crate::projection::VaultEntryRow>,
     pub user_preferences: Vec<crate::projection::UserPreferenceRow>,
     pub notification_mutes: Vec<crate::projection::NotificationMuteRow>,
+    pub approval_exceptions: Vec<crate::projection::ApprovalExceptionRow>,
     pub first_use_consents: Vec<crate::projection::FirstUseConsentRow>,
     pub script_run_consents: Vec<crate::projection::ScriptRunConsentRow>,
     pub owner_computer_consents: Vec<crate::projection::OwnerComputerConsentRow>,

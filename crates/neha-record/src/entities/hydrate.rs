@@ -12,8 +12,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    ComputerSharing, GroupMemberRef, GroupRole, McpScope, PlanEntry, RunStatus, SkillLibrary,
-    SshComputerConfig,
+    BUILTIN_PAYMENTS_EXCEPTION_ID, ComputerSharing, GroupMemberRef, GroupRole, McpScope, PlanEntry,
+    RuleEffect, RunStatus, SkillLibrary, SshComputerConfig,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -21,10 +21,10 @@ use neha::vault::VaultBots;
 
 use crate::projection::{ActiveRunEntryRow, HotProjectionRows};
 use crate::state::{
-    AccessView, ActionView, BoardView, BotView, ChatStatus, ChatView, ComputerView,
-    GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView, QuestionView,
-    RuleView, RunUsage, RunView, SkillView, StandingWorkView, State, StateCollections as _,
-    StepView, UserView, VaultView,
+    AccessView, ActionView, ApprovalExceptionView, BoardView, BotView, ChatStatus, ChatView,
+    ComputerView, GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView,
+    QuestionView, RuleView, RunUsage, RunView, SkillView, StandingWorkView, State,
+    StateCollections as _, StepView, UserView, VaultView,
 };
 
 use super::dto::{
@@ -2186,6 +2186,57 @@ fn hydrate_hot_projections(
         }
     }
 
+    for row in &hot_projections.approval_exceptions {
+        let user = parse_id("approval_exceptions", &row.user_id, "user_id", &row.user_id)?;
+        // A removed User's exceptions leave the roster with the User; an
+        // orphaned row is skipped so hydrated state matches replay.
+        if !state.users.contains_key(&user) {
+            continue;
+        }
+        if row.id.is_empty() {
+            return Err(invalid(
+                "approval_exceptions",
+                &row.user_id,
+                "id is empty".to_owned(),
+            ));
+        }
+        let effect: RuleEffect = serde_json::from_value(parse_scalar(
+            "approval_exceptions",
+            &row.id,
+            "effect",
+            &row.effect,
+        ))
+        .map_err(|error| invalid("approval_exceptions", &row.id, format!("effect: {error}")))?;
+        let enabled = parse_bool("approval_exceptions", &row.id, "enabled", row.enabled)?;
+        if row.id == BUILTIN_PAYMENTS_EXCEPTION_ID
+            && (enabled || effect != RuleEffect::Ask || !row.text.is_empty() || row.created_at != 0)
+        {
+            return Err(invalid(
+                "approval_exceptions",
+                &row.id,
+                "the built-in payment exception is stored only as its canonical disabled override"
+                    .to_owned(),
+            ));
+        }
+        let view = ApprovalExceptionView {
+            id: row.id.clone(),
+            effect,
+            text: row.text.clone(),
+            enabled,
+            created_at: row.created_at,
+        };
+        if state
+            .insert_approval_exception((user, row.id.clone()), view)
+            .is_some()
+        {
+            return Err(invalid(
+                "approval_exceptions",
+                &row.id,
+                "duplicate approval exception".to_owned(),
+            ));
+        }
+    }
+
     for row in &hot_projections.first_use_consents {
         let bot = parse_id("first_use_consents", &row.bot_id, "bot_id", &row.bot_id)?;
         let user = parse_id("first_use_consents", &row.user_id, "user_id", &row.user_id)?;
@@ -2508,6 +2559,11 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.notification_mutes
     );
     check_eq!(
+        "approval_exceptions",
+        hydrated.approval_exceptions,
+        replayed.approval_exceptions
+    );
+    check_eq!(
         "in_flight_modes",
         hydrated.in_flight_modes,
         replayed.in_flight_modes
@@ -2780,7 +2836,9 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::{NotificationMuteRow, SpaceSettingsRow, SpaceUserRow};
+    use crate::projection::{
+        ApprovalExceptionRow, NotificationMuteRow, SpaceSettingsRow, SpaceUserRow,
+    };
     use crate::state::{State, apply_event};
     use neha::record::{Author, Event, EventKind, KIND_VERSION, NotificationScope};
     use neha::seq::Seq;
@@ -2868,6 +2926,126 @@ mod tests {
         assert_eq!(hydrated.notification_mutes.len(), 1);
         assert!(hydrated.muted(owner, NotificationScope::Bot { bot }));
         assert!(!hydrated.muted(owner, NotificationScope::Space));
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated Hot state matches full replay");
+    }
+
+    #[test]
+    fn approval_exception_rows_skip_removed_users_and_match_replay() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut replayed = State::default();
+        for event in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::UserJoined,
+                Author::User(member),
+                serde_json::json!({"display_name": "Bob", "is_admin": false}),
+                2,
+            ),
+            event(
+                EventKind::ApprovalExceptionAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "id": "custom-1",
+                    "effect": "allow",
+                    "text": "before emailing",
+                    "enabled": true,
+                    "created_at": 100,
+                }),
+                3,
+            ),
+            event(
+                EventKind::ApprovalExceptionToggled,
+                Author::User(owner),
+                serde_json::json!({
+                    "user": owner,
+                    "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                    "enabled": false,
+                }),
+                4,
+            ),
+            event(
+                EventKind::ApprovalExceptionAdded,
+                Author::User(member),
+                serde_json::json!({
+                    "user": member,
+                    "id": "member-1",
+                    "effect": "ask",
+                    "text": "ask before deleting",
+                    "enabled": true,
+                    "created_at": 150,
+                }),
+                5,
+            ),
+            event(
+                EventKind::UserRemoved,
+                Author::User(member),
+                serde_json::json!({"user": member, "owner": owner}),
+                6,
+            ),
+        ] {
+            apply_event(
+                &mut replayed,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            )
+            .expect("the replay event applies");
+        }
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(6)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            approval_exceptions: vec![
+                ApprovalExceptionRow {
+                    user_id: owner.to_string(),
+                    id: "custom-1".to_owned(),
+                    effect: "allow".to_owned(),
+                    text: "before emailing".to_owned(),
+                    enabled: 1,
+                    created_at: 100,
+                },
+                ApprovalExceptionRow {
+                    user_id: owner.to_string(),
+                    id: BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
+                    effect: "ask".to_owned(),
+                    text: String::new(),
+                    enabled: 0,
+                    created_at: 0,
+                },
+                // A removed User's exception is an orphan row that hydration
+                // skips so the hydrated Hot state matches full replay.
+                ApprovalExceptionRow {
+                    user_id: member.to_string(),
+                    id: "member-1".to_owned(),
+                    effect: "ask".to_owned(),
+                    text: "ask before deleting".to_owned(),
+                    enabled: 1,
+                    created_at: 150,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let hydrated = hydrate_hot_state(&hot).expect("approval exception rows hydrate");
+
+        assert_eq!(hydrated.approval_exceptions, replayed.approval_exceptions);
+        assert!(
+            !hydrated
+                .approval_exceptions
+                .contains_key(&(member, "member-1".to_owned()))
+        );
+        let effective = hydrated.approval_exceptions_of(owner);
+        assert_eq!(effective.len(), 2);
+        assert_eq!(effective[0].id, BUILTIN_PAYMENTS_EXCEPTION_ID);
+        assert!(!effective[0].enabled);
+        assert_eq!(effective[1].id, "custom-1");
         verify_hot_state_parity(&hydrated, &replayed)
             .expect("hydrated Hot state matches full replay");
     }

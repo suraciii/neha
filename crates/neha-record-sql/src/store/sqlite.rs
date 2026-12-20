@@ -366,6 +366,19 @@ impl SqliteStore {
             .map_err(StoreError::from)
     }
 
+    /// Reads projection metadata for a stopped schema 58 source without the
+    /// schema 59 `approval_exceptions` table, treating the missing projection
+    /// as empty instead of corrupt.
+    pub async fn read_projection_metadata_allowing_missing_v59(
+        connection: &mut SqliteConnection,
+    ) -> Result<ProjectionMetadata, StoreError> {
+        projection_metadata::read_projection_metadata_allowing_missing_v59(&mut DbExec::Sqlite(
+            connection,
+        ))
+        .await
+        .map_err(StoreError::from)
+    }
+
     async fn append_inner(
         &self,
         request: AppendRequest,

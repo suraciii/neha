@@ -320,6 +320,20 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     void host.botPage.refreshRules();
     return;
   }
+  if (
+    event.kind === "neha.approval_exception.added" ||
+    event.kind === "neha.approval_exception.removed" ||
+    event.kind === "neha.approval_exception.toggled"
+  ) {
+    // The User's own plain-language exceptions changed: an open Settings
+    // Approvals or Preferences pane reads the preference pair again through
+    // the same counter that announces rule changes.
+    const user = typeof event.data.user === "string" ? event.data.user : null;
+    if (user === null || user === host.accountId()) {
+      host.setRuleEvents((count) => count + 1);
+    }
+    return;
+  }
   if (event.kind === "neha.memory.added" || event.kind === "neha.memory.removed") {
     // A memory event names its Bot only when it adds an entry; a removal
     // belongs to the Bot whose page is open, so any open page reads again. A

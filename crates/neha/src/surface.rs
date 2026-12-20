@@ -226,6 +226,9 @@ pub const IN_FLIGHT_MODE_CAPABILITY: &str = "in_flight_mode";
 /// event.
 pub const APPROVAL_MODE_CAPABILITY: &str = "approval_mode";
 
+/// The capability a caller names to receive approval-exception events.
+pub const APPROVAL_EXCEPTIONS_CAPABILITY: &str = "approval_exceptions";
+
 /// The capability a caller names to receive the Primary Bot event.
 pub const PRIMARY_BOT_CAPABILITY: &str = "primary_bot";
 
@@ -380,6 +383,11 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
         crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
         crate::record::EventKind::UserApprovalMode => Some(APPROVAL_MODE_CAPABILITY),
+        crate::record::EventKind::ApprovalExceptionAdded
+        | crate::record::EventKind::ApprovalExceptionRemoved
+        | crate::record::EventKind::ApprovalExceptionToggled => {
+            Some(APPROVAL_EXCEPTIONS_CAPABILITY)
+        }
         crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
         crate::record::EventKind::ProviderUpdated => Some(PROVIDER_MANAGEMENT_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
@@ -514,6 +522,25 @@ pub enum CommandCall {
     PreferenceApprovalModeSet {
         /// The mode the caller's Bots use unless a later change replaces it.
         approval_mode: ApprovalMode,
+    },
+    /// Adds a plain-language approval exception for every Bot of the caller.
+    ApprovalExceptionAdd {
+        /// Whether matching actions ask first or need not ask in Auto review.
+        effect: RuleEffect,
+        /// The User's plain-language rule.
+        text: String,
+    },
+    /// Removes one of the caller's stored approval exceptions.
+    ApprovalExceptionRemove {
+        /// The stored exception identifier, or the built-in payment exception.
+        id: String,
+    },
+    /// Turns one of the caller's approval exceptions on or off.
+    ApprovalExceptionToggle {
+        /// The stored exception identifier, or the built-in payment exception.
+        id: String,
+        /// Whether the exception is enabled.
+        enabled: bool,
     },
     /// Chooses the Model Auto review calls for the Space, or clears it.
     SpaceReviewModelSet {

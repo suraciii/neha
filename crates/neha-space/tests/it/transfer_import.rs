@@ -802,6 +802,17 @@ async fn fixture() -> Fixture {
         }),
     );
     fixture.push_row(
+        "approval_exceptions",
+        json!({
+            "user_id": ids.owner.to_string(),
+            "id": "01890000-0000-7000-8000-0000000000e1",
+            "effect": "ask",
+            "text": "Confirm transfers",
+            "enabled": 1,
+            "created_at": 1_700_000_000_000_001_i64,
+        }),
+    );
+    fixture.push_row(
         "accounts",
         json!({
             "id": ids.owner.to_string(),
@@ -1125,7 +1136,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("58")
+        Some("59")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1194,6 +1205,23 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             "page".to_owned(),
             id(91).to_string(),
             1_700_000_000_000_000_i64,
+        )]
+    );
+    let exceptions: Vec<(String, String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT user_id, id, effect, text, enabled, created_at FROM approval_exceptions",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        exceptions,
+        vec![(
+            fixture.ids.owner.to_string(),
+            "01890000-0000-7000-8000-0000000000e1".to_owned(),
+            "ask".to_owned(),
+            "Confirm transfers".to_owned(),
+            1,
+            1_700_000_000_000_001_i64,
         )]
     );
 
@@ -2276,6 +2304,23 @@ mod postgres {
                 "page".to_owned(),
                 id(91).to_string(),
                 1_700_000_000_000_000_i64,
+            )]
+        );
+        let exceptions: Vec<(String, String, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT user_id, id, effect, text, enabled::BIGINT, created_at FROM approval_exceptions",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            exceptions,
+            vec![(
+                fixture.ids.owner.to_string(),
+                "01890000-0000-7000-8000-0000000000e1".to_owned(),
+                "ask".to_owned(),
+                "Confirm transfers".to_owned(),
+                1,
+                1_700_000_000_000_001_i64,
             )]
         );
         for table in [

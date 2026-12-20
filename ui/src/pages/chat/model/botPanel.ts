@@ -176,35 +176,6 @@ export function homeComputerUnpaired(
   );
 }
 
-// Why a recorded rule's Computer is no longer usable, when this read knows.
-// `null` while the Computer list is still empty: an unanswered read is not
-// evidence that an authorization was revoked.
-export type RuleTargetIssue = "gone" | "unpaired" | "revoked" | "ssh-unbound";
-
-export function ruleTargetIssue(
-  bot: Bot,
-  computer: string | null | undefined,
-  computers: readonly Computer[],
-): RuleTargetIssue | null {
-  if (computers.length === 0) return null;
-  if (computer === undefined || computer === null) {
-    const home = computers.find((known) => known.id === bot.computer);
-    if (home === undefined) return null;
-    if (!isCurrentComputer(home)) return "unpaired";
-    // A rule recorded before a rule could name a Computer covers a Local or
-    // Hosted Home only; an SSH Home never ran it.
-    if (home.kind === "ssh") return "ssh-unbound";
-    return null;
-  }
-  const target = computers.find((known) => known.id === computer);
-  if (target === undefined) return "gone";
-  if (!isCurrentComputer(target)) return "unpaired";
-  if (target.id !== bot.computer && !(bot.granted_computers ?? []).includes(target.id)) {
-    return "revoked";
-  }
-  return null;
-}
-
 export function draftOf(bot: Bot | null): Draft {
   const model = bot?.model ?? "";
   // A Bot that names no level follows the Space's, so the draft holds none too:

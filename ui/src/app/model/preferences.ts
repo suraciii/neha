@@ -1,6 +1,12 @@
 import { untrack } from "solid-js";
 import type { SettingsState } from "@/pages/settings";
-import type { ApprovalMode, Commands, EffectiveReviewModel, InFlightMode } from "@/shared/api";
+import type {
+  ApprovalExceptionView,
+  ApprovalMode,
+  Commands,
+  EffectiveReviewModel,
+  InFlightMode,
+} from "@/shared/api";
 
 // Owns the two versioned preference arbiters and the settings patch function
 // that invalidates them. A read or write applies its answer only when no newer
@@ -20,6 +26,7 @@ interface ApprovalPreferences {
   autoReviewAvailable: boolean | null;
   reviewModelConfigured: string | null;
   reviewModelEffective: EffectiveReviewModel | null;
+  approvalExceptions: ApprovalExceptionView[];
 }
 
 // An older Space omits the review Model fields; the reader leaves them empty
@@ -29,12 +36,14 @@ function approvalPreferencesOf(answer: {
   auto_review_available?: boolean;
   review_model_configured?: string | null;
   review_model_effective?: EffectiveReviewModel | null;
+  approval_exceptions?: ApprovalExceptionView[] | null;
 }): ApprovalPreferences {
   return {
     approvalMode: answer.approval_mode ?? "standard",
     autoReviewAvailable: answer.auto_review_available ?? null,
     reviewModelConfigured: answer.review_model_configured ?? null,
     reviewModelEffective: answer.review_model_effective ?? null,
+    approvalExceptions: answer.approval_exceptions ?? [],
   };
 }
 
@@ -54,7 +63,8 @@ export function createPreferences(deps: PreferenceDeps) {
       patch.approvalMode !== undefined ||
       patch.autoReviewAvailable !== undefined ||
       patch.reviewModelConfigured !== undefined ||
-      patch.reviewModelEffective !== undefined
+      patch.reviewModelEffective !== undefined ||
+      patch.approvalExceptions !== undefined
     ) {
       approvalModeVersion += 1;
     }
@@ -133,6 +143,7 @@ export function createPreferences(deps: PreferenceDeps) {
       autoReviewAvailable: untrack(() => deps.settings().autoReviewAvailable),
       reviewModelConfigured: untrack(() => deps.settings().reviewModelConfigured),
       reviewModelEffective: untrack(() => deps.settings().reviewModelEffective),
+      approvalExceptions: untrack(() => deps.settings().approvalExceptions),
     });
   }
   // The Space's review Model answer names only the choice; the effective Model

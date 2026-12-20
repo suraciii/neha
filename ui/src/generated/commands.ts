@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
-import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
@@ -212,6 +212,16 @@ read_grant?: string, };
  * What an Approval answer decided.
  */
 export type ApprovalDecisionStatus = "allowed" | "denied" | "expired";
+
+/**
+ * The caller's effective approval exceptions after a change.
+ */
+export type ApprovalExceptionsResult = {
+/**
+ * The caller's effective approval exceptions, the built-in payment
+ * exception first.
+ */
+approval_exceptions: Array<ApprovalExceptionView>, };
 
 /**
  * What an Always allow would cover, as an old Space spells it.
@@ -2681,7 +2691,12 @@ review_model_configured: string | null,
  * It can be present while `auto_review_available` is false, when the
  * selected Model's Provider key or runtime is unavailable.
  */
-review_model_effective: EffectiveReviewModel | null, };
+review_model_effective: EffectiveReviewModel | null,
+/**
+ * The caller's effective approval exceptions, the built-in payment
+ * exception first.
+ */
+approval_exceptions: Array<ApprovalExceptionView>, };
 
 /**
  * The preference a `preference_set` changed.
@@ -4432,6 +4447,9 @@ export type CommandResultMap = {
   preference_list: PreferenceListResult;
   preference_set: PreferenceSetResult;
   preference_approval_mode_set: PreferenceApprovalModeSetResult;
+  approval_exception_add: ApprovalExceptionsResult;
+  approval_exception_remove: ApprovalExceptionsResult;
+  approval_exception_toggle: ApprovalExceptionsResult;
   space_review_model_set: SpaceReviewModelSetResult;
   user_primary_bot_set: UserPrimaryBotSetResult;
   presence_report: PresenceReportResult;

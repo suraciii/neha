@@ -1303,6 +1303,63 @@ fn the_memory_capability_admits_the_memory_kinds() {
 }
 
 #[test]
+fn the_approval_exceptions_capability_admits_the_exception_kinds() {
+    for kind in [
+        EventKind::ApprovalExceptionAdded,
+        EventKind::ApprovalExceptionRemoved,
+        EventKind::ApprovalExceptionToggled,
+    ] {
+        assert_eq!(
+            event_capability(kind),
+            Some(crate::surface::APPROVAL_EXCEPTIONS_CAPABILITY)
+        );
+        // The kinds are Presentation, so an older reader skips them and reads on.
+        assert_eq!(kind.class(), crate::event::EventClass::Presentation);
+    }
+
+    let add = CommandCall::ApprovalExceptionAdd {
+        effect: crate::record::RuleEffect::Ask,
+        text: "ask before paying".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value(&add).unwrap(),
+        serde_json::json!({
+            "name": "approval_exception_add",
+            "args": {"effect": "ask", "text": "ask before paying"},
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::to_value(&add).unwrap()).unwrap(),
+        add
+    );
+
+    let remove = CommandCall::ApprovalExceptionRemove {
+        id: "builtin:payments".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value(&remove).unwrap()["name"],
+        "approval_exception_remove"
+    );
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::to_value(&remove).unwrap()).unwrap(),
+        remove
+    );
+
+    let toggle = CommandCall::ApprovalExceptionToggle {
+        id: "builtin:payments".to_owned(),
+        enabled: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&toggle).unwrap()["name"],
+        "approval_exception_toggle"
+    );
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::to_value(&toggle).unwrap()).unwrap(),
+        toggle
+    );
+}
+
+#[test]
 fn a_usage_summary_request_omits_the_default_kind_family() {
     // An N-1 Space rejects unknown fields, so the default `all` family must
     // stay off the wire while an explicit filter still travels.

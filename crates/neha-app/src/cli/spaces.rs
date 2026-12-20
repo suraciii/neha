@@ -1901,6 +1901,7 @@ mod tests {
                 auto_review_available: effective.is_some(),
                 review_model_configured: configured,
                 review_model_effective: effective,
+                approval_exceptions: Vec::new(),
             }
         };
         let chosen = Id::new();

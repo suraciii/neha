@@ -329,6 +329,11 @@ impl EventKind {
             // pointer into Bots the User already owns, and a reader that does
             // not know it keeps the order it already had.
             Self::UserPrimaryBotSet => EventClass::Presentation,
+            // Approval exceptions decide only how a Bot asks their User:
+            // a reader that does not know them keeps the default and reads on.
+            Self::ApprovalExceptionAdded
+            | Self::ApprovalExceptionRemoved
+            | Self::ApprovalExceptionToggled => EventClass::Presentation,
         }
     }
 }
@@ -983,6 +988,21 @@ impl EventKind {
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserApprovalMode => EventData::UserApprovalMode(decode(data)?),
             Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
+            Self::ApprovalExceptionAdded => {
+                let data: ApprovalExceptionAdded = decode(data)?;
+                data.validate()?;
+                EventData::ApprovalExceptionAdded(data)
+            }
+            Self::ApprovalExceptionRemoved => {
+                let data: ApprovalExceptionRemoved = decode(data)?;
+                data.validate()?;
+                EventData::ApprovalExceptionRemoved(data)
+            }
+            Self::ApprovalExceptionToggled => {
+                let data: ApprovalExceptionToggled = decode(data)?;
+                data.validate()?;
+                EventData::ApprovalExceptionToggled(data)
+            }
         };
 
         Ok(decoded)
@@ -1093,6 +1113,13 @@ impl EventKind {
                 }
             }
             Self::UserPrimaryBotSet => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            Self::ApprovalExceptionAdded
+            | Self::ApprovalExceptionRemoved
+            | Self::ApprovalExceptionToggled => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1304,6 +1331,24 @@ impl EventDraft {
             }
             EventKind::UserPrimaryBotSet => {
                 let data: UserPrimaryBotSet = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ApprovalExceptionAdded => {
+                let data: ApprovalExceptionAdded = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ApprovalExceptionRemoved => {
+                let data: ApprovalExceptionRemoved = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::ApprovalExceptionToggled => {
+                let data: ApprovalExceptionToggled = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
                     return Err(EventDataError::Author);
                 }
@@ -2494,6 +2539,108 @@ pub struct UserPrimaryBotSet {
     pub user: Id,
     /// The Bot the User chose, or none.
     pub bot: Option<Id>,
+}
+
+/// The built-in approval exception that asks before payments.
+///
+/// It is on by default and stays available even when a record has no row for
+/// it: only turning it off stores a row.
+pub const BUILTIN_PAYMENTS_EXCEPTION_ID: &str = "builtin:payments";
+
+/// The most custom approval exceptions one User may store.
+pub const MAX_APPROVAL_EXCEPTIONS: usize = 20;
+
+/// The longest plain-language approval exception text, in Unicode characters.
+pub const MAX_APPROVAL_EXCEPTION_TEXT_CHARS: usize = 200;
+
+/// The data of `neha.approval_exception.added`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalExceptionAdded {
+    /// The User whose exception changed.
+    pub user: Id,
+    /// The custom exception identifier.
+    pub id: String,
+    /// Whether matching actions ask first or need not ask in Auto review.
+    pub effect: RuleEffect,
+    /// The User's plain-language rule.
+    pub text: String,
+    /// Whether the exception is enabled when written.
+    pub enabled: bool,
+    /// When the User added it, in microseconds since the Unix epoch.
+    pub created_at: i64,
+}
+
+impl ApprovalExceptionAdded {
+    /// Checks the identifier and text a custom exception carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.id.is_empty() {
+            return Err(EventDataError::Data(
+                "an approval exception needs an identifier".to_owned(),
+            ));
+        }
+        if self.id == BUILTIN_PAYMENTS_EXCEPTION_ID {
+            return Err(EventDataError::Data(
+                "the built-in payment exception is not added".to_owned(),
+            ));
+        }
+        let chars = self.text.chars().count();
+        if self.text.trim().is_empty() || chars > MAX_APPROVAL_EXCEPTION_TEXT_CHARS {
+            return Err(EventDataError::Data(format!(
+                "an approval exception text is 1 to {MAX_APPROVAL_EXCEPTION_TEXT_CHARS} characters"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The data of `neha.approval_exception.removed`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalExceptionRemoved {
+    /// The User whose exception changed.
+    pub user: Id,
+    /// The exception identifier that was removed.
+    pub id: String,
+}
+
+impl ApprovalExceptionRemoved {
+    /// Checks that the exception names an identifier.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.id.is_empty() {
+            return Err(EventDataError::Data(
+                "an approval exception needs an identifier".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The data of `neha.approval_exception.toggled`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalExceptionToggled {
+    /// The User whose exception changed.
+    pub user: Id,
+    /// The exception identifier that was toggled.
+    pub id: String,
+    /// Whether the exception is now enabled.
+    pub enabled: bool,
+}
+
+impl ApprovalExceptionToggled {
+    /// Checks that the exception names an identifier.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.id.is_empty() {
+            return Err(EventDataError::Data(
+                "an approval exception needs an identifier".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The data of `neha.chat.created`.

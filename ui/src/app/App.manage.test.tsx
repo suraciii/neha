@@ -590,7 +590,7 @@ describe("App management", () => {
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
   });
 
-  it("adds a rule and takes it away", async () => {
+  it("lists a Bot's rule read-only, removes it, and links rule editing to Approvals", async () => {
     space.rules = [{ ...askRule(), command_prefix: null, effect: "allow" }];
     const view = await openBots();
     await openBotTab(view, "rules");
@@ -601,37 +601,19 @@ describe("App management", () => {
     // every-action line.
     expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
     expect(view.baseElement.querySelector(".rows .row__meta")).toBeNull();
+    // Rule creation lives in Settings → Approvals now, so the Bot page offers
+    // no form and no effect picker.
+    expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
 
-    // A new rule names its effect, its tool, and what it covers. The tool comes
-    // from the set every Bot has, so the page cannot name one the Space would
-    // refuse.
-    const effectGroup = element(view, 'fieldset[aria-label="Effect"]');
-    const effectButtons = Array.from(effectGroup.querySelectorAll<HTMLButtonElement>("button"));
-    flush(() => fireEvent.click(effectButtons[1] as HTMLButtonElement));
-    expect(effectButtons[1]?.getAttribute("aria-pressed")).toBe("true");
-    flush(() => fireEvent.click(effectButtons[0] as HTMLButtonElement));
-    expect(effectButtons[0]?.getAttribute("aria-pressed")).toBe("true");
-    choose(view, "rule_tool", "write_file");
-    type(view, "rule_path", "/data");
-    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
-    press(view, "Add rule");
-    await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
-    expect(space.ruleAdds[0]).toMatchObject({
-      bot: "b1",
-      effect: "ask",
-      tool: "write_file",
-      path_prefix: "/data",
-      command_prefix: null,
-    });
+    flush(() => fireEvent.click(button(view, "Manage in Approvals")));
     await waitFor(() =>
-      expect(element(view, ".rows .row__name").textContent).toBe("Write file · /data"),
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
     );
-    expect(anyPanelText(view, "Approval rules")).toContain("Ask");
-    expect(view.baseElement.querySelector(".rows .row__meta")).toBeNull();
   });
 
   it("shows the skill and the script a rule runs", async () => {
@@ -2640,7 +2622,7 @@ describe("App management", () => {
     await waitFor(() => expect(space.providers[1]?.base_url).toBe("https://api.anthropic.com/v1"));
   });
 
-  it("adds no rule for a Computer's action to a Hosted Bot", async () => {
+  it("lists a Hosted Bot's saved rule without offering a rule form", async () => {
     space.computer.kind = "hosted";
     space.rules = [askRule()];
     const view = await openBots();
@@ -2649,19 +2631,10 @@ describe("App management", () => {
     // The rules the Bot still holds are listed, and can be taken away.
     expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
 
-    // The page says which rules a Hosted Computer takes, and offers no form
-    // for the Computer-action rules it would refuse.
-    const rules = anyPanelText(view, "Approval rules");
-    expect(rules).toContain("takes only rules for actions the Space answers");
-    expect(rules).toContain("skills and MCP tools");
-    expect(rules).not.toContain("applies no Ask or Allow rule");
+    // The Bot page keeps no form; the one rule form lives in Approvals.
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
-    expect(
-      Array.from(view.baseElement.querySelectorAll("button")).some(
-        (known) => known.textContent?.trim() === "Add rule",
-      ),
-    ).toBe(false);
+    expect(button(view, "Manage in Approvals")).toBeTruthy();
   });
 
   it("offers no grant or full access a Computer's daemon refuses", async () => {
@@ -2947,52 +2920,5 @@ describe("App management", () => {
     await drain();
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
     await drain();
-  });
-
-  it("names a rule's tool from the set every Bot has", async () => {
-    const view = await openBots();
-    await openBotTab(view, "rules");
-    const tools = field<HTMLSelectElement>(view, "rule_tool");
-
-    // The tools are the ones the execution side runs, and nothing else.
-    expect(Array.from(tools.options).map((option) => option.value)).toEqual([
-      "",
-      "shell",
-      "read_file",
-      "write_file",
-      "list_files",
-    ]);
-    // The form stays closed until a tool is chosen.
-    expect(button(view, "Add rule").disabled).toBe(true);
-    choose(view, "rule_tool", "read_file");
-    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
-
-    // A file rule covers a path prefix.
-    type(view, "rule_path", "/data");
-    press(view, "Add rule");
-    await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
-    expect(space.ruleAdds[0]).toMatchObject({ tool: "read_file", path_prefix: "/data" });
-  });
-
-  it("sends the Computer the approval rule form binds with the rule", async () => {
-    space.bot.granted_computers = ["p9"];
-    const view = await openBots();
-    await openBotTab(view, "rules");
-
-    choose(view, "rule_computer", "p9");
-    choose(view, "rule_tool", "write_file");
-    type(view, "rule_path", "/data");
-    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
-    press(view, "Add rule");
-
-    await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
-    expect(space.ruleAdds[0]).toEqual({
-      bot: "b1",
-      effect: "ask",
-      tool: "write_file",
-      command_prefix: null,
-      path_prefix: "/data",
-      computer: "p9",
-    });
   });
 });

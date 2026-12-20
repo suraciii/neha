@@ -33,8 +33,8 @@ use std::collections::BTreeMap;
 use ts_rs::TS;
 
 use crate::state::{
-    ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, MessageView, PageView,
-    QuestionView, RuleView, RunWaitView, StandingWorkView, UserView,
+    ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerView,
+    MessageView, PageView, QuestionView, RuleView, RunWaitView, StandingWorkView, UserView,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -52,6 +52,9 @@ macro_rules! with_command_results {
             "preference_list" => $crate::responses::PreferenceListResult,
             "preference_set" => $crate::responses::PreferenceSetResult,
             "preference_approval_mode_set" => $crate::responses::PreferenceApprovalModeSetResult,
+            "approval_exception_add" => $crate::responses::ApprovalExceptionsResult,
+            "approval_exception_remove" => $crate::responses::ApprovalExceptionsResult,
+            "approval_exception_toggle" => $crate::responses::ApprovalExceptionsResult,
             "space_review_model_set" => $crate::responses::SpaceReviewModelSetResult,
             "user_primary_bot_set" => $crate::responses::UserPrimaryBotSetResult,
             "presence_report" => $crate::responses::PresenceReportResult,
@@ -389,6 +392,10 @@ pub struct PreferenceListResult {
     /// selected Model's Provider key or runtime is unavailable.
     #[serde(default)]
     pub review_model_effective: Option<EffectiveReviewModel>,
+    /// The caller's effective approval exceptions, the built-in payment
+    /// exception first.
+    #[serde(default)]
+    pub approval_exceptions: Vec<ApprovalExceptionView>,
 }
 
 /// The Model Auto review uses and where that choice came from.
@@ -445,6 +452,15 @@ pub struct PreferenceApprovalModeSetResult {
     pub user: Id,
     /// The new mode.
     pub approval_mode: neha::record::ApprovalMode,
+}
+
+/// The caller's effective approval exceptions after a change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ApprovalExceptionsResult {
+    /// The caller's effective approval exceptions, the built-in payment
+    /// exception first.
+    pub approval_exceptions: Vec<ApprovalExceptionView>,
 }
 
 /// The Primary Bot a `user_primary_bot_set` recorded.
@@ -3708,6 +3724,21 @@ mod tests {
                         .expect("the map answers preference_approval_mode_set");
                     "preference_approval_mode_set"
                 }
+                CommandCall::ApprovalExceptionAdd { .. } => {
+                    result_type("approval_exception_add")
+                        .expect("the map answers approval_exception_add");
+                    "approval_exception_add"
+                }
+                CommandCall::ApprovalExceptionRemove { .. } => {
+                    result_type("approval_exception_remove")
+                        .expect("the map answers approval_exception_remove");
+                    "approval_exception_remove"
+                }
+                CommandCall::ApprovalExceptionToggle { .. } => {
+                    result_type("approval_exception_toggle")
+                        .expect("the map answers approval_exception_toggle");
+                    "approval_exception_toggle"
+                }
                 CommandCall::SpaceReviewModelSet { .. } => {
                     result_type("space_review_model_set")
                         .expect("the map answers space_review_model_set");
@@ -4602,6 +4633,7 @@ mod tests {
         .expect("an older answer decodes");
         assert_eq!(answer.review_model_configured, None);
         assert_eq!(answer.review_model_effective, None);
+        assert!(answer.approval_exceptions.is_empty());
 
         for (source, wire) in [
             (ReviewModelSource::Space, "space"),
@@ -4615,6 +4647,52 @@ mod tests {
                 source
             );
         }
+    }
+
+    #[test]
+    fn an_approval_exceptions_result_keeps_its_builtin_and_custom_rows() {
+        let answer = ApprovalExceptionsResult {
+            approval_exceptions: vec![
+                ApprovalExceptionView {
+                    id: neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
+                    effect: RuleEffect::Ask,
+                    text: String::new(),
+                    enabled: true,
+                    created_at: 0,
+                },
+                ApprovalExceptionView {
+                    id: "custom".to_owned(),
+                    effect: RuleEffect::Allow,
+                    text: "before emailing".to_owned(),
+                    enabled: false,
+                    created_at: 17,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            json!({
+                "approval_exceptions": [
+                    {
+                        "id": "builtin:payments",
+                        "effect": "ask",
+                        "text": "",
+                        "enabled": true,
+                        "created_at": 0,
+                    },
+                    {
+                        "id": "custom",
+                        "effect": "allow",
+                        "text": "before emailing",
+                        "enabled": false,
+                        "created_at": 17,
+                    },
+                ]
+            })
+        );
+        let decoded: ApprovalExceptionsResult =
+            serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
+        assert_eq!(decoded, answer);
     }
 
     #[test]
