@@ -1276,6 +1276,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                               <li
                                                 class="run-details__computer-group"
                                                 data-computer={entry().id}
+                                                role="presentation"
                                               >
                                                 <Icon name="monitor" size="sm" />
                                                 <span class="run-details__computer-heading">

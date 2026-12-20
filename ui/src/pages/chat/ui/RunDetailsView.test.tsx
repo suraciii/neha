@@ -301,7 +301,7 @@ describe("RunDetailsView", () => {
     expect(element(h.view.baseElement, ".run-details__tech-fold").tagName).toBe("DETAILS");
     expect(
       element(h.view.baseElement, ".run-details__tech .run-details__missing").textContent,
-    ).toBe("No per-counter token details were recorded.");
+    ).toBe("No per-counter token usage was recorded.");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
     // The Step's chevron is drawn at every width: the phone used to hide it.
@@ -341,6 +341,12 @@ describe("RunDetailsView", () => {
       ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group"),
     ].map((group) => group.querySelector(".run-details__computer-heading")?.textContent);
     expect(headings).toEqual(["On Default Computer", "On My MacBook", "On My MacBook"]);
+    // The group heading is not a call, so it stays out of the ordered list.
+    expect(
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group")].every(
+        (group) => group.getAttribute("role") === "presentation",
+      ),
+    ).toBe(true);
     const row = (id: string) => element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`);
     expect(row("a1").querySelector(".run-details__computer-sr")?.textContent).toBe(
       "On Default Computer",
@@ -1283,6 +1289,21 @@ describe("RunDetailsView", () => {
     fireEvent.click(trigger);
     await waitFor(() => expect(fold.open).toBe(false));
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the Cost row out when the Run records no cost", async () => {
+    const h = setup(trace({ run: runItem({ model: "deepseek-flash" }) }));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__tech")).toBeTruthy(),
+    );
+    const labels = [
+      ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__tech-row dt"),
+    ].map((label) => label.textContent);
+    expect(labels).toEqual(["Model"]);
+    const tech = element<HTMLElement>(h.view.baseElement, ".run-details__tech");
+    expect(tech.textContent).not.toContain("Cost");
+    expect(tech.textContent).not.toContain("Unpriced");
+    expect(tech.textContent).not.toContain("$0.00");
   });
 
   it("offers Stop while the Run is active and updates its state after run_stop", async () => {

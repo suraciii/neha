@@ -156,6 +156,7 @@ function view(
     computers?: Computer[];
     schedule?: SidebarScheduleProps;
     onOpenRun?: (run: string, trigger: HTMLElement) => void;
+    groupIds?: string[];
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -180,6 +181,7 @@ function view(
       schedule={options.schedule}
       onWatch={onWatch}
       onOpenRun={options.onOpenRun}
+      groupIds={options.groupIds}
     />
   ));
   return { ...rendered, onWatch, commands };
@@ -743,7 +745,9 @@ describe("ComputerPanel activity and details", () => {
     });
     expect(element(panel.container, ".computer__work-title").textContent).toBe("Last run");
     expect(row.querySelector(".computer__ongoing-title")?.textContent).toBe("Weekly report");
-    expect(row.querySelector(".computer__ongoing-sub")?.textContent).toMatch(/^Succeeded · /);
+    expect(row.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+      /^Chat · Succeeded · 1 s · /,
+    );
     expect(row.querySelector(".run-status-mark")?.getAttribute("data-status")).toBe("succeeded");
     fireEvent.click(row);
     expect(onOpenRun).toHaveBeenCalledTimes(1);
@@ -765,7 +769,66 @@ describe("ComputerPanel activity and details", () => {
     );
     const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
     expect(sub).not.toContain("Failed");
-    expect(sub).not.toBe("");
+    expect(sub).toMatch(/^Chat · 1 s · /);
+  });
+
+  it("names the last Run's origin, status, duration, and failure reason", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return {
+          runs: [
+            runListItem({
+              run: "r9",
+              bot: "b1",
+              title: "Nightly check",
+              origin: "standing_work",
+              status: "failed",
+              duration_ms: 2_000,
+              started_at: "2026-12-20T01:19:00.000Z",
+              error: "the Provider rejected the credential",
+            }),
+          ],
+        };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+        /^Automatic task · Failed · 2 s · /,
+      ),
+    );
+    const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
+    expect(sub).toContain("the Provider rejected the credential");
+  });
+
+  it("names a Group as the last Run's origin", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "run_list") {
+        return {
+          runs: [
+            runListItem({
+              run: "r10",
+              bot: "b1",
+              chat: "g1",
+              title: "Group check",
+              origin: "user",
+              status: "succeeded",
+            }),
+          ],
+        };
+      }
+      return { subagents: [] };
+    });
+    const panel = view({}, null, bot, {
+      commands: { command } as unknown as Commands,
+      groupIds: ["g1"],
+    });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
+        /^Group · Succeeded · /,
+      ),
+    );
   });
 
   it("renders one row per Computer even when two share a name", () => {

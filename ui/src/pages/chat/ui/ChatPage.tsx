@@ -828,6 +828,7 @@ export default function ChatPage(props: ChatPageProps) {
               screenOpen={!leavingChat() && screenOpen()}
               onWatch={watchScreen}
               onOpenRun={onOpenRun}
+              groupIds={groups().map((group) => group.id)}
             />
           </ChatSidebar>
         )}

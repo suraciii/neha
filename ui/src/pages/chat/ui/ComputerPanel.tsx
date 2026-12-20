@@ -23,7 +23,7 @@ import {
   sessionsOf,
   watchProcessChanges,
 } from "@/shared/lib/computers";
-import { dateTimeLabel } from "@/shared/lib/format";
+import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -87,6 +87,8 @@ interface ComputerPanelProps {
   onWatch: () => void;
   // Opens the Run in the page's one Run details reader.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // The Groups the Space knows, so a last Run in a Group names its origin.
+  groupIds?: string[];
   // Whether the Chat's Screen is open over the conversation. The static
   // preview collapses while it is, so one Computer never shows two screens.
   screenOpen?: boolean;
@@ -716,10 +718,25 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   });
   const recentTitle = (entry: RunListItem): string =>
     entry.title?.trim() || t(`runDetails.status.${entry.status}`);
+  const recentOrigin = (entry: RunListItem): string => {
+    if (entry.origin === "standing_work" || entry.origin === "board_task") {
+      return t("runDetails.origin.automatic");
+    }
+    if (entry.origin === "user" && (props.groupIds ?? []).includes(entry.chat)) {
+      return t("runDetails.origin.group");
+    }
+    return t("runDetails.origin.chat");
+  };
   const recentSub = (entry: RunListItem): string => {
-    const status = t(`runDetails.status.${entry.status}`);
-    const time = entry.started_at ? dateTimeLabel(entry.started_at) : "—";
-    return entry.title?.trim() ? `${status} · ${time}` : time;
+    const parts: string[] = [recentOrigin(entry)];
+    if (entry.title?.trim()) parts.push(t(`runDetails.status.${entry.status}`));
+    if (entry.duration_ms !== undefined && entry.duration_ms !== null) {
+      parts.push(durationLabel(entry.duration_ms));
+    }
+    if (entry.started_at) parts.push(dateTimeLabel(entry.started_at));
+    const error = entry.error?.trim() ?? "";
+    if (error !== "") parts.push(error);
+    return parts.join(" · ");
   };
 
   // A reader whose pointer or keyboard is on a screen entry is about to open the
