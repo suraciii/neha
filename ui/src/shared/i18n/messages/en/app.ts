@@ -2081,7 +2081,6 @@ const app = {
     "This review model cannot be called right now: its Provider key or runtime is unavailable.",
   "settings.approvals.model.unreported": "This Space does not report its review model.",
   "settings.approvals.model.select": "Review model",
-  "settings.approvals.model.open": "Open model settings",
   "settings.approvals.model.spaceScope": "Space-wide",
   "settings.approvals.computers.open": "Open computer settings",
   "settings.approvals.model.title": "Approval model",
@@ -2092,9 +2091,6 @@ const app = {
   "settings.approvals.standard.hint":
     "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
   "settings.approvals.rules.author": "Made by {name}",
-  "settings.approvals.rules.count.one": "1 rule",
-  "settings.approvals.rules.count.other": "{count} rules",
-  "settings.approvals.rules.empty": "No saved rules yet.",
   "settings.approvals.rules.remove": "Remove rule",
   "settings.approvals.rules.removeError": "The rule was not removed.",
   "settings.approvals.rules.removeFamily": "Remove rules",
@@ -2103,7 +2099,6 @@ const app = {
   "settings.approvals.rules.removeHint":
     "Remove this saved rule? The Bot will ask again for this tool.",
   "settings.approvals.rules.removing": "Removing…",
-  "settings.approvals.rules.title": "Saved rules",
   "settings.approvals.source.config": "Deployment config",
   "settings.approvals.source.default": "Default model",
   "settings.approvals.source.personal": "your personal model",
