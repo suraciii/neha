@@ -1,7 +1,7 @@
 import { createStore, type StoreSetter } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Chat, Commands, FileSummary } from "@/shared/api";
-import { api, MAX_FILE_BYTES } from "@/shared/api";
+import type { Bot, Chat, Commands, FileSummary, Group } from "@/shared/api";
+import { api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
 import { type ComposerDeps, createComposer } from "./composer";
 import { type ChatState, emptyChatState } from "./store";
 
@@ -33,12 +33,24 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness() {
-  const chat = { id: "h1", bot: "b1" } as Chat;
+function harness(options: { group?: boolean } = {}) {
+  const group = options.group
+    ? ({
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [{ member: { kind: "user", id: "u1" } }],
+        status: "idle",
+        active_runs: [],
+      } as unknown as Group)
+    : null;
+  const chat: Chat | Group = group ?? ({ id: "h1", bot: "b1" } as Chat);
   const bot = { id: "b1", name: "Scout" } as Bot;
   const [state, setState] = createStore<ChatState>({
     ...emptyChatState(),
-    activeChat: chat,
+    activeChat: group ? null : (chat as Chat),
+    activeGroup: group,
     activeBot: bot,
   });
   const fileWrites: string[][] = [];
@@ -178,5 +190,27 @@ describe("composer File uploads", () => {
     });
     expect(world.state.messages[0]).toMatchObject({ file: "f1", files: ["f1", "f2"] });
     expect(world.queueRefresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("composer send outcomes", () => {
+  it("keeps the shared Banner path for a Group's lost receipt", async () => {
+    const world = harness({ group: true });
+    const lost = new ProtocolError("timeout", "The Space did not answer in time.", false);
+    world.command.mockRejectedValueOnce(lost);
+
+    expect(await world.composer.sendMessage("did it go?", [])).toBe("unknown");
+
+    expect(world.updateShell).toHaveBeenCalledWith({ error: lost });
+  });
+
+  it("leaves a single Chat's lost receipt to its composer notice", async () => {
+    const world = harness();
+    const lost = new ProtocolError("timeout", "The Space did not answer in time.", false);
+    world.command.mockRejectedValueOnce(lost);
+
+    expect(await world.composer.sendMessage("did it go?", [])).toBe("unknown");
+
+    expect(world.updateShell.mock.calls.filter(([patch]) => patch.error != null)).toEqual([]);
   });
 });

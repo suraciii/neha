@@ -1,3 +1,5 @@
+import type { IconName } from "@/shared/ui/Icon";
+
 // The empty-Chat starting prompts: the static fallback copy the client shows
 // at once, and the Model's three suggestions when a Space answers them.
 //
@@ -13,6 +15,19 @@ export const STATIC_SUGGESTION_KEYS = [
 
 /** How many suggestions one empty Chat offers. */
 export const SUGGESTION_COUNT = 3;
+
+// The icons that lead each starting prompt. The static copy names the kind of
+// help the reader can start (a plan, a capability, a weekly follow-up); a
+// Model's answer has no kind, so its three positions keep the same quiet
+// rhythm with the icons the design reserves for a message, a note, and time.
+const STATIC_SUGGESTION_ICONS: readonly IconName[] = ["edit", "sparkles", "calendar"];
+const LIVE_SUGGESTION_ICONS: readonly IconName[] = ["message", "book", "clock"];
+
+/** The leading icon for one suggestion row, by kind or by its position. */
+export function suggestionIcon(index: number, live: boolean): IconName {
+  const icons = live ? LIVE_SUGGESTION_ICONS : STATIC_SUGGESTION_ICONS;
+  return icons[((index % icons.length) + icons.length) % icons.length] ?? "message";
+}
 
 /**
  * Reads three Model-generated suggestions from one `chat_suggestions` answer.

@@ -53,11 +53,12 @@ import {
 } from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import MessageFiles from "@/shared/ui/MessageFiles";
 import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
+import Spinner from "@/shared/ui/Spinner";
 import TaskCard from "@/shared/ui/TaskCard";
 import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
@@ -72,7 +73,7 @@ import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
-import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS } from "./suggestions";
+import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
 import type { MessageTimelineController } from "./useMessageTimeline";
 
 type MessageTimelineProps = Pick<
@@ -127,12 +128,17 @@ type MessageTimelineProps = Pick<
   | "error"
   | "readFailed"
   | "onRetryWorkspace"
+  | "onRecheckWorkspace"
   | "onConnectVendor"
   | "onConnectProvider"
   | "onPreviewCatalog"
   | "onPreviewProvider"
   | "onTestProvider"
   | "conversationId"
+  | "canStop"
+  | "stopping"
+  | "onStop"
+  | "waitingRun"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -147,7 +153,6 @@ type MessageTimelineProps = Pick<
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
   canSwitchModel?: boolean;
-  onSwitchModel?: () => void;
   onOpenPage: (page: string) => void;
   onSuggest?: (text: string) => void;
   onReply: (message: Message) => void;
@@ -910,7 +915,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     },
   );
 
-  function activityRow(activity: Accessor<RunActivity>, stopped = false) {
+  function activityRow(activity: Accessor<RunActivity>, stopped = false, jobline = false) {
     const bot = () => (props.group ? props.identity.botOf(activity().bot ?? "") : props.bot);
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
@@ -944,6 +949,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         showBot={!!props.group}
+        jobline={jobline}
         onOpenSettingsModels={props.onOpenModelsSettings}
         onOpenRun={
           canReadRun(props.messages, props.account.id, run())
@@ -960,6 +966,115 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     <For each={activities()} keyed={(entry) => entry.run}>
       {(entry) => activityRow(entry)}
     </For>
+  );
+
+  // The single Chat's jobline: the one row above the composer that says what
+  // the work is and, when the Run can be stopped, offers Stop. A Group keeps
+  // its own header Stop and live strip.
+  const singleChat = () => !props.group;
+  const waitingOnUser = () =>
+    props.status.waitingForAnswer() ||
+    props.status.questionWaiting() ||
+    props.status.credentialWaiting() ||
+    props.status.takeover() !== null;
+  const waitJobIcon = (): IconName => {
+    const status = props.status;
+    if (status.waitingReason() === "takeover" || status.waitingReason() === "control") {
+      return "monitor";
+    }
+    if (status.questionWaiting()) return "message";
+    if (status.chatApprovalsWaiting().length > 0 || status.approvalWaiting()) return "shield";
+    if (status.credentialWaiting()) return "key";
+    return "clock";
+  };
+  const readableRun = (run: string | null | undefined): run is string =>
+    typeof run === "string" && run !== "" && canReadRun(props.messages, props.account.id, run);
+  const waitJobRun = (): string | null => {
+    const status = props.status;
+    const candidates: (string | null | undefined)[] = [props.waitingRun];
+    const takeover = status.takeover();
+    if (takeover) candidates.push(takeover.run);
+    for (const approval of status.chatApprovalsWaiting()) {
+      if ("run" in approval) candidates.push(approval.run);
+    }
+    for (const question of Object.values(props.questions)) {
+      if (
+        question.acting === props.account.id &&
+        !question.decision &&
+        !question.expired &&
+        !question.closed
+      ) {
+        candidates.push(question.run);
+      }
+    }
+    for (const request of props.credentials) {
+      if (!request.saved && !request.declined && request.expired !== true) {
+        candidates.push(request.run);
+      }
+    }
+    return candidates.find(readableRun) ?? null;
+  };
+  // Stop belongs to the one real Run the page can stop: its identity comes from
+  // the existing canStop/stopTarget, and it never answers an Approval or clears
+  // a queued Message.
+  const JobStop = () => (
+    <Show when={props.canStop}>
+      <span class="chat__job-pipe" aria-hidden="true" />
+      <Button
+        variant="ghost"
+        class="chat__stop chat__job-stop"
+        icon="stop"
+        ariaLabel={t("chat.stop.aria", { name: props.status.title() })}
+        title={props.stopping ? t("chat.stopping") : t("chat.stop")}
+        loading={props.stopping}
+        disabled={props.stopping}
+        onClick={() => props.onStop?.()}
+      >
+        <span class="chat__job-stop-label">
+          {props.stopping ? t("chat.stopping") : t("chat.stop")}
+        </span>
+      </Button>
+    </Show>
+  );
+
+  const WaitJobline = () => (
+    <div class="chat__jobline chat__jobline--wait" data-jobline="wait">
+      <Show
+        when={waitJobRun()}
+        fallback={
+          <div class="activity__head chat__job-head">
+            <Icon name={waitJobIcon()} size="sm" />
+            <span class="activity__title">{props.status.attention().long}</span>
+          </div>
+        }
+      >
+        {(run) => (
+          <Button
+            variant="ghost"
+            class="activity__head chat__job-head"
+            onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
+          >
+            <Icon name={waitJobIcon()} size="sm" />
+            <span class="activity__title">{props.status.attention().long}</span>
+            <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
+          </Button>
+        )}
+      </Show>
+      <JobStop />
+    </div>
+  );
+
+  const WorkJobline = () => (
+    <div class="chat__jobline chat__jobline--work" data-jobline="work">
+      {/* No activity snapshot has arrived yet: the work has no run card to
+          open, and the newest request may be a queued successor while Stop
+          ends its predecessor, so this row names the work without linking. */}
+      <div class="activity__head chat__job-head">
+        <Spinner size="sm" class="activity__job-spin" />
+        <span class="activity__title">{t("chat.working")}</span>
+      </div>
+      <JobStop />
+    </div>
   );
 
   const Stream = () => (
@@ -995,7 +1110,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               !unavailable() &&
               props.bot &&
               props.modelReadiness !== undefined &&
-              props.modelReadiness !== "ready"
+              props.modelReadiness !== "ready" &&
+              // Another Model is ready to pick: the composer's own capsule is
+              // the one action, so the timeline adds no card above it.
+              !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
                 ? { bot: props.bot, readiness: props.modelReadiness }
                 : null
             }
@@ -1030,12 +1148,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   <h2>
                     {props.group
                       ? t("group.empty.conversation", { name: props.group.name })
-                      : props.justConnected
-                        ? t("chat.onboarding.ready")
-                        : props.bot
-                          ? props.status.title()
-                          : t("chat.opening")}
+                      : props.conversationLoaded && props.bot
+                        ? t("chat.empty.title", { name: props.status.title() })
+                        : t("chat.opening")}
                   </h2>
+                  <Show when={props.conversationLoaded && props.bot && !props.group}>
+                    <p class="chat__empty-greeting">{t("chat.empty.greeting")}</p>
+                  </Show>
+                  <Show
+                    when={
+                      props.conversationLoaded && props.bot && !props.group && props.justConnected
+                    }
+                  >
+                    <p class="chat__empty-ready" role="status">
+                      {t("chat.onboarding.ready")}
+                    </p>
+                  </Show>
                 </Show>
                 <Show
                   when={
@@ -1043,6 +1171,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     props.bot &&
                     !props.group &&
                     !unavailable() &&
+                    props.conversationLoaded &&
                     props.draft === ""
                   }
                 >
@@ -1053,14 +1182,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     class={`chat__suggestions${liveSuggestions() !== null ? " chat__suggestions--live" : ""}`}
                   >
                     <For each={shownSuggestions()}>
-                      {(text) => (
+                      {(text, index) => (
                         <button
                           class="chat__suggestion"
                           type="button"
                           onClick={() => props.onSuggest?.(text)}
                         >
-                          {text}
-                          <Icon name="arrow-up-right" size="sm" />
+                          <Icon
+                            name={suggestionIcon(index(), liveSuggestions() !== null)}
+                            size="lg"
+                            class="chat__suggestion-icon"
+                          />
+                          <span class="chat__suggestion-text">{text}</span>
+                          <Icon name="arrow-up-right" size="sm" class="chat__suggestion-arrow" />
                         </button>
                       )}
                     </For>
@@ -1077,20 +1211,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 privateOwnBot={props.privateOwnBot === true}
                 allowPersonalProviders={props.allowPersonalProviders === true}
                 personalModelDisabled={props.personalModelDisabled === true}
-                canSwitchModel={props.canSwitchModel === true}
                 hasMessages={false}
                 vendors={props.vendors ?? []}
                 providerBusy={props.providerBusy === true}
                 providerError={props.error}
                 readFailed={props.readFailed}
                 onRetryWorkspace={props.onRetryWorkspace}
+                onRecheckWorkspace={props.onRecheckWorkspace}
                 onConnectVendor={props.onConnectVendor}
                 onProvider={props.onConnectProvider}
                 onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
                 onTestProvider={props.onTestProvider}
                 onOpenModelsSettings={props.onOpenModelsSettings}
-                onSwitchModel={props.onSwitchModel}
               />
             )}
           </Show>
@@ -1570,7 +1703,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             !unavailable() &&
             props.bot &&
             props.modelReadiness !== undefined &&
-            props.modelReadiness !== "ready"
+            props.modelReadiness !== "ready" &&
+            !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
               ? { bot: props.bot, readiness: props.modelReadiness }
               : null
           }
@@ -1583,20 +1717,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               privateOwnBot={props.privateOwnBot === true}
               allowPersonalProviders={props.allowPersonalProviders === true}
               personalModelDisabled={props.personalModelDisabled === true}
-              canSwitchModel={props.canSwitchModel === true}
               hasMessages={true}
               vendors={props.vendors ?? []}
               providerBusy={props.providerBusy === true}
               providerError={props.error}
               readFailed={props.readFailed}
               onRetryWorkspace={props.onRetryWorkspace}
+              onRecheckWorkspace={props.onRecheckWorkspace}
               onConnectVendor={props.onConnectVendor}
               onProvider={props.onConnectProvider}
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
               onOpenModelsSettings={props.onOpenModelsSettings}
-              onSwitchModel={props.onSwitchModel}
             />
           )}
         </Show>
@@ -1671,16 +1804,48 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
+  const singleLive = () =>
+    singleChat() &&
+    (waitingOnUser() ||
+      liveActivities().length > 0 ||
+      (props.conversationLoaded && !props.status.failed() && props.canStop));
   return (
     <>
       <Stream />
       <Show
-        when={props.conversationLoaded && !props.status.failed() && liveActivities().length > 0}
+        when={
+          props.conversationLoaded &&
+          !props.status.failed() &&
+          (props.group ? liveActivities().length > 0 : singleLive())
+        }
       >
         <div class="chat__live" ref={(element) => (liveEl = element)}>
-          <For each={liveActivities()} keyed={(entry) => entry.run}>
-            {(entry) => activityRow(entry)}
-          </For>
+          <Show
+            when={singleChat()}
+            fallback={
+              <For each={liveActivities()} keyed={(entry) => entry.run}>
+                {(entry) => activityRow(entry)}
+              </For>
+            }
+          >
+            <Show
+              when={waitingOnUser()}
+              fallback={
+                <Show when={liveActivities().length > 0} fallback={<WorkJobline />}>
+                  <For each={liveActivities()} keyed={(entry) => entry.run}>
+                    {(entry) => (
+                      <div class="chat__jobline chat__jobline--activity">
+                        {activityRow(entry, false, true)}
+                        <JobStop />
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              }
+            >
+              <WaitJobline />
+            </Show>
+          </Show>
         </div>
       </Show>
     </>

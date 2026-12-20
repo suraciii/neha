@@ -232,7 +232,7 @@ interface Overrides {
   account?: Account;
   bot?: Bot | Accessor<Bot | null>;
   models?: Model[] | Accessor<Model[] | undefined>;
-  providers?: Provider[];
+  providers?: Provider[] | Accessor<Provider[]>;
   allowPersonalProviders?:
     | ChatViewProps["allowPersonalProviders"]
     | Accessor<ChatViewProps["allowPersonalProviders"]>;
@@ -257,6 +257,8 @@ interface Overrides {
   screenOpen?: boolean;
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
+  onOpenRun?: ChatViewProps["onOpenRun"];
+  onRefreshConversation?: ChatViewProps["onRefreshConversation"];
   onBot?: () => void;
   onBotSettings?: () => void;
   onSend?: ChatViewProps["onSend"];
@@ -271,6 +273,7 @@ interface Overrides {
   error?: string | null;
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
 }
@@ -283,14 +286,27 @@ function view(overrides: Overrides = {}) {
   const [draft, setDraft] = createSignal("");
   const [edits, setEdits] = createSignal(0);
   const onSend: ChatViewProps["onSend"] = overrides.onSend ?? (async () => "sent");
+  // A test that names no Model list stands in for a ready Space with the
+  // usual choices; only a case that passes `models` on purpose (undefined
+  // while loading, or an empty list) exercises that state.
+  const modelsValue = () =>
+    "models" in overrides
+      ? typeof overrides.models === "function"
+        ? overrides.models()
+        : overrides.models
+      : modelChoices;
+  const providersValue = () =>
+    "providers" in overrides
+      ? typeof overrides.providers === "function"
+        ? overrides.providers()
+        : overrides.providers
+      : modelProviders;
   const base = {
     conversationId: overrides.conversationId ?? "h1",
     conversationLoaded: true,
     mobile: overrides.mobile,
     account: overrides.account ?? account,
     users: overrides.users ?? [],
-    models: overrides.models,
-    providers: overrides.providers,
     vendors: overrides.vendors,
     onBotModel: overrides.onBotModel,
     commands: overrides.commands ?? commands,
@@ -325,6 +341,8 @@ function view(overrides: Overrides = {}) {
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
     activity: overrides.activity ?? null,
+    onOpenRun: overrides.onOpenRun,
+    onRefreshConversation: overrides.onRefreshConversation,
     stopped: null,
     focus: null,
     focusMessage: null,
@@ -333,6 +351,7 @@ function view(overrides: Overrides = {}) {
     error: overrides.error ?? null,
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
+    onRecheckWorkspace: overrides.onRecheckWorkspace,
     onRefreshComputers: overrides.onRefreshComputers,
     onDecide: overrides.onDecide ?? (() => undefined),
     onDecideQuestion: overrides.onDecideQuestion ?? (() => undefined),
@@ -353,7 +372,8 @@ function view(overrides: Overrides = {}) {
     <ChatView
       {...base}
       bot={typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot)}
-      models={typeof overrides.models === "function" ? overrides.models() : overrides.models}
+      models={modelsValue()}
+      providers={providersValue()}
       allowPersonalProviders={
         typeof overrides.allowPersonalProviders === "function"
           ? overrides.allowPersonalProviders()
@@ -1032,7 +1052,7 @@ describe("ChatView", () => {
     expect(input.getAttribute("aria-label")).toBe(input.getAttribute("placeholder"));
   });
 
-  it("keeps an open Model chooser while a save replaces the Bot and its Models", async () => {
+  it("keeps an open Model chooser across a save and returns from the effort layer", async () => {
     // The page answers a save by replacing both the Bot and the Model list.
     // The chooser stays the same mounted surface, so the reader can pick a
     // thinking level right after choosing the Model.
@@ -1069,17 +1089,30 @@ describe("ChatView", () => {
     expect(picker()).not.toBeNull();
     expect(trigger.textContent).toContain("GPT-4o");
 
-    // Five effort choices (Follow default plus four levels) degrade to the
-    // compact radio column instead of an overfull segmented row.
+    // Four real levels do not fit the short segmented bar: the main list
+    // carries one Thinking row naming the resolved default, and the levels
+    // live one layer down in the same surface.
     expect(picker()?.querySelector(".bot-model__segmented")).toBeNull();
-    const high = [...(picker()?.querySelectorAll<HTMLLabelElement>(".bot-model__level-row") ?? [])]
-      .map((row) => row.querySelector<HTMLInputElement>('input[type="radio"]'))
-      .find((radio) => radio?.closest(".bot-model__level-row")?.textContent === "High");
-    if (!high) throw new Error("no High level");
+    const think = picker()?.querySelector<HTMLButtonElement>(".bot-model__think");
+    if (!think) throw new Error("no Thinking row");
+    expect(think.textContent).toContain("Thinking");
+    expect(think.textContent).toContain("Default · Medium");
+    flush(() => fireEvent.click(think));
+    const highRow = [
+      ...(picker()?.querySelectorAll<HTMLLabelElement>(
+        ".bot-model__list--levels .bot-model__row",
+      ) ?? []),
+    ].find((row) => row.querySelector(".bot-model__name")?.textContent === "High");
+    if (!highRow) throw new Error("no High level");
+    const high = highRow.querySelector<HTMLInputElement>('input[type="radio"]');
+    if (!high) throw new Error("no High radio");
     // The write settles before the levels take another choice.
     await waitFor(() => expect(high.disabled).toBe(false));
     flush(() => fireEvent.click(high));
     await waitFor(() => expect(onBotModel).toHaveBeenLastCalledWith("m2", "high"));
+    // Choosing a level returns to the Model list in the same surface.
+    await waitFor(() => expect(picker()?.querySelector(".bot-model__list--levels")).toBeNull());
+    expect(picker()?.querySelector(".bot-model__list--models")).toBeTruthy();
   });
 
   it("shows a refused Model save above the composer pill, never inside it", async () => {
@@ -1111,26 +1144,183 @@ describe("ChatView", () => {
     expect(pill.textContent).not.toContain("did not save");
   });
 
-  it("opens the Model chooser from the unavailable-Model prompt", async () => {
-    const onBotSettings = vi.fn();
+  it("shows only Choose model and keeps the draft editable when another Model can be chosen", async () => {
+    const onSend = vi.fn(async () => "sent" as const);
     const onBotModel = vi.fn(async () => true);
+    const onBotSettings = vi.fn();
+    const disabledDefault = {
+      ...chatModel("m1", "GPT-5", true),
+      overrides: { enabled: false },
+    };
+    const models = [disabledDefault, chatModel("m2", "GPT-4o")];
     const screen = view({
-      bot: { ...bot, model: "m-gone", model_name: "Atlas" },
-      models: modelChoices,
+      bot: { ...bot, model: null, model_name: "Atlas" },
+      models,
       providers: modelProviders,
+      onSend,
       onBotModel,
       onBotSettings,
     });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
-    // A usable Model exists, so the prompt offers the switch.
-    const switchModel = await waitFor(() =>
-      element<HTMLButtonElement>(screen.container, "[data-onboarding-switch-model]"),
-    );
-    flush(() => fireEvent.click(switchModel));
-    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
-    // The prompt opened the composer's own chooser, not the Bot's settings.
-    expect(onBotSettings).not.toHaveBeenCalled();
+    // The Bot still follows a default that cannot run, and no choice was made
+    // for the reader. The timeline stays quiet: the capsule is the one action.
+    const trigger = await waitFor(() => screen.getByRole("button", { name: "Choose model" }));
+    expect(trigger.classList.contains("bot-model__trigger--choose")).toBe(true);
+    expect(screen.container.querySelector(".chat-onboarding")).toBeNull();
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    expect(screen.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(screen.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(onBotModel).not.toHaveBeenCalled();
+    expect(input.disabled).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "keep this draft" } }));
+    expect(input.value).toBe("keep this draft");
+
+    // Sending only opens the chooser: no request, no upload, no cleared draft.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input.value).toBe("keep this draft");
+    expect(onBotSettings).not.toHaveBeenCalled();
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    // With no usable default, there is no follow switch to turn on falsely.
+    expect(picker?.querySelector(".bot-model__setting .switch__input")).toBeNull();
+    expect(picker?.textContent).not.toContain("GPT-5");
+    expect(picker?.textContent).toContain("GPT-4o");
+
+    // Closing the chooser returns to the same editable draft.
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeNull());
+    expect(input.value).toBe("keep this draft");
+    expect(input.disabled).toBe(false);
+    // Enter on the draft opens the chooser too and sends nothing.
+    flush(() => fireEvent.keyDown(input, { key: "Enter" }));
+    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input.value).toBe("keep this draft");
+  });
+
+  it("sends only after the reader chooses another Model and presses send", async () => {
+    const [currentBot, setCurrentBot] = createSignal<Bot>({
+      ...bot,
+      model: "m-gone",
+      model_name: "Atlas",
+    });
+    const onSend = vi.fn(async (_text: string) => "sent" as const);
+    const onBotModel = vi.fn(async (model: string | null, thinking: ThinkingLevel | null) => {
+      setCurrentBot({ ...bot, model, thinking });
+      return true;
+    });
+    const screen = view({
+      bot: currentBot,
+      models: modelChoices,
+      providers: modelProviders,
+      onSend,
+      onBotModel,
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose model" })).toBeTruthy());
+    flush(() => fireEvent.input(input, { target: { value: "hello" } }));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("the Model chooser did not open");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onBotModel).not.toHaveBeenCalled();
+
+    const row = [
+      ...picker.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
+    ].find((entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o");
+    if (!row) throw new Error("no GPT-4o row");
+    // The save answers and the page replaces the Bot it holds.
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onBotModel).toHaveBeenCalledWith("m2", null));
+    // Choosing alone sends nothing; the chooser stays open.
+    expect(onSend).not.toHaveBeenCalled();
+    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
+    // Closing and pressing send explicitly now sends the unchanged draft.
+    const trigger = screen.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+    if (!trigger) throw new Error("no Model trigger");
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeNull());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(onSend.mock.calls[0]?.[0]).toBe("hello");
+  });
+
+  it("does not treat a still-loading Model list as ready to send", async () => {
+    const sent: string[] = [];
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const screen = view({
+      models,
+      providers: modelProviders,
+      onSend: async (text) => {
+        sent.push(text);
+        return "sent";
+      },
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    // Loading is not an empty Space and shows no onboarding card; the draft
+    // stays editable while the composer refuses to send.
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    expect(input.disabled).toBe(false);
+    flush(() => fireEvent.input(input, { target: { value: "wait for ready" } }));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    expect(input.value).toBe("wait for ready");
+    expect(element<HTMLButtonElement>(screen.container, ".composer__send").disabled).toBe(true);
+
+    flush(() => setModels(modelChoices));
+    await waitFor(() =>
+      expect(element<HTMLButtonElement>(screen.container, ".composer__send").disabled).toBe(false),
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(sent).toEqual(["wait for ready"]));
+  });
+
+  it("segments up to three thinking levels beside Default and hides them for a quiet Model", async () => {
+    const levels = {
+      ...chatModel("m1", "GPT-5", true),
+      thinking: {
+        levels: (["low", "medium", "high"] as ThinkingLevel[]).map((level) => ({
+          level,
+          api: level,
+        })),
+      },
+    };
+    const quietModel = { ...chatModel("m2", "Plain"), thinks: false, thinking: null };
+    const onBotModel = vi.fn(async () => true);
+    const [currentBot, setCurrentBot] = createSignal<Bot>({ ...bot, model: "m1" });
+    const screen = view({
+      bot: currentBot,
+      models: [levels, quietModel],
+      providers: modelProviders,
+      onBotModel,
+    });
+    flush(() => fireEvent.click(screen.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = () => document.querySelector<HTMLElement>(".bot-model__picker");
+    const items = () =>
+      [
+        ...(picker()?.querySelectorAll<HTMLButtonElement>(
+          ".bot-model__segmented .segmented__item",
+        ) ?? []),
+      ].map((item) => item.textContent?.trim());
+    expect(items()).toEqual(["Default", "Low", "Medium", "High"]);
+    const high = [
+      ...(picker()?.querySelectorAll<HTMLButtonElement>(".bot-model__segmented .segmented__item") ??
+        []),
+    ].find((item) => item.textContent?.trim() === "High");
+    if (!high) throw new Error("no High segment");
+    flush(() => fireEvent.click(high));
+    await waitFor(() => expect(onBotModel).toHaveBeenCalledWith("m1", "high"));
+
+    // A Model that does not think has no thinking section at all.
+    flush(() => setCurrentBot({ ...bot, model: "m2" }));
+    await waitFor(() => expect(picker()?.querySelector(".bot-model__thinking")).toBeNull());
+    expect(picker()?.querySelector(".bot-model__think")).toBeNull();
+    expect(picker()?.querySelector(".bot-model__segmented")).toBeNull();
   });
 
   it("keeps the Message when the send fails", async () => {
@@ -1180,6 +1370,33 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".thread-view")).toBeNull();
   });
 
+  it("keeps a Group able to send while the Model list has not loaded", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const sent: string[] = [];
+    const screen = view({
+      group,
+      bots: [bot],
+      models: undefined,
+      providers: modelProviders,
+      onSend: async (text) => {
+        sent.push(text);
+        return "sent";
+      },
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "hello group" } }));
+    fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
+    await waitFor(() => expect(sent).toEqual(["hello group"]));
+  });
+
   it("opens a Thread with its composer focused from a Group reply icon", async () => {
     const group: Group = {
       id: "g1",
@@ -1214,28 +1431,35 @@ describe("ChatView", () => {
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
     expect(screen.container.querySelector(".composer__mode")).toBeNull();
     expect(screen.container.querySelector(".composer__pending")).toBeNull();
-    // A working Run offers Stop: the one control that ends it.
-    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
+    // A working Run offers Stop on the jobline above the composer, and the
+    // header keeps no second control.
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
+    expect(stop.closest(".chat__live")).toBeTruthy();
     expect(stop.textContent).toContain("Stop");
     expect(stop.disabled).toBe(false);
   });
 
   it("shows Stop only while the followed Run can be stopped", () => {
     const idle = view({ status: "idle" });
-    expect(idle.container.querySelector(".chat__stop")).toBeNull();
+    expect(idle.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(idle.container.querySelector(".chat__live")).toBeNull();
 
     // A Run in the queue has done nothing yet, so the control it does not show
     // is the one it must not offer.
     const queued = view({ status: "working", busy: true });
-    expect(queued.container.querySelector(".chat__stop")).toBeNull();
+    expect(queued.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(queued.container.querySelector(".chat__live")).toBeNull();
 
     const running = view({ status: "working", busy: true, canStop: true });
-    expect(running.container.querySelector(".chat__stop")).toBeTruthy();
+    expect(running.container.querySelector(".chat__job-stop")).toBeTruthy();
+    expect(running.container.querySelector(".chat__head .chat__stop")).toBeNull();
     running.unmount();
 
     // A waiting Run can be stopped too, and the Stop control answers nothing.
     const waiting = view({ status: "waiting", busy: true, canStop: true });
-    expect(waiting.container.querySelector(".chat__stop")).toBeTruthy();
+    expect(waiting.container.querySelector(".chat__job-stop")).toBeTruthy();
+    expect(waiting.container.querySelector(".chat__head .chat__stop")).toBeNull();
   });
 
   it("sends the followed Run's stop once, and says it is stopping", () => {
@@ -1248,7 +1472,7 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    fireEvent.click(element(screen.container, ".chat__stop"));
+    fireEvent.click(element(screen.container, ".chat__job-stop"));
     expect(stops).toBe(1);
 
     // A stop on its way takes no second press.
@@ -1262,11 +1486,150 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    const stop = element<HTMLButtonElement>(waiting.container, ".chat__stop");
+    const stop = element<HTMLButtonElement>(waiting.container, ".chat__job-stop");
     expect(stop.textContent).toContain("Stopping");
     expect(stop.disabled).toBe(true);
     fireEvent.click(stop);
     expect(stops).toBe(1);
+  });
+
+  it("opens the waiting Run from the jobline and keeps one Stop beside it", () => {
+    let openedRun: string | null = null;
+    const request: Message = {
+      ...message("write it", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      run: "r1",
+    };
+    const screen = view({
+      status: "waiting",
+      busy: true,
+      canStop: true,
+      approvals: [firstUse],
+      messages: [request],
+      onOpenRun: (run) => {
+        openedRun = run;
+      },
+    });
+    const head = element<HTMLButtonElement>(screen.container, ".chat__job-head");
+    expect(head.textContent).toContain("Waiting for your approval");
+    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    flush(() => fireEvent.click(head));
+    expect(openedRun).toBe("r1");
+  });
+
+  it("opens Run details from the jobline's expanded work", () => {
+    let openedRun: string | null = null;
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 7,
+      actions: [],
+      plan: [{ title: "Search the inbox", state: "doing" }],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const request: Message = {
+      ...message("work", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      run: "r1",
+    };
+    const screen = view({
+      activity,
+      messages: [request],
+      busy: true,
+      status: "working",
+      canStop: true,
+      onOpenRun: (run) => {
+        openedRun = run;
+      },
+    });
+    expect(element<HTMLButtonElement>(screen.container, ".chat__job-stop")).toBeTruthy();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".activity__head")));
+    const full = element<HTMLButtonElement>(screen.container, ".activity__view-full");
+    expect(full.textContent).toContain("View full process");
+    flush(() => fireEvent.click(full));
+    expect(openedRun).toBe("r1");
+  });
+
+  it("keeps a Group's Stop in the header and adds no single-chat jobline", () => {
+    const screen = view({
+      group: testGroup(),
+      bots: [bot],
+      status: "working",
+      busy: true,
+      canStop: true,
+    });
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
+    expect(stop.closest(".chat__head")).toBeTruthy();
+    expect(screen.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(screen.container.querySelector(".chat__jobline")).toBeNull();
+  });
+
+  it("names a waiting Question and credential by their own kind in the jobline", () => {
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    };
+    const asked = view({ status: "idle", questions: { q1: question } });
+    const askedHead = element<HTMLElement>(asked.container, ".chat__job-head");
+    expect(askedHead.textContent).toContain("Bot has a question");
+    expect(askedHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
+
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "API_KEY",
+      label: "Server key",
+      purpose: "call the server",
+      saved: false,
+      declined: false,
+    };
+    const waiting = view({ status: "idle", credentials: [request] });
+    const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
+    expect(waitingHead.textContent).toContain("Waiting for your answer");
+    expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
+  });
+
+  it("keeps the read-failed retry Banner while the composer owns an upload error", async () => {
+    const retry = vi.fn();
+    const screen = view({
+      error: "The file could not be uploaded. Try again.",
+      readFailed: true,
+      onRetryWorkspace: retry,
+      onSend: async () => "failed",
+    });
+    const fileInput = element<HTMLInputElement>(screen.container, 'input[type="file"]');
+    flush(() =>
+      fireEvent.change(fileInput, {
+        target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
+      }),
+    );
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "hello" } }));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+
+    await waitFor(() => expect(element(screen.container, ".composer__failure")).toBeTruthy());
+    const banner = await waitFor(() => element<HTMLElement>(screen.container, ".banner--inchat"));
+    expect(banner.textContent).toContain("This refresh did not finish.");
+    expect(banner.textContent).toContain("Try again");
+    expect(screen.container.querySelector(".composer__retry")).toBeTruthy();
   });
 
   it("names the Bot and the wait in one quiet header line", () => {
@@ -1318,7 +1681,9 @@ describe("ChatView", () => {
     const disclosure = element<HTMLButtonElement>(working.container, ".activity__head");
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure.getAttribute("aria-controls")).toBeTruthy();
-    expect(disclosure.querySelector(".bav")).toBeTruthy();
+    // The single Chat's jobline names the work with a moving state mark, not
+    // a second Bot picture beside the header's identity.
+    expect(disclosure.querySelector(".activity__job-spin")).toBeTruthy();
     flush(() => fireEvent.click(disclosure));
     const panel = working.container.querySelector(".chat__live .activity__panel");
     expect(panel).toBeTruthy();
@@ -1820,11 +2185,14 @@ describe("ChatView", () => {
     );
   });
 
-  it("starts with the refined static prompts and focuses a chosen one without sending", () => {
+  it("opens an empty Chat with its greeting, icon-led prompts and a draft-only focus", () => {
     const onSend = vi.fn<ChatViewProps["onSend"]>();
     const screen = view({ onSend });
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
-    expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
+    expect(element(screen.container, ".chat__empty h2").textContent).toBe("Hi, I'm Scout");
+    expect(element(screen.container, ".chat__empty-greeting").textContent).toBe(
+      "What would you like me to help with today?",
+    );
     const prompts = [
       "Help me pick the one thing to finish today.",
       "Tell me what you can do best for me now.",
@@ -1836,6 +2204,27 @@ describe("ChatView", () => {
       );
     expect(labels()).toEqual(prompts);
     expect(labels().join(" ")).not.toContain("Create a research assistant");
+    // Each row leads with a kind icon and ends with the diagonal arrow; the
+    // whole row is one button whose accessible name is just its sentence.
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-icon use")].map((node) =>
+        node.getAttribute("href"),
+      ),
+    ).toEqual(["/sprite.svg#i-edit", "/sprite.svg#i-sparkles", "/sprite.svg#i-calendar"]);
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-arrow use")].map((node) =>
+        node.getAttribute("href"),
+      ),
+    ).toEqual([
+      "/sprite.svg#i-arrow-up-right",
+      "/sprite.svg#i-arrow-up-right",
+      "/sprite.svg#i-arrow-up-right",
+    ]);
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-text")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(prompts);
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
     expect(screen.container.querySelector(".chat__empty button")).toBeNull();
@@ -2104,6 +2493,115 @@ describe("ChatView", () => {
     expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
   });
 
+  it("keeps a draft and focus through late suggestions, a Model readback, and a reconnect", async () => {
+    let resolveAnswer: (value: unknown) => void = () => undefined;
+    const command = vi.fn((name: string) => {
+      if (name === "chat_suggestions") {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const [revision, setRevision] = createSignal(0);
+    const transport = {
+      command,
+      connectionRevision: () => revision(),
+      supportsChatSuggestions: () => revision() >= 1,
+    } as unknown as Commands;
+    const screen = view({ models, providers: modelProviders, commands: transport });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    // The Model list reads back and the connection greets; only then may the
+    // one suggestion request leave.
+    flush(() => setModels(modelChoices));
+    flush(() => setRevision(1));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    input.focus();
+    flush(() => fireEvent.input(input, { target: { value: "My draft stays" } }));
+    // A reconnect while the answer is in flight must not ask again, replace
+    // the draft, or pull focus away from the composer.
+    flush(() => setRevision(2));
+    resolveAnswer({
+      suggestions: ["Late one", "Late two", "Late three"],
+      from_model: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(input.value).toBe("My draft stays");
+    expect(document.activeElement).toBe(input);
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual([
+      "Help me pick the one thing to finish today.",
+      "Tell me what you can do best for me now.",
+      "Break this week into steps and follow up.",
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "chat_suggestions")).toHaveLength(1);
+  });
+
+  it("keeps the welcome panel out of a loading Chat and out of a Chat with history", () => {
+    const loading = view({ conversationLoaded: false });
+    expect(loading.container.querySelector(".chat__stream--loading")).toBeTruthy();
+    expect(loading.container.querySelector(".chat__empty-greeting")).toBeNull();
+    expect(loading.container.querySelector(".chat__empty-ready")).toBeNull();
+    expect(loading.container.querySelectorAll(".chat__suggestion")).toHaveLength(0);
+    cleanup();
+
+    const history = view({
+      messages: [message("Earlier note", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    expect(history.container.querySelector(".chat__empty")).toBeNull();
+    expect(history.container.querySelector(".chat__empty-greeting")).toBeNull();
+    expect(history.container.querySelector(".chat__suggestion")).toBeNull();
+    expect(history.container.textContent).toContain("Earlier note");
+  });
+
+  it("recovers at the foot of existing history instead of showing the welcome screen", async () => {
+    const [models, setModels] = createSignal<Model[]>([]);
+    const [providers, setProviders] = createSignal<Provider[]>([]);
+    const screen = view({
+      bot: { ...bot, model: null },
+      models,
+      providers,
+      messages: [message("Earlier note", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-chat-onboarding="needs_setup"]')).toBeTruthy(),
+    );
+    // The missing Model waits inline under the history; the first-run
+    // welcome card, its avatar, and the empty block stay out of the stream.
+    expect(screen.container.querySelector(".chat-onboarding--inline")).toBeTruthy();
+    expect(screen.container.querySelector(".chat-onboarding--empty")).toBeNull();
+    expect(screen.container.querySelector(".chat-welcome__avatar")).toBeNull();
+    expect(element(screen.container, ".chat-welcome__title").textContent).toBe(
+      "Model not ready yet",
+    );
+    expect(element(screen.container, ".chat-welcome__copy").textContent).toContain(
+      "Connect a model and we can start chatting.",
+    );
+    expect(screen.container.querySelector(".chat__empty")).toBeNull();
+    // Another client connects a Space Provider with a default Model.
+    flush(() => {
+      setProviders(modelProviders);
+      setModels(modelChoices);
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull(),
+    );
+    expect(element(screen.container, ".chat-onboarding__ready-note").textContent).toBe(
+      "Model is ready — you can continue chatting.",
+    );
+    expect(screen.container.querySelector(".chat__empty")).toBeNull();
+    expect(screen.container.textContent).toContain("Earlier note");
+  });
+
   // A Chat the reader opens at a named Message holds at that Message: the
   // newest reply does not pull the stream to the foot underneath them.
   it("holds at the Message it was opened at until the reader sends", async () => {
@@ -2129,6 +2627,8 @@ describe("ChatView", () => {
           commands={commands}
           pageEvents={0}
           bot={bot}
+          models={modelChoices}
+          providers={modelProviders}
           computer={computer}
           messages={messages()}
           files={{}}
@@ -2222,6 +2722,8 @@ describe("ChatView", () => {
         commands={commands}
         pageEvents={0}
         bot={bot}
+        models={modelChoices}
+        providers={modelProviders}
         computer={computer}
         messages={messages()}
         files={{}}
@@ -3879,17 +4381,19 @@ describe("a Page another surface asked for", () => {
     expect(screen.container.querySelector(".thread-view")).toBeTruthy();
   });
 
-  it("switches an open Chat to the personal-model reason when the live policy turns off", async () => {
+  it("switches an open Chat to Choose model when the live policy turns Personal Models off", async () => {
     const personalModel: Model = {
       ...chatModel("personal", "Personal model"),
       scope: "personal",
     };
     const [allow, setAllow] = createSignal<boolean | undefined>(true);
+    const onSend = vi.fn(async () => "sent" as const);
     const screen = view({
       bot: { ...bot, model: "personal" },
       models: [...modelChoices, personalModel],
       providers: modelProviders,
       onBotModel: vi.fn(async () => true),
+      onSend,
       allowPersonalProviders: allow,
     });
     const input = () => screen.container.querySelector<HTMLTextAreaElement>(".composer__input");
@@ -3898,25 +4402,34 @@ describe("a Page another surface asked for", () => {
     expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
 
     flush(() => setAllow(false));
-    await waitFor(() =>
-      expect(
-        screen.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
-      ).toBeTruthy(),
-    );
-    expect(screen.container.textContent).toContain(
+    const trigger = await waitFor(() => screen.getByRole("button", { name: "Choose model" }));
+    expect(trigger.classList.contains("bot-model__trigger--choose")).toBe(true);
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    expect(screen.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(screen.container.textContent).not.toContain(
       "Personal models are turned off in this Space. Switch to a Space model to continue.",
     );
-    expect(input()?.disabled).toBe(true);
-    expect(screen.container.querySelector("[data-onboarding-switch-model]")).toBeTruthy();
+    // The draft stays editable and sending only opens the chooser.
+    const field = input();
+    if (!field) throw new Error("no composer input");
+    expect(field.disabled).toBe(false);
+    flush(() => fireEvent.input(field, { target: { value: "draft stays" } }));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(field.value).toBe("draft stays");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeNull());
 
+    // The policy returns: the same Bot is ready again without any write.
     flush(() => setAllow(true));
     await waitFor(() =>
-      expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull(),
+      expect(screen.container.querySelector(".bot-model__trigger--choose")).toBeNull(),
     );
     await waitFor(() => expect(input()?.disabled).toBe(false));
   });
 
-  it("opens the Model chooser from the personal-model reason without offering Personal Models", async () => {
+  it("opens the Model chooser from Choose model without offering Personal Models", async () => {
     const personalModel: Model = {
       ...chatModel("personal", "Personal model"),
       scope: "personal",
@@ -3930,24 +4443,17 @@ describe("a Page another surface asked for", () => {
       allowPersonalProviders: false,
     });
 
-    await waitFor(() =>
-      expect(
-        screen.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
-      ).toBeTruthy(),
-    );
-    const switchButton = screen.container.querySelector<HTMLButtonElement>(
-      "[data-onboarding-switch-model]",
-    );
-    if (!switchButton) throw new Error("no Switch model action");
-    flush(() => fireEvent.click(switchButton));
+    const trigger = await waitFor(() => screen.getByRole("button", { name: "Choose model" }));
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    flush(() => fireEvent.click(trigger));
     const picker = document.querySelector<HTMLElement>(".bot-model__picker");
     if (!picker) throw new Error("the Model chooser did not open");
     expect(picker.textContent).not.toContain("Personal model");
     expect(picker.textContent).toContain("GPT-4o");
 
-    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((entry) =>
-      entry.textContent?.includes("GPT-4o"),
-    );
+    const row = [
+      ...picker.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
+    ].find((entry) => entry.textContent?.includes("GPT-4o"));
     if (!row) throw new Error("no GPT-4o row");
     flush(() =>
       fireEvent.click(

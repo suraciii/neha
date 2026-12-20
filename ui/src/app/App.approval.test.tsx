@@ -944,4 +944,50 @@ describe("App with approvals", () => {
     );
     expect(place(view)).toBe("2 of 2");
   });
+
+  it("queues an ordinary Message beside a waiting Approval without answering it", async () => {
+    space.messages.push({
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "write it",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r7",
+      file: null,
+    });
+    space.runs.r7 = { status: "waiting", approval: "a1" };
+    space.approvals.push({ ...firstUse, run: "r7" });
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+
+    const send = element<HTMLButtonElement>(view, ".composer__send");
+    const input = element<HTMLTextAreaElement>(view, "textarea");
+    // The Approval waits: an ordinary Message queues and says it will not
+    // answer the Card.
+    expect(send.textContent).toBe("Queue");
+    expect(send.getAttribute("aria-label")).toBe("Queue");
+    expect(input.placeholder).toBe("Another message…");
+    await waitFor(() =>
+      expect(element(view, ".composer__pending").textContent).toBe(
+        "Sending a new message won't approve this action.",
+      ),
+    );
+    expect(view.container.querySelector(".approval__outcome")).toBeNull();
+    flush(() => setLocale("zh-CN"));
+    expect(send.textContent).toBe("排队");
+    expect(input.placeholder).toBe("另发一条消息…");
+    expect(element(view, ".composer__pending").textContent).toBe("发送新消息不会批准这项操作。");
+    flush(() => setLocale("en-US"));
+
+    flush(() => fireEvent.input(input, { target: { value: "still there?" } }));
+    fireEvent.submit(element(view, "form.composer"));
+    await waitFor(() => expect(space.sent).toContainEqual({ chat: "h1", text: "still there?" }));
+
+    // Sending answered nothing: the Card still waits with the same verdict.
+    expect(space.decisions).toEqual([]);
+    expect(view.container.querySelector(".approval")).toBeTruthy();
+    expect(view.container.querySelector(".approval__outcome")).toBeNull();
+  });
 });

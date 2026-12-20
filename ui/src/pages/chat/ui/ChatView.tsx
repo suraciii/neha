@@ -916,9 +916,10 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {
-    if (props.group || !props.bot || unavailable() || props.models === undefined) {
-      return "ready";
-    }
+    if (props.group || !props.bot || unavailable()) return "ready";
+    // The Model list is still loading: the calm Chat stays and no onboarding
+    // card flashes. Only the send gate below treats the Bot as not ready.
+    if (props.models === undefined) return "ready";
     return botModelReadiness(
       props.bot,
       props.models,
@@ -950,9 +951,18 @@ export default function ChatView(props: ChatViewProps) {
     );
   });
 
+  // A Model is unavailable but another one this reader can write is ready:
+  // the composer's capsule becomes the one action, and its send press opens
+  // the chooser. The readiness itself stays model_unavailable, and sending
+  // still travels through the blocked gate and the Space's own refusal.
+  const hasModelChoice = createMemo(
+    () => modelsLoaded() && modelReadiness() === "model_unavailable" && canSwitchModel(),
+  );
+
   const modelBlockedPlaceholder = (): string | undefined => {
     const readiness = modelReadiness();
     if (readiness === "ready" || !props.bot) return undefined;
+    if (hasModelChoice()) return undefined;
     return t(
       readiness === "needs_setup"
         ? "chat.placeholder.needsModel"
@@ -984,13 +994,35 @@ export default function ChatView(props: ChatViewProps) {
     (props.onBotSettings ?? props.onBot)();
   }
 
+  const modelChoice = {
+    needs: () => hasModelChoice(),
+    open: () => switchUnavailableModel(),
+  };
+
   const composer = createComposer(
     props,
     identity,
     timeline.joinFoot,
     sendFromView,
-    () => modelReadiness() !== "ready",
+    // A single Chat's Bot is not ready to send while its Model list is still
+    // loading or its Model cannot run; only the press opens the chooser in
+    // the one case above. A Group does not depend on that list. The Space's
+    // own admission stays the final guard.
+    () => modelReadiness() !== "ready" || (!props.group && !modelsLoaded()),
+    undefined,
+    modelChoice,
+    () => modelBlockedPlaceholder() === undefined,
   );
+  // A single Chat shows a known upload failure beside the draft it will retry,
+  // so the top Banner stays for errors the composer does not own. A lost
+  // receipt has its own notice beside the composer, but that notice must not
+  // hide a later failure (a stop, an approval, a refresh) once the send is
+  // delivered; only the upload failure belongs to the composer. A Group keeps
+  // the shared Banner path.
+  const composerOwnsError = () => !props.group && composer.sendFailure() === "upload";
+  // Only the composer-owned error is kept out of the Banner. A failed workspace
+  // read still shows its own retry Banner.
+  const bannerError = () => (composerOwnsError() ? null : shownError());
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
   // a Model to ready during the current visit, focusing the unlocked composer.
@@ -1175,7 +1207,6 @@ export default function ChatView(props: ChatViewProps) {
         allowPersonalProviders={allowPersonalProviders() === true}
         personalModelDisabled={personalModelDisabled()}
         canSwitchModel={canSwitchModel()}
-        onSwitchModel={switchUnavailableModel}
         threadSummaries={summaries()}
         tasks={tasks()}
         titles={taskTitles()}
@@ -1530,9 +1561,9 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <section
       ref={chatSection}
-      class={`chat${threadId() !== null ? " chat--thread" : ""}${
-        threadId() !== null && compactThread() ? " chat--thread-compact" : ""
-      }${
+      class={`chat${props.group ? "" : " chat--single"}${
+        threadId() !== null ? " chat--thread" : ""
+      }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
       }${pageDocked() ? " chat--page" : ""}`}
       aria-label={
@@ -1563,7 +1594,7 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={
             !showReconnectBanner() &&
-            ((modelReadiness() !== "needs_setup" && (shownError() || props.readFailed)) ||
+            ((modelReadiness() !== "needs_setup" && (bannerError() || props.readFailed)) ||
               groupNotifications.errorText() ||
               tasksError())
           }
@@ -1574,7 +1605,7 @@ export default function ChatView(props: ChatViewProps) {
             onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
             retryLabel={props.readFailed ? t("boot.retry") : undefined}
           >
-            {shownError() ??
+            {bannerError() ??
               (props.readFailed ? t("roster.readFailed") : null) ??
               groupNotifications.errorText() ??
               tasksError()}
@@ -1687,6 +1718,7 @@ export default function ChatView(props: ChatViewProps) {
                     status={status}
                     composer={composer}
                     modelPicker={modelPicker}
+                    modelChoice={modelChoice}
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}

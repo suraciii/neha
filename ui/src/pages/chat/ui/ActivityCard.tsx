@@ -58,6 +58,9 @@ export interface ActivityCardProps {
   stopped: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
+  // The single Chat's live jobline: the leading mark is the work's state, and
+  // the Stop control sits beside the summary instead of inside the text.
+  jobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
@@ -537,18 +540,36 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   const Summary = () => (
     <>
-      <BotAvatar
-        name={props.botName}
-        picture={props.botPicture}
-        state={botState()}
-        pose={working() ? "front" : "still"}
-        showDot={false}
-        size="sm"
-      />
+      <Show
+        when={props.jobline}
+        fallback={
+          <BotAvatar
+            name={props.botName}
+            picture={props.botPicture}
+            state={botState()}
+            pose={working() ? "front" : "still"}
+            showDot={false}
+            size="sm"
+          />
+        }
+      >
+        <Show
+          when={working()}
+          fallback={
+            <Icon
+              name={props.failed ? "alert" : props.stopped ? "stop" : "check"}
+              size="sm"
+              class="activity__job-mark"
+            />
+          }
+        >
+          <Spinner size="sm" class="activity__job-spin" />
+        </Show>
+      </Show>
       <Show when={props.showBot}>
         <span class="activity__bot">{props.botName}</span>
       </Show>
-      <Show when={props.failed}>
+      <Show when={props.failed && !props.jobline}>
         <Icon name="alert" size="sm" />
       </Show>
       <span class="activity__title" title={title()}>
@@ -723,7 +744,10 @@ export default function ActivityCard(props: ActivityCardProps) {
       }`}
       data-run={props.activity.run}
     >
-      <div class="activity__summary" aria-live="polite">
+      <div
+        class={`activity__summary${props.jobline ? " activity__summary--jobline" : ""}`}
+        aria-live="polite"
+      >
         <Show
           when={hasDetails()}
           fallback={

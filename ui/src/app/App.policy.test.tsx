@@ -47,29 +47,26 @@ describe("live policies in App", () => {
       standing_work_paused: false,
       allow_personal_providers: false,
     });
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
-      ).toBeTruthy(),
-    );
-    expect(view.container.textContent).toContain(
+    await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+      expect(found?.getAttribute("aria-label")).toBe("Choose model");
+    });
+    const trigger = element<HTMLButtonElement>(view, ".bot-model__trigger");
+    // The timeline stays quiet and the draft stays editable; the composer's
+    // capsule is the one action.
+    expect(view.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    expect(view.container.textContent).not.toContain(
       "Personal models are turned off in this Space. Switch to a Space model to continue.",
     );
     await waitFor(() =>
-      expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true),
+      expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(false),
     );
-    const switchButton = view.container.querySelector<HTMLButtonElement>(
-      "[data-onboarding-switch-model]",
-    );
-    if (!switchButton) throw new Error("no switch button");
-    flush(() => fireEvent.click(switchButton));
+    flush(() => fireEvent.click(trigger));
     const picker = document.querySelector<HTMLElement>(".bot-model__picker");
     if (!picker) throw new Error("picker did not open");
-    // The policy warning names Personal Models, while the chooser's list offers
-    // only the Space's own Models.
-    expect(picker.querySelector(".bot-model__warn")?.textContent).toContain(
-      "This Space turned off Personal Models.",
-    );
+    // The chooser lists only the Space's own Models; the old warning is gone
+    // because the list itself already offers the way forward.
+    expect(picker.querySelector(".bot-model__warn")).toBeNull();
     const rows = [...picker.querySelectorAll(".bot-model__name")].map((entry) => entry.textContent);
     expect(rows).not.toContain("Personal Model");
     expect(rows).toContain("Atlas");

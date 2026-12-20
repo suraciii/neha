@@ -1647,9 +1647,9 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     path: "pages/chat/ui/ChatView.css",
     selector: ".chat__suggestion",
     prop: "min-height",
-    value: "48px",
-    media: ["", "(max-width: 900px)"],
-    reason: "two-line suggestion card hit area",
+    value: "56px",
+    media: [""],
+    reason: "two-line suggestion row hit area",
   },
   {
     path: "pages/chat/ui/ChatView.css",

@@ -439,7 +439,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   return (
     <header
       class={`chat__head${props.group ? " chat__head--group" : ""}${
-        props.canStop ? " chat__head--stoppable" : ""
+        props.group && props.canStop ? " chat__head--stoppable" : ""
       }${quiet() ? " chat__head--quiet" : ""}`}
     >
       <IconButton
@@ -620,13 +620,20 @@ export default function ChatHeader(props: ChatHeaderProps) {
         )}
       </Show>
       <Show when={available() && state().tone === "attention"}>
+        {/* A single Chat names its wait once, on the jobline above the composer;
+            its header pill stays as the compact jump-to-the-Card control. A
+            Group has no jobline and keeps the full label in the header. */}
         <Show
           when={props.canJumpToWait()}
           fallback={
             <span class="chat__attention" role="status" aria-label={status.attention().long}>
               <Icon name="alert" size="sm" />
-              <span class="chat__attention-long">{status.attention().long}</span>
-              <span class="chat__attention-short">{status.attention().short}</span>
+              <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
+                {status.attention().long}
+              </span>
+              <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
+                {status.attention().short}
+              </span>
             </span>
           }
         >
@@ -639,8 +646,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
             title={status.attention().long}
             onClick={props.onJumpToWait}
           >
-            <span class="chat__attention-long">{status.attention().long}</span>
-            <span class="chat__attention-short">{status.attention().short}</span>
+            <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
+              {status.attention().long}
+            </span>
+            <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
+              {status.attention().short}
+            </span>
           </Button>
         </Show>
       </Show>
@@ -683,7 +694,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <span class="sr-only">{screenLabel()}</span>
           </button>
         </Show>
-        <Show when={available() && props.canStop}>
+        {/* A single Chat keeps its Stop on the jobline above the composer,
+            where the work it ends is named. A Group keeps the header control:
+            its own composer is shared by several Bots' Runs. */}
+        <Show when={available() && props.group && props.canStop}>
           <Button
             class="chat__stop"
             variant="quiet"

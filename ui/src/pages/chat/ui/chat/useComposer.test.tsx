@@ -100,6 +100,8 @@ function mountComposer(
     draft?: string;
     onSend?: (text: string, files: File[]) => Promise<SendOutcome>;
     keep?: ComposerContextKeep;
+    blocked?: () => boolean;
+    editsAllowed?: () => boolean;
   } = {},
 ): Mount & { unmount: () => void } {
   const state = { draft: options.draft ?? "" };
@@ -139,8 +141,10 @@ function mountComposer(
       identity,
       () => {},
       viewProps.onSend,
-      () => false,
+      options.blocked ?? (() => false),
       options.keep,
+      undefined,
+      options.editsAllowed,
     );
     return <textarea ref={controller.setComposer} />;
   });
@@ -177,6 +181,32 @@ afterEach(() => {
 });
 
 describe("the composer's dropped folders", () => {
+  it("keeps local attachments editable while the send gate waits for the Model list", () => {
+    const { controller } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      blocked: () => true,
+      editsAllowed: () => true,
+    });
+    const { event, preventDefault } = dropEvent([droppedFile()]);
+    controller.onDrop(event);
+    expect(preventDefault).toHaveBeenCalled();
+    flush();
+    expect(controller.attachments().map((entry) => entry.file.name)).toEqual(["notes.txt"]);
+    pasteFiles(controller, [droppedFile()]);
+    expect(controller.attachments()).toHaveLength(2);
+    // The send gate still refuses while the Model list is not ready.
+    expect(controller.canSend()).toBe(false);
+
+    const locked = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      blocked: () => true,
+      editsAllowed: () => false,
+    });
+    pasteFiles(locked.controller, [droppedFile()]);
+    locked.controller.onDrop(dropEvent([droppedFile()]).event);
+    expect(locked.controller.attachments()).toHaveLength(0);
+  });
+
   it("a browser turns a dropped folder into one calm hint, never an attachment", async () => {
     const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
     const { event, preventDefault } = dropEvent([droppedFolder()]);

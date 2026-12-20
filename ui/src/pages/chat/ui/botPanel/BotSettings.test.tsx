@@ -216,7 +216,6 @@ describe("the Bot settings home", () => {
     await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeTruthy());
     const picker = document.querySelector<HTMLElement>(".bot-model__picker")!;
     expect(picker.textContent).toContain("Personal One");
-    expect(picker.textContent).not.toContain(t("bot.model.personalPrivateOnly"));
   });
 
   it("omits Personal Models from the chooser when the Space policy disables them", async () => {

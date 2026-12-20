@@ -692,6 +692,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return composer.sendMessage(...args);
   };
 
+  // Reads the open Conversation's record again for a caller that keeps no
+  // access to the scheduler: a Message whose send receipt was lost asks the
+  // record through this, so the composer's status check is a real read.
+  async function refreshConversation(): Promise<void> {
+    const chat = activeConversation();
+    if (!chat) return;
+    await runRuntime.refreshActive(chat, epochs.run());
+  }
+
   const bots = createBotActions({
     commands,
     epochs,
@@ -1282,11 +1291,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return usable.find((model) => model.status !== "deprecated") ?? usable[0];
   }
 
-  // After a Provider write, refresh the workspace lists. When the reader is
-  // already inside a Chat (in-chat onboarding), update lists and activeBot in
-  // place without reloading or flashing the mounted Conversation. Select the
-  // Primary Bot's Chat when the reader had no Conversation open yet.
-  async function refreshWorkspaceAfterProviderWrite(): Promise<void> {
+  // Re-reads the workspace lists without disturbing an open Chat: the reader
+  // stays in the mounted Conversation, and the Bot it shows is refreshed from
+  // the list so a Model bound by this or another client is picked up in place.
+  // Select the Primary Bot's Chat only when no Conversation was open yet.
+  async function recheckWorkspace(): Promise<void> {
     const alreadyOpen = chatState.activeChat !== null || chatState.activeGroup !== null;
     await record().loadWorkspace(!alreadyOpen && !isMobile());
     const currentBot = chatState.activeBot;
@@ -1294,6 +1303,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const updated = chatState.bots.find((known) => known.id === currentBot.id);
       if (updated) updateChat({ activeBot: updated });
     }
+  }
+
+  // After a Provider write, refresh the workspace lists the same way.
+  async function refreshWorkspaceAfterProviderWrite(): Promise<void> {
+    await recheckWorkspace();
   }
 
   // Reads the directory only when first run needs it. An unavailable catalog
@@ -1853,6 +1867,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shouldRestoreScreen: () => record().shouldRestoreScreen(),
     leavingChat: paneHandoff.leavingChat,
     loadWorkspace: (selectTarget?: boolean) => record().loadWorkspace(selectTarget),
+    recheckWorkspace,
     loadStandingHistory: standingWork.loadHistory,
     loadStandingWork: standingWork.load,
     previewStandingWork: standingWork.preview,
@@ -1872,6 +1887,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     botsGeneration,
     refreshBots,
     refreshComputers,
+    refreshConversation,
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,

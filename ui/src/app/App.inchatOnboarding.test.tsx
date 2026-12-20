@@ -68,12 +68,15 @@ describe("In-chat Primary Bot onboarding", () => {
     seedPreSetupNeha();
     const view = renderApp();
 
-    // Lands directly in Neha's real Chat.
-    await waitFor(() =>
-      expect(element(view, '[data-chat-onboarding="needs_setup"]').textContent).toContain(
-        "Hi, I'm Neha. I don't have a model yet.",
-      ),
-    );
+    // Lands directly in Neha's real Chat on the centred welcome card.
+    await waitFor(() => {
+      const card = element(view, '[data-chat-onboarding="needs_setup"]');
+      expect(card.classList.contains("chat-onboarding--welcome")).toBe(true);
+      expect(card.classList.contains("chat-onboarding--empty")).toBe(true);
+      expect(card.textContent).toContain("Hi, I'm Neha");
+      expect(card.textContent).toContain("Connect a model and we can start chatting.");
+      expect(card.querySelector(".chat-welcome__avatar .bav")).toBeTruthy();
+    });
     // Roster marks Neha with Needs a model while keeping the Primary badge.
     const nehaRow = element(view, `[data-bot-row="${space.bot.id}"]`);
     expect(nehaRow.textContent).toContain("Neha");
@@ -102,7 +105,15 @@ describe("In-chat Primary Bot onboarding", () => {
       expect(view.container.querySelector("[data-chat-onboarding]")).toBeNull();
       expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(false);
     });
-    expect(view.container.textContent).toContain("Model connected — we're ready to chat.");
+    // The ready Chat keeps the Bot's name and question and adds the brief
+    // status line instead of replacing the greeting with it.
+    expect(element(view, ".chat__empty h2").textContent).toBe("Hi, I'm Neha");
+    expect(element(view, ".chat__empty-greeting").textContent).toBe(
+      "What would you like me to help with today?",
+    );
+    expect(element(view, ".chat__empty-ready").textContent).toBe(
+      "Model connected — we're ready to chat.",
+    );
     expect(element(view, `[data-bot-row="${space.bot.id}"]`).textContent).not.toContain(
       "Needs a model",
     );
@@ -120,9 +131,15 @@ describe("In-chat Primary Bot onboarding", () => {
     const view = renderApp();
     await waitFor(() =>
       expect(element(view, '[data-chat-onboarding="needs_setup"]').textContent).toContain(
-        "Ask the Space Admin to connect a Provider",
+        "This Space doesn't have a model yet. Ask a Space Admin to connect one.",
       ),
     );
+    // The personal-model step says plainly that it only serves this Bot's
+    // private Chat, and no Admin settings exit appears to a Member.
+    expect(element(view, ".chat-onboarding__personal-hint").textContent).toBe(
+      "Personal models are only for your own private chat with this Bot.",
+    );
+    expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
 
     // Expand the Personal Provider connect flow.
@@ -150,7 +167,7 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(view.container.querySelector("[data-chat-onboarding]")).toBeNull();
   });
 
-  it("preserves history and offers Switch model and Open Models settings when a Bot's Model becomes unavailable", async () => {
+  it("preserves history and shows Choose model on the composer when another Model is ready", async () => {
     seedPreSetupNeha();
     space.providers = [
       {
@@ -218,17 +235,34 @@ describe("In-chat Primary Bot onboarding", () => {
     ];
 
     const view = renderApp();
-    // Message history stays intact above the compact inline prompt.
+    // Message history stays intact, and the timeline adds no card or second
+    // action: the composer's capsule is the one way forward.
     await waitFor(() =>
       expect(view.container.textContent).toContain("Earlier conversation stays readable"),
     );
-    expect(element(view, '[data-chat-onboarding="model_unavailable"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-chat-onboarding="model_unavailable"]')).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(element(view, `[data-bot-row="${space.bot.id}"]`).textContent).toContain(
       "Model unavailable",
     );
-    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
-    expect(element(view, "[data-onboarding-switch-model]")).toBeTruthy();
-    expect(element(view, "[data-onboarding-open-models]")).toBeTruthy();
+    await waitFor(() => {
+      const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+      expect(trigger?.getAttribute("aria-label")).toBe("Choose model");
+    });
+    // The draft stays editable while the Model list is still unusable.
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    expect(input.disabled).toBe(false);
+    // The capsule opens the chooser, which offers the usable Space Model and
+    // leaves out the paused Provider's Model.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".bot-model__trigger")));
+    const picker = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".bot-model__picker");
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(picker.textContent).toContain("Claude Sonnet");
+    expect(picker.textContent).not.toContain("GPT-4o");
   });
 
   it("opens Neha's Chat directly on mobile first run and lets Back return to Roster", async () => {
@@ -305,10 +339,12 @@ describe("In-chat Primary Bot onboarding", () => {
     const view = renderApp();
     await waitFor(() =>
       expect(element(view, '[data-chat-onboarding="needs_setup"]').textContent).toContain(
-        "Ask the Space Admin to connect a Provider",
+        "This Space doesn't have a model yet. Ask a Space Admin to connect one.",
       ),
     );
     expect(view.container.querySelector("[data-onboarding-personal-toggle]")).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-recheck]")).toBeTruthy();
   });
 
   it("renders a single error alert when an inline Provider connect fails", async () => {
@@ -328,7 +364,11 @@ describe("In-chat Primary Bot onboarding", () => {
       const alerts = view.container.querySelectorAll('[role="alert"]');
       expect(alerts.length).toBe(1);
       expect(alerts[0]?.textContent).toContain("invalid API key");
+      expect(alerts[0]?.textContent).not.toContain("sk-bad");
     });
+    // The failed attempt stays on its step with the key the reader typed so
+    // the next press reconnects without retyping the secret.
+    expect(keyInput.value).toBe("sk-bad");
   });
 
   it("does not steal focus into the composer when a Provider connects while Settings is open", async () => {
@@ -374,5 +414,125 @@ describe("In-chat Primary Bot onboarding", () => {
       expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(false),
     );
     expect(document.activeElement).not.toBe(element<HTMLTextAreaElement>(view, ".composer__input"));
+  });
+
+  it("re-reads the workspace from Check again and unlocks the same Chat in place", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.allowPersonalProviders = false;
+    seedPreSetupNeha();
+    const view = renderApp();
+    await waitFor(() => expect(element(view, '[data-chat-onboarding="needs_setup"]')).toBeTruthy());
+    const reads = (name: string) => space.frames.filter((frame) => frame.name === name).length;
+    const providerReads = reads("provider_list");
+    const modelReads = reads("model_list");
+    const chatReads = reads("chat_read");
+    // Another client has already connected a shared Provider with a default
+    // Model; this client has not heard about it yet.
+    space.providers = [
+      {
+        id: "p-shared",
+        protocol: "chat_completions",
+        base_url: "https://api.openai.com/v1",
+        vendor: "openai",
+        enabled: true,
+        scope: "space",
+      },
+    ];
+    space.models = [
+      {
+        id: "m-shared",
+        provider: "p-shared",
+        name: "gpt-4o",
+        display_name: "GPT-4o",
+        context_limit: 128_000,
+        max_output: 16_384,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        is_default: true,
+        scope: "space",
+      },
+    ];
+    const release = space.holdCommand("provider_list");
+    const recheck = element<HTMLButtonElement>(view, "[data-onboarding-recheck]");
+    flush(() => fireEvent.click(recheck));
+    // The Models read leaves at once; the Providers read is held, and the
+    // control refuses a second press while the first read is in flight.
+    await waitFor(() => expect(reads("model_list")).toBe(modelReads + 1));
+    expect(recheck.disabled).toBe(true);
+    flush(() => fireEvent.click(recheck));
+    await Promise.resolve();
+    expect(reads("model_list")).toBe(modelReads + 1);
+    release();
+    await waitFor(() => expect(view.container.querySelector("[data-chat-onboarding]")).toBeNull());
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(false),
+    );
+    expect(reads("provider_list")).toBe(providerReads + 1);
+    expect(reads("model_list")).toBe(modelReads + 1);
+    // The read lands in the open Chat: the Conversation is not reopened.
+    expect(reads("chat_read")).toBe(chatReads);
+    expect(element(view, ".chat__empty-ready").textContent).toBe(
+      "Model connected — we're ready to chat.",
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element<HTMLTextAreaElement>(view, ".composer__input")),
+    );
+  });
+
+  it("shows why Check again failed and keeps the form for the retry", async () => {
+    seedPreSetupNeha();
+    const view = renderApp();
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".provider-catalog__card")));
+    const keyInput = await waitFor(() => element<HTMLInputElement>(view, 'input[name="api_key"]'));
+    flush(() => fireEvent.input(keyInput, { target: { value: "sk-keep-in-form" } }));
+
+    space.refuse.provider_list = new Error("read failed");
+    try {
+      flush(() => fireEvent.click(element<HTMLButtonElement>(view, "[data-onboarding-recheck]")));
+      const alert = await waitFor(() => element(view, '.chat-welcome [role="alert"]'));
+      expect(alert.textContent).toContain("The Space cannot complete this request.");
+      expect(alert.textContent).not.toContain("sk-keep-in-form");
+      // The failed read must not claim the Space has no Model before it has
+      // read the lists; the banner owns the reason instead.
+      expect(view.container.querySelector(".chat-welcome__copy")).toBeNull();
+      // The form stays mounted behind the failure, so the typed key survives.
+      expect(element<HTMLInputElement>(view, 'input[name="api_key"]').value).toBe(
+        "sk-keep-in-form",
+      );
+      expect(element(view, ".chat-onboarding__flow").hasAttribute("hidden")).toBe(true);
+
+      space.refuse = {};
+      const retry = await waitFor(() => {
+        const found = element<HTMLButtonElement>(view, ".chat-welcome .banner__retry");
+        expect(found.disabled).toBe(false);
+        expect(document.activeElement).toBe(found);
+        return found;
+      });
+      flush(() => fireEvent.click(retry));
+      await waitFor(() =>
+        expect(view.container.querySelector('.chat-welcome [role="alert"]')).toBeNull(),
+      );
+      expect(element(view, ".chat-welcome__copy").textContent).toBe(
+        "Connect a model and we can start chatting.",
+      );
+      expect(element<HTMLInputElement>(view, 'input[name="api_key"]').value).toBe(
+        "sk-keep-in-form",
+      );
+      expect(element(view, ".chat-onboarding__flow").hasAttribute("hidden")).toBe(false);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          element<HTMLButtonElement>(view, "[data-onboarding-recheck]"),
+        ),
+      );
+    } finally {
+      space.refuse = {};
+    }
   });
 });

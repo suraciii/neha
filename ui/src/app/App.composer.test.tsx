@@ -4,6 +4,7 @@ import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-librar
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { fileOf, space } from "@/test/fakeSpace";
 import {
   drain,
@@ -80,7 +81,7 @@ function title(view: ReturnType<typeof render>): string {
 }
 
 function stopControl(view: ReturnType<typeof render>): HTMLButtonElement | null {
-  return view.baseElement.querySelector<HTMLButtonElement>(".chat__stop");
+  return view.baseElement.querySelector<HTMLButtonElement>(".chat__job-stop");
 }
 
 describe("App live composer", () => {
@@ -402,6 +403,9 @@ describe("App live composer", () => {
   });
 
   it("shows no Stop for a Run that only waits in the queue, and names the queue", async () => {
+    // Even with the steering preference, a queued successor has no running
+    // work to join: the send names the queue honestly and offers no Stop.
+    space.inFlightMode = "steer";
     space.messages.push(request("m1", "r9"));
     space.runs.r9 = { status: "queued", position: 3 };
     space.statuses.h1 = "working";
@@ -413,7 +417,12 @@ describe("App live composer", () => {
     );
     // A queued Run has done nothing to stop.
     expect(stopControl(view)).toBeNull();
+    expect(view.baseElement.querySelector(".chat__live")).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
+    const send = element<HTMLButtonElement>(view, ".composer__send");
+    expect(send.textContent).toBe("Queue");
+    expect(send.getAttribute("aria-label")).toBe("Queue");
+    expect(element<HTMLTextAreaElement>(view, "textarea").placeholder).toBe("Queue for later…");
   });
 
   it("queues each Message behind the Runs already active", async () => {
@@ -449,6 +458,18 @@ describe("App live composer", () => {
     const view = await openChat();
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
     expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
+    const send = () => element<HTMLButtonElement>(view, ".composer__send");
+    const input = () => element<HTMLTextAreaElement>(view, "textarea");
+    // While the Run works, the send control follows the recorded preference:
+    // steering joins the current work, and the draft says so.
+    expect(send().textContent).toBe("Join");
+    expect(send().getAttribute("aria-label")).toBe("Join");
+    expect(input().placeholder).toBe("Join the current work…");
+    flush(() => setLocale("zh-CN"));
+    expect(send().textContent).toBe("补充");
+    expect(send().getAttribute("aria-label")).toBe("补充");
+    expect(input().placeholder).toBe("补充当前工作…");
+    flush(() => setLocale("en-US"));
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
@@ -468,6 +489,9 @@ describe("App live composer", () => {
     // one-shot mode of its own.
     expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
+    expect(send().textContent).toBe("Queue");
+    expect(send().getAttribute("aria-label")).toBe("Queue");
+    expect(input().placeholder).toBe("Queue for later…");
     type(view, "follow the setting");
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));

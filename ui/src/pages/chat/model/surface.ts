@@ -71,6 +71,8 @@ export interface ChatShellPorts {
     readFailed: Accessor<boolean>;
     error: Accessor<string | null>;
     retry: () => void;
+    /** Re-reads the Bots, Chats, Providers, and Models in place. */
+    recheck: () => Promise<void>;
     models: Accessor<Model[]>;
     providers: Accessor<Provider[]>;
   };
@@ -219,6 +221,7 @@ export interface ChatPageSurface {
     cancelTakeover: ChatRuntime["cancelTakeover"];
     refreshQuestions: () => void;
     refreshComputers: ChatRuntime["refreshComputers"];
+    refreshConversation: ChatRuntime["refreshConversation"];
     loadEarlierMessages: ChatRuntime["loadEarlierMessages"];
   };
 
@@ -356,6 +359,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       cancelTakeover: runtime.cancelTakeover,
       refreshQuestions: runtime.refreshAttention,
       refreshComputers: runtime.refreshComputers,
+      refreshConversation: runtime.refreshConversation,
       loadEarlierMessages: runtime.loadEarlierMessages,
     },
     notifications: {

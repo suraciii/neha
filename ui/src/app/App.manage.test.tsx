@@ -20,6 +20,7 @@ import {
   memoryOf,
   memoryPanel,
   memoryRow,
+  modelFollowSwitch,
   modelPicker,
   modelTrigger,
   openaiPreview,
@@ -37,8 +38,6 @@ import {
   openSettings,
   openSettingsSection,
   openSettingsSurface,
-  pickerRadio,
-  pickerRow,
   pickerRows,
   pickModel,
   pickThinking,
@@ -56,6 +55,7 @@ import {
   thinker,
   thinkingItem,
   thinkingItems,
+  toggleModelFollow,
   type,
   useView,
   type View,
@@ -264,23 +264,21 @@ describe("App management", () => {
     // The chooser lists the Models by Provider, each with what it can do; one
     // that cannot call tools cannot be chosen.
     const picker = openModelPicker(view);
-    expect(picker.querySelector(".bot-model__group")?.textContent).toBe("manual");
+    expect(picker.querySelector(".bot-model__group")?.getAttribute("aria-label")).toBe("manual");
     const models = pickerRows(picker);
-    expect(models).toHaveLength(3);
-    expect(models[0]?.textContent).toContain("Follow Space default");
-    expect(models[1]?.textContent).toContain("Atlas");
+    expect(models).toHaveLength(1);
+    expect(models[0]?.textContent).toContain("Atlas");
     // The chooser keeps the capability marks without the context metadata wall.
-    expect(models[1]?.querySelector(".model-caps")?.textContent).not.toContain("400K");
-    expect(models[1]?.querySelector('[aria-label="Reads images"]')).toBeTruthy();
-    expect(models[1]?.querySelector('[aria-label="Calls tools"]')).toBeTruthy();
-    expect(pickerRadio(models[2]!).disabled).toBe(true);
-    expect(models[2]?.getAttribute("title")).toBe("Cannot call tools");
+    expect(models[0]?.querySelector(".model-caps")?.textContent).not.toContain("400K");
+    expect(models[0]?.querySelector('[aria-label="Reads images"]')).toBeTruthy();
+    expect(models[0]?.querySelector('[aria-label="Calls tools"]')).toBeTruthy();
+    // The Model that cannot call tools is not offered at all.
+    expect(picker.textContent).not.toContain("Atlas mini");
 
-    // A choice saves at once and keeps the chooser open, so the thinking level
-    // can change in the same step. A Model that thinks names the levels it
-    // accepts, beside the Space's own default, which is where a Bot that names
-    // no level stays.
-    flush(() => fireEvent.click(pickerRadio(models[1]!)));
+    // Pinning the effective default is the follow switch turning off; it saves
+    // at once and keeps the chooser open, so the thinking level can change in
+    // the same step.
+    flush(() => fireEvent.click(modelFollowSwitch(picker)));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1" });
     expect(modelPicker()).toBeTruthy();
@@ -290,7 +288,7 @@ describe("App management", () => {
     const thinking = ensureModelPicker(view);
     const levels = thinkingItems(thinking);
     expect(levels).toHaveLength(4);
-    expect(levels[0]?.textContent).toContain("Follow default");
+    expect(levels[0]?.textContent).toContain("Default");
     flush(() => fireEvent.click(thinkingItem(thinking, "Medium")));
     await waitFor(() => expect(space.updates).toHaveLength(2));
     expect(space.updates[1]).toMatchObject({ bot: "b1", thinking: "medium" });
@@ -318,12 +316,14 @@ describe("App management", () => {
     await waitFor(() => expect(modelTrigger(view).textContent).toBe("Space default · runs at Low"));
     const picker = openModelPicker(view);
     const rows = pickerRows(picker);
-    expect(rows).toHaveLength(3);
-    expect(rows[1]?.textContent).toContain("Atlas");
-    expect(rows[2]?.querySelector('[aria-label="Reads images"]')).toBeNull();
-    expect(rows[2]?.textContent).toContain("deprecated");
-    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("true");
-    expect(picker.querySelector(".bot-model__effort-note")?.textContent).toContain("runs at Low");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Atlas");
+    expect(rows[1]?.querySelector('[aria-label="Reads images"]')).toBeNull();
+    expect(rows[1]?.textContent).toContain("deprecated");
+    expect(thinkingItem(picker, "Default").getAttribute("aria-pressed")).toBe("true");
+    expect(picker.querySelector(".bot-model__thinking-head .bot-model__muted")?.textContent).toBe(
+      "Low",
+    );
     expect(space.updates).toEqual([]);
   });
 
@@ -365,7 +365,7 @@ describe("App management", () => {
       },
     ];
     const view = await openBots();
-    pickModel(view, "Atlas");
+    toggleModelFollow(view);
     await waitFor(() => expect(space.updates).toHaveLength(1));
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
     pickThinking(view, "High");
@@ -1155,7 +1155,7 @@ describe("App management", () => {
     space.refuse.bot_update = new ProtocolError("forbidden", "The Space does not allow that.");
     const view = await openBots();
 
-    pickModel(view, "Atlas");
+    toggleModelFollow(view);
     await waitFor(() => expect(space.asked).toContain("bot_update"));
     // The row says what the Space holds, not what it refused.
     await waitFor(() =>
@@ -1997,7 +1997,7 @@ describe("App management", () => {
     const view = await openBots();
 
     // The Bot's own choice travels as the choice it made.
-    pickModel(view, "Atlas");
+    toggleModelFollow(view);
     await waitFor(() => expect(space.updates).toHaveLength(1));
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
     pickThinking(view, "High");
@@ -2019,7 +2019,7 @@ describe("App management", () => {
     // level by then, so going back to the default Model names none either: it
     // follows the Space's level instead of the default Model's cheapest.
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
-    pickModel(view, "Follow Space default");
+    toggleModelFollow(view);
     await waitFor(() => expect(space.updates).toHaveLength(4));
     expect(space.updates[3]).toMatchObject({ bot: "b1", reset_model: true });
     expect(space.updates[3]).not.toHaveProperty("model");
@@ -2039,11 +2039,11 @@ describe("App management", () => {
     expect(modelTrigger(view).textContent).toContain("Atlas · High");
     const picker = openModelPicker(view);
     expect(thinkingItem(picker, "High").getAttribute("aria-pressed")).toBe("true");
-    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("false");
+    expect(thinkingItem(picker, "Default").getAttribute("aria-pressed")).toBe("false");
 
     // Clearing only the level is a field of its own, and it leaves the Model
     // the Bot chose alone.
-    flush(() => fireEvent.click(thinkingItem(picker, "Follow default")));
+    flush(() => fireEvent.click(thinkingItem(picker, "Default")));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", reset_thinking: true });
     expect(space.updates[0]).not.toHaveProperty("thinking");
@@ -2055,7 +2055,7 @@ describe("App management", () => {
     expect(modelTrigger(view).textContent).not.toContain("High");
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
     const reopened = ensureModelPicker(view);
-    expect(thinkingItem(reopened, "Follow default").getAttribute("aria-pressed")).toBe("true");
+    expect(thinkingItem(reopened, "Default").getAttribute("aria-pressed")).toBe("true");
     await drain();
   });
 
@@ -2070,12 +2070,12 @@ describe("App management", () => {
     // follows the Space's default.
     expect(modelTrigger(view).textContent).toContain("Atlas");
     const picker = openModelPicker(view);
-    expect(pickerRadio(pickerRow(picker, "Follow Space default")).checked).toBe(false);
-    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("true");
+    expect(modelFollowSwitch(picker).checked).toBe(false);
+    expect(thinkingItem(picker, "Default").getAttribute("aria-pressed")).toBe("true");
 
     // Going back to the default Model names no level: the Bot keeps following
     // the Space's, which is what it was doing before it named a Model.
-    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "Follow Space default"))));
+    flush(() => fireEvent.click(modelFollowSwitch(picker)));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", reset_model: true });
     expect(space.updates[0]).not.toHaveProperty("model");
@@ -2860,7 +2860,7 @@ describe("App management", () => {
 
     // The write goes out, and the read that would bring the Bot back is held.
     space.holdRules("b1");
-    pickModel(view, "Atlas");
+    toggleModelFollow(view);
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", model: "m1" });
 

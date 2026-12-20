@@ -119,4 +119,31 @@ describe("ChatView stylesheet", () => {
     // shared .sr-only class now owns them for every such element.
     expect(rules.flatMap((rule) => [...declarationsOf(rule).keys()])).toEqual([]);
   });
+
+  it("sizes only the single-chat composer above the shared pill and token", () => {
+    // Measured in Chromium: the pill was 44/48 with 36/40 inner controls; the
+    // 48/52 single-line target belongs to a single Chat only, so a Group and a
+    // Thread keep the base scale and the global --h-composer token is never
+    // redefined here.
+    const pillRules = rulesWhere(
+      (rule) =>
+        rule.selectors.some((selector) => selector.endsWith(".composer__pill")) &&
+        declarationsOf(rule).has("min-height"),
+    );
+    const basePill = pillRules.find((rule) =>
+      rule.selectors.every((selector) => !selector.includes(".chat--single")),
+    );
+    const singlePill = pillRules.find((rule) =>
+      rule.selectors.some((selector) => selector.includes(".chat--single")),
+    );
+    if (!basePill || !singlePill) throw new Error("missing composer pill height rules");
+    expect(declarationsOf(basePill).get("min-height")).toBe("var(--h-composer)");
+    expect(declarationsOf(singlePill).get("min-height")).toBe(
+      "calc(var(--h-composer) + var(--sp-1))",
+    );
+    expect(singlePill.selectors).toEqual([".chat--single .composer__pill"]);
+    expect(rulesWhere((rule) => [...declarationsOf(rule).keys()].includes("--h-composer"))).toEqual(
+      [],
+    );
+  });
 });

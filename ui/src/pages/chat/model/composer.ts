@@ -162,11 +162,15 @@ export function createComposer(deps: ComposerDeps): Composer {
       // The Space refused the Message, so nothing was sent and the composer
       // takes its text back — in the Chat the reader is in, or the one they left
       // for, whose draft the page still holds.
+      const unknown = lostAcknowledgement(reason);
       if (deps.isCurrentChat(chat, generation)) {
-        deps.updateShell({ error: reason });
+        // A single Chat reports a lost receipt through the composer's own
+        // notice, never as the top Banner's definite failure; a Group keeps
+        // the shared Banner path.
+        if (isGroup(chat) || !unknown) deps.updateShell({ error: reason });
         await deps.refreshActive(chat, generation);
       }
-      return lostAcknowledgement(reason) ? "unknown" : "failed";
+      return unknown ? "unknown" : "failed";
     } finally {
       if (deps.isCurrentChat(chat, generation)) deps.updateChat({ submitting: false });
     }

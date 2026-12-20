@@ -386,6 +386,117 @@ describe("App with Files", () => {
     expect(alertText(view)).toBe("文件上传失败，请重试。");
   });
 
+  it("retries a known upload failure inline with the edited draft and its File", async () => {
+    const view = await openChat();
+    let calls = 0;
+    vi.spyOn(api, "uploadFile").mockImplementation(async (_chat, _file, name, mediaType) => {
+      calls += 1;
+      if (calls === 1) throw new ApiError(500, "internal", "boom");
+      return { ...notes, id: "f1", name, media_type: mediaType };
+    });
+    attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
+    type(view, "first try");
+    submit(view);
+
+    // The failure stays beside the draft and its File, not in the Chat's top
+    // Banner, and both are still editable.
+    await waitFor(() =>
+      expect(element(view, ".composer__failure-text").textContent).toBe(
+        "The file could not be uploaded. Try again.",
+      ),
+    );
+    expect(view.baseElement.querySelector(".banner--inchat")).toBeNull();
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("first try"),
+    );
+    expect(view.baseElement.querySelector(".attachment")?.textContent).toContain("notes.txt");
+
+    // The reader edits the draft, then retries from the inline action; the
+    // edited text and the same File are sent once.
+    type(view, "edited try");
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".composer__retry")));
+    await waitFor(() =>
+      expect(space.sent).toContainEqual({
+        chat: "h1",
+        text: "edited try",
+        file: "f1",
+        files: ["f1"],
+      }),
+    );
+    expect(calls).toBe(2);
+    expect(space.sent).toHaveLength(1);
+    await waitFor(() => expect(view.baseElement.querySelector(".composer__failure")).toBeNull());
+    expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("");
+    expect(view.baseElement.querySelector(".attachment")).toBeNull();
+  });
+
+  it("retries the restored draft and File after a known upload failure", async () => {
+    const view = await openChat();
+    let calls = 0;
+    vi.spyOn(api, "uploadFile").mockImplementation(async (_chat, _file, name, mediaType) => {
+      calls += 1;
+      if (calls === 1) throw new ApiError(500, "internal", "boom");
+      return { ...notes, id: "f1", name, media_type: mediaType };
+    });
+    attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
+    type(view, "original");
+    submit(view);
+
+    await waitFor(() =>
+      expect(element(view, ".composer__failure-text").textContent).toBe(
+        "The file could not be uploaded. Try again.",
+      ),
+    );
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("original"),
+    );
+    expect(view.baseElement.querySelector(".attachment")?.textContent).toContain("notes.txt");
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".composer__retry")));
+
+    await waitFor(() =>
+      expect(space.sent).toContainEqual({
+        chat: "h1",
+        text: "original",
+        file: "f1",
+        files: ["f1"],
+      }),
+    );
+    expect(calls).toBe(2);
+    expect(space.sent).toHaveLength(1);
+  });
+
+  it("does not offer Retry for a new draft after an old upload failure", async () => {
+    const view = await openChat();
+    let refuse!: (reason: unknown) => void;
+    vi.spyOn(api, "uploadFile").mockImplementation(
+      () =>
+        new Promise<FileSummary>((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
+    type(view, "first try");
+    submit(view);
+    await waitFor(() => expect(refuse).toBeTruthy());
+
+    // The reader has already written something else when the old upload fails.
+    type(view, "new draft");
+    refuse(new ApiError(500, "internal", "boom"));
+    await waitFor(() => expect(alertText(view)).toBe("The file could not be uploaded. Try again."));
+
+    // The shared Banner names the failure; the new draft has no Retry and was
+    // not sent.
+    expect(view.baseElement.querySelector(".composer__failure")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__retry")).toBeNull();
+    expect(space.sent).toEqual([]);
+    await drain();
+    expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("new draft");
+    expect(view.baseElement.querySelector(".attachment")).toBeNull();
+  });
+
   it("keeps a live preview for an inactive Chat while workspace previews load", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherMessages.push({
