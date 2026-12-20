@@ -537,7 +537,14 @@ pub(super) async fn read_push_notifications(
             "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
              r.message_id, r.origin, r.quiet, r.subagent, r.subagent_parent, \
              r.reply_id, \
-             m.reply_to_id AS source_reply_to_id \
+             m.reply_to_id AS source_reply_to_id, \
+             CASE WHEN EXISTS (SELECT 1 FROM run_actions a WHERE ",
+        )
+        .join_space("a", "r")
+        .push("a.run_id = r.run_id AND a.server_id IS NULL AND a.tool = ")
+        .bind(neha::tool::PRESENT_CARD)
+        .push(
+            " AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card \
              FROM runs r LEFT JOIN messages m ON ",
         )
         .join_space("m", "r")

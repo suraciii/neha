@@ -3,6 +3,7 @@ import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } fr
 import type { Card, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/interaction";
+import { sameJson } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
@@ -17,18 +18,26 @@ import "./ViewCard.css";
 export interface ViewCardProps {
   card: Card;
   /**
-   * Pre-fills the conversation composer with a `prompt` action's visible text.
-   * Omitted on read-only Conversations, archived Boards, or when the viewer
-   * lacks Post authority, which hides `prompt` actions while keeping `copy`.
+   * Appends or fills a `prompt` action's visible text into the conversation
+   * composer. Omitted on read-only Conversations, archived Boards, model-blocked
+   * Chats, or inert composers, which hides `prompt` actions while keeping `copy`.
    */
   onPrompt?: (text: string) => void;
+}
+
+function formatMeterNumber(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  return String(Number(value.toFixed(2)));
 }
 
 // One declarative presentational Card rendered directly from Neha's closed
 // catalog of paper-ink primitives: zero eval, zero iframe, no raw HTML, remote
 // images, or unsafe URL schemes.
 export default function ViewCard(props: ViewCardProps) {
-  const parsed = createMemo(() => viewCardReference(props.card));
+  const titleId = createUniqueId();
+  const parsed = createMemo(() => viewCardReference(props.card), {
+    equals: sameJson,
+  });
 
   return (
     <Show when={parsed()} fallback={<CardPlaceholder kind={props.card.kind} />}>
@@ -38,9 +47,11 @@ export default function ViewCard(props: ViewCardProps) {
             (action) => action.kind !== "prompt" || props.onPrompt !== undefined,
           );
         return (
-          <article class="view-card" data-view-card="" tabindex={-1}>
+          <section class="view-card" data-view-card="" aria-labelledby={titleId}>
             <header class="view-card__head">
-              <h3 class="view-card__title">{view().title}</h3>
+              <h3 class="view-card__title" id={titleId}>
+                {view().title}
+              </h3>
               <Show when={view().subtitle}>
                 {(subtitle) => <p class="view-card__subtitle">{subtitle()}</p>}
               </Show>
@@ -55,7 +66,7 @@ export default function ViewCard(props: ViewCardProps) {
                 </For>
               </footer>
             </Show>
-          </article>
+          </section>
         );
       }}
     </Show>
@@ -70,12 +81,21 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
   switch (node.kind) {
     case "divider":
       return <hr class="view-card__divider" />;
-    case "row":
-      return <div class="view-card__row">{renderNodes(node.items, cardTitle)}</div>;
+    case "row": {
+      const badgesOnly = node.items.every((item) => item.kind === "badge");
+      return (
+        <div
+          class={badgesOnly ? "view-card__row view-card__row--badges" : "view-card__row"}
+          data-count={String(node.items.length)}
+        >
+          {renderNodes(node.items, cardTitle)}
+        </div>
+      );
+    }
     case "text":
       return (
         <div class={node.muted ? "view-card__text view-card__text--muted" : "view-card__text"}>
-          <Markdown text={node.text} />
+          <Markdown text={node.text} headingBase={4} />
         </div>
       );
     case "metric": {
@@ -105,27 +125,30 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
     case "badge":
       return (
         <Badge tone={node.tone ?? "neutral"} class="view-card__badge">
-          {node.label}
+          <span class="view-card__badge-label" title={node.label}>
+            {node.label}
+          </span>
         </Badge>
       );
-    case "meter":
+    case "meter": {
+      const reading =
+        node.value_text ?? `${formatMeterNumber(node.value)} / ${formatMeterNumber(node.max)}`;
       return (
         <div class="view-card__meter">
           <div class="view-card__meter-head">
             <span class="view-card__meter-label">{node.label}</span>
-            <span class="view-card__meter-value">
-              {node.value_text ?? `${node.value} / ${node.max}`}
-            </span>
+            <span class="view-card__meter-value">{reading}</span>
           </div>
           <Meter
             label={node.label}
             value={node.value}
             max={node.max}
             tone={node.tone ?? undefined}
-            valueText={node.value_text ?? undefined}
+            valueText={reading}
           />
         </div>
       );
+    }
     case "tabs":
       return <CardTabs label={cardTitle} items={node.items} />;
     case "fold":
@@ -145,7 +168,6 @@ function CardTabs(props: { label: string; items: readonly ViewCardTab[] }) {
   const [selected, setSelected] = createSignal(0);
   const groupId = createUniqueId();
   const activeIndex = () => Math.min(selected(), Math.max(0, props.items.length - 1));
-  const activeTab = () => props.items[activeIndex()];
 
   return (
     <div class="view-card__tabs">
@@ -163,17 +185,18 @@ function CardTabs(props: { label: string; items: readonly ViewCardTab[] }) {
           )}
         </For>
       </TabBar>
-      <Show when={activeTab()}>
-        {(tab) => (
+      <For each={props.items}>
+        {(tab, index) => (
           <TabPanel
             class="view-card__tabpanel"
-            id={`${groupId}-panel-${activeIndex()}`}
-            labelledBy={`${groupId}-tab-${activeIndex()}`}
+            id={`${groupId}-panel-${index()}`}
+            labelledBy={`${groupId}-tab-${index()}`}
+            hidden={activeIndex() !== index()}
           >
-            {renderNodes(tab().body, props.label)}
+            {renderNodes(tab.body, props.label)}
           </TabPanel>
         )}
-      </Show>
+      </For>
     </div>
   );
 }
@@ -212,6 +235,7 @@ function CardActionControl(props: { action: ViewCardAction; onPrompt?: (text: st
                 variant="quiet"
                 size="sm"
                 icon={icon()}
+                title={copy().text}
                 data-state={state()}
                 onClick={() => void feedback.copy(copy().text)}
               >

@@ -681,11 +681,10 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 Follow::Waiting => return Ok(()),
             };
             let status = view.status;
-            if status == neha::record::RunStatus::Succeeded && view.reply.is_some() {
-                println!(
-                    "{}",
-                    reply_text(&credential, conversation, &view, false).await?
-                );
+            if status == neha::record::RunStatus::Succeeded
+                && let Some(rendered) = reply_text(&credential, conversation, &view, false).await?
+            {
+                println!("{rendered}");
             }
             println!("  run {run} ({})", status.as_str());
             print_uploaded_files(&uploaded);
@@ -1424,11 +1423,10 @@ async fn report_finished_run(
     in_group: bool,
 ) -> Result<()> {
     let status = view.status;
-    if status == neha::record::RunStatus::Succeeded && view.reply.is_some() {
-        println!(
-            "{}",
-            reply_text(credential, conversation, view, in_group).await?
-        );
+    if status == neha::record::RunStatus::Succeeded
+        && let Some(rendered) = reply_text(credential, conversation, view, in_group).await?
+    {
+        println!("{rendered}");
     }
     println!("  run {run} ({})", status.as_str());
     if status == neha::record::RunStatus::Cancelled {
@@ -1979,17 +1977,24 @@ fn is_one_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
-/// Reads the text of the Message a finished run replied with, followed by the
-/// Cards the Run staged: an invitation or a handed-back step is its own
-/// Message under the same Run, written before the reply, and the app shows it
-/// in the stream, so a terminal lists it under the reply text.
+/// Reads the text of the Message a finished run replied with, together with
+/// any Cards the Run staged (including card-only Runs whose `reply` is `None`).
 async fn reply_text(
     credential: &Credential,
     chat: Id,
     run: &RunShowResult,
     group: bool,
-) -> Result<String> {
-    let reply = run.reply.context("the run has no reply Message")?;
+) -> Result<Option<String>> {
+    let mut card_blocks = Vec::new();
+    for staged in run_card_messages(credential, chat, run, group).await? {
+        let rows = card_rows(&staged, false);
+        if !rows.is_empty() {
+            card_blocks.push(rows.join("\n"));
+        }
+    }
+    let Some(reply) = run.reply else {
+        return Ok((!card_blocks.is_empty()).then(|| card_blocks.join("\n\n")));
+    };
     let page: MessagePage = if group {
         client::command_typed(
             credential,
@@ -2022,22 +2027,20 @@ async fn reply_text(
         .iter()
         .find(|message| message.id == reply)
         .with_context(|| format!("the reply Message {reply} is not in the Chat"))?;
-    // The reply itself carries no Card in practice; its rows come last so a
-    // Card that ever sits there is still shown once, after the staged ones.
-    let mut cards = Vec::new();
-    for staged in run_card_messages(credential, chat, run, group).await? {
-        cards.extend(card_rows(&staged, false));
+    let reply_cards = card_rows(message, false);
+    if !reply_cards.is_empty() {
+        card_blocks.push(reply_cards.join("\n"));
     }
-    cards.extend(card_rows(message, false));
-    if cards.is_empty() {
-        return Ok(message.text.clone());
+    if card_blocks.is_empty() {
+        return Ok(Some(message.text.clone()));
     }
     let text = message.text.trim_end();
-    Ok(if text.is_empty() {
-        cards.join("\n")
+    let cards = card_blocks.join("\n\n");
+    Ok(Some(if text.is_empty() {
+        cards
     } else {
-        format!("{text}\n{}", cards.join("\n"))
-    })
+        format!("{text}\n{cards}")
+    }))
 }
 
 /// The Messages carrying a Card that one Run wrote before its reply, in

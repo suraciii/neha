@@ -2,9 +2,13 @@
 // for. Every branch runs against the owner object that holds its state; the
 // fold itself owns no state and makes no read on its own.
 import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/api";
-import { approvalAudience, approvalRequested, readOutgoingDraftValues } from "@/shared/lib/chat";
+import {
+  approvalAudience,
+  approvalRequested,
+  readOutgoingDraftValues,
+  viewCardSummary,
+} from "@/shared/lib/chat";
 import { usageFrom } from "@/shared/lib/usage";
-import { viewCardSummary } from "@/shared/ui/ViewCard";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";

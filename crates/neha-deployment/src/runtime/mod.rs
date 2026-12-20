@@ -111,6 +111,10 @@ pub struct DeploymentRuntime {
     /// rotates through pending Spaces instead of retrying only the oldest.
     #[cfg(feature = "postgres")]
     pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
+    /// Cached probe for the additive cross-Space wakeup scan function for this
+    /// deployment's compute pool. `None` probes before the next scan.
+    #[cfg(feature = "postgres")]
+    pub(crate) wake_scan_fast_path: std::sync::Mutex<Option<bool>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Per-Space gates serializing runtime publication against orphan-opening
@@ -1841,6 +1845,8 @@ impl DeploymentRuntime {
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
+            #[cfg(feature = "postgres")]
+            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2339,6 +2345,8 @@ impl DeploymentRuntime {
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
+            #[cfg(feature = "postgres")]
+            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2780,6 +2788,8 @@ impl DeploymentRuntime {
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
+            #[cfg(feature = "postgres")]
+            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),

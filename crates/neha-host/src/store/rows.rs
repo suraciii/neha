@@ -9,17 +9,19 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::OAuthTokenAuthMethod;
 use neha::seq::Seq;
+#[cfg(any(test, feature = "test-support"))]
 use neha::usage::Usage;
 use neha_sql::db::DbRow;
 use serde::de::DeserializeOwned;
 
 use crate::store::{
-    HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
-    HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostMcpOAuthClientRecord,
-    HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings, HostProviderRecord,
-    HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation,
-    HostSpaceMember, SpaceInvitationKind,
+    HostAccount, HostAuthenticator, HostDeploymentConfig, HostError, HostIdentity, HostInvitation,
+    HostMcpOAuthClientRecord, HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings,
+    HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::store::{HostComputeUsageRow, HostDeploymentUsageRow};
 
 pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
     Ok(HostAccount {
@@ -213,6 +215,7 @@ pub(crate) fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
     Ok(HostDeploymentUsageRow {
         id: row.get_id("id")?,
@@ -237,6 +240,7 @@ pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow, sqlx::Error> {
     Ok(HostComputeUsageRow {
         id: row.get_id("id")?,

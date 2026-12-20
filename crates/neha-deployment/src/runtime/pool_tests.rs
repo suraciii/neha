@@ -2174,6 +2174,131 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_scanner() {
+    let Some(mut fixture) = PgFixture::open_isolated().await else {
+        return;
+    };
+    let space_a = Id::new();
+    let space_b = Id::new();
+    fixture
+        .seed_space(space_a, "wake-fallback-a", &fixture.pool_a, "active")
+        .await;
+    fixture
+        .seed_space(space_b, "wake-fallback-b", &fixture.pool_a, "active")
+        .await;
+    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    fixture
+        .hosting
+        .gateway_url
+        .set(gateway.base.clone())
+        .unwrap();
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
+        fixture.control.clone(),
+        "127.0.0.1:1".to_owned(),
+        &fixture.pool_a,
+    )
+    .await
+    .unwrap();
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::Space, node);
+        runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
+    });
+
+    // 1. The function exists but the runtime role lost EXECUTE: the probe
+    // selects the per-Space loop before the scanner transaction opens, so the
+    // old path commits successfully instead of failing with 25P02.
+    sqlx::query("REVOKE EXECUTE ON FUNCTION neha_due_wakeups(INT) FROM neha_runtime")
+        .execute(&fixture.admin)
+        .await
+        .expect("the function EXECUTE grant is revoked");
+    seed_due_wakeup(&fixture.pool, space_a).await;
+    fixture
+        .hosting
+        .cluster_round(true, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .expect("the permission-denied fallback succeeds");
+    fixture.hosting.wait_for_background_wakes_for_test().await;
+    let calls = gateway.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "only the due Space is woken through the old per-Space path"
+    );
+    assert_eq!(calls[0].path, format!("/internal/spaces/{space_a}/wake"));
+
+    // 2. The function is missing entirely (N-1 schema): drop it, clear the
+    // cached probe, and verify a second scan also succeeds through the old
+    // path inside a fresh scanner transaction.
+    clear_due_wakeup(&fixture.pool, space_a).await;
+    sqlx::query("DROP FUNCTION neha_due_wakeups(INT)")
+        .execute(&fixture.admin)
+        .await
+        .expect("the additive wakeup function is dropped");
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        *runtime
+            .wake_scan_fast_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    });
+    seed_due_wakeup(&fixture.pool, space_b).await;
+    fixture
+        .hosting
+        .cluster_round(true, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .expect("the missing-function fallback succeeds");
+    fixture.hosting.wait_for_background_wakes_for_test().await;
+    let calls = gateway.calls();
+    assert_eq!(
+        calls.len(),
+        2,
+        "the missing-function fallback wakes the second due Space"
+    );
+    assert_eq!(calls[1].path, format!("/internal/spaces/{space_b}/wake"));
+
+    // 3. The Worker cleanup retry also falls back to the per-Space lookup when
+    // the additive scan function is missing.
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space_b)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO space_leases (space_id, owner_pod_id, fencing_token) \
+         VALUES ($1, NULL, 3) \
+         ON CONFLICT(space_id) DO UPDATE SET owner_pod_id = NULL, fencing_token = 3",
+    )
+    .bind(*space_b.as_uuid())
+    .execute(tx.conn_mut())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO space_worker_cleanups (space_id, epoch, keep_data, created_at) \
+         VALUES ($1, 3, true, 1) \
+         ON CONFLICT(space_id) DO UPDATE SET epoch = 3, keep_data = true",
+    )
+    .bind(*space_b.as_uuid())
+    .execute(tx.conn_mut())
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    fixture
+        .hosting
+        .retry_pending_worker_cleanups()
+        .await
+        .expect("the fallback Worker cleanup retry succeeds");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
+            .bind(*space_b.as_uuid())
+            .fetch_one(&fixture.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "the fallback retry clears the pool's pending Worker cleanup"
+    );
+    fixture.cleanup().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
     let Some(fixture) = PgFixture::open().await else {
         return;

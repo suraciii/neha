@@ -252,11 +252,15 @@ jobs:
             for ($i = 0; $i -lt 60; $i++) {
               Start-Sleep -Milliseconds 500
               if (Test-Path $remoteOut) {
-                $match = Select-String -Path $remoteOut -Pattern "Open in a browser: (\S+)" | Select-Object -First 1
+                $match = Select-String -Path $remoteOut -Pattern "(?:Local browser|Open in a browser): (https?://\S+)" | Select-Object -First 1
                 if ($match) { $url = $match.Matches[0].Groups[1].Value; break }
               }
             }
-            if (-not $url) { throw "the remote Space did not print a browser URL" }
+            if (-not $url) {
+              Get-Content $remoteOut -ErrorAction SilentlyContinue | Write-Host
+              Get-Content $remoteErr -ErrorAction SilentlyContinue | Write-Host
+              throw "the remote Space did not print a browser URL"
+            }
             Write-Host "remote Space URL: $url"
             if ($space.HasExited) {
               Get-Content $remoteOut -ErrorAction SilentlyContinue | Write-Host
@@ -557,7 +561,7 @@ jobs:
           url=""
           for _ in $(seq 1 60); do
             if [ -f "$remote_stdout" ]; then
-              url="$(awk '/Open in a browser: http/ { sub(/^.*Open in a browser: /, ""); print; exit }' "$remote_stdout")"
+              url="$(awk '/(Local browser|Open in a browser): https?:\/\// { sub(/^.*(Local browser|Open in a browser): /, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$remote_stdout")"
             fi
             if [ -n "$url" ]; then break; fi
             if ! kill -0 "$space_pid" 2>/dev/null; then break; fi

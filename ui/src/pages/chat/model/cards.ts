@@ -255,16 +255,24 @@ export function readCard(value: unknown): Card | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (typeof record.kind !== "string" || record.kind.trim() === "") return null;
+  // Preserve absent optional fields as omitted (matching Rust's CardData wire
+  // projection with `skip_serializing_if = "Option::is_none"`) while keeping
+  // explicit `null` when present, so equal live events and refreshes compare
+  // equal under `sameJson` and preserve mounted Card state.
   return {
     kind: record.kind,
-    file: typeof record.file === "string" ? record.file : null,
-    input: record.input,
-    result: record.result,
-    csp: typeof record.csp === "string" ? record.csp : null,
-    // The server and permissions an `app` Card's resource brought. The Space
-    // leaves a field out when it recorded none, so a Card that names no server
-    // keeps exactly the keys it arrived with: a refresh's equal Message still
-    // keeps its row, and its app's frame, instead of remounting it.
+    ...(typeof record.file === "string"
+      ? { file: record.file }
+      : record.file === null
+        ? { file: null }
+        : {}),
+    ...(record.input !== undefined ? { input: record.input } : {}),
+    ...(record.result !== undefined ? { result: record.result } : {}),
+    ...(typeof record.csp === "string"
+      ? { csp: record.csp }
+      : record.csp === null
+        ? { csp: null }
+        : {}),
     ...(typeof record.server === "string" && record.server !== "" ? { server: record.server } : {}),
     ...(Array.isArray(record.permissions)
       ? {

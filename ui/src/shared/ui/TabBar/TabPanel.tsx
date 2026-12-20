@@ -7,6 +7,7 @@ export interface TabPanelProps {
   id?: string;
   labelledBy?: string;
   tabIndex?: number;
+  hidden?: boolean;
   class?: string;
   children?: JSX.Element;
 }
@@ -19,6 +20,7 @@ export function TabPanel(props: TabPanelProps) {
       class={["tab-panel", props.class ?? ""].filter(Boolean).join(" ")}
       aria-labelledby={props.labelledBy}
       tabindex={props.tabIndex ?? 0}
+      hidden={props.hidden}
     >
       {props.children}
     </div>

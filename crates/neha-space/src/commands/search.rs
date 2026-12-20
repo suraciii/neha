@@ -220,7 +220,8 @@ pub(super) async fn search(
         {
             return None;
         }
-        let snippet = search_snippet(&message.text, &needle)?;
+        let searchable = neha_record::state::chats::searchable_message_text(message);
+        let snippet = search_snippet(&searchable, &needle)?;
         Some(SearchResult {
             id: message.id,
             place: Some(message.chat),
@@ -256,7 +257,10 @@ pub(super) async fn search(
             place: Some(file.chat),
             message: carrier.map(|message| message.id),
             title: Some(file.name.clone()),
-            snippet: carrier.and_then(|message| search_preview(&message.text)),
+            snippet: carrier.and_then(|message| {
+                let searchable = neha_record::state::chats::searchable_message_text(message);
+                search_preview(&searchable)
+            }),
             author: Some(file.author),
             acting: file.acting,
             at: Some(file.at),
@@ -778,5 +782,49 @@ mod tests {
             snippet.contains("# code"),
             "a window inside a fence must not strip the code's marker: {snippet}"
         );
+    }
+
+    #[test]
+    fn searchable_message_text_includes_view_card_content() {
+        let message = neha_record::state::MessageView {
+            id: neha::id::Id::new(),
+            chat: neha::id::Id::new(),
+            author: neha::record::Author::Bot(neha::id::Id::new()),
+            acting: None,
+            text: String::new(),
+            file: None,
+            files: Vec::new(),
+            card: Some(neha::record::CardData {
+                kind: neha::record::VIEW_CARD_KIND.to_owned(),
+                file: None,
+                input: Some(serde_json::json!({
+                    "title": "Release readiness",
+                    "body": [{"kind": "detail", "label": "Region", "value": "eu-west-1"}],
+                })),
+                result: None,
+                csp: None,
+                server: None,
+                permissions: None,
+                question: None,
+                task: None,
+            }),
+            app_context: Vec::new(),
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            thread_id: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        };
+        let searchable = neha_record::state::chats::searchable_message_text(&message);
+        let snippet = search_snippet(&searchable, "eu-west-1").expect("matches card detail");
+        assert!(snippet.contains("eu-west-1"));
     }
 }

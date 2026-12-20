@@ -327,7 +327,14 @@ pub async fn read_projection_snapshot(
             }
             Ok(ReadResponse::Tasks(tasks))
         }
-        ReadRequest::OutcomeTasks { owner, floor } => {
+        ReadRequest::OutcomeTasks {
+            owner,
+            floor,
+            after,
+            limit,
+        } => {
+            let limit = read_limit(Some(limit))?
+                .ok_or_else(|| corrupt("outcome task page limit is missing"))?;
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
@@ -339,7 +346,17 @@ pub async fn read_projection_snapshot(
             if let Some(floor) = floor {
                 q.push(" AND changed_seq > ").bind(floor.as_i64());
             }
-            q.push(" ORDER BY changed_seq DESC, task_id DESC");
+            if let Some((changed_seq, task)) = after {
+                q.push(" AND (changed_seq < ")
+                    .bind(changed_seq.as_i64())
+                    .push(" OR (changed_seq = ")
+                    .bind(changed_seq.as_i64())
+                    .push(" AND task_id < ")
+                    .bind(task)
+                    .push("))");
+            }
+            q.push(" ORDER BY changed_seq DESC, task_id DESC LIMIT ")
+                .bind(limit);
             let mut tasks = Vec::new();
             for row in exec.fetch_all(q).await? {
                 tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
@@ -823,8 +840,8 @@ pub async fn read_projection_snapshot(
         ReadRequest::Compaction { chat, thread, bot } => Ok(ReadResponse::Compaction(Box::new(
             read_compaction(exec, chat, thread, bot).await?,
         ))),
-        ReadRequest::Questions { chat } => Ok(ReadResponse::Questions(
-            read_questions_in(exec, chat).await?,
+        ReadRequest::Questions { chat, limit } => Ok(ReadResponse::Questions(
+            read_questions_in(exec, chat, limit).await?,
         )),
         ReadRequest::Question { question } => Ok(ReadResponse::Question(Box::new(
             read_question(exec, question).await?,
@@ -992,23 +1009,37 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksByAssignee { bot } => {
-            let mut q = exec.sql();
-            q.push("SELECT ")
-                .push(TASK_COLUMNS)
-                .push(" FROM tasks")
-                .indexed_by("tasks_assignee")
-                .push(" WHERE ")
-                .where_space()
-                .push("assignee_id = ")
-                .bind(bot)
-                .push(" ORDER BY task_id ASC");
-            let tasks = exec
-                .fetch_all(q)
-                .await?
-                .iter()
-                .map(|row| TaskRow::from_db_row(row)?.into_view())
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ReadResponse::Tasks(tasks))
+            let batch = read_batch_rows()?;
+            let mut after: Option<Id> = None;
+            let mut assignments = Vec::new();
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT task_id, group_id FROM tasks")
+                    .indexed_by("tasks_assignee")
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("assignee_id = ")
+                    .bind(bot);
+                if let Some(after) = after {
+                    q.push(" AND task_id > ").bind(after);
+                }
+                q.push(" ORDER BY task_id ASC LIMIT ").bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    assignments.push(TaskAssignment {
+                        task: required_id(row.col_str(0)?)?,
+                        group: required_id(row.col_str(1)?)?,
+                    });
+                }
+                if let Some(last) = rows.last() {
+                    after = Some(required_id(last.col_str(0)?)?);
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::TaskAssignments(assignments))
         }
         ReadRequest::TaskStateCounts { groups } => {
             let groups = sorted_unique_ids(groups);
@@ -1218,38 +1249,55 @@ pub async fn read_projection_snapshot(
                 .transpose()?;
             Ok(ReadResponse::VaultRequest(Box::new(view)))
         }
-        ReadRequest::VaultRequestsInChat { acting, chat } => {
-            let batch = read_batch_rows()?;
-            let mut requests = Vec::new();
-            let mut after: Option<i64> = None;
-            loop {
-                let mut q = exec.sql();
-                q.push("SELECT ")
-                    .push(VAULT_REQUEST_COLUMNS)
-                    .push(" FROM vault_requests")
-                    .indexed_by("vault_requests_acting_chat_seq")
-                    .push(" WHERE ")
-                    .where_space()
-                    .push("acting_id = ")
-                    .bind(acting)
-                    .push(" AND chat_id = ")
-                    .bind(chat);
-                if let Some(after) = after {
-                    q.push(" AND seq > ").bind(after);
-                }
-                q.push(" ORDER BY seq ASC LIMIT ").bind(batch);
-                let rows = exec.fetch_all(q).await?;
-                let count = rows.len();
-                for row in &rows {
-                    requests.push(VaultRequestRow::from_db_row(row)?.into_view()?);
-                }
-                if let Some(last) = rows.last() {
-                    after = Some(last.get_i64("seq")?);
-                }
-                if count < READ_BATCH_ROWS {
-                    break;
+        ReadRequest::VaultRequestsInChat {
+            acting,
+            chat,
+            limit,
+        } => {
+            let limit = i64::try_from(history_list_limit(limit))
+                .map_err(|_| corrupt("vault request list limit"))?;
+            let mut latest_q = exec.sql();
+            latest_q
+                .push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests")
+                .indexed_by("vault_requests_acting_chat_seq")
+                .push(" WHERE ")
+                .where_space()
+                .push("acting_id = ")
+                .bind(acting)
+                .push(" AND chat_id = ")
+                .bind(chat)
+                .push(" ORDER BY seq DESC LIMIT ")
+                .bind(limit);
+            let mut latest = exec.fetch_all(latest_q).await?;
+            latest.reverse();
+            let mut pending_q = exec.sql();
+            pending_q
+                .push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests")
+                .indexed_by("vault_requests_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push("acting_id = ")
+                .bind(acting)
+                .push(" AND chat_id = ")
+                .bind(chat)
+                .push(
+                    " AND saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 \
+                     AND granted_entry_id IS NULL ORDER BY seq ASC",
+                );
+            let pending = exec.fetch_all(pending_q).await?;
+            let mut seen = HashSet::new();
+            let mut requests = Vec::with_capacity(latest.len() + pending.len());
+            for row in latest.iter().chain(pending.iter()) {
+                let view = VaultRequestRow::from_db_row(row)?.into_view()?;
+                if seen.insert(view.request) {
+                    requests.push(view);
                 }
             }
+            requests.sort_by_key(|view| view.seq.as_i64());
             Ok(ReadResponse::VaultRequests(requests))
         }
         ReadRequest::PendingVaultRequests {

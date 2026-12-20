@@ -49,6 +49,8 @@ use neha_record_sql::store::read::MessagePageQuery;
 
 /// The most recent unread Board Task results one attention answer lists.
 const MAX_RECENT_OUTCOMES: usize = 8;
+/// Terminal Task rows one digest page inspects while looking for visible outcomes.
+const OUTCOME_TASK_BATCH_ROWS: usize = 32;
 /// The most Messages one outcome's Thread read inspects.
 const OUTCOME_THREAD_LIMIT: usize = 128;
 /// The longest Task title, Board name, or Thread message an outcome carries.
@@ -202,52 +204,72 @@ pub(crate) async fn outcome_candidates(
 ) -> Result<Vec<OutcomeCandidate>, ApiError> {
     // The projection narrows to this User's terminal Tasks above the digest
     // cursor; the readable-container check below still owns access.
-    let tasks = context
-        .store
-        .reader()
-        .terminal_tasks_for_owner(account, floor)
-        .await
-        .map_err(store_error)?;
-    let state = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
     let mut candidates = Vec::new();
-    for task in tasks {
-        if task.owner != account {
-            continue;
+    let mut after: Option<(Seq, Id)> = None;
+    loop {
+        let tasks = context
+            .store
+            .reader()
+            .terminal_tasks_for_owner_page(account, floor, after, OUTCOME_TASK_BATCH_ROWS)
+            .await
+            .map_err(store_error)?;
+        let page_len = tasks.len();
+        if tasks.is_empty() {
+            break;
         }
-        if !matches!(task.state, TaskState::Completed | TaskState::Failed) {
-            continue;
-        }
-        if floor.is_some_and(|seen| task.changed_seq <= seen) {
-            continue;
-        }
-        if !state.reads_conversation(task.group, account) {
-            continue;
-        }
-        let board_name = match state.boards.get(&task.group) {
-            Some(board) => {
-                if board.archived {
+        {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            for task in &tasks {
+                if task.owner != account {
                     continue;
                 }
-                board.name.clone()
+                if !matches!(task.state, TaskState::Completed | TaskState::Failed) {
+                    continue;
+                }
+                if floor.is_some_and(|seen| task.changed_seq <= seen) {
+                    continue;
+                }
+                if !state.reads_conversation(task.group, account) {
+                    continue;
+                }
+                let board_name = match state.boards.get(&task.group) {
+                    Some(board) => {
+                        if board.archived {
+                            continue;
+                        }
+                        board.name.clone()
+                    }
+                    None => match state.groups.get(&task.group) {
+                        Some(group) => group.name.clone(),
+                        None => continue,
+                    },
+                };
+                candidates.push(OutcomeCandidate {
+                    board: task.group,
+                    board_name,
+                    task: task.task,
+                    root_message: task.root_message,
+                    thread: task.thread,
+                    state: task.state,
+                    created: task.created,
+                    changed_seq: task.changed_seq,
+                });
+                if candidates.len() >= MAX_RECENT_OUTCOMES {
+                    break;
+                }
             }
-            None => match state.groups.get(&task.group) {
-                Some(group) => group.name.clone(),
-                None => continue,
-            },
-        };
-        candidates.push(OutcomeCandidate {
-            board: task.group,
-            board_name,
-            task: task.task,
-            root_message: task.root_message,
-            thread: task.thread,
-            state: task.state,
-            created: task.created,
-            changed_seq: task.changed_seq,
-        });
+        }
+        let last = tasks.last().map(|task| (task.changed_seq, task.task));
+        if candidates.len() >= MAX_RECENT_OUTCOMES || page_len < OUTCOME_TASK_BATCH_ROWS {
+            break;
+        }
+        match last {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
     }
     candidates.sort_by(|left, right| {
         right
@@ -299,10 +321,16 @@ async fn enrich_outcomes(
             .await
             .ok();
         let messages = page.map(|page| page.messages).unwrap_or_default();
+        let message_line = |message: &neha_record::state::MessageView, limit: usize| {
+            short_field(&message.text, limit).or_else(|| {
+                neha_record::state::chats::view_card_summary(message.card.as_ref())
+                    .and_then(|summary| short_field(&summary, limit))
+            })
+        };
         let mut title = messages
             .iter()
             .find(|message| message.id == candidate.root_message)
-            .and_then(|message| short_field(&message.text, OUTCOME_TITLE_CHARS));
+            .and_then(|message| message_line(message, OUTCOME_TITLE_CHARS));
         // A Thread longer than the page keeps its title by point-reading the
         // root Message that fell outside the tail.
         if title.is_none() {
@@ -311,14 +339,14 @@ async fn enrich_outcomes(
                 .await
                 .ok()
                 .flatten()
-                .and_then(|message| short_field(&message.text, OUTCOME_TITLE_CHARS));
+                .and_then(|message| message_line(&message, OUTCOME_TITLE_CHARS));
         }
         let result_hint = if full {
             messages
                 .iter()
                 .rev()
                 .filter(|message| matches!(message.author, Author::Bot(_)))
-                .find_map(|message| short_field(&message.text, OUTCOME_HINT_CHARS))
+                .find_map(|message| message_line(message, OUTCOME_HINT_CHARS))
         } else {
             None
         };

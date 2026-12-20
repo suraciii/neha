@@ -557,6 +557,90 @@ pub struct HostComputeUsageRow {
     pub day_key: String,
 }
 
+/// Aggregated Deployment Model usage across a filtered period.
+///
+/// Every token total follows [`neha::usage::Usage::budgeted`] where the report
+/// counts budgeted tokens, so `reasoning` never enters `daily.tokens`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostModelUsageAggregate {
+    pub calls: u64,
+    pub usage: neha::usage::Usage,
+    pub cost_micro_usd: u64,
+    pub cache_savings_micro_usd: u64,
+    pub daily: Vec<HostModelDayUsage>,
+    pub spaces: Vec<HostSpaceModelUsage>,
+    pub models: Vec<HostModelUsageGroup>,
+}
+
+/// One day's aggregated Deployment Model usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostModelDayUsage {
+    pub day: String,
+    pub calls: u64,
+    /// Sum of `uncached_input + cache_read + cache_write + output` (no reasoning).
+    pub tokens: u64,
+    pub cost_micro_usd: u64,
+}
+
+/// One Space's aggregated Deployment Model usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostSpaceModelUsage {
+    pub space_id: Id,
+    pub calls: u64,
+    pub usage: neha::usage::Usage,
+    pub cost_micro_usd: u64,
+}
+
+/// One `(provider_id, model_name)` Deployment Model usage total.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostModelUsageGroup {
+    pub provider_id: Id,
+    pub model_name: String,
+    pub calls: u64,
+    pub usage: neha::usage::Usage,
+    pub cost_micro_usd: u64,
+    pub cache_savings_micro_usd: u64,
+}
+
+/// Aggregated Hosted Compute usage across a filtered period.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostComputeUsageAggregate {
+    pub cost_micro_usd: u64,
+    pub seconds: u64,
+    /// Sum over every Space's `COUNT(DISTINCT session_id)`.
+    pub sessions: u64,
+    pub daily: Vec<HostComputeDayUsage>,
+    pub spaces: Vec<HostComputeSpaceUsage>,
+    pub computers: Vec<HostComputerUsageGroup>,
+}
+
+/// One day's aggregated Hosted Compute usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostComputeDayUsage {
+    pub day: String,
+    pub cost_micro_usd: u64,
+    pub seconds: u64,
+}
+
+/// One Space's aggregated Hosted Compute usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostComputeSpaceUsage {
+    pub space_id: Id,
+    pub cost_micro_usd: u64,
+    pub seconds: u64,
+    pub sessions: u64,
+}
+
+/// One Computer's aggregated Hosted Compute usage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostComputerUsageGroup {
+    pub space_id: Id,
+    pub computer_id: Id,
+    pub sessions: u64,
+    pub seconds: u64,
+    pub cost_micro_usd: u64,
+}
+
 /// One stored passkey credential and its Account-facing metadata.
 #[derive(Clone, Debug)]
 pub struct HostPasskey {

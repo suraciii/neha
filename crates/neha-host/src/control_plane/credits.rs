@@ -1,7 +1,7 @@
 //! Control Plane Space credit pools, grant/revoke audit operations, Host
 //! Deployment usage analytics, and the Space-facing credit seam (DP7).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use neha::id::Id;
 use neha::surface::{SpaceCreditSummary, UsagePeriod};
@@ -389,19 +389,23 @@ impl ControlPlane {
             .await?;
         let now = Timestamp::now();
         let since = period_start_micros(period, now);
-        let rows = if kind.includes_model() {
-            self.store
-                .list_deployment_usage(since, space_filter)
-                .await?
+        let model = if kind.includes_model() {
+            Some(
+                self.store
+                    .deployment_model_usage_aggregate(since, space_filter)
+                    .await?,
+            )
         } else {
-            Vec::new()
+            None
         };
-        let compute_rows = if kind.includes_compute() {
-            self.store
-                .list_host_compute_usage(since, space_filter)
-                .await?
+        let compute = if kind.includes_compute() {
+            Some(
+                self.store
+                    .deployment_compute_usage_aggregate(since, space_filter)
+                    .await?,
+            )
         } else {
-            Vec::new()
+            None
         };
         let spaces: HashMap<Id, (String, String, bool)> = self
             .store
@@ -438,156 +442,143 @@ impl ControlPlane {
             .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
             .fold(0u64, u64::saturating_add);
 
-        let mut total_cost = 0u64;
-        let mut cache_savings = 0u64;
-        let mut total_usage = Usage::default();
-        let mut calls = 0u64;
+        let calls = model.as_ref().map_or(0, |model| model.calls);
+        let model_cost = model.as_ref().map_or(0, |model| model.cost_micro_usd);
+        let cache_savings = model
+            .as_ref()
+            .map_or(0, |model| model.cache_savings_micro_usd);
+        let total_usage = model
+            .as_ref()
+            .map_or_else(Usage::default, |model| model.usage);
+        let compute_cost = compute.as_ref().map_or(0, |compute| compute.cost_micro_usd);
+        let compute_seconds = compute.as_ref().map_or(0, |compute| compute.seconds);
+        let compute_sessions = compute.as_ref().map_or(0, |compute| compute.sessions);
+
         let mut daily_map: BTreeMap<String, AdminDailyUsage> = BTreeMap::new();
-        let mut space_map: HashMap<Id, (u64, Usage, u64)> = HashMap::new();
-        let mut model_map: HashMap<(Id, String), (u64, Usage, u64, u64)> = HashMap::new();
-        let mut compute_cost = 0u64;
-        let mut compute_seconds = 0u64;
-        let mut compute_sessions: HashSet<(Id, String)> = HashSet::new();
-        let mut compute_space_map: HashMap<Id, (u64, u64)> = HashMap::new();
-        let mut compute_computer_map: HashMap<Id, (Id, u64, u64, HashSet<String>)> = HashMap::new();
-
-        for row in rows {
-            calls = calls.saturating_add(1);
-            total_cost = total_cost.saturating_add(row.cost_micro_usd);
-            cache_savings = cache_savings.saturating_add(row.cache_savings_micro_usd);
-            total_usage += row.usage;
-
-            let day = daily_map
-                .entry(row.day_key.clone())
-                .or_insert_with(|| AdminDailyUsage {
-                    day: row.day_key,
-                    cost_micro_usd: 0,
-                    compute_cost_micro_usd: 0,
-                    compute_seconds: 0,
-                    tokens: 0,
-                    calls: 0,
-                });
-            day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
-            day.tokens = day.tokens.saturating_add(row.usage.budgeted());
-            day.calls = day.calls.saturating_add(1);
-
-            let space_entry = space_map
-                .entry(row.space_id)
-                .or_insert_with(|| (0, Usage::default(), 0));
-            space_entry.0 = space_entry.0.saturating_add(1);
-            space_entry.1 += row.usage;
-            space_entry.2 = space_entry.2.saturating_add(row.cost_micro_usd);
-
-            let model_entry = model_map
-                .entry((row.provider_id, row.model_name))
-                .or_insert_with(|| (0, Usage::default(), 0, 0));
-            model_entry.0 = model_entry.0.saturating_add(1);
-            model_entry.1 += row.usage;
-            model_entry.2 = model_entry.2.saturating_add(row.cost_micro_usd);
-            model_entry.3 = model_entry.3.saturating_add(row.cache_savings_micro_usd);
+        if let Some(model) = &model {
+            for point in &model.daily {
+                let day = daily_map
+                    .entry(point.day.clone())
+                    .or_insert_with(|| AdminDailyUsage {
+                        day: point.day.clone(),
+                        cost_micro_usd: 0,
+                        compute_cost_micro_usd: 0,
+                        compute_seconds: 0,
+                        tokens: 0,
+                        calls: 0,
+                    });
+                day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+                day.tokens = day.tokens.saturating_add(point.tokens);
+                day.calls = day.calls.saturating_add(point.calls);
+            }
+        }
+        if let Some(compute) = &compute {
+            for point in &compute.daily {
+                let day = daily_map
+                    .entry(point.day.clone())
+                    .or_insert_with(|| AdminDailyUsage {
+                        day: point.day.clone(),
+                        cost_micro_usd: 0,
+                        compute_cost_micro_usd: 0,
+                        compute_seconds: 0,
+                        tokens: 0,
+                        calls: 0,
+                    });
+                day.compute_cost_micro_usd = day
+                    .compute_cost_micro_usd
+                    .saturating_add(point.cost_micro_usd);
+                day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
+                // The day's total covers both families, matching the summary total
+                // and the Space-level `DailyUsagePoint`.
+                day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+            }
         }
 
-        for row in compute_rows {
-            compute_cost = compute_cost.saturating_add(row.cost_micro_usd);
-            compute_seconds = compute_seconds.saturating_add(row.duration_seconds);
-            compute_sessions.insert((row.space_id, row.session_id.clone()));
-
-            let space_entry = compute_space_map.entry(row.space_id).or_default();
-            space_entry.0 = space_entry.0.saturating_add(row.duration_seconds);
-            space_entry.1 = space_entry.1.saturating_add(row.cost_micro_usd);
-            space_map
-                .entry(row.space_id)
-                .or_insert_with(|| (0, Usage::default(), 0));
-
-            let computer_entry = compute_computer_map
-                .entry(row.computer_id)
-                .or_insert_with(|| (row.space_id, 0, 0, HashSet::new()));
-            computer_entry.1 = computer_entry.1.saturating_add(row.duration_seconds);
-            computer_entry.2 = computer_entry.2.saturating_add(row.cost_micro_usd);
-            computer_entry.3.insert(row.session_id);
-
-            let day = daily_map
-                .entry(row.day_key.clone())
-                .or_insert_with(|| AdminDailyUsage {
-                    day: row.day_key,
-                    cost_micro_usd: 0,
-                    compute_cost_micro_usd: 0,
-                    compute_seconds: 0,
-                    tokens: 0,
-                    calls: 0,
-                });
-            day.compute_cost_micro_usd = day
-                .compute_cost_micro_usd
-                .saturating_add(row.cost_micro_usd);
-            day.compute_seconds = day.compute_seconds.saturating_add(row.duration_seconds);
-            // The day's total covers both families, matching the summary total
-            // and the Space-level `DailyUsagePoint`.
-            day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        // calls, usage, model cost, compute cost, compute seconds per Space.
+        let mut space_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
+        if let Some(model) = &model {
+            for space in &model.spaces {
+                let entry = space_map.entry(space.space_id).or_default();
+                entry.0 = space.calls;
+                entry.1 = space.usage;
+                entry.2 = space.cost_micro_usd;
+            }
         }
-
+        if let Some(compute) = &compute {
+            for space in &compute.spaces {
+                let entry = space_map.entry(space.space_id).or_default();
+                entry.3 = space.cost_micro_usd;
+                entry.4 = space.seconds;
+            }
+        }
         let mut by_space: Vec<AdminSpaceUsageRow> = space_map
             .into_iter()
-            .map(|(space_id, (calls, usage, cost))| {
-                let (space_name, space_address) = spaces
-                    .get(&space_id)
-                    .map(|(n, a, _)| (n.clone(), a.clone()))
-                    .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new()));
-                let remaining = credits
-                    .get(&space_id)
-                    .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
-                let (compute_seconds, compute_cost) = compute_space_map
-                    .get(&space_id)
-                    .copied()
-                    .unwrap_or_default();
-                AdminSpaceUsageRow {
-                    space_id,
-                    space_name,
-                    space_address,
-                    calls,
-                    usage,
-                    cost_micro_usd: cost.saturating_add(compute_cost),
-                    compute_cost_micro_usd: compute_cost,
-                    compute_seconds,
-                    remaining_micro_usd: remaining,
-                }
-            })
+            .map(
+                |(space_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
+                    let (space_name, space_address) = spaces
+                        .get(&space_id)
+                        .map(|(n, a, _)| (n.clone(), a.clone()))
+                        .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new()));
+                    let remaining = credits
+                        .get(&space_id)
+                        .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
+                    AdminSpaceUsageRow {
+                        space_id,
+                        space_name,
+                        space_address,
+                        calls,
+                        usage,
+                        cost_micro_usd: model_cost.saturating_add(compute_cost),
+                        compute_cost_micro_usd: compute_cost,
+                        compute_seconds,
+                        remaining_micro_usd: remaining,
+                    }
+                },
+            )
             .collect();
         by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
 
-        let mut by_computer: Vec<AdminComputerUsageRow> = compute_computer_map
-            .into_iter()
-            .map(
-                |(computer_id, (space_id, seconds, cost, sessions))| AdminComputerUsageRow {
-                    space_id,
-                    computer_id,
-                    sessions: sessions.len() as u64,
-                    seconds,
-                    cost_micro_usd: cost,
-                },
-            )
-            .collect();
+        let mut by_computer: Vec<AdminComputerUsageRow> = compute
+            .as_ref()
+            .map(|compute| {
+                compute
+                    .computers
+                    .iter()
+                    .map(|computer| AdminComputerUsageRow {
+                        space_id: computer.space_id,
+                        computer_id: computer.computer_id,
+                        sessions: computer.sessions,
+                        seconds: computer.seconds,
+                        cost_micro_usd: computer.cost_micro_usd,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         by_computer.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
 
-        let mut by_model: Vec<AdminModelUsageRow> = model_map
-            .into_iter()
-            .map(
-                |((provider_id, model_name), (calls, usage, cost, savings))| AdminModelUsageRow {
-                    provider_id,
-                    provider_name: providers
-                        .get(&provider_id)
-                        .cloned()
-                        .unwrap_or_else(|| "Deployment".to_owned()),
-                    model_name,
-                    calls,
-                    usage,
-                    cost_micro_usd: cost,
-                    cache_savings_micro_usd: savings,
-                },
-            )
-            .collect();
+        let mut by_model: Vec<AdminModelUsageRow> = model
+            .as_ref()
+            .map(|model| {
+                model
+                    .models
+                    .iter()
+                    .map(|group| AdminModelUsageRow {
+                        provider_id: group.provider_id,
+                        provider_name: providers
+                            .get(&group.provider_id)
+                            .cloned()
+                            .unwrap_or_else(|| "Deployment".to_owned()),
+                        model_name: group.model_name.clone(),
+                        calls: group.calls,
+                        usage: group.usage,
+                        cost_micro_usd: group.cost_micro_usd,
+                        cache_savings_micro_usd: group.cache_savings_micro_usd,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         by_model.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
 
-        let model_cost = total_cost;
         Ok(AdminUsageSummary {
             period,
             kind,
@@ -595,7 +586,7 @@ impl ControlPlane {
             model_cost_micro_usd: model_cost,
             compute_cost_micro_usd: compute_cost,
             compute_seconds,
-            compute_sessions: compute_sessions.len() as u64,
+            compute_sessions,
             cache_savings_micro_usd: cache_savings,
             active_remaining_exposure_micro_usd,
             usage: total_usage,
