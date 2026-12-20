@@ -64,19 +64,6 @@
     flex-direction: row;
   }
 
-  /* A wide Task Thread docks beside the Task lanes. The roster is the one
-     column that can yield that width; its own preference is untouched. */
-  @media (min-width: 1280px) {
-    .app--board-docked {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .app--board-docked > #bot-roster,
-    .app--board-docked > .pane-resizer {
-      display: none;
-    }
-  }
-
   /* The expanded directory shares the main grid cell. The modal directory
      covers the viewport and leaves the underlying Chat visible and inert. */
   .app--library .main,

@@ -1,0 +1,58 @@
+@layer pages {
+  /* The Task list title is the scope trigger: the current range's name and a
+     chevron, opening the shared menu of All Tasks, readable Boards, and the
+     Board directory. */
+  .board-scope {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .board-scope__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: var(--tracking-tight);
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .board-scope__trigger:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .board-scope__trigger .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .board-scope__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .board-scope__group {
+    display: grid;
+    gap: var(--gap-detail);
+  }
+
+  .board-scope__section {
+    padding: var(--sp-2) var(--sp-3) 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+}

@@ -45,6 +45,18 @@
     background: var(--ink-hover-soft);
   }
 
+  .task-form__need-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .task-form__need-state {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
   .task-form__empty {
     display: grid;
     justify-items: start;

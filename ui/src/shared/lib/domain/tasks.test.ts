@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { TaskState, TaskView } from "@/shared/api";
 import {
   boardTaskLane,
+  boardTaskPriority,
   openNeeds,
+  sortBoardTasks,
   taskExecutor,
   taskMatchesFilter,
   tasksById,
@@ -78,5 +80,44 @@ describe("a Board Task's dependencies", () => {
     expect(taskExecutor({ claimed_by: "b2", assignee: "b1" })).toBe("b2");
     expect(taskExecutor({ claimed_by: null, assignee: "b1" })).toBe("b1");
     expect(taskExecutor({ claimed_by: null, assignee: null })).toBeNull();
+  });
+});
+
+describe("the order cards read in inside their lanes", () => {
+  it("puts claimable work before waiting work and requests before failures and other blocks", () => {
+    const waiting = task("t1", "waiting");
+    const ready = task("t2", "ready");
+    const blocked = task("t3", "blocked");
+    const failed = task("t4", "failed");
+    const asked = task("t5", "blocked");
+    const claimed = task("t6", "claimed");
+    const done = task("t7", "completed");
+    const rows = [waiting, ready, blocked, failed, asked, claimed, done];
+    const ordered = sortBoardTasks(rows, (row) => (row.task === "t5" ? 2 : 0));
+
+    // To start: ready before waiting. Needs attention: own request first, then
+    // failed, then the remaining blocked work. Other lanes keep their order.
+    const inLane = (lane: string) =>
+      ordered.filter((row) => boardTaskLane(row.state) === lane).map((row) => row.task);
+    expect(inLane("todo")).toEqual(["t2", "t1"]);
+    expect(inLane("attention")).toEqual(["t5", "t4", "t3"]);
+    expect(inLane("doing")).toEqual(["t6"]);
+    expect(inLane("done")).toEqual(["t7"]);
+    expect(boardTaskPriority(task("t8", "ready"))).toBeLessThan(
+      boardTaskPriority(task("t9", "waiting")),
+    );
+    expect(boardTaskPriority(task("t10", "blocked"), 1)).toBeLessThan(
+      boardTaskPriority(task("t11", "failed")),
+    );
+  });
+
+  it("keeps the caller's order when priorities tie", () => {
+    const rows = [
+      task("t1", "blocked"),
+      task("t2", "failed"),
+      task("t3", "blocked"),
+      task("t4", "failed"),
+    ];
+    expect(sortBoardTasks(rows).map((row) => row.task)).toEqual(["t2", "t4", "t1", "t3"]);
   });
 });

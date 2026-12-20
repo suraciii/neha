@@ -1,8 +1,16 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, BoardView as Board, Commands, User } from "@/shared/api";
+import type {
+  Account,
+  BoardView as Board,
+  Commands,
+  TaskView,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { TaskOpenOptions } from "@/shared/lib/domain";
 import { element, useView } from "@/test/view";
 import BoardView from "./BoardView";
 
@@ -23,13 +31,60 @@ const board: Board = {
   archived: false,
 };
 
-function renderBoard(soloLocal?: boolean, viewer: Account = reader) {
+function taskFixture(id: string, root: string, tags: string[]): TaskView {
+  return {
+    task: id,
+    group: "board1",
+    root_message: root,
+    thread: root,
+    owner: "u1",
+    assignee: null,
+    tags,
+    needs: [],
+    state: "ready",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: root,
+  };
+}
+
+function threadFixture(id: string, preview: string): ThreadSummary {
+  return {
+    thread: {
+      id,
+      chat: "board1",
+      author: { kind: "user", id: "u1" },
+      preview,
+      created: "2026-01-01T09:00:00.000Z",
+      created_seq: id,
+      reply_count: 0,
+      latest: null,
+      participants: [{ kind: "user", id: "u1" }],
+      last_activity: "2026-01-01T09:00:00.000Z",
+      last_activity_seq: id,
+    },
+    status: "idle",
+  };
+}
+
+function renderBoard(
+  soloLocal?: boolean,
+  viewer: Account = reader,
+  options: {
+    tasks?: TaskView[];
+    threads?: ThreadSummary[];
+    onOpenTask?: (task: TaskView, options?: TaskOpenOptions) => void;
+  } = {},
+) {
   const command = vi.fn(async (name: string) => {
     switch (name) {
       case "board_show":
         return board;
       case "task_list":
+        return options.tasks ?? [];
       case "group_threads_list":
+        return options.threads ?? [];
       case "file_list":
       case "approval_list":
       case "question_list":
@@ -41,9 +96,6 @@ function renderBoard(soloLocal?: boolean, viewer: Account = reader) {
   const view = render(() => (
     <BoardView
       boardId="board1"
-      taskId={null}
-      onOpenTask={() => {}}
-      onCloseTask={() => {}}
       focus={null}
       account={viewer}
       soloLocal={soloLocal}
@@ -54,10 +106,6 @@ function renderBoard(soloLocal?: boolean, viewer: Account = reader) {
       ]}
       bots={[]}
       computers={[]}
-      credentials={[]}
-      vaultEntries={[]}
-      onVaultChanged={() => {}}
-      onOpenBotChat={() => {}}
       commands={{ command } as unknown as Commands}
       events={() => 0}
       openings={0}
@@ -67,6 +115,9 @@ function renderBoard(soloLocal?: boolean, viewer: Account = reader) {
       onNotificationMute={async () => true}
       refreshBoards={async () => true}
       onBack={() => {}}
+      onNavigate={() => {}}
+      onOpenBoard={() => {}}
+      onOpenTask={options.onOpenTask ?? (() => {})}
     />
   ));
   return { view, command };
@@ -95,5 +146,45 @@ describe("BoardView solo Local copy", () => {
     expect(sharedLine).toContain("Ada");
     expect(sharedLine).toContain("Created");
     shared.view.unmount();
+  });
+});
+
+describe("BoardView Task card filter scope", () => {
+  it("reports whether a Task is outside the Board's active filter", async () => {
+    const opened: Array<{ task: TaskView; options?: TaskOpenOptions }> = [];
+    const tasks = [taskFixture("t1", "m1", ["design"]), taskFixture("t2", "m2", ["build"])];
+    const { view } = renderBoard(false, reader, {
+      tasks,
+      threads: [threadFixture("m1", "Design work"), threadFixture("m2", "Build work")],
+      onOpenTask: (task, options) => opened.push({ task, options }),
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    // Without a filter, no Task is outside the visible set.
+    flush(() => fireEvent.click(element(view, '[data-task="t1"]')));
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.options?.outsideFilter?.("t1")).toBe(false);
+    expect(opened[0]?.options?.outsideFilter?.("t2")).toBe(false);
+
+    // Narrow to the design tag: the other Task is now outside the filter.
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (known) => known.textContent?.trim() === "design",
+    );
+    flush(() => fireEvent.click(design!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    flush(() => fireEvent.click(element(view, '[data-task="t1"]')));
+    expect(opened).toHaveLength(2);
+    expect(opened[1]?.options?.outsideFilter?.("t1")).toBe(false);
+    expect(opened[1]?.options?.outsideFilter?.("t2")).toBe(true);
+    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
   });
 });

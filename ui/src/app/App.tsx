@@ -34,6 +34,7 @@ import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
+import { createTaskCardController } from "@/app/model/taskCard";
 import BoardRequestsSheet from "@/app/shell/BoardRequestsSheet";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
@@ -45,7 +46,13 @@ import PaneResizer from "@/app/shell/PaneResizer";
 import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
-import { BoardFormSheet, type BoardSection, BoardsPage, createBoardsStore } from "@/pages/boards";
+import {
+  BoardFormSheet,
+  type BoardSection,
+  BoardsPage,
+  createBoardsStore,
+  TaskDialog,
+} from "@/pages/boards";
 import {
   AutomationsPage,
   attentionId,
@@ -242,13 +249,12 @@ export default function App() {
     boardContentEvents,
     boardOpenings,
     board,
-    boardTask,
     boardFocus,
+    boardReveal,
     openBoard,
-    openBoardTask,
     closeBoard,
-    closeBoardTask,
     clearBoardFocus,
+    clearBoardReveal,
     groupMembersRequest,
     clearGroupMembersRequest,
     computerEvents,
@@ -493,6 +499,31 @@ export default function App() {
       });
     },
   });
+  // The one Task card above whichever surface the reader is on. It owns its
+  // phone history step and closes on any move to another surface or session.
+  // Created once the Chat runtime exists, because the route's screen reads it.
+  const taskCard = createTaskCardController({
+    isMobile,
+    screen: route.screen,
+    noteNavigation: route.noteNavigation,
+  });
+  // The Task card names the open Board it was opened from while the Board
+  // list has not answered successfully, so a Task card over an unreadable
+  // Board list still shows its Board's own permissions and name. Once the
+  // list is ready, a Board missing from it (revoked, deleted, unreachable)
+  // never comes back from the old snapshot.
+  const taskDialogBoards = () => {
+    const known = allBoards();
+    const extra = taskCard.state()?.containerBoard ?? null;
+    if (
+      extra === null ||
+      boards.status() === "ready" ||
+      known.some((board) => board.board === extra.board)
+    ) {
+      return known;
+    }
+    return [...known, extra];
+  };
 
   const {
     activity,
@@ -607,6 +638,7 @@ export default function App() {
       clearBoardFocus();
       clearPendingPluginFocus();
       clearComputerAddRequest();
+      taskCard.reset();
       route.reset();
     },
     resetBoards: () => {
@@ -696,6 +728,7 @@ export default function App() {
     route,
     chatRuntime,
     allBoards,
+    taskCard,
     runDetails,
     deployment,
     setScreenOpen,
@@ -712,8 +745,10 @@ export default function App() {
     manageErrorText,
     canCreateBot,
     newBotModel,
-    openTaskTarget,
-    openTask,
+    openTaskCard,
+    openTaskCardForTask,
+    revealTaskSource,
+    openGroupThreadTarget,
     openActionTarget,
     openLandingTarget,
     librarySection,
@@ -1254,14 +1289,7 @@ export default function App() {
                 >
                   {(account) => (
                     <>
-                      <div
-                        class={`${shellClass()}${
-                          view() === "board" && boardTask() !== null && !isMobile()
-                            ? " app--board-docked"
-                            : ""
-                        }`}
-                        style={paneWidths.style()}
-                      >
+                      <div class={shellClass()} style={paneWidths.style()}>
                         <Roster
                           account={account()}
                           soloLocal={soloLocal()}
@@ -1423,9 +1451,28 @@ export default function App() {
                             }}
                             onOpenOutcome={(outcome) => {
                               boardInbox.dismiss();
-                              void openTaskTarget(outcome.board, outcome.task, outcome.thread, {
-                                replace: true,
-                              });
+                              if (chatState.groups.some((group) => group.id === outcome.board)) {
+                                void openGroupThreadTarget(outcome.board, outcome.thread, {
+                                  replace: true,
+                                });
+                                return;
+                              }
+                              const snapshot =
+                                boards.tasks().find((task) => task.task === outcome.task) ?? null;
+                              openTaskCard(
+                                {
+                                  container: outcome.board,
+                                  kind: "board",
+                                  task: outcome.task,
+                                  thread: outcome.thread,
+                                },
+                                {
+                                  origin: "sheet",
+                                  replaceHistory: true,
+                                  initialTitle: outcome.title ?? undefined,
+                                },
+                                snapshot,
+                              );
                             }}
                             onChanged={() => refreshAttention()}
                             onMarkSeen={() => void digestAck()}
@@ -1474,12 +1521,9 @@ export default function App() {
                                   soloLocal={soloLocal}
                                   publicPagesEnabled={publicPagesEnabled}
                                   boardId={board}
-                                  boardTask={boardTask()}
-                                  onOpenBoardTask={(task, replace) =>
-                                    openBoardTask(task, { replace })
-                                  }
-                                  onCloseBoardTask={closeBoardTask}
                                   focus={boardFocus()}
+                                  reveal={boardReveal()}
+                                  onClearBoardReveal={clearBoardReveal}
                                   account={account}
                                   commands={commands}
                                   boards={boards.active}
@@ -1491,16 +1535,7 @@ export default function App() {
                                   bots={() => chatState.bots}
                                   users={() => chatState.users}
                                   computers={() => chatState.computers}
-                                  credentials={() => Object.values(chatState.requests)}
                                   attention={() => attentionEntries()}
-                                  approvalDecisions={() => chatState.approvalDecisions}
-                                  vaultEntries={() => settingsState.vault}
-                                  onVaultChanged={refreshVault}
-                                  onOpenBotChat={(bot) => {
-                                    const known = chatState.bots.find((row) => row.id === bot);
-                                    if (known) void openBotChat(known);
-                                  }}
-                                  onOpenApprovalsSettings={openApprovalsSettings}
                                   events={() => boardEvents() + boardContentEvents() + taskEvents()}
                                   openings={boardOpenings}
                                   pageEvents={pageEvents}
@@ -1510,9 +1545,11 @@ export default function App() {
                                   onNavigate={selectView}
                                   onOpenBoard={(known) => openBoard(known)}
                                   onCloseBoard={closeBoard}
-                                  onOpenTask={(task) => void openTask(task)}
-                                  peopleEvents={peopleEvents}
-                                  onOpenAction={openActionTarget}
+                                  onOpenTask={openTaskCardForTask}
+                                  onTaskCreated={() => {
+                                    void boards.refresh();
+                                    refreshAttention();
+                                  }}
                                   onClearBoardFocus={clearBoardFocus}
                                 />
                               </Loading>
@@ -1807,6 +1844,63 @@ export default function App() {
                           </Show>
                         </FaultBoundary>
                       </div>
+                      {/* One Task card above whichever surface the reader is
+                      on. It reads the same Space state and callbacks as the
+                      Board and All Tasks lists, and closes before any
+                      navigation it starts. The cold dialog loads on demand. */}
+                      <Show keyed when={taskCard.state()}>
+                        {(card) => (
+                          <Loading fallback={null}>
+                            <TaskDialog
+                              target={card.target}
+                              initialTask={card.initialTask}
+                              initialTitle={card.initialTitle}
+                              account={account()}
+                              boards={taskDialogBoards()}
+                              groups={chatState.groups}
+                              users={chatState.users}
+                              bots={chatState.bots}
+                              computers={chatState.computers}
+                              credentials={Object.values(chatState.requests)}
+                              vaultEntries={settingsState.vault}
+                              approvalDecisions={() => chatState.approvalDecisions}
+                              commands={commands}
+                              events={() => boardEvents() + boardContentEvents() + taskEvents()}
+                              pageEvents={pageEvents()}
+                              peopleEvents={peopleEvents()}
+                              soloLocal={soloLocal()}
+                              publicPagesEnabled={publicPagesEnabled()}
+                              onVaultChanged={refreshVault}
+                              onOpenBotChat={(bot) => {
+                                const known = chatState.bots.find((row) => row.id === bot);
+                                if (!known) return;
+                                void taskCard.closeThen(() => {
+                                  void openBotChat(known);
+                                });
+                              }}
+                              onOpenApprovalsSettings={() => {
+                                void taskCard.closeThen(() => {
+                                  openApprovalsSettings();
+                                });
+                              }}
+                              onOpenAction={(target) => {
+                                if (target.kind === "remote_access") {
+                                  return openActionTarget(target);
+                                }
+                                return taskCard.closeThen(() => openActionTarget(target));
+                              }}
+                              onOpenSource={(target) => revealTaskSource(target)}
+                              onClose={() => taskCard.close()}
+                              onTaskChanged={() => {
+                                refreshAttention();
+                              }}
+                              outsideFilter={card.options.outsideFilter}
+                              onRegisterBack={(handler) => taskCard.registerBack(handler)}
+                              nextRequest={null}
+                            />
+                          </Loading>
+                        )}
+                      </Show>
                       <Show keyed when={groupSettings()}>
                         {(group) => (
                           <GroupSettingsSheet

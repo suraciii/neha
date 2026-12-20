@@ -1,0 +1,51 @@
+@layer pages {
+  /* The All Tasks overview: the same page head and task desk a Board uses,
+     with its own scrolling body and the scope menu as the title. */
+  .all-tasks {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--bg);
+  }
+
+  .all-tasks__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .all-tasks__filter.is-active {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .all-tasks__body {
+    display: grid;
+    flex: 1;
+    align-content: start;
+    gap: var(--sp-3);
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-4) var(--gutter-page) var(--sp-7);
+    background: var(--accent-wash);
+    overscroll-behavior: contain;
+  }
+
+  .all-tasks__banner,
+  .all-tasks__loading {
+    width: min(100%, 1380px);
+    margin-inline: auto;
+  }
+
+  .all-tasks__loading {
+    margin-block: var(--sp-6);
+  }
+
+  .all-tasks__body > .board-lanes {
+    width: min(100%, 1380px);
+    margin-inline: auto;
+  }
+}
