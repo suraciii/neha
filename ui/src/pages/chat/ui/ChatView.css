@@ -1777,6 +1777,24 @@
     grid-row: 1;
   }
 
+  /* The summary already sticks while the inline panel scrolls under it. Keep
+     the separator and Stop on the same pinned rail so the control never
+     scrolls away with the long panel. */
+  .chat__jobline--activity > .chat__job-pipe,
+  .chat__jobline--activity > .chat__job-stop {
+    position: sticky;
+    z-index: var(--z-sticky);
+  }
+
+  .chat__jobline--activity > .chat__job-pipe {
+    top: var(--sp-3);
+  }
+
+  .chat__jobline--activity > .chat__job-stop {
+    top: var(--sp-1);
+    background: var(--bg);
+  }
+
   .chat__jobline .chat__job-head {
     flex: 1 1 auto;
     align-self: center;
@@ -1939,10 +1957,7 @@
     display: flex;
     align-items: flex-end;
     gap: var(--gap-detail);
-    /* First measured: the pill was 44/48 with 36/40 inner controls. The
-       single-line target is 48/52, reached in the Chat scope only: the global
-       --h-composer token keeps every other surface unchanged. */
-    min-height: calc(var(--h-composer) + var(--sp-1));
+    min-height: var(--h-composer);
     padding: var(--sp-1);
     border-radius: var(--r-pill);
     background: var(--raised);
@@ -1952,23 +1967,34 @@
       box-shadow var(--dur-fast) var(--ease-soft);
   }
 
+  /* Measured in Chromium: the pill was 44/48 with 36/40 inner controls. The
+     single-line target is 48/52 for a single Chat only; a Group and a Thread
+     keep the base scale, and the global --h-composer token stays untouched. */
+  .chat--single .composer__pill {
+    min-height: calc(var(--h-composer) + var(--sp-1));
+  }
+
   /* Model selection shares the send line; the draft keeps most of the room. */
   .chat-model {
     display: inline-flex;
     flex-direction: column;
     justify-content: center;
-    min-height: var(--h-ctl-lg);
+    min-height: var(--h-ctl-md);
     max-width: 34%;
     min-width: 0;
   }
 
-  /* The chooser's capsule follows the taller composer row on the Chat's own
-     screen: the M1 picker owns its anchor, so this only sizes the trigger. */
-  .chat .composer .bot-model__trigger--capsule {
+  .chat--single .chat-model {
     min-height: var(--h-ctl-lg);
   }
 
-  .chat .composer .bot-model__trigger--capsule.bot-model__trigger--compact {
+  /* The chooser's capsule follows the taller composer row in a single Chat:
+     the M1 picker owns its anchor, so this only sizes the trigger. */
+  .chat--single .composer .bot-model__trigger--capsule {
+    min-height: var(--h-ctl-lg);
+  }
+
+  .chat--single .composer .bot-model__trigger--capsule.bot-model__trigger--compact {
     width: var(--h-ctl-lg);
   }
 
@@ -1988,12 +2014,17 @@
 
   .chat-model__value--compact {
     display: grid;
-    width: var(--h-ctl-lg);
-    height: var(--h-ctl-lg);
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     padding-inline: 0;
     place-items: center;
     border-radius: var(--r-pill);
     color: var(--ink-4);
+  }
+
+  .chat--single .chat-model__value--compact {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
   }
 
   .chat-model__value--compact .icon {
@@ -2044,7 +2075,7 @@
     min-width: 0;
     min-height: 24px;
     max-height: 132px;
-    padding: var(--sp-2) var(--sp-1);
+    padding: 6px var(--sp-1);
     resize: none;
     border: 0;
     background: transparent;
@@ -2053,6 +2084,10 @@
     /* The field grows with the lines the User writes, up to the pill's compact
      ceiling; a browser without field sizing keeps the one-line pill. */
     field-sizing: content;
+  }
+
+  .chat--single .composer__input {
+    padding: var(--sp-2) var(--sp-1);
   }
 
   .composer__input::placeholder {
@@ -2082,8 +2117,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: var(--h-ctl-lg);
-    height: var(--h-ctl-lg);
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     padding: 3px;
     background: var(--accent-wash) content-box;
     border-radius: 50%;
@@ -2098,8 +2133,9 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: var(--h-ctl-lg);
-    height: var(--h-ctl-lg);
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    margin-bottom: 2px;
     border-radius: 50%;
     color: var(--ink);
     transition:
@@ -2124,17 +2160,33 @@
 
   .btn.composer__send {
     flex: none;
-    width: var(--h-ctl-lg);
-    height: var(--h-ctl-lg);
-    min-height: var(--h-ctl-lg);
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    min-height: var(--h-ctl-md);
     border: 0;
     border-radius: 50%;
     padding: 0;
   }
 
+  .chat--single .composer__attach,
+  .chat--single .composer__mention {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .chat--single .composer__mention {
+    margin-bottom: 0;
+  }
+
+  .chat--single .btn.composer__send {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+  }
+
   /* The send control grows into a worded pill while the current work names
      where the draft goes, and returns to the idle arrow. */
-  .btn.composer__send.composer__send--word {
+  .chat--single .btn.composer__send.composer__send--word {
     width: auto;
     min-width: 0;
     padding: 0 var(--sp-3);
@@ -2609,23 +2661,27 @@
     }
 
     .composer__input {
-      padding: 10px 2px;
+      padding: 8px 2px;
       /* The component stylesheet loads after the global floor, so the composer
        restates the phone's 16px itself or its 14px base would win. */
       font-size: 16px;
     }
 
+    .chat--single .composer__input {
+      padding: 10px 2px;
+    }
+
     .composer__attach,
     .composer__mention {
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
       margin: 0;
     }
 
     .btn.composer__send {
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-      min-height: var(--h-ctl-lg);
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
       padding: 1px;
       background-clip: content-box;
     }
@@ -2789,7 +2845,7 @@
 
     /* The Model capsule keeps the composer's taller round control on a phone;
        the worded "Choose model" action stays a worded capsule. */
-    .chat .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
+    .chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
       width: var(--h-ctl-lg);
     }
 

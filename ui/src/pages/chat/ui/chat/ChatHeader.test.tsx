@@ -399,6 +399,17 @@ describe("ChatHeader state precedence", () => {
     expect(attention.getAttribute("role")).toBe("status");
   });
 
+  it("keeps a single Chat's wait text for assistive tech while the jobline names it", () => {
+    const view = header({ status: "waiting", approvals: [firstUse], canJump: true });
+    const pill = element<HTMLButtonElement>(view.container, ".chat__attention");
+    // The header pill stays the jump-to-the-Card control; its visible words
+    // are hidden because the single Chat's jobline carries the one visible
+    // wait name.
+    expect(pill.getAttribute("aria-label")).toBe("Waiting for your approval");
+    expect(pill.querySelector(".chat__attention-long")?.classList.contains("sr-only")).toBe(true);
+    expect(pill.querySelector(".chat__attention-short")?.classList.contains("sr-only")).toBe(true);
+  });
+
   it("keeps a failed Run ahead of a pending card", () => {
     const view = header({ status: "failed", approvals: [firstUse], canJump: true });
     expect(element(view.container, ".chat__state--failed")).toBeTruthy();

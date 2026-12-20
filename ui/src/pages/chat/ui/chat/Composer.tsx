@@ -87,8 +87,10 @@ export default function Composer(props: ComposerProps) {
     );
   // The visible placeholder is the field's name too, stated explicitly so the
   // control never relies on a placeholder for its accessible name.
-  const uploadFailure = () =>
-    !props.group && (composer.sendFailure() === "upload" || props.error === t("error.upload"));
+  // Only a failure whose draft and Files are still in this visit's composer
+  // can be retried here; an older upload error with a newer draft falls back
+  // to the shared Banner path without offering a Retry that would send it.
+  const uploadFailure = () => !props.group && composer.sendFailure() === "upload";
   // The waits that keep their own sentence: takeover, screen control, and a
   // credential request never read as an ordinary Question answer.
   const specialWait = () =>
@@ -289,15 +291,17 @@ export default function Composer(props: ComposerProps) {
             <Icon name="alert" size="sm" />
             <span>{t("error.upload")}</span>
           </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="composer__retry"
-            disabled={!composer.canSend()}
-            onClick={() => void composer.send()}
-          >
-            {t("fault.retry")}
-          </Button>
+          <Show when={composer.attachments().length > 0}>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="composer__retry"
+              disabled={!composer.canSend()}
+              onClick={() => void composer.send()}
+            >
+              {t("fault.retry")}
+            </Button>
+          </Show>
         </div>
       </Show>
       <Show when={modelError()}>

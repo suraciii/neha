@@ -1014,21 +1014,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     }
     return candidates.find(readableRun) ?? null;
   };
-  const workJobRun = (): string | null => {
-    const requests = [...props.messages]
-      .reverse()
-      .filter(
-        (message) => message.author.kind === "user" && message.author.id === props.account.id,
-      );
-    for (const message of requests) {
-      if (readableRun(message.run)) return message.run;
-      const runs = message.runs ?? [];
-      const run = runs.find(readableRun);
-      if (run) return run;
-    }
-    return null;
-  };
-
   // Stop belongs to the one real Run the page can stop: its identity comes from
   // the existing canStop/stopTarget, and it never answers an Approval or clears
   // a queued Message.
@@ -1081,27 +1066,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   const WorkJobline = () => (
     <div class="chat__jobline chat__jobline--work" data-jobline="work">
-      <Show
-        when={workJobRun()}
-        fallback={
-          <div class="activity__head chat__job-head">
-            <Spinner size="sm" class="activity__job-spin" />
-            <span class="activity__title">{t("chat.working")}</span>
-          </div>
-        }
-      >
-        {(run) => (
-          <Button
-            variant="ghost"
-            class="activity__head chat__job-head"
-            onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
-          >
-            <Spinner size="sm" class="activity__job-spin" />
-            <span class="activity__title">{t("chat.working")}</span>
-            <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
-          </Button>
-        )}
-      </Show>
+      {/* No activity snapshot has arrived yet: the work has no run card to
+          open, and the newest request may be a queued successor while Stop
+          ends its predecessor, so this row names the work without linking. */}
+      <div class="activity__head chat__job-head">
+        <Spinner size="sm" class="activity__job-spin" />
+        <span class="activity__title">{t("chat.working")}</span>
+      </div>
       <JobStop />
     </div>
   );

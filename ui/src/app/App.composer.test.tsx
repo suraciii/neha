@@ -403,6 +403,9 @@ describe("App live composer", () => {
   });
 
   it("shows no Stop for a Run that only waits in the queue, and names the queue", async () => {
+    // Even with the steering preference, a queued successor has no running
+    // work to join: the send names the queue honestly and offers no Stop.
+    space.inFlightMode = "steer";
     space.messages.push(request("m1", "r9"));
     space.runs.r9 = { status: "queued", position: 3 };
     space.statuses.h1 = "working";
@@ -416,6 +419,10 @@ describe("App live composer", () => {
     expect(stopControl(view)).toBeNull();
     expect(view.baseElement.querySelector(".chat__live")).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
+    const send = element<HTMLButtonElement>(view, ".composer__send");
+    expect(send.textContent).toBe("Queue");
+    expect(send.getAttribute("aria-label")).toBe("Queue");
+    expect(element<HTMLTextAreaElement>(view, "textarea").placeholder).toBe("Queue for later…");
   });
 
   it("queues each Message behind the Runs already active", async () => {

@@ -425,16 +425,18 @@ describe("App with a draft for each Chat", () => {
     space.loseSendAnswer(new ProtocolError("timeout", "The Space did not answer in time.", false));
     type(view, "did it go?");
     submit(view);
+    // The refresh that runs for the lost receipt already found the Message in
+    // the record, so the first notice frame says delivered instead of claiming
+    // it may still be on its way.
     await waitFor(() =>
-      expect(element(view, ".composer__delivery-text").textContent).toBe(
-        "No delivery receipt yet. The message may have been delivered.",
-      ),
+      expect(element(view, ".composer__delivery-text").textContent).toBe("Delivered."),
     );
     // A lost receipt is not a definite failure: no refusal Banner, no Resend
     // wording, and nothing sent twice.
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     expect(view.container.querySelector(".composer__failure")).toBeNull();
     expect(view.baseElement.querySelector(".banner--inchat")).toBeNull();
+    expect(view.container.querySelector(".composer__check")).toBeNull();
 
     // The Space took the Message and never answered, so the client cannot say
     // the send failed: the Message is in the record all the same.
@@ -451,20 +453,6 @@ describe("App with a draft for each Chat", () => {
     flush();
     await drain();
     expect(draftText(view)).toBe("");
-
-    // "Check status" asks the record again through a real read, and the
-    // Message it finds confirms delivery.
-    const reads = () => space.asked.filter((name) => name === "chat_read").length;
-    const beforeCheck = reads();
-    const check = element<HTMLButtonElement>(view, ".composer__check");
-    expect(check.textContent).toBe("Check status");
-    flush(() => fireEvent.click(check));
-    await waitFor(() => expect(reads()).toBeGreaterThan(beforeCheck));
-    await waitFor(() =>
-      expect(element(view, ".composer__delivery-text").textContent).toBe("Delivered."),
-    );
-    expect(view.container.querySelector(".composer__check")).toBeNull();
-    expect(space.sent).toHaveLength(1);
   });
 
   it("leaves a lost receipt unconfirmed when the record has no Message", async () => {
@@ -497,6 +485,54 @@ describe("App with a draft for each Chat", () => {
     expect(space.sent).toEqual([]);
     expect(view.container.querySelector(".composer__check")).toBeTruthy();
     expect(draftText(view)).toBe("");
+
+    // The Message reaches the record later: checking again through a real
+    // read confirms it, still without sending it a second time.
+    space.messages.push({
+      id: "m-late",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "maybe not sent",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "9",
+      run: null,
+      file: null,
+    });
+    const beforeLate = reads();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".composer__check")));
+    await waitFor(() => expect(reads()).toBeGreaterThan(beforeLate));
+    await waitFor(() =>
+      expect(element(view, ".composer__delivery-text").textContent).toBe("Delivered."),
+    );
+    expect(view.container.querySelector(".composer__check")).toBeNull();
+    expect(space.sent).toEqual([]);
+  });
+
+  it("settles a lost receipt when its Message later joins the stream", async () => {
+    const view = await openChat();
+    space.refuse.message_send = new ProtocolError(
+      "timeout",
+      "The Space did not answer in time.",
+      false,
+    );
+    type(view, "arrives later");
+    submit(view);
+    await waitFor(() =>
+      expect(element(view, ".composer__delivery-text").textContent).toBe(
+        "No delivery receipt yet. The message may have been delivered.",
+      ),
+    );
+    record(
+      "neha.message.added",
+      { chat: "h1", message: "m-later", text: "arrives later", file: null, run: null },
+      { kind: "user", id: "u1" },
+    );
+    await waitFor(() =>
+      expect(element(view, ".composer__delivery-text").textContent).toBe("Delivered."),
+    );
+    expect(view.container.querySelector(".composer__check")).toBeNull();
+    expect(space.sent).toEqual([]);
   });
 
   it("takes its text back when the connection closes before the Message is sent", async () => {

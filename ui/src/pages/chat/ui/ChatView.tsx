@@ -1018,7 +1018,10 @@ export default function ChatView(props: ChatViewProps) {
   // Banner stays for errors the composer does not own. A Group keeps the
   // shared Banner path.
   const composerOwnsError = () =>
-    !props.group && (props.error === t("error.upload") || composer.unconfirmed() !== null);
+    !props.group && (composer.sendFailure() === "upload" || composer.unconfirmed() !== null);
+  // Only the composer-owned error is kept out of the Banner. A failed workspace
+  // read still shows its own retry Banner.
+  const bannerError = () => (composerOwnsError() ? null : shownError());
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
   // a Model to ready during the current visit, focusing the unlocked composer.
@@ -1557,9 +1560,9 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <section
       ref={chatSection}
-      class={`chat${threadId() !== null ? " chat--thread" : ""}${
-        threadId() !== null && compactThread() ? " chat--thread-compact" : ""
-      }${
+      class={`chat${props.group ? "" : " chat--single"}${
+        threadId() !== null ? " chat--thread" : ""
+      }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
       }${pageDocked() ? " chat--page" : ""}`}
       aria-label={
@@ -1590,8 +1593,7 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={
             !showReconnectBanner() &&
-            !composerOwnsError() &&
-            ((modelReadiness() !== "needs_setup" && (shownError() || props.readFailed)) ||
+            ((modelReadiness() !== "needs_setup" && (bannerError() || props.readFailed)) ||
               groupNotifications.errorText() ||
               tasksError())
           }
@@ -1602,7 +1604,7 @@ export default function ChatView(props: ChatViewProps) {
             onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
             retryLabel={props.readFailed ? t("boot.retry") : undefined}
           >
-            {shownError() ??
+            {bannerError() ??
               (props.readFailed ? t("roster.readFailed") : null) ??
               groupNotifications.errorText() ??
               tasksError()}

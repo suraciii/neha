@@ -190,7 +190,7 @@ Wait until that terminal prints `running`, then send another request from a seco
 
 A Message that arrives while earlier requests wait in the queue joins that queue instead. A request waits in the queue when another client's request is already running ahead, the Computer is being reset, or Local Standing Work is waiting for its offline machine. An offline Local Computer no longer holds an ordinary request; its Computer tools answer offline. The browser client shows the waiting request and how many requests are ahead of it, and the CLI prints its place, such as `queued (position 2)`.
 
-A Run can be stopped without sending a Message. In the browser, choose Stop in the Chat header while the Bot works or waits: the Chat shows a quiet row that says the run stopped, and a new Run may start beside it. Stopping ends the run without a reply, and a run that only waits in the queue has nothing to stop.
+A Run can be stopped without sending a Message. In the browser, choose Stop on the work row above the message field in a single Chat, or in the Chat header in a Group, while the Bot works or waits: the Chat shows a quiet row that says the run stopped, and a new Run may start beside it. Stopping ends the run without a reply, and a run that only waits in the queue has nothing to stop.
 
 `neha run show <run>` prints a run's status, `position N` while it waits in the queue, and no position once it starts. A stopped run prints `cancelled` as its status.
 

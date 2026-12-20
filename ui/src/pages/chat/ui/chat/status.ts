@@ -62,8 +62,10 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
         !question.expired &&
         !question.closed,
     );
+  // Name the kind of wait that actually stands, not the projection's stale
+  // "working" word: the jobline's icon and its label choose the same wait.
   const waitingLabel = () =>
-    waitingForAnswer() && questionWaiting()
+    questionWaiting()
       ? t("chat.waiting.question")
       : props.group
         ? props.groupWaitingOn === props.account.id
@@ -71,7 +73,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
           : props.groupWaitingOn
             ? t("group.waiting.other", { name: identity.userNameOf(props.groupWaitingOn) })
             : t("group.waiting.another")
-        : waitingForAnswer() && !approvalWaiting() && credentialWaiting()
+        : !approvalWaiting() && credentialWaiting()
           ? t("chat.waiting.credential")
           : t("chat.waiting");
 

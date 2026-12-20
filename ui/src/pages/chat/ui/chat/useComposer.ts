@@ -216,6 +216,16 @@ export function createComposer(
   // A Message whose send receipt never arrived: the draft stays sent, and the
   // reader can ask the record again instead of sending it twice.
   const [unconfirmed, setUnconfirmed] = createSignal<UnconfirmedDelivery | null>(null);
+  // Whether this visit's lost Message is already in the record: a read that
+  // ran for the lost receipt may have found it before the reader asks again.
+  const recordedMessage = (text: string, before: ReadonlySet<string>) =>
+    (props.messages ?? []).some(
+      (message) =>
+        message.author.kind === "user" &&
+        message.text === text &&
+        !before.has(message.id) &&
+        !message.id.startsWith("optimistic-"),
+    );
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
@@ -374,6 +384,30 @@ export function createComposer(
       } else if (failure === "send" && error === null) {
         setSendFailure(null);
       }
+    },
+  );
+
+  // An upload failure is only retryable while the Files it was restoring are
+  // still in this composer; once the reader clears them, the shared Banner
+  // path names the failure instead of a Retry that would send a new draft.
+  createEffect(
+    () => [attachments().length, sendFailure()] as const,
+    ([count, failure]) => {
+      if (failure === "upload" && count === 0) setSendFailure(null);
+    },
+  );
+
+  // A record read that lands after the lost receipt settles it without a
+  // second press: the Message is visibly in the Chat, so the notice must not
+  // keep saying it may have arrived.
+  createEffect(
+    () => {
+      const pending = unconfirmed();
+      if (!pending || pending.checked || pending.delivered) return null;
+      return recordedMessage(pending.text, pending.before) ? pending : null;
+    },
+    (pending) => {
+      if (pending) setUnconfirmed({ ...pending, checking: false, checked: true, delivered: true });
     },
   );
 
@@ -649,11 +683,13 @@ export function createComposer(
       }
     } else {
       if (outcome === "unknown" && !props.group) {
+        const sent = text.trim();
+        const delivered = recordedMessage(sent, before);
         setUnconfirmed({
-          text: text.trim(),
+          text: sent,
           checking: false,
-          checked: false,
-          delivered: false,
+          checked: delivered,
+          delivered,
           before,
         });
       }
@@ -686,15 +722,7 @@ export function createComposer(
     }
     const latest = unconfirmed();
     if (!latest || latest.before !== pending.before) return;
-    const delivered =
-      !props.group &&
-      (props.messages ?? []).some(
-        (message) =>
-          message.author.kind === "user" &&
-          message.text === pending.text &&
-          !pending.before.has(message.id) &&
-          !message.id.startsWith("optimistic-"),
-      );
+    const delivered = !props.group && recordedMessage(pending.text, pending.before);
     setUnconfirmed({ ...latest, checking: false, checked: true, delivered });
   }
 

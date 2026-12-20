@@ -1565,6 +1565,73 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".chat__jobline")).toBeNull();
   });
 
+  it("names a waiting Question and credential by their own kind in the jobline", () => {
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    };
+    const asked = view({ status: "idle", questions: { q1: question } });
+    const askedHead = element<HTMLElement>(asked.container, ".chat__job-head");
+    expect(askedHead.textContent).toContain("Bot has a question");
+    expect(askedHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
+
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "API_KEY",
+      label: "Server key",
+      purpose: "call the server",
+      saved: false,
+      declined: false,
+    };
+    const waiting = view({ status: "idle", credentials: [request] });
+    const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
+    expect(waitingHead.textContent).toContain("Waiting for your answer");
+    expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
+  });
+
+  it("keeps the read-failed retry Banner while the composer owns an upload error", async () => {
+    const retry = vi.fn();
+    const screen = view({
+      error: "The file could not be uploaded. Try again.",
+      readFailed: true,
+      onRetryWorkspace: retry,
+      onSend: async () => "failed",
+    });
+    const fileInput = element<HTMLInputElement>(screen.container, 'input[type="file"]');
+    flush(() =>
+      fireEvent.change(fileInput, {
+        target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
+      }),
+    );
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "hello" } }));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__send")));
+
+    await waitFor(() => expect(element(screen.container, ".composer__failure")).toBeTruthy());
+    const banner = await waitFor(() => element<HTMLElement>(screen.container, ".banner--inchat"));
+    expect(banner.textContent).toContain("This refresh did not finish.");
+    expect(banner.textContent).toContain("Try again");
+    expect(screen.container.querySelector(".composer__retry")).toBeTruthy();
+  });
+
   it("names the Bot and the wait in one quiet header line", () => {
     // The reference's header carries the identity and the state marks alone;
     // the Computer kind and its online state live in the Bot's details panel
