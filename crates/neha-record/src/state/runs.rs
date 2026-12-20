@@ -1084,12 +1084,61 @@ impl State {
         })
     }
 
+    /// Whether `view` successfully presented at least one declarative `view` Card.
+    #[must_use]
+    pub fn view_presented_view_card(view: &crate::state::RunView) -> bool {
+        view.actions.iter().any(|action| {
+            action.server.is_none()
+                && action.tool == neha::tool::PRESENT_CARD
+                && action.status == ActionStatus::Succeeded
+        })
+    }
+
+    /// Whether `view` presented a declarative `view` Card and read no newer
+    /// User steer afterward, so the Run may end cleanly without trailing prose.
+    #[must_use]
+    pub fn view_presented_view_card_without_later_steer(
+        &self,
+        view: &crate::state::RunView,
+    ) -> bool {
+        let Some(last_card_step) = view
+            .actions
+            .iter()
+            .filter(|action| {
+                action.server.is_none()
+                    && action.tool == neha::tool::PRESENT_CARD
+                    && action.status == ActionStatus::Succeeded
+            })
+            .map(|action| action.step)
+            .max()
+        else {
+            return false;
+        };
+        if !self.unconsumed_steers(view.id).is_empty() {
+            return false;
+        }
+        !self
+            .run_replies(view.id)
+            .iter()
+            .any(|reply| reply.step > last_card_step && !reply.consumed_steers.is_empty())
+    }
+
+    /// Whether this Run presented a declarative `view` Card and read no newer
+    /// User steer afterward.
+    #[must_use]
+    pub fn run_presented_view_card(&self, run: Id) -> bool {
+        self.runs
+            .get(&run)
+            .is_some_and(|view| self.view_presented_view_card_without_later_steer(view))
+    }
+
     /// Whether the Run may end without a Message at this step.
     ///
-    /// A Run with a recorded Handoff and no newer steer ends silently; an
-    /// unaddressed Run admitted with `allow_silent` ends silently only while
-    /// no explicit address reached it and no Action changed something a User
-    /// would notice.
+    /// A Run with a recorded Handoff and no newer steer, or one that already
+    /// presented a declarative `view` Card with no newer steer, ends cleanly
+    /// without trailing prose; an unaddressed Run admitted with `allow_silent`
+    /// ends silently only while no explicit address reached it and no Action
+    /// changed something a User would notice.
     #[must_use]
     pub fn run_may_end_silently(&self, run: Id) -> bool {
         self.runs
@@ -1103,7 +1152,9 @@ impl State {
     /// takes the view itself and reads the indexes by id.
     #[must_use]
     pub fn view_may_end_silently(&self, view: &crate::state::RunView) -> bool {
-        if self.run_handed_off_without_later_steer(view.id) {
+        if self.run_handed_off_without_later_steer(view.id)
+            || self.view_presented_view_card_without_later_steer(view)
+        {
             return true;
         }
         view.allow_silent

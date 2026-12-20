@@ -118,6 +118,8 @@ pub const BROWSER_NAMES: [&str; 3] = [BROWSER_NAVIGATE, BROWSER_SNAPSHOT, BROWSE
 pub const SPACE_READ_CONTEXT: &str = "space_read_context";
 /// The Space management tool that adds a member to a Group.
 pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
+/// The built-in tool that presents a declarative view Card.
+pub const PRESENT_CARD: &str = "present_card";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 

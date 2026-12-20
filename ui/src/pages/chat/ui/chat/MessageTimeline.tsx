@@ -25,7 +25,7 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import { isAudienceApproval } from "@/shared/lib/chat";
+import { isAudienceApproval, viewCardPlainText } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
@@ -151,6 +151,7 @@ type MessageTimelineProps = Pick<
   canSwitchModel?: boolean;
   onOpenPage: (page: string) => void;
   onSuggest?: (text: string) => void;
+  onPrompt?: (text: string) => void;
   onReply: (message: Message) => void;
   hideReply?: boolean;
   onOpenThread?: (thread: string) => void;
@@ -1467,8 +1468,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </p>
                         )}
                       </Show>
-                      <Show when={hasBubble() || summary()}>
-                        <div class="chat__bubble-row">
+                      <Show
+                        when={
+                          hasBubble() ||
+                          summary() ||
+                          (isBot() && Boolean(viewCardPlainText(message.card)))
+                        }
+                      >
+                        <div
+                          class={`chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`}
+                        >
                           <Show when={hasBubble()}>
                             <div
                               class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
@@ -1484,7 +1493,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           <Show when={isBot()}>
                             <MessageActions
                               compact={compactActions()}
-                              text={hasBubble() ? message.text : undefined}
+                              text={hasBubble() ? message.text : viewCardPlainText(message.card)}
                               summary={summary()}
                               onOpenRun={props.onOpenRun}
                             />
@@ -1569,14 +1578,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <ViewCard
                                 card={card()}
                                 onPrompt={
-                                  props.onSuggest &&
+                                  (props.onPrompt ?? props.onSuggest) &&
                                   !unavailable() &&
                                   (props.group
                                     ? canPostGroup(props.group, props.account) &&
                                       !props.activeThread
-                                    : props.modelReadiness === undefined ||
-                                      props.modelReadiness === "ready")
-                                    ? props.onSuggest
+                                    : Boolean(props.bot) &&
+                                      (props.modelsLoaded ?? true) &&
+                                      (props.modelReadiness === undefined ||
+                                        props.modelReadiness === "ready" ||
+                                        (props.modelReadiness === "model_unavailable" &&
+                                          props.canSwitchModel === true)))
+                                    ? (props.onPrompt ?? props.onSuggest)
                                     : undefined
                                 }
                               />

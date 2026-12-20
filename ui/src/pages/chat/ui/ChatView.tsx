@@ -20,6 +20,7 @@ import type {
 import { computerComputeSupported } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { viewCardSummary } from "@/shared/lib/chat";
 import {
   failureLooksLikeOfflineComputer,
   messageFor,
@@ -875,14 +876,17 @@ export default function ChatView(props: ChatViewProps) {
     );
   };
 
-  const taskTitles = (): Record<string, string> => ({
-    ...Object.fromEntries(
-      summaries().map((summary) => [summary.thread.id, summary.thread.preview]),
-    ),
-    ...Object.fromEntries(
-      props.messages.map((message) => [message.id, message.text.split("\n")[0] ?? ""]),
-    ),
-  });
+  const taskTitles = (): Record<string, string> => {
+    const titles: Record<string, string> = {};
+    for (const summary of summaries()) {
+      if (summary.thread.preview) titles[summary.thread.id] = summary.thread.preview;
+    }
+    for (const message of props.messages) {
+      const line = message.text.split("\n")[0]?.trim() || viewCardSummary(message.card);
+      if (line) titles[message.id] = line;
+    }
+    return titles;
+  };
 
   const timeline = createMessageTimeline(props, status, streamMessages, () => {
     if (threadId() !== null) return null;
@@ -1215,6 +1219,7 @@ export default function ChatView(props: ChatViewProps) {
           composer.edit(text);
           composer.focus();
         }}
+        onPrompt={composer.appendPrompt}
         onReply={(message) => {
           if (props.group) openThread(message.thread_id ?? message.id, true);
           else composer.replyTo(message);

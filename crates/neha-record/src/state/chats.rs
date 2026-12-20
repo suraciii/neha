@@ -278,6 +278,7 @@ where
                 match source {
                     Some(run) => optional(cold.message(run.message, data.chat))?
                         .and_then(|message| message.thread_id)
+                        .or(run.thread_id)
                         .unwrap_or(data.message),
                     None => data.message,
                 }
@@ -323,7 +324,12 @@ where
     if let Some(tid) = message.thread_id {
         for run_id in message.run.into_iter().chain(message.runs.iter().copied()) {
             let needs_thread = run_at(state, cold, run_id)?.is_some_and(|run| {
-                run.message == message.id && run.chat == message.chat && run.thread_id.is_none()
+                run.chat == message.chat
+                    && run.thread_id.is_none()
+                    && (run.message == message.id
+                        || (message.run == Some(run_id)
+                            && run.origin == neha::record::RunOrigin::StandingWork
+                            && run.status.is_active()))
             });
             if needs_thread {
                 let run = run_mut_at(state, cold, run_id, "a Thread run must exist")?;
@@ -537,6 +543,19 @@ pub fn view_card_summary(card: Option<&neha::record::CardData>) -> Option<String
     (!summary.trim().is_empty()).then_some(summary)
 }
 
+/// Returns one Message's searchable text: its prose plus any declarative `view` Card.
+///
+/// Used both when indexing `messages.text_folded` and when extracting search
+/// snippets/previews so indexing and snippet rendering cannot drift.
+#[must_use]
+pub fn searchable_message_text(message: &MessageView) -> std::borrow::Cow<'_, str> {
+    match view_card_plain_text(message.card.as_ref()) {
+        Some(card_text) if message.text.trim().is_empty() => std::borrow::Cow::Owned(card_text),
+        Some(card_text) => std::borrow::Cow::Owned(format!("{}\n\n{card_text}", message.text)),
+        None => std::borrow::Cow::Borrowed(&message.text),
+    }
+}
+
 /// Renders one Message (text, any `view` Card, and its File lines) as the
 /// Model reads it on later turns.
 #[must_use]
@@ -653,5 +672,330 @@ mod tests {
             other => panic!("expected loaded thread, got {other:?}"),
         };
         assert_eq!(thread.preview, "Release Checklist — v2.4");
+    }
+
+    #[test]
+    fn standing_work_group_view_cards_and_prose_share_one_thread() {
+        use crate::state::{State, apply_event};
+        use neha::record::{Event, EventKind, KIND_VERSION};
+
+        let group = Id::new();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run_id = Id::new();
+        let command_id = Id::new();
+        let synthetic_trigger = Id::new();
+        let card1_msg = Id::new();
+        let prose_msg = Id::new();
+
+        let mut state = State::default();
+        let mut cold = ColdStore::complete();
+        let make_event =
+            |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::from_microseconds(seq).unwrap(),
+                author,
+                acting: matches!(author, Author::Bot(_)).then_some(owner),
+                command: Some(Id::new()),
+                data,
+            };
+
+        for (seq, kind, author, data) in [
+            (
+                1,
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            (
+                2,
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            (
+                3,
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            (
+                4,
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Ops"}),
+            ),
+            (
+                5,
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+            ),
+            (
+                6,
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": command_id,
+                    "message": synthetic_trigger,
+                    "origin": "standing_work",
+                }),
+            ),
+            (
+                7,
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": command_id,
+                    "message": synthetic_trigger,
+                }),
+            ),
+        ] {
+            apply_event(&mut state, &mut cold, &make_event(seq, kind, author, data)).unwrap();
+        }
+
+        let card = CardData {
+            kind: VIEW_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(json!({
+                "title": "Daily Digest",
+                "body": [{"kind": "detail", "label": "Alerts", "value": "0"}]
+            })),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        };
+        apply_event(
+            &mut state,
+            &mut cold,
+            &make_event(
+                8,
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": card1_msg,
+                    "chat": group,
+                    "text": "",
+                    "card": card,
+                    "run": run_id,
+                }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(state.runs[&run_id].thread_id, Some(card1_msg));
+
+        apply_event(
+            &mut state,
+            &mut cold,
+            &make_event(
+                9,
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": prose_msg,
+                    "chat": group,
+                    "text": "All systems green.",
+                    "run": run_id,
+                }),
+            ),
+        )
+        .unwrap();
+        let second = match cold.message(prose_msg, group) {
+            crate::state::Lookup::Loaded(view) => view,
+            other => panic!("expected loaded message, got {other:?}"),
+        };
+        assert_eq!(
+            second.thread_id,
+            Some(card1_msg),
+            "trailing prose stays in the Automation view Card's Thread"
+        );
+    }
+
+    #[test]
+    fn view_may_end_silently_honors_present_card_on_cold_view_and_clears_after_steer() {
+        use crate::state::{ActionView, RunStatus, State, apply_event};
+        use neha::record::{ActionStatus, Event, EventKind, KIND_VERSION};
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let trigger = Id::new();
+        let steer_msg = Id::new();
+        let run_id = Id::new();
+        let command_id = Id::new();
+
+        let mut state = State::default();
+        let mut cold = ColdStore::complete();
+        let make_event =
+            |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::from_microseconds(seq).unwrap(),
+                author,
+                acting: matches!(author, Author::Bot(_)).then_some(owner),
+                command: Some(Id::new()),
+                data,
+            };
+        for (seq, kind, author, data) in [
+            (
+                1,
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            (
+                2,
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/ws",
+                }),
+            ),
+            (
+                3,
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            (
+                4,
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            (
+                5,
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": trigger, "chat": chat, "text": "status"}),
+            ),
+            (
+                6,
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command_id,
+                    "message": trigger,
+                }),
+            ),
+            (
+                7,
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command_id,
+                    "message": trigger,
+                }),
+            ),
+        ] {
+            apply_event(&mut state, &mut cold, &make_event(seq, kind, author, data)).unwrap();
+        }
+
+        // Simulate a RunView holding a succeeded present_card at step 1, even when
+        // inspected via a detached/cold copy not present in Hot state.runs.
+        let mut detached_view = state.runs[&run_id].clone();
+        detached_view.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: neha::tool::PRESENT_CARD.to_owned(),
+            arguments: json!({"title": "Summary", "body": [{"kind": "divider"}]}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: ActionStatus::Succeeded,
+            output: "{\"presented\":true}".to_owned(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        assert!(
+            state.view_may_end_silently(&detached_view),
+            "detached RunView with succeeded present_card may end silently"
+        );
+        let mut empty_hot_state = state.clone();
+        empty_hot_state.runs.remove(&run_id);
+        assert!(
+            empty_hot_state.view_may_end_silently(&detached_view),
+            "view_may_end_silently must inspect view.actions even if view is absent from Hot runs"
+        );
+
+        // Once a User steer arrives after step 1, silent completion is cleared.
+        state.runs.get_mut(&run_id).unwrap().actions = detached_view.actions.clone();
+        state.runs.get_mut(&run_id).unwrap().status = RunStatus::Running;
+        apply_event(
+            &mut state,
+            &mut cold,
+            &make_event(
+                8,
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": steer_msg, "chat": chat, "text": "actually check staging too"}),
+            ),
+        )
+        .unwrap();
+        apply_event(
+            &mut state,
+            &mut cold,
+            &make_event(
+                9,
+                EventKind::RunSteered,
+                Author::User(owner),
+                json!({"run": run_id, "message": steer_msg}),
+            ),
+        )
+        .unwrap();
+        assert!(
+            !state.run_may_end_silently(run_id),
+            "a User steer after present_card must require prose or a new Card"
+        );
     }
 }
