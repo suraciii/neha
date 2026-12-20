@@ -167,6 +167,106 @@ test("cancelling stops the wait and the request is not stored", async () => {
   assert.deepEqual(saved, []);
 });
 
+test("a later browser sign-in supersedes an earlier probe without losing its own wait", async () => {
+  let releaseOldConfig;
+  let markOldConfig;
+  const oldConfigStarted = new Promise((resolve) => {
+    markOldConfig = resolve;
+  });
+  const oldConfig = new Promise((resolve) => {
+    releaseOldConfig = resolve;
+  });
+  let newPolls = 0;
+  const { remote, opened, saved } = shell((url) => {
+    if (signedIn(url)) {
+      if (url.startsWith("https://old.example/")) {
+        markOldConfig();
+        return oldConfig.then(() =>
+          answer({ initialized: true, account: null, address_mode: "single_origin" }),
+        );
+      }
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      if (url.startsWith("https://new.example/")) {
+        return answer({ device: "new-device", code: "NEW1", expires_in: 60, interval: 0.001 });
+      }
+      return answer({ device: "old-device", code: "OLD1", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/new-device/poll")) {
+      newPolls += 1;
+      return answer({ status: newPolls === 1 ? "pending" : "approved" });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  const tokenOld = {};
+  const tokenNew = {};
+  const oldBegan = remote.beginRemoteConnect("https://old.example", tokenOld);
+  await oldConfigStarted;
+  assert.deepEqual(await remote.beginRemoteConnect("https://new.example", tokenNew), {
+    status: "waiting",
+    host: "new.example",
+  });
+  const waiter = remote.waitRemoteLogin();
+
+  // The old request's token cannot cancel the newer pending wait.
+  assert.deepEqual(remote.cancelRemoteLogin(tokenOld), { status: "idle" });
+  releaseOldConfig();
+  assert.deepEqual(await oldBegan, { status: "superseded" });
+  assert.deepEqual(opened, ["https://new.example/device?code=NEW1"]);
+  assert.deepEqual(saved, []);
+
+  assert.equal((await waiter).status, "approved");
+  assert.equal(newPolls >= 2, true);
+  assert.deepEqual(saved, ["https://new.example"]);
+  assert.deepEqual(remote.cancelRemoteLogin(tokenNew), { status: "idle" });
+});
+
+test("a new begin settles the old waiter and scoped cancel only stops its own wait", async () => {
+  let started = 0;
+  const { remote, opened, saved } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      started += 1;
+      return answer({
+        device: `device-${started}`,
+        code: `CODE${started}`,
+        expires_in: 60,
+        interval: 5,
+      });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  const tokenFirst = {};
+  await remote.beginRemoteConnect("https://first.example", tokenFirst);
+  const firstWaiter = remote.waitRemoteLogin();
+  assert.equal(remote.cancelRemoteLogin({}).status, "idle");
+
+  const tokenSecond = {};
+  await remote.beginRemoteConnect("https://second.example", tokenSecond);
+  assert.equal((await firstWaiter).status, "cancelled");
+  const secondWaiter = remote.waitRemoteLogin();
+  // The old request cannot cancel the newer wait; the current one can.
+  assert.deepEqual(remote.cancelRemoteLogin(tokenFirst), { status: "idle" });
+  assert.deepEqual(remote.cancelRemoteLogin(tokenSecond), { status: "cancelled" });
+  assert.equal((await secondWaiter).status, "cancelled");
+
+  // A no-argument cancel still stops whichever wait is current for the UI.
+  await remote.beginRemoteConnect("https://third.example", {});
+  const thirdWaiter = remote.waitRemoteLogin();
+  assert.deepEqual(remote.cancelRemoteLogin(), { status: "cancelled" });
+  assert.equal((await thirdWaiter).status, "cancelled");
+  assert.deepEqual(remote.cancelRemoteLogin(), { status: "idle" });
+  assert.deepEqual(saved, []);
+  assert.deepEqual(opened, [
+    "https://first.example/device?code=CODE1",
+    "https://second.example/device?code=CODE2",
+    "https://third.example/device?code=CODE3",
+  ]);
+});
+
 test("an invitation joins the Space its token names and opens it", async () => {
   let joined = false;
   const { remote, opened, saved, bootstraps, requests } = shell((url, init) => {

@@ -945,12 +945,14 @@ function createIpc({ ctx, electron, lib }) {
    * @param {(() => boolean) | null} [stillWanted]
    */
   async function connectRemoteSpace(target, stillWanted = null) {
+    const token = {};
     try {
-      const began = await ctx.beginRemoteConnect(target);
+      const began = await ctx.beginRemoteConnect(target, token);
+      if (began.status === "superseded") return { ok: false };
       if (stillWanted !== null && !stillWanted()) {
-        // The caller went away while the Space was probed: stop any browser
-        // wait it just opened and never switch to the Space it would add.
-        if (began.status === "waiting") ctx.cancelRemoteLogin();
+        // The caller went away while the Space was probed: stop only this
+        // request's browser wait and never switch to the Space it would add.
+        if (began.status === "waiting") ctx.cancelRemoteLogin(token);
         return { ok: false };
       }
       if (began.status === "waiting") {

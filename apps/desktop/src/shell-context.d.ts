@@ -482,13 +482,16 @@ export interface ShellContext {
   updateSleepPrevention: () => void;
 
   // --- Remote browser sign-in (remote-login.js) ---------------------------
-  beginRemoteConnect: (url: unknown) => Promise<{
+  beginRemoteConnect: (
+    url: unknown,
+    token?: unknown,
+  ) => Promise<{
     status: string;
     bootstrap?: SpaceBootstrap | null;
     host?: string;
   }>;
   waitRemoteLogin: () => Promise<{ status: string; message?: string }>;
-  cancelRemoteLogin: () => { status: string };
+  cancelRemoteLogin: (token?: unknown) => { status: string };
 
   // --- Native menu, tray, and updater (tray.js) ---------------------------
   broadcastUpdaterState: () => void;
