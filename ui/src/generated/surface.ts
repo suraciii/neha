@@ -359,7 +359,27 @@ in_flight_mode: InFlightMode, } } | { "name": "preference_approval_mode_set", "a
 /**
  * The mode the caller's Bots use unless a later change replaces it.
  */
-approval_mode: ApprovalMode, } } | { "name": "space_review_model_set", "args": {
+approval_mode: ApprovalMode, } } | { "name": "approval_exception_add", "args": {
+/**
+ * Whether matching actions ask first or need not ask in Auto review.
+ */
+effect: RuleEffect,
+/**
+ * The User's plain-language rule.
+ */
+text: string, } } | { "name": "approval_exception_remove", "args": {
+/**
+ * The stored exception identifier, or the built-in payment exception.
+ */
+id: string, } } | { "name": "approval_exception_toggle", "args": {
+/**
+ * The stored exception identifier, or the built-in payment exception.
+ */
+id: string,
+/**
+ * Whether the exception is enabled.
+ */
+enabled: boolean, } } | { "name": "space_review_model_set", "args": {
 /**
  * The Space or Deployment Model to review with, or `None` to follow
  * the Space's default resolution.

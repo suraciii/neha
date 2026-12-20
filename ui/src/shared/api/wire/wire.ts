@@ -78,6 +78,7 @@ import type {
 } from "@/generated/record";
 import type {
   ApprovalAudienceView,
+  ApprovalExceptionView,
   BoardView,
   BotTombstone,
   BotView,
@@ -216,6 +217,7 @@ export type {
   ActionStatus,
   AppContextEntry,
   ApprovalAudienceView,
+  ApprovalExceptionView,
   ApprovalMode,
   ApprovalScope,
   Author,

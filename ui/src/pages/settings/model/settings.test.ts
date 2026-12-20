@@ -1168,3 +1168,163 @@ describe("Saved rule removal", () => {
     expect(state.manageError).toBeInstanceOf(Error);
   });
 });
+
+describe("Approval exceptions and deterministic rule creation", () => {
+  const builtin = {
+    id: "builtin:payments",
+    effect: "ask" as const,
+    text: "",
+    enabled: true,
+    created_at: 0,
+  };
+  const custom = {
+    id: "e1",
+    effect: "ask" as const,
+    text: "Ask before deleting files",
+    enabled: true,
+    created_at: 1,
+  };
+
+  it("writes an exception, applies the Space's list, and releases the busy state", async () => {
+    const asked: unknown[] = [];
+    const { settings, state, command } = harness(account, config, (name, args) => {
+      if (name === "approval_exception_add") {
+        asked.push(args);
+        return { approval_exceptions: [builtin, custom] };
+      }
+      return undefined;
+    });
+
+    expect(await settings.addException("ask", "Ask before deleting files")).toBe(true);
+
+    expect(asked).toEqual([{ effect: "ask", text: "Ask before deleting files" }]);
+    expect(state.approvalExceptions).toEqual([builtin, custom]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+    expect(command).toHaveBeenCalledWith("approval_exception_add", {
+      effect: "ask",
+      text: "Ask before deleting files",
+    });
+  });
+
+  it("toggles an exception optimistically and rolls back when the Space refuses", async () => {
+    let refuse!: (reason: unknown) => void;
+    const { settings, state, setState } = harness(account, config, (name) => {
+      if (name === "approval_exception_toggle") {
+        return new Promise((_, reject) => {
+          refuse = reject;
+        });
+      }
+      return undefined;
+    });
+    setState((draft) => {
+      draft.approvalExceptions = [builtin, custom];
+    });
+    await Promise.resolve();
+
+    const pending = settings.toggleException("builtin:payments", false);
+    await Promise.resolve();
+    expect(state.approvalExceptions[0]?.enabled).toBe(false);
+    expect(state.managing).toBe(true);
+    refuse(new Error("refused"));
+    expect(await pending).toBe(false);
+
+    expect(state.approvalExceptions).toEqual([builtin, custom]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+
+  it("removes an exception and keeps the list when the Space refuses", async () => {
+    const { settings, state, setState } = harness(account, config, (name, args) => {
+      if (name === "approval_exception_remove") {
+        expect(args).toEqual({ id: "e1" });
+        return { approval_exceptions: [builtin] };
+      }
+      return undefined;
+    });
+    setState((draft) => {
+      draft.approvalExceptions = [builtin, custom];
+    });
+    await Promise.resolve();
+
+    expect(await settings.removeException("e1")).toBe(true);
+    expect(state.approvalExceptions).toEqual([builtin]);
+
+    const refused = harness(account, config, (name) => {
+      if (name === "approval_exception_remove") throw new Error("refused");
+      return undefined;
+    });
+    refused.setState((draft) => {
+      draft.approvalExceptions = [builtin, custom];
+    });
+    await Promise.resolve();
+    expect(await refused.settings.removeException("e1")).toBe(false);
+    expect(refused.state.approvalExceptions).toEqual([builtin, custom]);
+    expect(refused.state.manageError).toBeInstanceOf(Error);
+  });
+
+  it("adds a deterministic rule and rereads the caller's rules", async () => {
+    const added = savedRule("r2", "2");
+    const asked: unknown[] = [];
+    const { settings, state } = harness(account, config, (name, args) => {
+      if (name === "rule_add") {
+        asked.push(args);
+        return {
+          rule: "r2",
+          bot: "b1",
+          user: "u1",
+          effect: "ask",
+          tool: "shell",
+          command_prefix: "docker",
+          path_prefix: null,
+        };
+      }
+      if (name === "rule_list") return [savedRule("r1", "1"), added];
+      return undefined;
+    });
+
+    expect(
+      await settings.addRule({
+        bot: "b1",
+        effect: "ask",
+        tool: "shell",
+        command_prefix: "docker",
+        path_prefix: null,
+      }),
+    ).toBe(true);
+
+    expect(asked).toEqual([
+      {
+        bot: "b1",
+        effect: "ask",
+        tool: "shell",
+        command_prefix: "docker",
+        path_prefix: null,
+      },
+    ]);
+    expect(state.rules.map((known) => known.rule)).toEqual(["r1", "r2"]);
+    expect(state.rulesStatus).toBe("ready");
+    expect(state.managing).toBe(false);
+  });
+
+  it("reports a refused deterministic rule without touching the list", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "rule_add") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(
+      await settings.addRule({
+        bot: "b1",
+        effect: "allow",
+        tool: "write_file",
+        command_prefix: null,
+        path_prefix: "/tmp",
+      }),
+    ).toBe(false);
+
+    expect(state.rules).toEqual([]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});

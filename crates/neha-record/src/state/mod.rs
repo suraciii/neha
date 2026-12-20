@@ -113,6 +113,7 @@ use neha::usage::Usage;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 
 pub mod access;
+pub mod approval_exceptions;
 pub mod approvals;
 pub mod board;
 pub mod overlay;
@@ -1043,6 +1044,13 @@ pub struct State {
     pub in_flight_modes: HashMap<Id, neha::record::InFlightMode>,
     /// How often each User's Bots ask before acting. Absent reads as Standard.
     pub approval_modes: HashMap<Id, neha::record::ApprovalMode>,
+    /// Stored approval exceptions, by User and exception identifier.
+    ///
+    /// Custom exceptions are stored whether enabled or disabled. The built-in
+    /// payment exception is absent while enabled and stored only as its
+    /// disabled override, so an absent row always reads the default.
+    #[serde(default)]
+    pub approval_exceptions: HashMap<(Id, String), ApprovalExceptionView>,
     /// The Bot each User opens first, when they chose one.
     pub primary_bots: HashMap<Id, Id>,
     /// The Users whose entry point was already written, so the Space offers a
@@ -1853,6 +1861,15 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                     return Err("a User changes only their own approval mode".to_owned());
                 }
                 state.insert_approval_mode(data.user, data.approval_mode);
+            }
+            EventData::ApprovalExceptionAdded(data) => {
+                approval_exceptions::apply_added(state, event, data)?
+            }
+            EventData::ApprovalExceptionRemoved(data) => {
+                approval_exceptions::apply_removed(state, event, data)?
+            }
+            EventData::ApprovalExceptionToggled(data) => {
+                approval_exceptions::apply_toggled(state, event, data)?
             }
             EventData::UserPrimaryBotSet(data) => {
                 let Author::User(author) = event.author else {

@@ -123,10 +123,11 @@ pub enum ProjectionTable {
     ScreenMoves,
     ActiveRuns,
     ActiveRunEntries,
+    ApprovalExceptions,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -172,6 +173,7 @@ impl ProjectionTable {
         Self::ScreenMoves,
         Self::ActiveRuns,
         Self::ActiveRunEntries,
+        Self::ApprovalExceptions,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -221,6 +223,7 @@ impl ProjectionTable {
             Self::ScreenMoves => "screen_moves",
             Self::ActiveRuns => "active_runs",
             Self::ActiveRunEntries => "active_run_entries",
+            Self::ApprovalExceptions => "approval_exceptions",
         }
     }
 
@@ -305,6 +308,7 @@ impl ProjectionTable {
             Self::ScreenMoves => &["bot_id"],
             Self::ActiveRuns => &["run_id"],
             Self::ActiveRunEntries => &["run_id", "entry_kind", "entry_key"],
+            Self::ApprovalExceptions => &["user_id", "id"],
         }
     }
 
@@ -428,6 +432,7 @@ impl ProjectionTable {
             Self::VaultEntries => matches!(column, "seq" | "ordinal" | "last_used_at"),
             Self::UserPreferences => matches!(column, "primary_bot_initialized"),
             Self::NotificationMutes => matches!(column, "muted"),
+            Self::ApprovalExceptions => matches!(column, "enabled" | "created_at"),
             Self::ScreenGenerations => matches!(column, "generation"),
         }
     }
@@ -2591,6 +2596,38 @@ impl NotificationMuteRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ApprovalExceptionRow {
+    pub user_id: String,
+    pub id: String,
+    pub effect: String,
+    pub text: String,
+    pub enabled: i64,
+    pub created_at: i64,
+}
+projection_row!(
+    ApprovalExceptionRow,
+    ApprovalExceptions,
+    ApprovalExceptionUpsert,
+    [user_id, id, effect, text, enabled, created_at]
+);
+
+impl ApprovalExceptionRow {
+    pub fn from_view(
+        user: Id,
+        view: &crate::state::ApprovalExceptionView,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            user_id: user.to_string(),
+            id: view.id.clone(),
+            effect: view.effect.as_str().to_owned(),
+            text: view.text.clone(),
+            enabled: i64::from(view.enabled),
+            created_at: view.created_at,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FirstUseConsentRow {
     pub bot_id: String,
     pub user_id: String,
@@ -2982,6 +3019,11 @@ pub enum ProjectionMutation {
         user_id: Id,
         scope_json: String,
     },
+    ApprovalExceptionUpsert(Box<ApprovalExceptionRow>),
+    ApprovalExceptionDelete {
+        user_id: Id,
+        id: String,
+    },
     FirstUseConsentUpsert(Box<FirstUseConsentRow>),
     FirstUseConsentDelete {
         bot_id: Id,
@@ -3082,6 +3124,7 @@ impl ProjectionMutation {
                 | Self::VaultEntryDelete(_)
                 | Self::UserPreferenceDelete(_)
                 | Self::NotificationMuteDelete { .. }
+                | Self::ApprovalExceptionDelete { .. }
                 | Self::FirstUseConsentDelete { .. }
                 | Self::ScriptRunConsentDelete { .. }
                 | Self::OwnerComputerConsentDelete { .. }
@@ -3305,6 +3348,14 @@ impl ProjectionMutation {
                     ProjectionKey::Text(scope_json.clone()),
                 ],
             },
+            Self::ApprovalExceptionUpsert(row) => row.key(),
+            Self::ApprovalExceptionDelete { user_id, id } => ProjectionRowKey {
+                table: ProjectionTable::ApprovalExceptions,
+                parts: vec![
+                    ProjectionKey::Text(user_id.to_string()),
+                    ProjectionKey::Text(id.clone()),
+                ],
+            },
             Self::FirstUseConsentUpsert(row) => row.key(),
             Self::FirstUseConsentDelete {
                 bot_id,
@@ -3427,6 +3478,7 @@ impl ProjectionMutation {
             Self::VaultEntryUpsert(row) => Some(row.as_ref()),
             Self::UserPreferenceUpsert(row) => Some(row.as_ref()),
             Self::NotificationMuteUpsert(row) => Some(row.as_ref()),
+            Self::ApprovalExceptionUpsert(row) => Some(row.as_ref()),
             Self::FirstUseConsentUpsert(row) => Some(row.as_ref()),
             Self::ScriptRunConsentUpsert(row) => Some(row.as_ref()),
             Self::OwnerComputerConsentUpsert(row) => Some(row.as_ref()),

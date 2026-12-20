@@ -475,7 +475,7 @@ A relative `transfer_file` destination uses the Run's directory. A Local Compute
 
 ### The execution policy
 
-Each Local Computer has one execution policy, which only its owner sets on the Computer's page in **Settings → Personal Computers** or with `neha computer policy`:
+Each Local Computer has one execution policy, which only its owner sets on the Computer's page in **Settings → Personal Computers**, inline in **Settings → Approvals**, or with `neha computer policy`:
 
 | Policy | What happens |
 | --- | --- |
@@ -485,7 +485,7 @@ Each Local Computer has one execution policy, which only its owner sets on the C
 
 An SSH Computer has a two-tier policy instead: **Ask every** (the default) or **Run directly**. Changing its host, port, user, or host key resets it to Ask every. An SSH Computer never accepts Ask first, and its Run directly applies only to the owner's watched solo work or own clean Automations.
 
-An unallowed machine starts at Ask first, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Allow), and the policy control on the Computer's page in **Settings → Personal Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Approvals** only summarizes each machine's policy with a link to that page. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
+An unallowed machine starts at Ask first, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Allow), and the policy control on the Computer's page in **Settings → Personal Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Approvals** lists each machine's policy with an inline selector and a link to that page. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
 
 ```bash
 target/debug/neha computer policy <computer-id> allow

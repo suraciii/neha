@@ -3,6 +3,7 @@ import { createEffect, createSignal, Errored, For, onSettled, Show } from "solid
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
+  ApprovalExceptionView,
   ApprovalMode,
   AuthenticatorSetup,
   BoardView,
@@ -235,6 +236,8 @@ export interface SettingsDialogState {
   reviewModelConfigured: string | null;
   /** From SettingsState.reviewModelEffective. */
   reviewModelEffective: EffectiveReviewModel | null;
+  /** From SettingsState.approvalExceptions. */
+  approvalExceptions: ApprovalExceptionView[];
   /** From SettingsState.rules. */
   rules: Rule[];
   /** From SettingsState.rulesStatus. */
@@ -288,10 +291,27 @@ export interface SettingsDialogActions {
   onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
   /** From createSettings().setReviewModel. */
   onReviewModel: (model: string | null) => Promise<boolean>;
+  /** From createSettings().addException. */
+  onAddException: (effect: "ask" | "allow", text: string) => Promise<boolean>;
+  /** From createSettings().removeException. */
+  onRemoveException: (id: string) => Promise<boolean>;
+  /** From createSettings().toggleException. */
+  onToggleException: (id: string, enabled: boolean) => Promise<boolean>;
   /** From createSettings().refreshRules. */
   onRefreshRules: () => Promise<void>;
   /** From createSettings().removeRules. */
   onRemoveRules: (rules: string[]) => Promise<boolean>;
+  /** From createSettings().addRule. */
+  onAddRule: (rule: {
+    bot: string;
+    effect: Rule["effect"];
+    tool: string;
+    command_prefix: string | null;
+    path_prefix: string | null;
+    computer?: string | null;
+  }) => Promise<boolean>;
+  /** From SettingsPage's shell-owned Plugins opener. */
+  onOpenPlugins: () => void;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From the route: keeps the account-menu focus wish for a close that walks history itself. */
@@ -559,7 +579,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [usageHead, setUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [spaceUsageHead, setSpaceUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
-  const [reviewModelFocus, setReviewModelFocus] = createSignal(0);
   const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [accountHead, setAccountHead] = createSignal<SettingsSectionHead | null>(null);
   // The one note above the panes. Sections keep their drafts and confirmations,
@@ -896,7 +915,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // returns the keyboard to the row that opened the section.
   function openSection(section: SettingsSection) {
     disarmSettingsConfirmations(sections);
-    if (section !== "models") setReviewModelFocus(0);
     props.onSection(section);
     if (props.mobile) {
       queueMicrotask(() => panel?.querySelector<HTMLElement>(".settings__back")?.focus());
@@ -1071,21 +1089,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               autoReviewAvailable={props.state.autoReviewAvailable}
               reviewModelConfigured={props.state.reviewModelConfigured}
               reviewModelEffective={props.state.reviewModelEffective}
+              approvalExceptions={props.state.approvalExceptions}
+              providers={props.state.providers}
               models={props.state.models}
               computers={props.state.computers}
               bots={props.state.bots}
               users={props.state.users}
               rules={props.state.rules}
               rulesStatus={props.state.rulesStatus}
+              soloLocal={soloLocal()}
               onApprovalMode={props.actions.onApprovalMode}
-              onOpenReviewModel={() => {
-                setReviewModelFocus((current) => current + 1);
-                openSection("models");
-              }}
+              onReviewModel={props.actions.onReviewModel}
+              onAddException={props.actions.onAddException}
+              onRemoveException={props.actions.onRemoveException}
+              onToggleException={props.actions.onToggleException}
+              onAddRule={props.actions.onAddRule}
+              onOpenPlugins={props.actions.onOpenPlugins}
               onOpenComputer={(computer) => {
                 sections.computers.setSelectedComputer(computer);
                 openSection("computers");
               }}
+              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onRefreshRules={props.actions.onRefreshRules}
               onRemoveRules={props.actions.onRemoveRules}
             />
@@ -1121,14 +1145,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onHead={setModelsHead}
                 allowPersonalProviders={allowPersonal()}
                 memberCount={memberCount()}
-                initialScope={
-                  shown() === "personal-models"
-                    ? "personal"
-                    : reviewModelFocus() > 0
-                      ? "space"
-                      : undefined
-                }
-                reviewModelFocus={reviewModelFocus()}
+                initialScope={shown() === "personal-models" ? "personal" : undefined}
                 lastProviderDefault={props.state.lastProviderDefault}
                 failure={props.state.error}
                 state={sections.models}
@@ -1142,8 +1159,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 catalog={props.state.catalog}
                 admin={props.state.account.is_admin}
                 busy={props.state.busy}
-                reviewModelConfigured={props.state.reviewModelConfigured}
-                onReviewModel={props.actions.onReviewModel}
                 policiesStatus={props.state.policiesStatus}
                 policiesLoaded={props.state.spaceSettingsLoaded}
                 onAllowPersonalProviders={props.actions.onAllowPersonalProviders}

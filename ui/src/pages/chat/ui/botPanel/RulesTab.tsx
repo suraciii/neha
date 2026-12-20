@@ -10,27 +10,19 @@ import type {
   Rule,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerDisplayName } from "@/shared/lib/computers";
 import {
   type DisplayedRuleItem,
   groupRulesForDisplay,
   presentRuleItem,
-  toolDisplayName,
+  type RuleTargetIssue,
+  ruleTargetIssue,
 } from "@/shared/lib/tools";
-import Banner from "@/shared/ui/Banner";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
-import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../../model/botPage";
-import {
-  type Draft,
-  type RuleTargetIssue,
-  type RuleTargetState,
-  ruleTargetIssue,
-  ruleTargets,
-} from "../../model/botPanel";
 import { isComputerTool } from "../../model/computer";
 
 interface RulesTabProps {
@@ -47,32 +39,8 @@ interface RulesTabProps {
   rules: Accessor<Rule[]>;
   // BotPanel.memories: the entries and capacity the Space answers with.
   memories: Accessor<MemoryList>;
-  // BotPanel.hosted: a Hosted Computer takes no Local action rules. A Local or
-  // SSH Computer runs those tools itself, so it keeps the add form.
-  hosted: Accessor<boolean>;
   // BotPanel.busy: a write is on its way to the Space.
   busy: Accessor<boolean>;
-  // BotPanel draft().effect: the effect of the rule being added.
-  effect: Accessor<Rule["effect"]>;
-  // BotPanel draft().tool: the tool of the rule being added.
-  tool: Accessor<string>;
-  // BotPanel draft().command: the command prefix of the rule being added.
-  command: Accessor<string>;
-  // BotPanel draft().path: the path prefix of the rule being added.
-  path: Accessor<string>;
-  // BotPanel draft().ruleComputer: the concrete Computer the rule covers.
-  ruleComputer: Accessor<string>;
-  // BotPanel draft().ruleComputerStale: the target needs an explicit choice.
-  ruleComputerStale: Accessor<boolean>;
-  // BotPanel ruleTargetReadiness: whether the bound target can take a rule.
-  ruleTargetState: Accessor<RuleTargetState>;
-  // BotPanel.chooseRuleTarget: binds the Computer the owner just picked.
-  chooseRuleTarget: (computer: string) => void;
-  // BotPanel.patch: updates the one draft owned by the panel.
-  patch: (write: Partial<Draft>) => void;
-  // BotPanel.addRule: validates and sends the drafted rule, which always names
-  // the Computer it covers.
-  addRule: () => void | Promise<void>;
   // BotPanelProps.onRulesRemove: removes one rule or one consent family by id.
   onRulesRemove: (rules: string[]) => unknown;
   // BotPanelProps.onMemoryRemove: removes one memory entry by id.
@@ -88,11 +56,9 @@ interface RulesTabProps {
   // A sentence under the Memory heading, so the Memory page can say what the
   // entries are for without a second component.
   memoryNote?: string;
+  // Opens Settings → Approvals, where rules are created and edited.
+  onOpenApprovals?: () => void;
 }
-
-// The tools every Bot has. A rule names one of these, so the panel offers the
-// set the execution side runs rather than a name it would refuse.
-const TOOLS = ["shell", "read_file", "write_file", "list_files"];
 
 // The kinds of memory entry, in the order the panel groups them: the lasting
 // rules first, then the notes the Bot keeps for itself.
@@ -114,32 +80,6 @@ export default function RulesTab(props: RulesTabProps) {
   const [editText, setEditText] = createSignal("");
   // The rule item whose removal is on its way, so a second click waits.
   const [removing, setRemoving] = createSignal<string | null>(null);
-  // The Computers the draft may name. The Home comes first, then the grants
-  // that still name a paired Computer.
-  const targetComputers = () => ruleTargets(props.bot(), props.computers());
-  // The name the owner reads for one Computer, with a suffix only when another
-  // Computer carries the same name.
-  const computerName = (known: Computer) => computerDisplayName(known, props.computers());
-  const targetOptionLabel = (known: Computer) =>
-    known.id === props.bot().computer
-      ? t("botGrants.rules.home", { computer: computerName(known) })
-      : computerName(known);
-  // The Computer the draft bound, named even when its row left the list: the
-  // warning has to say which machine lost access.
-  const draftedComputerName = () => {
-    const known = props.computers().find((computer) => computer.id === props.ruleComputer());
-    return known ? computerName(known) : t("botGrants.rules.saved.goneComputer");
-  };
-  // Why a stale draft needs another choice. An available Computer after a lost
-  // grant or a Home move still needs the owner's confirmation.
-  function targetNotice(): string {
-    const issue = ruleTargetIssue(props.bot(), props.ruleComputer(), props.computers());
-    const computer = draftedComputerName();
-    if (issue !== null && issue !== "ssh-unbound") {
-      return t(`botGrants.rules.target.${issue}`, { computer });
-    }
-    return t("botGrants.rules.target.confirm", { computer });
-  }
   // Why a recorded rule cannot act now. It stays in the list: the Space keeps
   // the rule, and a restored authorization makes it effective again.
   function ruleIssue(rule: Rule): RuleTargetIssue | null {
@@ -162,8 +102,6 @@ export default function RulesTab(props: RulesTabProps) {
         return t("botGrants.rules.saved.sshUnbound");
     }
   }
-  const ruleReady = () =>
-    props.ruleTargetState() === "ready" && !props.ruleComputerStale() && props.tool() !== "";
   // The scope the add form writes: the owner writes an owner entry, and another
   // User writes the entry for their Chat with the Bot. The form offers no Group
   // scope; the Bot's tools and the CLI write Group entries.
@@ -245,7 +183,7 @@ export default function RulesTab(props: RulesTabProps) {
     const text = () => presentationOf(item);
     return (
       <div class="row" aria-busy={pending() ? "true" : undefined}>
-        <span class={`chip chip--${rule.effect}`}>{t(`bot.rules.effect.${rule.effect}`)}</span>
+        <Badge>{t(`bot.rules.effect.${rule.effect}`)}</Badge>
         <span class="row__text">
           <span class={rule.server ? "row__name mono" : "row__name"}>{text().label}</span>
           <For each={issuesOf(item)}>
@@ -328,129 +266,11 @@ export default function RulesTab(props: RulesTabProps) {
               <For each={displayedRules()}>{(item) => ruleRow(item)}</For>
             </div>
           </Show>
-
-          {/* The form adds rules for actions the Bot's Computer runs. A Local or
-              SSH Computer runs those tools itself. A Hosted Computer runs them
-              only on the Local Computers granted to it, so it keeps the note
-              when it holds none; a rule for a call the Space answers still
-              applies on a Hosted Bot, and the rows above list and remove it. */}
-          <Show
-            when={props.hosted() && targetComputers().length === 0}
-            fallback={
-              <form
-                class="bot-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void props.addRule();
-                }}
-              >
-                {/* The draft always names one concrete Computer, so a removed
-                    grant or a moved Home cannot silently send the rule
-                    elsewhere. A stale target keeps the rest of the draft and
-                    asks for a fresh choice before the button enables. */}
-                <Field label={t("botGrants.rules.computer")} forId="rule-computer">
-                  <Show
-                    when={props.ruleTargetState() !== "loading"}
-                    fallback={
-                      <Select id="rule-computer" name="rule_computer" value="" disabled>
-                        <option value="">{t("common.loading")}</option>
-                      </Select>
-                    }
-                  >
-                    <Show when={props.ruleComputerStale()}>
-                      <Banner tone="warning">{targetNotice()}</Banner>
-                    </Show>
-                    <Select
-                      id="rule-computer"
-                      name="rule_computer"
-                      value={props.ruleComputerStale() ? "" : props.ruleComputer()}
-                      disabled={props.busy()}
-                      onChange={(event) => props.chooseRuleTarget(event.currentTarget.value)}
-                    >
-                      <Show when={props.ruleComputerStale()}>
-                        <option value="" disabled>
-                          {t("botGrants.rules.choose")}
-                        </option>
-                      </Show>
-                      <For each={targetComputers()}>
-                        {(known) => <option value={known.id}>{targetOptionLabel(known)}</option>}
-                      </For>
-                    </Select>
-                  </Show>
-                </Field>
-                <div class="field-row">
-                  <Field label={t("bot.rules.effect")}>
-                    <SegmentedControl<Rule["effect"]>
-                      label={t("bot.rules.effect")}
-                      value={props.effect()}
-                      items={[
-                        { value: "ask", label: t("bot.rules.effect.ask") },
-                        { value: "allow", label: t("bot.rules.effect.allow") },
-                      ]}
-                      onChange={(effect) => props.patch({ effect })}
-                    />
-                  </Field>
-                  <Field label={t("bot.rules.tool")} forId="rule-tool">
-                    <Select
-                      id="rule-tool"
-                      class="mono"
-                      name="rule_tool"
-                      value={props.tool()}
-                      disabled={props.busy()}
-                      onChange={(event) => props.patch({ tool: event.currentTarget.value })}
-                    >
-                      <option value="">{t("bot.rules.tool.choose")}</option>
-                      <For each={TOOLS}>
-                        {(tool) => <option value={tool}>{toolDisplayName(tool)}</option>}
-                      </For>
-                    </Select>
-                  </Field>
-                </div>
-                {/* The record keeps one scope per tool: a shell rule names a
-                    command prefix and a file rule names a path prefix. Switching
-                    tools leaves the other draft in place but never submits it. */}
-                <Show when={props.tool() === "shell"}>
-                  <Field label={t("bot.rules.commandPrefix")} forId="rule-command">
-                    <Input
-                      id="rule-command"
-                      class="mono"
-                      name="rule_command"
-                      placeholder="git"
-                      value={props.command()}
-                      disabled={props.busy()}
-                      onInput={(event) => props.patch({ command: event.currentTarget.value })}
-                    />
-                  </Field>
-                </Show>
-                <Show
-                  when={
-                    props.tool() === "read_file" ||
-                    props.tool() === "write_file" ||
-                    props.tool() === "list_files"
-                  }
-                >
-                  <Field label={t("bot.rules.pathPrefix")} forId="rule-path">
-                    <Input
-                      id="rule-path"
-                      class="mono"
-                      name="rule_path"
-                      placeholder="/data"
-                      value={props.path()}
-                      disabled={props.busy()}
-                      onInput={(event) => props.patch({ path: event.currentTarget.value })}
-                    />
-                  </Field>
-                </Show>
-                <div class="bot-section__foot">
-                  <Button variant="primary" type="submit" disabled={props.busy() || !ruleReady()}>
-                    {props.busy() ? t("bot.rules.adding") : t("bot.rules.add")}
-                  </Button>
-                </div>
-              </form>
-            }
-          >
-            <p class="bot-section__note">{t("bot.rules.hosted")}</p>
-          </Show>
+          <div class="bot-section__foot">
+            <Button variant="quiet" size="sm" onClick={() => props.onOpenApprovals?.()}>
+              {t("bot.rules.manage")}
+            </Button>
+          </div>
         </section>
       </Show>
 

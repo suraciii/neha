@@ -1,6 +1,7 @@
 //! Command tests, grouped by the command family they exercise.
 
 mod admission;
+mod approval_exceptions;
 mod approvals;
 mod attention_digest;
 mod board_chain;

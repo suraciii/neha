@@ -24,7 +24,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 45] = [
+const PROJECTION_TABLES: [&str; 46] = [
     "messages",
     "threads",
     "files",
@@ -55,6 +55,7 @@ const PROJECTION_TABLES: [&str; 45] = [
     "space_users",
     "providers",
     "models",
+    "approval_exceptions",
     "approval_rules",
     "skills",
     "mcps",
@@ -3707,6 +3708,18 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
     let warmup_local_action = Id::new();
     let warmup_steer_msg = Id::new();
     vec![
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(group.owner),
+            json!({
+                "user": group.owner,
+                "id": "warmup-exception",
+                "effect": "ask",
+                "text": "warmup exception",
+                "enabled": true,
+                "created_at": 1_700_000_000_000_000i64,
+            }),
+        ),
         EventDraft::new(
             EventKind::MessageAdded,
             Author::Bot(group.bot),

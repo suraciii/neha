@@ -469,6 +469,18 @@ fn wire_names_keep_their_bytes() {
         (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
+        (
+            EventKind::ApprovalExceptionAdded,
+            "neha.approval_exception.added",
+        ),
+        (
+            EventKind::ApprovalExceptionRemoved,
+            "neha.approval_exception.removed",
+        ),
+        (
+            EventKind::ApprovalExceptionToggled,
+            "neha.approval_exception.toggled",
+        ),
         (EventKind::SpaceReviewModel, "neha.space.review_model"),
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
         (EventKind::GroupUpdated, "neha.group.updated"),
@@ -612,6 +624,32 @@ fn message_and_run_events_are_presentation() {
         assert_eq!(kind.class(), EventClass::Presentation);
     }
 }
+
+#[test]
+fn approval_exception_events_are_presentation_for_older_readers() {
+    // A reader that predates these kinds only knows them as unknown names. The
+    // record stores each row's class beside the name; Presentation lets that
+    // reader skip the event and read on instead of stopping the record.
+    for (kind, wire) in [
+        (
+            EventKind::ApprovalExceptionAdded,
+            "neha.approval_exception.added",
+        ),
+        (
+            EventKind::ApprovalExceptionRemoved,
+            "neha.approval_exception.removed",
+        ),
+        (
+            EventKind::ApprovalExceptionToggled,
+            "neha.approval_exception.toggled",
+        ),
+    ] {
+        assert_eq!(kind.as_str(), wire);
+        assert_eq!(kind.class(), EventClass::Presentation);
+        assert_eq!(kind.class().as_str(), "presentation");
+    }
+}
+
 #[test]
 fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
     let data = SkillAdded {
@@ -3548,6 +3586,9 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
         | EventKind::UserPrimaryBotSet
+        | EventKind::ApprovalExceptionAdded
+        | EventKind::ApprovalExceptionRemoved
+        | EventKind::ApprovalExceptionToggled
         | EventKind::PageRenamed
         | EventKind::PageAccessChanged
         | EventKind::PageDeleted
@@ -3633,6 +3674,159 @@ fn every_event_kind_enforces_its_author_boundary() {
                 "{kind:?} author boundary case {index}"
             );
         }
+    }
+}
+
+#[test]
+fn approval_exception_events_round_trip_and_validate_their_payloads() {
+    use super::{
+        ApprovalExceptionAdded, ApprovalExceptionRemoved, ApprovalExceptionToggled,
+        BUILTIN_PAYMENTS_EXCEPTION_ID, MAX_APPROVAL_EXCEPTION_TEXT_CHARS, RuleEffect,
+    };
+
+    let user = Id::new();
+    let added = ApprovalExceptionAdded {
+        user,
+        id: "7d5c4b4a-0000-4000-8000-000000000001".to_owned(),
+        effect: RuleEffect::Ask,
+        text: "Ask before emailing anyone outside the team".to_owned(),
+        enabled: true,
+        created_at: 1_700_000_000_000_000,
+    };
+    let value = serde_json::to_value(&added).unwrap();
+    assert_eq!(
+        EventKind::ApprovalExceptionAdded.decode(&value).unwrap(),
+        EventData::ApprovalExceptionAdded(added.clone())
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(user),
+            value.clone()
+        )
+        .validate()
+        .is_ok()
+    );
+    // Only the User the exception belongs to may author it.
+    assert!(
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(Id::new()),
+            value.clone()
+        )
+        .validate()
+        .is_err()
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::Bot(Id::new()),
+            value.clone()
+        )
+        .acting(user)
+        .validate()
+        .is_err()
+    );
+
+    // The built-in payment exception and blank or overlong text are not
+    // custom additions, and the character limit counts Unicode characters.
+    for invalid in [
+        ApprovalExceptionAdded {
+            id: BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
+            ..added.clone()
+        },
+        ApprovalExceptionAdded {
+            id: String::new(),
+            ..added.clone()
+        },
+        ApprovalExceptionAdded {
+            text: "   ".to_owned(),
+            ..added.clone()
+        },
+        ApprovalExceptionAdded {
+            text: "x".repeat(MAX_APPROVAL_EXCEPTION_TEXT_CHARS + 1),
+            ..added.clone()
+        },
+    ] {
+        assert!(
+            EventKind::ApprovalExceptionAdded
+                .decode(&serde_json::to_value(&invalid).unwrap())
+                .is_err()
+        );
+    }
+    let multibyte = ApprovalExceptionAdded {
+        text: "界".repeat(MAX_APPROVAL_EXCEPTION_TEXT_CHARS),
+        ..added
+    };
+    assert!(
+        EventKind::ApprovalExceptionAdded
+            .decode(&serde_json::to_value(&multibyte).unwrap())
+            .is_ok()
+    );
+    let mut extra = value;
+    extra
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".to_owned(), serde_json::json!(true));
+    assert!(EventKind::ApprovalExceptionAdded.decode(&extra).is_err());
+
+    let removed = ApprovalExceptionRemoved {
+        user,
+        id: "7d5c4b4a-0000-4000-8000-000000000001".to_owned(),
+    };
+    let value = serde_json::to_value(&removed).unwrap();
+    assert_eq!(
+        EventKind::ApprovalExceptionRemoved.decode(&value).unwrap(),
+        EventData::ApprovalExceptionRemoved(removed.clone())
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::ApprovalExceptionRemoved,
+            Author::User(user),
+            value
+        )
+        .validate()
+        .is_ok()
+    );
+
+    let toggled = ApprovalExceptionToggled {
+        user,
+        id: BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
+        enabled: false,
+    };
+    let value = serde_json::to_value(&toggled).unwrap();
+    assert_eq!(
+        EventKind::ApprovalExceptionToggled.decode(&value).unwrap(),
+        EventData::ApprovalExceptionToggled(toggled.clone())
+    );
+    assert!(
+        EventDraft::new(
+            EventKind::ApprovalExceptionToggled,
+            Author::User(user),
+            value
+        )
+        .validate()
+        .is_ok()
+    );
+
+    for kind in [
+        EventKind::ApprovalExceptionRemoved,
+        EventKind::ApprovalExceptionToggled,
+    ] {
+        let empty = match kind {
+            EventKind::ApprovalExceptionRemoved => serde_json::to_value(ApprovalExceptionRemoved {
+                user,
+                id: String::new(),
+            })
+            .unwrap(),
+            _ => serde_json::to_value(ApprovalExceptionToggled {
+                user,
+                id: String::new(),
+                enabled: false,
+            })
+            .unwrap(),
+        };
+        assert!(kind.decode(&empty).is_err(), "{kind:?} needs an id");
     }
 }
 

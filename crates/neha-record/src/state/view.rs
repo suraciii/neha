@@ -1752,6 +1752,22 @@ pub struct RuleView {
     pub seq: Seq,
 }
 
+/// One effective approval exception for a User.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ApprovalExceptionView {
+    /// The stored identifier, or `builtin:payments` for the built-in exception.
+    pub id: String,
+    /// Whether matching actions ask first or need not ask in Auto review.
+    pub effect: RuleEffect,
+    /// The User's plain-language rule; empty for the built-in exception.
+    pub text: String,
+    /// Whether the exception is active.
+    pub enabled: bool,
+    /// When the User added it, in microseconds since the Unix epoch.
+    pub created_at: i64,
+}
+
 /// One entry of a Bot's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]

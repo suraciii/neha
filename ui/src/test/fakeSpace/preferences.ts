@@ -1,6 +1,7 @@
 //! The preferences, notification, and attention slice of the fake Space: state, reset, and commands.
 
 import type {
+  ApprovalExceptionView,
   ApprovalMode,
   AttentionItem,
   BoardTaskOutcome,
@@ -35,6 +36,14 @@ export function preferencesState() {
     reviewModelAvailable: null as boolean | null,
     // The review Model choices the Space was asked to store.
     reviewModelSets: [] as (string | null)[],
+    // The User's own plain-language approval exceptions. The built-in payment
+    // row is synthesized by `effectiveApprovalExceptions` when no stored row
+    // turns it off; custom rows live here in creation order.
+    approvalExceptions: [] as ApprovalExceptionView[],
+    // The exception writes the Space was asked for, in order.
+    exceptionAdds: [] as { effect: "ask" | "allow"; text: string }[],
+    exceptionRemoves: [] as string[],
+    exceptionToggles: [] as { id: string; enabled: boolean }[],
     // An older Space that predates review Models in preference_list omits the
     // two fields while still answering the older ones.
     omitReviewModelFields: false,
@@ -50,6 +59,10 @@ export function resetPreferences(space: FakeSpace): void {
   space.reviewModelEffective = null;
   space.reviewModelAvailable = null;
   space.reviewModelSets = [];
+  space.approvalExceptions = [];
+  space.exceptionAdds = [];
+  space.exceptionRemoves = [];
+  space.exceptionToggles = [];
   space.recentOutcomes = [];
   space.digestSeenAt = null;
   space.digestSnapshot = null;
@@ -61,8 +74,27 @@ export function resetPreferences(space: FakeSpace): void {
   space.presenceReports = [];
 }
 
+// The effective list the Space answers with: the built-in payment confirmation
+// is always present (enabled unless a stored row turns it off), followed by
+// the User's custom exceptions ordered by creation time.
+export function effectiveApprovalExceptions(space: FakeSpace): ApprovalExceptionView[] {
+  const stored = space.approvalExceptions;
+  const builtin = stored.find((exception) => exception.id === "builtin:payments") ?? {
+    id: "builtin:payments",
+    effect: "ask" as const,
+    text: "",
+    enabled: true,
+    created_at: 0,
+  };
+  const custom = stored
+    .filter((exception) => exception.id !== "builtin:payments")
+    .sort((left, right) => left.created_at - right.created_at)
+    .map((exception) => ({ ...exception }));
+  return [{ ...builtin }, ...custom];
+}
+
 export function preferencesCommand(ctx: FakeContext, name: string, args: unknown): unknown {
-  const { space, account, groupRole, fakeWaitingCount } = ctx;
+  const { space, account, emit, groupRole, fakeWaitingCount } = ctx;
   switch (name) {
     case "preference_list":
       if (space.omitReviewModelFields) {
@@ -70,6 +102,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
           in_flight_mode: space.inFlightMode,
           approval_mode: space.approvalMode,
           auto_review_available: space.reviewModelAvailable ?? space.reviewModelEffective !== null,
+          approval_exceptions: effectiveApprovalExceptions(space),
         } as CommandResultMap["preference_list"];
       }
       return {
@@ -80,6 +113,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
         review_model_effective: space.reviewModelEffective
           ? { ...space.reviewModelEffective }
           : null,
+        approval_exceptions: effectiveApprovalExceptions(space),
       } satisfies CommandResultMap["preference_list"];
     case "preference_set": {
       const mode = (args as { in_flight_mode: InFlightMode }).in_flight_mode;
@@ -119,6 +153,93 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
           : null;
       }
       return { model: asked.model } satisfies CommandResultMap["space_review_model_set"];
+    }
+    case "approval_exception_add": {
+      const asked = args as { effect: "ask" | "allow"; text: string };
+      const text = asked.text.trim();
+      if (text === "") throw new Error("an approval exception needs text");
+      if (Array.from(text).length > 200) throw new Error("an approval exception is too long");
+      space.exceptionAdds.push({ effect: asked.effect, text });
+      const created_at =
+        space.approvalExceptions.reduce(
+          (latest, exception) => Math.max(latest, exception.created_at),
+          0,
+        ) + 1;
+      const added: ApprovalExceptionView = {
+        id: `exception-${space.exceptionAdds.length}`,
+        effect: asked.effect,
+        text,
+        enabled: true,
+        created_at,
+      };
+      space.approvalExceptions = [...space.approvalExceptions, added];
+      emit("neha.approval_exception.added", {
+        user: account.id,
+        id: added.id,
+        effect: added.effect,
+        text: added.text,
+        enabled: added.enabled,
+        created_at: added.created_at,
+      });
+      return {
+        approval_exceptions: effectiveApprovalExceptions(space),
+      } satisfies CommandResultMap["approval_exception_add"];
+    }
+    case "approval_exception_remove": {
+      const asked = args as { id: string };
+      if (!space.approvalExceptions.some((exception) => exception.id === asked.id)) {
+        throw new Error("no such approval exception");
+      }
+      space.exceptionRemoves.push(asked.id);
+      space.approvalExceptions = space.approvalExceptions.filter(
+        (exception) => exception.id !== asked.id,
+      );
+      emit("neha.approval_exception.removed", { user: account.id, id: asked.id });
+      return {
+        approval_exceptions: effectiveApprovalExceptions(space),
+      } satisfies CommandResultMap["approval_exception_remove"];
+    }
+    case "approval_exception_toggle": {
+      const asked = args as { id: string; enabled: boolean };
+      space.exceptionToggles.push({ id: asked.id, enabled: asked.enabled });
+      if (asked.id === "builtin:payments") {
+        const existing = space.approvalExceptions.find(
+          (exception) => exception.id === "builtin:payments",
+        );
+        if (existing) {
+          space.approvalExceptions = space.approvalExceptions.map((exception) =>
+            exception.id === "builtin:payments"
+              ? { ...exception, enabled: asked.enabled }
+              : exception,
+          );
+        } else {
+          space.approvalExceptions = [
+            ...space.approvalExceptions,
+            {
+              id: "builtin:payments",
+              effect: "ask",
+              text: "",
+              enabled: asked.enabled,
+              created_at: 0,
+            },
+          ];
+        }
+      } else {
+        if (!space.approvalExceptions.some((exception) => exception.id === asked.id)) {
+          throw new Error("no such approval exception");
+        }
+        space.approvalExceptions = space.approvalExceptions.map((exception) =>
+          exception.id === asked.id ? { ...exception, enabled: asked.enabled } : exception,
+        );
+      }
+      emit("neha.approval_exception.toggled", {
+        user: account.id,
+        id: asked.id,
+        enabled: asked.enabled,
+      });
+      return {
+        approval_exceptions: effectiveApprovalExceptions(space),
+      } satisfies CommandResultMap["approval_exception_toggle"];
     }
     case "attention_list": {
       // The Space derives one list from live state; the fake answers the

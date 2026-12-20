@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 58;
+pub const SCHEMA_VERSION: i64 = 59;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -123,6 +123,15 @@ pub const RUN_FINISHED_AT_SCHEMA_VERSION: i64 = 57;
 /// events, so the table is rebuilt by nothing and survives a projection reset.
 pub const LIBRARY_PINS_SCHEMA_VERSION: i64 = 58;
 
+/// Space schema version that added the `approval_exceptions` projection table.
+///
+/// The table is projected from `neha.approval_exception.added`,
+/// `neha.approval_exception.removed`, and `neha.approval_exception.toggled`.
+/// All three are Presentation events an older reader skips, so a record written
+/// before this version holds none and an upgraded Space starts with the empty
+/// table and the built-in payment exception on by default.
+pub const APPROVAL_EXCEPTIONS_SCHEMA_VERSION: i64 = 59;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -137,6 +146,7 @@ const _: () = assert!(PROJ_TABLES_RENAMED_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(PAGE_PUBLIC_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(RUN_FINISHED_AT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LIBRARY_PINS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(APPROVAL_EXCEPTIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

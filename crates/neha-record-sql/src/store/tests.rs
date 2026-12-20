@@ -686,6 +686,28 @@ fn draft(kind: EventKind) -> EventDraft {
             serde_json::json!({"rule": Id::new(), "bot": Id::new(), "user": user}),
         )
         .acting(user),
+        EventKind::ApprovalExceptionAdded => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "user": user,
+                "id": "rule-1",
+                "effect": "ask",
+                "text": "Confirm transfers",
+                "enabled": true,
+                "created_at": 1,
+            }),
+        ),
+        EventKind::ApprovalExceptionRemoved => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"user": user, "id": "rule-1"}),
+        ),
+        EventKind::ApprovalExceptionToggled => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"user": user, "id": "rule-1", "enabled": false}),
+        ),
         EventKind::SkillAdded => EventDraft::new(
             kind,
             Author::User(user),

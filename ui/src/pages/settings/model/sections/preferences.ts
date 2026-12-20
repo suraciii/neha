@@ -1,4 +1,4 @@
-import type { ApprovalMode, Commands, InFlightMode } from "@/shared/api";
+import type { ApprovalExceptionView, ApprovalMode, Commands, InFlightMode } from "@/shared/api";
 import type { SettingsState } from "../store";
 
 export interface PreferencesSectionDeps {
@@ -17,9 +17,10 @@ export interface PreferencesSectionDeps {
 export function createPreferencesSection(deps: PreferencesSectionDeps) {
   const { commands, patch, state } = deps;
 
-  // Reads both preferences when the section opens. A failed read surfaces
-  // through the dialog banner so the reader can reopen and retry instead of
-  // trusting a default the server never confirmed.
+  // Reads both preferences when the section opens, including the approval
+  // exceptions that arrive with the approval preference. A failed read
+  // surfaces through the dialog banner so the reader can reopen and retry
+  // instead of trusting a default the server never confirmed.
   async function refreshPreferences(): Promise<void> {
     const current = deps.capturePane();
     const [sending, approvals] = await Promise.allSettled([
@@ -72,6 +73,58 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     }
   }
 
+  function exceptionsOf(answer: {
+    approval_exceptions?: ApprovalExceptionView[] | null;
+  }): ApprovalExceptionView[] {
+    return answer.approval_exceptions ?? [];
+  }
+
+  // The plain-language approval exceptions belong to the signed-in User. The
+  // Space answers the list after each write, so the rows show the confirmed
+  // record rather than an optimistic guess.
+  async function addException(effect: "ask" | "allow", text: string): Promise<boolean> {
+    const fail = deps.beginWrite();
+    try {
+      const answer = await commands.command("approval_exception_add", { effect, text });
+      patch({ approvalExceptions: exceptionsOf(answer), managing: false });
+      return true;
+    } catch (reason) {
+      fail(reason);
+      return false;
+    }
+  }
+
+  async function removeException(id: string): Promise<boolean> {
+    const fail = deps.beginWrite();
+    try {
+      const answer = await commands.command("approval_exception_remove", { id });
+      patch({ approvalExceptions: exceptionsOf(answer), managing: false });
+      return true;
+    } catch (reason) {
+      fail(reason);
+      return false;
+    }
+  }
+
+  async function toggleException(id: string, enabled: boolean): Promise<boolean> {
+    const before = state.approvalExceptions.map((exception) => ({ ...exception }));
+    const fail = deps.beginWrite();
+    patch({
+      approvalExceptions: before.map((exception) =>
+        exception.id === id ? { ...exception, enabled } : exception,
+      ),
+    });
+    try {
+      const answer = await commands.command("approval_exception_toggle", { id, enabled });
+      patch({ approvalExceptions: exceptionsOf(answer), managing: false });
+      return true;
+    } catch (reason) {
+      patch({ approvalExceptions: before });
+      fail(reason);
+      return false;
+    }
+  }
+
   async function setStandingWorkPaused(value: boolean): Promise<boolean> {
     const fail = deps.beginWrite();
     try {
@@ -116,6 +169,9 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     setInFlightMode,
     setApprovalMode,
     setReviewModel,
+    addException,
+    removeException,
+    toggleException,
     setStandingWorkPaused,
     setAllowPersonalProviders,
   };

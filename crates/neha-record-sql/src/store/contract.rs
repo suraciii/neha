@@ -26,8 +26,8 @@ use crate::store::read::{
 };
 use crate::store::{
     AppendRequest, ContinuationWrite, InboundClaim, MemberQuotaWrite, QuotaPolicyWrite,
-    ReasoningRow, ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
-    StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
+    ReasoningRow, ReasoningWrite, RecordBackend, RoutingIds, RunMetadataWrite, SecretWrite, Store,
+    StoreError, StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
 };
 use neha_record::state::cold_read::ColdReadRequest;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
@@ -4512,6 +4512,239 @@ async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
         reader.page_by_id(survivor).await.unwrap().is_some(),
         "another Bot's Page is untouched"
     );
+}
+
+async fn approval_exception_rows(
+    fixture: &ContractStores,
+) -> Vec<(String, String, String, String, i64, i64)> {
+    let metadata = fixture.store.projection_metadata().await.unwrap();
+    let Some(hot) = metadata.hot_projections else {
+        return Vec::new();
+    };
+    let mut rows: Vec<_> = hot
+        .approval_exceptions
+        .into_iter()
+        .map(|row| {
+            (
+                row.user_id,
+                row.id,
+                row.effect,
+                row.text,
+                row.enabled,
+                row.created_at,
+            )
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        left.5
+            .cmp(&right.5)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    rows
+}
+
+/// `approval_exceptions` projects its schema 59 events identically on SQLite
+/// and PostgreSQL: a custom rule inserts, an enabled toggle updates it, the
+/// built-in payments rule stores only its disabled override, a removal drops
+/// the row, a removed User's rows cascade, and a seq0 rebuild lands on the same
+/// table.
+async fn approval_exceptions_follow_events_and_user_removal<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let rule = "01890000-0000-7000-8000-0000000000e1";
+    let member_rule = "01890000-0000-7000-8000-0000000000e2";
+    let added = |user: Id, id: &str, effect: &str, text: &str, created_at: i64| {
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(user),
+            json!({
+                "user": user,
+                "id": id,
+                "effect": effect,
+                "text": text,
+                "enabled": true,
+                "created_at": created_at,
+            }),
+        )
+    };
+    assert!(
+        approval_exception_rows(&fixture).await.is_empty(),
+        "a fresh Space starts without approval exceptions"
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                added(owner, rule, "ask", "Confirm transfers", 100),
+                added(member, member_rule, "allow", "Skip local reads", 101),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        approval_exception_rows(&fixture).await,
+        vec![
+            (
+                owner.to_string(),
+                rule.to_owned(),
+                "ask".to_owned(),
+                "Confirm transfers".to_owned(),
+                1,
+                100,
+            ),
+            (
+                member.to_string(),
+                member_rule.to_owned(),
+                "allow".to_owned(),
+                "Skip local reads".to_owned(),
+                1,
+                101,
+            ),
+        ]
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:toggle",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalExceptionToggled,
+                    Author::User(owner),
+                    json!({"user": owner, "id": "builtin:payments", "enabled": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ApprovalExceptionToggled,
+                    Author::User(owner),
+                    json!({"user": owner, "id": rule, "enabled": false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        approval_exception_rows(&fixture).await,
+        vec![
+            (
+                owner.to_string(),
+                "builtin:payments".to_owned(),
+                "ask".to_owned(),
+                String::new(),
+                0,
+                0,
+            ),
+            (
+                owner.to_string(),
+                rule.to_owned(),
+                "ask".to_owned(),
+                "Confirm transfers".to_owned(),
+                0,
+                100,
+            ),
+            (
+                member.to_string(),
+                member_rule.to_owned(),
+                "allow".to_owned(),
+                "Skip local reads".to_owned(),
+                1,
+                101,
+            ),
+        ]
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:remove",
+            vec![EventDraft::new(
+                EventKind::ApprovalExceptionRemoved,
+                Author::User(owner),
+                json!({"user": owner, "id": rule}),
+            )],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        approval_exception_rows(&fixture).await,
+        vec![
+            (
+                owner.to_string(),
+                "builtin:payments".to_owned(),
+                "ask".to_owned(),
+                String::new(),
+                0,
+                0,
+            ),
+            (
+                member.to_string(),
+                member_rule.to_owned(),
+                "allow".to_owned(),
+                "Skip local reads".to_owned(),
+                1,
+                101,
+            ),
+        ]
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:leave",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        approval_exception_rows(&fixture).await,
+        vec![(
+            owner.to_string(),
+            "builtin:payments".to_owned(),
+            "ask".to_owned(),
+            String::new(),
+            0,
+            0,
+        )]
+    );
+
+    let (rebuilt, _) = fixture.rebuild_projections().await;
+    assert_eq!(
+        approval_exception_rows(&fixture).await,
+        vec![(
+            owner.to_string(),
+            "builtin:payments".to_owned(),
+            "ask".to_owned(),
+            String::new(),
+            0,
+            0,
+        )],
+        "a seq0 rebuild lands on the same approval_exceptions rows"
+    );
+    let owner_rules = rebuilt.approval_exceptions_of(owner);
+    assert_eq!(owner_rules.len(), 1);
+    assert_eq!(owner_rules[0].id, "builtin:payments");
+    assert!(!owner_rules[0].enabled);
 }
 
 /// `library_pins` round-trips identically on SQLite and PostgreSQL: a pin
@@ -11192,6 +11425,7 @@ macro_rules! contract_tests {
             contract_case!(bot_deletion_keeps_read_only_page_archives);
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
+            contract_case!(approval_exceptions_follow_events_and_user_removal);
 
             contract_case!(search_pages_matches_titles_case_insensitively);
 

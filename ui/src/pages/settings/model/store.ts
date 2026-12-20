@@ -2,6 +2,7 @@
 // management reads and writes.
 
 import type {
+  ApprovalExceptionView,
   ApprovalMode,
   CatalogStatus,
   CatalogVendor,
@@ -96,6 +97,9 @@ export interface SettingsState {
   // The Model Auto review actually uses and where the choice came from; null
   // when none is usable or an older Space did not report it.
   reviewModelEffective: EffectiveReviewModel | null;
+  // The signed-in User's plain-language approval exceptions, including the
+  // built-in payment confirmation row the Space reports.
+  approvalExceptions: ApprovalExceptionView[];
   // The caller's saved rules across their Bots, MCP servers, and Computers.
   rules: Rule[];
   rulesStatus: SettingsReadStatus;
@@ -151,6 +155,7 @@ export function emptySettingsState(): SettingsState {
     autoReviewAvailable: null,
     reviewModelConfigured: null,
     reviewModelEffective: null,
+    approvalExceptions: [],
     rules: [],
     rulesStatus: "idle",
     computersCapability: {

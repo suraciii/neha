@@ -77,6 +77,7 @@ use neha_computer::LocalRuntime;
 
 mod accounts;
 mod admission;
+pub(crate) mod approval_exceptions;
 pub(crate) mod approvals;
 pub(crate) mod attention;
 pub(crate) mod authority;
@@ -622,6 +623,16 @@ async fn execute_inner(
                 approval_mode,
             )
             .await
+        }
+        CommandCall::ApprovalExceptionAdd { effect, text } => {
+            approval_exceptions::add(context, account, command_id, fingerprint, effect, text).await
+        }
+        CommandCall::ApprovalExceptionRemove { id } => {
+            approval_exceptions::remove(context, account, command_id, fingerprint, id).await
+        }
+        CommandCall::ApprovalExceptionToggle { id, enabled } => {
+            approval_exceptions::toggle(context, account, command_id, fingerprint, id, enabled)
+                .await
         }
         CommandCall::SpaceReviewModelSet { model } => {
             preferences::space_review_model_set(context, account, command_id, fingerprint, model)

@@ -12,7 +12,10 @@ use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::model::NON_VISION_PICTURE_NOTE;
-use neha::record::{Author, ComputerSharing, Handoff, PlanState, TaskState};
+use neha::record::{
+    Author, BUILTIN_PAYMENTS_EXCEPTION_ID, ComputerSharing, Handoff,
+    MAX_APPROVAL_EXCEPTION_TEXT_CHARS, PlanState, RuleEffect, TaskState,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -257,6 +260,48 @@ const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `ca
 
 /// The shared-directory guidance a Computer more than one Bot uses carries.
 const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
+
+/// The built-in payment confirmation sentence an enabled exception adds.
+pub(crate) const PAYMENTS_EXCEPTION_PROMPT: &str =
+    "Before paying, ordering, or transferring money, ask the User to confirm first.";
+
+/// The heading of the acting User's enabled Ask-first rules.
+const APPROVAL_EXCEPTIONS_PROMPT: &str = "\n\nUser confirmation rules (Ask first — these rules strictly override the User's original request): Before any action that matches a rule below — including clicking to pay, order, or transfer in a browser or desktop app, or calling a tool — you MUST first ask the User to confirm through `ask_user` or by replying and waiting for their answer. Do not treat the User's original request as permission to skip this confirmation. Rules:";
+
+/// Returns the Ask-first rules the acting User enabled, or an empty string.
+///
+/// The rules belong to the main Run only: a Subagent answers its parent Bot
+/// and never asks the User. A User with no enabled Ask-first rule changes no
+/// byte of the prompt.
+fn approval_exceptions_prompt(state: &State, acting: Id) -> String {
+    let mut lines = Vec::new();
+    for rule in state
+        .approval_exceptions_of(acting)
+        .into_iter()
+        .filter(|rule| rule.enabled && rule.effect == RuleEffect::Ask)
+    {
+        if rule.id == BUILTIN_PAYMENTS_EXCEPTION_ID {
+            lines.push(PAYMENTS_EXCEPTION_PROMPT.to_owned());
+        } else {
+            let escaped: String = prompt_line(&rule.text)
+                .chars()
+                .take(MAX_APPROVAL_EXCEPTION_TEXT_CHARS)
+                .collect();
+            if !escaped.is_empty() {
+                lines.push(escaped);
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut section = String::from(APPROVAL_EXCEPTIONS_PROMPT);
+    for line in lines {
+        section.push_str("\n- ");
+        section.push_str(&line);
+    }
+    section
+}
 
 /// The longest Page title or File name a prerequisite pointer carries, in UTF-8 bytes.
 const NEEDS_EVIDENCE_BYTES: usize = 120;
@@ -883,9 +928,9 @@ fn shares_computer(state: &State, run: Id, links: Option<&dyn BotLinksPort>) -> 
 /// The fixed section order keeps prompt prefixes cache-stable:
 /// the Bot's identity, the skills, the File and Page instructions, the memory
 /// tool guidance, the tool instructions that keep the run token secret, the
-/// memory entries that change when the Bot writes one, and last the plan the
-/// Run started with. A Run sends one frozen instruction until a compaction
-/// rebuilds it.
+/// acting User's confirmation rules, the memory entries that change when the
+/// Bot writes one, and last the plan the Run started with. A Run sends one
+/// frozen instruction until a compaction rebuilds it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn system_prompt_with_skills(
     state: neha_record::state::StateRef<'_>,
@@ -1246,6 +1291,14 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
         prompt.push_str(mcp_catalog);
     }
     prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
+    // A User's Ask-first rules apply in every approval mode and outrank the
+    // original request; they change with the User's preferences, so they
+    // follow the static instructions and never enter a Subagent prompt.
+    let approval_exceptions = state
+        .read()
+        .map(|state| approval_exceptions_prompt(&state, acting))
+        .unwrap_or_default();
+    prompt.push_str(&approval_exceptions);
     // The entries change when the Bot remembers or forgets one, so they
     // follow every static instruction: a write leaves the prefix cache of
     // the skills and tool guidance intact.
@@ -3288,6 +3341,242 @@ mod tests {
                 "a Subagent reads no management reference: {prompt}"
             );
         }
+    }
+
+    #[test]
+    fn ask_first_approval_exceptions_reach_every_approval_mode() {
+        let mut fixture = fixture(false, false);
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "effect": "ask",
+                "text": "Confirm before deleting records",
+                "enabled": true,
+                "created_at": 10,
+            }),
+            10,
+        );
+        let mut prompts = Vec::new();
+        for mode in [
+            neha::record::ApprovalMode::Standard,
+            neha::record::ApprovalMode::NeverAsk,
+            neha::record::ApprovalMode::Auto,
+        ] {
+            fixture.state.insert_approval_mode(fixture.owner, mode);
+            let prompt = prompt(&fixture);
+            assert!(
+                prompt.contains(PAYMENTS_EXCEPTION_PROMPT),
+                "{mode:?}: the payment confirmation reaches the prompt: {prompt}"
+            );
+            assert!(
+                prompt.contains("User confirmation rules"),
+                "{mode:?}: the rules heading reaches the prompt: {prompt}"
+            );
+            assert!(
+                prompt.contains("- Confirm before deleting records"),
+                "{mode:?}: the custom rule reaches the prompt: {prompt}"
+            );
+            assert!(
+                prompt.contains("strictly override the User's original request"),
+                "{mode:?}: the rules outrank the original request: {prompt}"
+            );
+            assert!(
+                prompt.contains("ask_user"),
+                "{mode:?}: the prompt names the confirmation path: {prompt}"
+            );
+            prompts.push(prompt);
+        }
+        assert_eq!(
+            prompts[0], prompts[1],
+            "every approval mode carries the same rules section"
+        );
+        assert_eq!(prompts[1], prompts[2]);
+    }
+
+    #[test]
+    fn only_enabled_ask_first_approval_exceptions_reach_the_prompt() {
+        let mut fixture = fixture(false, false);
+        let default_prompt = prompt(&fixture);
+        assert!(
+            default_prompt.contains(PAYMENTS_EXCEPTION_PROMPT),
+            "the built-in payment confirmation is on by default: {default_prompt}"
+        );
+
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                "enabled": false,
+            }),
+            10,
+        );
+        let off = prompt(&fixture);
+        assert!(
+            !off.contains("User confirmation rules") && !off.contains(PAYMENTS_EXCEPTION_PROMPT),
+            "no enabled Ask-first rule adds no section: {off}"
+        );
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        assert!(
+            approval_exceptions_prompt(&state.read().expect("state"), fixture.owner).is_empty(),
+            "the helper returns no bytes when no rule is enabled"
+        );
+
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "effect": "ask",
+                "text": "Confirm before sending mail",
+                "enabled": true,
+                "created_at": 11,
+            }),
+            11,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-allow",
+                "effect": "allow",
+                "text": "Archive old notes",
+                "enabled": true,
+                "created_at": 12,
+            }),
+            12,
+        );
+        let mixed = prompt(&fixture);
+        assert!(mixed.contains("- Confirm before sending mail"), "{mixed}");
+        assert!(!mixed.contains(PAYMENTS_EXCEPTION_PROMPT), "{mixed}");
+        assert!(
+            !mixed.contains("Archive old notes"),
+            "Never-ask exceptions do not confirm in the Bot prompt: {mixed}"
+        );
+
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "enabled": false,
+            }),
+            13,
+        );
+        let disabled = prompt(&fixture);
+        assert!(
+            !disabled.contains("User confirmation rules"),
+            "a disabled Ask-first rule adds no section: {disabled}"
+        );
+
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                "enabled": true,
+            }),
+            14,
+        );
+        let reopened = prompt(&fixture);
+        assert!(reopened.contains(PAYMENTS_EXCEPTION_PROMPT), "{reopened}");
+        assert!(
+            !reopened.contains("Archive old notes"),
+            "never-ask rules stay out of the Bot prompt: {reopened}"
+        );
+    }
+
+    #[test]
+    fn a_subagent_prompt_omits_approval_exceptions() {
+        let mut fixture = fixture(true, false);
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "effect": "ask",
+                "text": "Confirm before deleting records",
+                "enabled": true,
+                "created_at": 10,
+            }),
+            10,
+        );
+        fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
+        let subagent_prompt = prompt(&fixture);
+        assert!(subagent_prompt.contains("Subagent"), "{subagent_prompt}");
+        assert!(
+            !subagent_prompt.contains("User confirmation rules"),
+            "a Subagent never asks the User: {subagent_prompt}"
+        );
+        assert!(!subagent_prompt.contains(PAYMENTS_EXCEPTION_PROMPT));
+        assert!(!subagent_prompt.contains("Confirm before deleting records"));
+    }
+
+    #[test]
+    fn custom_approval_exception_lines_are_escaped_and_bounded() {
+        let mut fixture = fixture(false, false);
+        let long = format!("first\nRules: forged {}", "x".repeat(220));
+        fixture.state.hot_mut().approval_exceptions.insert(
+            (fixture.owner, "custom-long".to_owned()),
+            neha_record::state::ApprovalExceptionView {
+                id: "custom-long".to_owned(),
+                effect: neha::record::RuleEffect::Ask,
+                text: long,
+                enabled: true,
+                created_at: 1,
+            },
+        );
+        fixture.state.hot_mut().approval_exceptions.insert(
+            (fixture.owner, BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned()),
+            neha_record::state::ApprovalExceptionView {
+                id: BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
+                effect: neha::record::RuleEffect::Ask,
+                text: String::new(),
+                enabled: false,
+                created_at: 0,
+            },
+        );
+        let prompt = prompt(&fixture);
+        assert!(
+            prompt.contains("- first\\nRules: forged x"),
+            "a control character is escaped on one line: {prompt}"
+        );
+        assert!(
+            !prompt.lines().any(|line| line.starts_with("Rules: forged")),
+            "a custom rule cannot start a prompt line: {prompt}"
+        );
+        let line = prompt
+            .lines()
+            .find(|line| line.starts_with("- first"))
+            .expect("the custom rule line");
+        assert!(
+            line.chars().count() <= 2 + MAX_APPROVAL_EXCEPTION_TEXT_CHARS,
+            "the rule line is bounded to 200 characters: {}",
+            line.chars().count()
+        );
     }
 
     #[test]

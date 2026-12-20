@@ -11,11 +11,11 @@ use crate::entities::dto::{
     ActiveRunDto, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto, RunSteerDto, WaitSkipDto,
 };
 use crate::projection::{
-    ActiveRunEntryRow, ActiveRunRow, ApprovalRuleRow, BoardGrantRow, BoardRow, BotRow, ChatRow,
-    ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow, GroupRow, McpRow, ModelRow,
-    NotificationMuteRow, OwnerComputerConsentRow, PluginRow, ProjectionBase, ProjectionKey,
-    ProjectionMaterializeError, ProjectionMutation, ProjectionRow, ProjectionRowKey,
-    ProjectionTable, ProviderRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
+    ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
+    BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
+    GroupRow, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow, PluginRow,
+    ProjectionBase, ProjectionKey, ProjectionMaterializeError, ProjectionMutation, ProjectionRow,
+    ProjectionRowKey, ProjectionTable, ProviderRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
     ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
     UserPreferenceRow, VaultEntryRow, encode_sorted_json,
 };
@@ -552,6 +552,22 @@ fn collect_config_entities(
                 output.delete(ProjectionMutation::NotificationMuteDelete {
                     user_id: *user,
                     scope_json: encode_sorted_json(scope)?,
+                });
+            }
+        }
+    }
+    for ((user, id), change) in &delta.approval_exceptions.changes {
+        match change {
+            Change::Upsert(touch) => {
+                output.upsert(
+                    &ApprovalExceptionRow::from_view(*user, &touch.value)?,
+                    false,
+                )?;
+            }
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::ApprovalExceptionDelete {
+                    user_id: *user,
+                    id: id.clone(),
                 });
             }
         }

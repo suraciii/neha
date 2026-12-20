@@ -1,6 +1,6 @@
 # Approvals
 
-This guide shows when a Bot asks before an action, how to answer Approvals and Questions, and how to make lasting Approval rules (Ask rules and Allow rules). It follows [Computers](computer.md), so a Local Computer is paired and a Bot works on it.
+This guide shows when a Bot asks before an action, how to answer Approvals and Questions, and how to make lasting Approval rules (Ask rules and Allow rules). It also covers plain-language `Ask first` and `Never ask` exceptions and lasting Approval rules. It follows [Computers](computer.md), so a Local Computer is paired and a Bot works on it.
 
 ## When a Bot asks
 
@@ -240,6 +240,8 @@ Settings → Approvals offers three approval modes. **Standard** is the behavior
 
 Minimal prompts never skips an Ask rule you set, an outgoing draft such as a mail send, a saved-secret fill, an SSH Computer kept at Ask every, an Automation create or update after external content, or a hard boundary. In a shared Group or Board, for another User's Run, or in an unattended Run, it skips nothing: the first use of a Local Computer, the first MCP write, and a Local change keep their cards. On an Automation, Minimal prompts runs a Local mutation silently only when the machine's policy is Allow. Deleting a Bot, changing an existing Bot's instructions, changing Group permissions, and adding or removing another person to a Group, and adding a Computer or removing a Bot's access to a Computer still ask; creating a Bot on, granting, or moving a Bot to an Allow Local Computer keeps its one confirmation card. A Run nobody started always asks before it manages the Space.
 
+Settings → Approvals also holds **Approval exceptions**: your own plain-language `Ask first` and `Never ask` rules that apply to every Bot you use, whatever the approval mode is. `Ask first` rules tell a Bot to confirm with you before matching actions — including clicking through a payment or ordering in a browser or desktop app — in every mode, and outrank your original request. `Never ask` rules only relax routine `Auto review`; they never cross a hard boundary such as a saved-secret fill or a Bot that deletes itself. A built-in payment confirmation is on by default; turn it off and on in the same list. Exceptions take effect from the Bot's next Run.
+
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
 ```bash
@@ -249,15 +251,17 @@ target/debug/neha preference show
 
 ## Manage approval settings
 
-Open **Settings → Approvals**. The section holds the approval mode, read-only summaries of the approval model and of your Local Computers' execution policies, and your saved Approval rules. The review Model is chosen in **Settings → Space → Models**, and a Computer's policy on its own page.
+Open **Settings → Approvals**. The single page holds the approval mode, the review Model when you choose **Auto review**, your **Ask first** and **Never ask** exceptions, a fold for hand-built deterministic rules, a shortcut to **Plugins & tools**, and your Computers' execution policies.
 
 The approval mode block offers **Standard**, **Minimal prompts**, and **Auto review**. [Choose how often Bots ask](#choose-how-often-bots-ask) covers each choice.
 
-The approval model block appears under **Auto review**. It shows the Model that really reviews and its source — the Space's choice, `config.toml`, the default Model, or your own Personal Model — and a warning when no usable review Model resolves. The block is read-only: a Space Admin or Owner chooses the review Model under **Approval model** in **Settings → Space → Models**, and the block's **Open model settings** goes there. [Auto review](#auto-review) covers the resolution order.
+Choosing **Auto review** reveals the **Approval model** picker in place. It shows the effective Model and its source — the Space's choice, `config.toml`, the default Model, or your own Personal Model — and warns when no usable review Model resolves. A Space Admin or Owner chooses it here; another Member sees the same facts read-only. [Auto review](#auto-review) covers the resolution order.
 
-The Personal Computers block lists each Local Computer you own with its online state, its policy in one sentence, and **Open computer settings** for that machine. The policy itself is chosen on the Computer's page: **Run directly** (CLI `allow`), **Ask once** (`ask-first`), or **Ask every time** (`ask-every`). A note above the list recalls that each Computer's execution policy applies only after the approval mode above lets a Bot act. [Computers](computer.md#the-execution-policy) covers each policy.
+The **Ask first** group lists the built-in payment confirmation (on until you turn it off), your plain-language confirmation rules, and an inline **+ Add rule**. These rules are given to every Bot in every approval mode and strictly outrank the User's original request: the Bot confirms before a matching action, including paying or ordering in a browser or desktop app. Deterministic Ask rules you already saved also stay visible and removable here. The **Never ask** group lists your plain-language `Never ask` rules and the deterministic Allow rules. Adding a `Never ask` rule while you are not in **Auto review** shows a short note and a one-click switch to **Auto review**; outside that mode the rule waits until the reviewer runs. **Advanced** folds the form for hand-built deterministic rules by Bot, tool, command prefix, or path prefix. Each custom exception is at most 200 characters and you can keep up to 20 of them.
 
-The saved rules block lists the Ask and Allow rules for your Bots, MCP servers, and Computers, and each rule can be removed there. [Lasting Approval rules](#lasting-approval-rules) covers adding a rule.
+**Plugins & tools** opens the installed Plugins and each Bot's tools. **Personal computers** lists the Local and SSH Computers you own with their execution policy in place: **Run directly** (CLI `allow`), **Ask once** (`ask-first`, Local only), or **Ask every time** (`ask-every`). Changing it here or on the Computer's detail page is the same setting; a failed change rolls back and the row keeps the recorded value. [Computers](computer.md#the-execution-policy) covers each policy.
+
+The Bot settings page's **Rules** tab now shows that Bot's rules read-only with delete, and **Manage in Approvals** opens this page. [Lasting Approval rules](#lasting-approval-rules) covers the advanced deterministic rules.
 
 An Approval card in the browser offers **Manage approval settings** when you can open the section. The link goes to Settings → Approvals without interrupting the waiting Run.
 
@@ -265,14 +269,14 @@ An Approval card in the browser offers **Manage approval settings** when you can
 
 Auto review works with any usable Model the Space can reach; it needs no `config.toml` entry. The Space resolves the review Model for each Run in this order:
 
-1. the Space's review Model, chosen by an Admin or Owner in **Settings → Space → Models** or with `neha space review-model set <model-id>`;
+1. the Space's review Model, chosen by an Admin or Owner in **Settings → Approvals** or with `neha space review-model set <model-id>`;
 2. `approvals.review_model` in the Space's `config.toml`;
 3. the Space's or deployment's default Model;
 4. the acting User's own Personal Model, for that User's own Runs only.
 
 A paused or disabled Provider or Model, a Model that cannot call tools, and another User's Personal Model are skipped at every step. A Space review Model must be a Space or deployment Model; the Space's recorded choice cannot name a Personal Model.
 
-An Admin or Owner sets the Space's review Model in **Settings → Space → Models** or with `neha space review-model set <model-id>`; `neha space review-model clear` clears the choice and follows the order above. Bare `neha space review-model` prints the recorded choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`, and so does `neha space settings`. `neha preference review-model` keeps working as an alias that names its new home on stderr.
+An Admin or Owner sets the Space's review Model in **Settings → Approvals** or with `neha space review-model set <model-id>`; `neha space review-model clear` clears the choice and follows the order above. Bare `neha space review-model` prints the recorded choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`, and so does `neha space settings`. `neha preference review-model` keeps working as an alias that names its new home on stderr.
 
 A Space Operator can still name a fallback review Model in `config.toml`:
 

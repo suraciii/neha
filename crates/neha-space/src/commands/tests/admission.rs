@@ -16,12 +16,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        119,
+        122,
         "every other command is a write, including the digest watermark and Library pins"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        189,
+        192,
         "CommandCall's variant count"
     );
 }
@@ -131,6 +131,30 @@ fn the_spec_keeps_each_protocol_capability() {
         .capability,
         None
     );
+}
+
+#[test]
+fn approval_exceptions_are_plain_writes_of_the_caller() {
+    for command in [
+        CommandCall::ApprovalExceptionAdd {
+            effect: neha::record::RuleEffect::Ask,
+            text: "ask first".to_owned(),
+        },
+        CommandCall::ApprovalExceptionRemove {
+            id: "builtin:payments".to_owned(),
+        },
+        CommandCall::ApprovalExceptionToggle {
+            id: "builtin:payments".to_owned(),
+            enabled: false,
+        },
+    ] {
+        let classified = spec(&command);
+        assert_eq!(classified.access, Access::Write, "{command:?}");
+        assert_eq!(
+            classified.capability, None,
+            "the command needs no extra protocol capability: {command:?}"
+        );
+    }
 }
 
 #[tokio::test]

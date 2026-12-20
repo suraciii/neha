@@ -27,6 +27,7 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
+  Rule,
   ScreenGeometry,
   SpaceBootstrap,
   SpaceMember,
@@ -396,6 +397,29 @@ export function createSettings(deps: SettingsDeps) {
     }
     patch({ managing: false });
     return true;
+  }
+
+  // The deterministic rule form in Approvals writes one rule for a Bot's
+  // Home Computer and then rereads the caller's rules, so the new row appears
+  // with the same presentation the other saved rules use.
+  async function addRule(rule: {
+    bot: string;
+    effect: Rule["effect"];
+    tool: string;
+    command_prefix: string | null;
+    path_prefix: string | null;
+    computer?: string | null;
+  }): Promise<boolean> {
+    const fail = beginWrite();
+    try {
+      await commands.command("rule_add", rule);
+      await refreshRules();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      fail(reason);
+      return false;
+    }
   }
 
   async function loadSettings() {
@@ -1609,7 +1633,11 @@ export function createSettings(deps: SettingsDeps) {
     (count, previous) => {
       if (previous === undefined || count === previous) return;
       if (batchRemovingRules) return;
-      if (untrack(() => deps.open() && effectiveSection() === "approvals")) void refreshRules();
+      const section = untrack(() => (deps.open() ? effectiveSection() : null));
+      if (section === "approvals" || section === "preferences") {
+        void preferences.refreshPreferences();
+      }
+      if (section === "approvals") void refreshRules();
     },
   );
 
@@ -1678,8 +1706,12 @@ export function createSettings(deps: SettingsDeps) {
     setInFlightMode: preferences.setInFlightMode,
     setApprovalMode: preferences.setApprovalMode,
     setReviewModel: preferences.setReviewModel,
+    addException: preferences.addException,
+    removeException: preferences.removeException,
+    toggleException: preferences.toggleException,
     refreshRules,
     removeRules,
+    addRule,
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,

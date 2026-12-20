@@ -180,6 +180,31 @@ expired?: boolean,
 can_answer: boolean, };
 
 /**
+ * One effective approval exception for a User.
+ */
+export type ApprovalExceptionView = {
+/**
+ * The stored identifier, or `builtin:payments` for the built-in exception.
+ */
+id: string,
+/**
+ * Whether matching actions ask first or need not ask in Auto review.
+ */
+effect: RuleEffect,
+/**
+ * The User's plain-language rule; empty for the built-in exception.
+ */
+text: string,
+/**
+ * Whether the exception is active.
+ */
+enabled: boolean,
+/**
+ * When the User added it, in microseconds since the Unix epoch.
+ */
+created_at: number, };
+
+/**
  * An action a run waits to run until its acting User answers.
  */
 export type ApprovalView = {

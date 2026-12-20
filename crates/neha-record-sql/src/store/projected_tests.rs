@@ -2716,3 +2716,189 @@ async fn page_public_links_follow_incremental_appends_cascades_and_a_rebuild() {
             .is_empty()
     );
 }
+
+/// Incremental appends project `approval_exceptions` exactly as a seq0 rebuild
+/// does: custom rules insert, toggle, and delete; the built-in payments rule
+/// stores only its disabled override; UserRemoved deletes the User's rows; a
+/// cold open hydrates the stored rows; and a rebuild lands on the same table.
+#[tokio::test]
+async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild() {
+    let (_directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let rule = "01890000-0000-7000-8000-0000000000e1";
+    let member_rule = "01890000-0000-7000-8000-0000000000e2";
+    let added = |user: Id, id: &str, effect: &str, text: &str, created_at: i64| {
+        EventDraft::new(
+            EventKind::ApprovalExceptionAdded,
+            Author::User(user),
+            json!({
+                "user": user,
+                "id": id,
+                "effect": effect,
+                "text": text,
+                "enabled": true,
+                "created_at": created_at,
+            }),
+        )
+    };
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:seed".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                joined(member, "Grace"),
+                added(owner, rule, "ask", "Confirm transfers", 100),
+                added(member, member_rule, "allow", "Skip local reads", 101),
+            ],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        let rules = state.approval_exceptions_of(owner);
+        assert_eq!(
+            rules
+                .iter()
+                .map(|rule| rule.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["builtin:payments", rule]
+        );
+        assert!(
+            rules[0].enabled,
+            "the built-in payments rule starts enabled"
+        );
+        assert_eq!(rules[1].text, "Confirm transfers");
+        assert_eq!(rules[1].created_at, 100);
+    }
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:toggle".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalExceptionToggled,
+                    Author::User(owner),
+                    json!({"user": owner, "id": "builtin:payments", "enabled": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ApprovalExceptionToggled,
+                    Author::User(owner),
+                    json!({"user": owner, "id": rule, "enabled": false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        let rules = state.approval_exceptions_of(owner);
+        assert_eq!(rules.len(), 2);
+        assert!(
+            !rules[0].enabled,
+            "turning off the built-in payments rule stores its disabled override"
+        );
+        assert_eq!(rules[0].text, "");
+        assert_eq!(rules[0].created_at, 0);
+        assert!(!rules[1].enabled, "toggling a custom rule updates its flag");
+        assert_eq!(
+            state.approval_exceptions.len(),
+            3,
+            "owner override, owner rule, and member rule are stored"
+        );
+    }
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:remove".to_owned(),
+            vec![EventDraft::new(
+                EventKind::ApprovalExceptionRemoved,
+                Author::User(owner),
+                json!({"user": owner, "id": rule}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        let rules = state.approval_exceptions_of(owner);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "builtin:payments");
+        assert!(!rules[0].enabled);
+    }
+    drop(projected);
+
+    // A cold open hydrates the stored rows from SQL.
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    {
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        let mut stored: Vec<(Id, String)> = state
+            .approval_exceptions
+            .keys()
+            .map(|(user, id)| (*user, id.clone()))
+            .collect();
+        stored.sort();
+        let mut expected = vec![
+            (owner, "builtin:payments".to_owned()),
+            (member, member_rule.to_owned()),
+        ];
+        expected.sort();
+        assert_eq!(stored, expected);
+        let rules = state.approval_exceptions_of(owner);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "builtin:payments");
+        assert!(!rules[0].enabled);
+    }
+
+    // UserRemoved deletes the member's stored rule through the projection writer.
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "exceptions:leave".to_owned(),
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        let mut stored: Vec<(Id, String)> = state
+            .approval_exceptions
+            .keys()
+            .map(|(user, id)| (*user, id.clone()))
+            .collect();
+        stored.sort();
+        assert_eq!(stored, vec![(owner, "builtin:payments".to_owned())]);
+    }
+    drop(reopened);
+
+    // A seq0 rebuild lands on the same table.
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    {
+        let shared = rebuilt.shared_state();
+        let state = shared.read().unwrap();
+        let mut stored: Vec<(Id, String)> = state
+            .approval_exceptions
+            .keys()
+            .map(|(user, id)| (*user, id.clone()))
+            .collect();
+        stored.sort();
+        assert_eq!(stored, vec![(owner, "builtin:payments".to_owned())]);
+    }
+}

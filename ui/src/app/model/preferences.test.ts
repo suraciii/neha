@@ -18,7 +18,8 @@ function setup() {
     autoReviewAvailable: null,
     reviewModelConfigured: null,
     reviewModelEffective: null,
-  } as SettingsState;
+    approvalExceptions: [],
+  } as unknown as SettingsState;
   const command = vi.fn();
   const commands = { command } as unknown as Commands;
   const preferences = createPreferences({
@@ -200,5 +201,53 @@ describe("preferences", () => {
     expect(state.autoReviewAvailable).toBe(true);
     expect(state.reviewModelConfigured).toBe("m2");
     expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Haiku", source: "space" });
+  });
+
+  it("applies the approval exceptions carried by the approval preference read", async () => {
+    const { state, command, preferences } = setup();
+    const exceptions = [
+      { id: "builtin:payments", effect: "ask", text: "", enabled: true, created_at: 0 },
+      { id: "e1", effect: "allow", text: "Send routine updates", enabled: true, created_at: 1 },
+    ];
+    command.mockResolvedValueOnce({
+      approval_mode: "auto",
+      auto_review_available: true,
+      review_model_configured: null,
+      review_model_effective: null,
+      approval_exceptions: exceptions,
+    });
+
+    await preferences.readApprovalMode();
+
+    expect(state.approvalExceptions).toEqual(exceptions);
+  });
+
+  it("treats an older Space's omitted approval exceptions as none", async () => {
+    const { state, command, preferences } = setup();
+    command.mockResolvedValueOnce({
+      approval_mode: "standard",
+      auto_review_available: false,
+      review_model_configured: null,
+      review_model_effective: null,
+    });
+
+    await preferences.readApprovalMode();
+
+    expect(state.approvalExceptions).toEqual([]);
+  });
+
+  it("keeps the approval exceptions when only the approval mode changes", async () => {
+    const { state, command, preferences } = setup();
+    state.approvalExceptions = [
+      { id: "builtin:payments", effect: "ask", text: "", enabled: false, created_at: 0 },
+    ];
+    command.mockResolvedValueOnce(Promise.resolve({ approval_mode: "never_ask" }));
+
+    await preferences.writeApprovalMode("never_ask");
+
+    expect(state.approvalMode).toBe("never_ask");
+    expect(state.approvalExceptions).toEqual([
+      { id: "builtin:payments", effect: "ask", text: "", enabled: false, created_at: 0 },
+    ]);
   });
 });

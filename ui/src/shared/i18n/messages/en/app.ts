@@ -614,10 +614,7 @@ const app = {
   "bot.rules.empty": "No rule is set.",
   "bot.rules.family.app": "App control",
   "bot.rules.family.screen": "Screen control",
-  "bot.rules.hint":
-    "A rule names a kind of action. Ask makes the Bot ask first; Allow lets it run.",
-  "bot.rules.hosted":
-    "A Hosted Computer takes only rules for actions the Space answers, such as skills and MCP tools.",
+  "bot.rules.manage": "Manage in Approvals",
   "bot.rules.pathPrefix": "Path prefix",
   "bot.rules.remove": "Remove the rule for {tool}",
   "bot.rules.remove.family": "Remove the rules for {family}",
@@ -2032,6 +2029,11 @@ const app = {
   "settings.approvals.auto": "Auto review",
   "settings.approvals.auto.hint":
     "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
+  "settings.approvals.advanced.bot": "Bot",
+  "settings.approvals.advanced.bot.choose": "Choose a Bot",
+  "settings.approvals.advanced.error": "The rule was not saved.",
+  "settings.approvals.advanced.note": "Create a deterministic rule for one Bot and tool.",
+  "settings.approvals.advanced.title": "Advanced",
   "settings.approvals.unavailable":
     "Auto review has no usable review model right now; standard rules apply for now.",
   "settings.approvals.computers.note":
@@ -2041,8 +2043,34 @@ const app = {
   "settings.approvals.computers.policy.askEvery":
     "Reads run directly; writes and commands ask every time.",
   "settings.approvals.computers.policy.askFirst": "Confirm once before each Bot's first use.",
+  "settings.approvals.computers.policy.error": "The execution policy was not saved.",
+  "settings.approvals.computers.policy.select": "Execution policy for {name}",
   "settings.approvals.computers.title": "Personal Computers",
   "settings.approvals.error": "The approval mode was not saved.",
+  "settings.approvals.exceptions.add": "+ Add rule",
+  "settings.approvals.exceptions.addError": "The rule was not saved.",
+  "settings.approvals.exceptions.allow.autoOnly":
+    "Never ask rules only guide Auto review; Standard and Minimal prompts do not use them.",
+  "settings.approvals.exceptions.allow.empty": "No rules saved for Auto review yet.",
+  "settings.approvals.exceptions.allow.note":
+    "Plain-language Never ask rules guide Auto review only; deterministic Allow rules apply in every mode.",
+  "settings.approvals.exceptions.allow.switchAuto": "Switch to Auto review",
+  "settings.approvals.exceptions.allow.title": "Never ask",
+  "settings.approvals.exceptions.ask.allModes": "Applies in every approval mode.",
+  "settings.approvals.exceptions.ask.note":
+    "The Bot asks you before matching actions in every approval mode.",
+  "settings.approvals.exceptions.ask.title": "Ask first",
+  "settings.approvals.exceptions.limit": "Up to 200 characters.",
+  "settings.approvals.exceptions.note": "Your own rules that apply across every Bot.",
+  "settings.approvals.exceptions.payments": "Ask before paying, ordering, or transferring money",
+  "settings.approvals.exceptions.placeholder.allow":
+    "For example, allow sending routine status messages",
+  "settings.approvals.exceptions.placeholder.ask": "For example, ask before deleting files",
+  "settings.approvals.exceptions.remove": "Remove rule",
+  "settings.approvals.exceptions.removeError": "The rule was not removed.",
+  "settings.approvals.exceptions.title": "Exceptions",
+  "settings.approvals.exceptions.toggleError": "The change was not saved.",
+  "settings.approvals.exceptions.tooLong": "Keep it to 200 characters or fewer.",
   "settings.approvals.mode.title": "Approval mode",
   "settings.approvals.model.configured": "Configured model: {model} (not usable now)",
   "settings.approvals.model.effective": "Current: {name} · {source}",
@@ -2053,10 +2081,7 @@ const app = {
     "This review model cannot be called right now: its Provider key or runtime is unavailable.",
   "settings.approvals.model.unreported": "This Space does not report its review model.",
   "settings.approvals.model.select": "Review model",
-  "settings.approvals.model.open": "Open model settings",
   "settings.approvals.model.spaceScope": "Space-wide",
-  "settings.approvals.model.spaceNote":
-    "Used for Auto review across this Space. Individual members' approval modes stay unchanged.",
   "settings.approvals.computers.open": "Open computer settings",
   "settings.approvals.model.title": "Approval model",
   "settings.approvals.neverAsk": "Minimal prompts",
@@ -2066,9 +2091,6 @@ const app = {
   "settings.approvals.standard.hint":
     "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
   "settings.approvals.rules.author": "Made by {name}",
-  "settings.approvals.rules.count.one": "1 rule",
-  "settings.approvals.rules.count.other": "{count} rules",
-  "settings.approvals.rules.empty": "No saved rules yet.",
   "settings.approvals.rules.remove": "Remove rule",
   "settings.approvals.rules.removeError": "The rule was not removed.",
   "settings.approvals.rules.removeFamily": "Remove rules",
@@ -2077,11 +2099,14 @@ const app = {
   "settings.approvals.rules.removeHint":
     "Remove this saved rule? The Bot will ask again for this tool.",
   "settings.approvals.rules.removing": "Removing…",
-  "settings.approvals.rules.title": "Saved rules",
   "settings.approvals.source.config": "Deployment config",
   "settings.approvals.source.default": "Default model",
   "settings.approvals.source.personal": "your personal model",
   "settings.approvals.source.space": "Space model",
+  "settings.approvals.plugins.name": "Plugins",
+  "settings.approvals.plugins.note": "Manage installed plugins and Bot tools.",
+  "settings.approvals.plugins.open": "Open plugins",
+  "settings.approvals.plugins.title": "Plugins & tools",
   "settings.back": "Back to Settings",
   "settings.catalog.builtin": "Built-in snapshot",
   "settings.catalog.checkedAt": "Checked",

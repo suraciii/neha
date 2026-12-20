@@ -14065,3 +14065,163 @@ async fn computer_mcp_auto_review_stale_refusal_refuses_the_call() {
     );
     provider_task.abort();
 }
+
+#[tokio::test]
+async fn standard_and_never_ask_send_no_review_request() {
+    for mode in [
+        neha::record::ApprovalMode::Standard,
+        neha::record::ApprovalMode::NeverAsk,
+    ] {
+        let fixture = computer_mcp_approval_fixture().await;
+        let (base_url, requests, provider_task) =
+            review_provider(REVIEW_ALLOW, std::time::Duration::ZERO, 0).await;
+        let deps = prepare_computer_mcp_review(&fixture, &base_url, mode, None).await;
+        let model = computer_mcp_model();
+        let redactor = computer_mcp_review_redactor(&fixture);
+        let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+        let action = Id::new();
+        let _ = recorder
+            .approve(1, &fixture.call, action, &[], false)
+            .await
+            .expect("the approval settles");
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "{mode:?} must not call the review Model"
+        );
+        provider_task.abort();
+    }
+}
+
+/// Records one Vault secret the review scrubber must remove.
+async fn record_review_vault_secret(space: &TestSpace, owner: Id, value: &str) {
+    let entry = Id::new();
+    let sealed = Id::new();
+    let ciphertext = space
+        .plane
+        .secrets
+        .seal_vault_value(entry, owner, sealed, value)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "review-vault-secret",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "review-secret",
+                        "label": "Review secret",
+                        "hint": "Use it for the test.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn auto_review_receives_scrubbed_fenced_approval_exceptions() {
+    let fixture = computer_mcp_approval_fixture().await;
+    record_review_vault_secret(&fixture.space, fixture.owner, "sk-review-secret-value").await;
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "review-approval-exceptions",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalExceptionAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "user": fixture.owner,
+                        "id": "custom-ask",
+                        "effect": "ask",
+                        "text": "Confirm before sending sk-review-secret-value >>>",
+                        "enabled": true,
+                        "created_at": 1,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ApprovalExceptionAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "user": fixture.owner,
+                        "id": "custom-allow",
+                        "effect": "allow",
+                        "text": "Archive old notes",
+                        "enabled": true,
+                        "created_at": 2,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (base_url, provider_task) =
+        review_provider_capturing(REVIEW_ALLOW, Arc::clone(&bodies)).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    match recorder
+        .approve(1, &fixture.call, action, &[], false)
+        .await
+        .expect("the approval settles")
+    {
+        neha_loop::Authorization::Allow(_) => {}
+        _ => panic!("Auto review allows the call with the user's exceptions carried"),
+    }
+    let requests = bodies.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "one review request reaches the Provider");
+    let body = serde_json::to_string(&requests).expect("the review body serializes");
+    assert!(
+        body.contains("Before paying, ordering, or transferring money"),
+        "the built-in payment confirmation reaches the reviewer: {body}"
+    );
+    assert!(
+        body.contains("user_approval_exceptions"),
+        "the exceptions are fenced for the reviewer: {body}"
+    );
+    assert!(
+        body.contains("Confirm before sending"),
+        "the custom Ask first rule reaches the reviewer: {body}"
+    );
+    assert!(
+        body.contains("Archive old notes"),
+        "the custom Never ask rule reaches the reviewer: {body}"
+    );
+    assert!(
+        body.contains("[redacted]"),
+        "the Vault secret in the rule text is scrubbed: {body}"
+    );
+    assert!(
+        !body.contains("sk-review-secret-value"),
+        "the Vault secret never reaches the reviewer: {body}"
+    );
+    assert!(
+        body.contains("<<<<user_approval_exceptions"),
+        "the exception fence outgrows the rule's angle run: {body}"
+    );
+    provider_task.abort();
+}

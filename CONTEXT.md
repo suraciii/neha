@@ -8,7 +8,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
+| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, Local and SSH execution policy), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
@@ -288,8 +288,12 @@ A Bot's single question within a Run, shown as one Question Card. An answer beco
 _Avoid_: prompt, survey
 
 **Approval rule**:
-A lasting choice by a User that a kind of Action always asks (Ask rule) or allows (Allow rule).
+A lasting choice by a User that a kind of Action always asks (Ask rule) or allows (Allow rule). A User-wide plain-language exception is an Approval exception.
 _Avoid_: rule (unqualified), policy, permission, setting, mode
+
+**Approval exception**:
+A User's own lasting plain-language rule, spanning every Bot, that matching Actions must first be confirmed (`Ask first`) or that routine review need not ask (`Never ask`). An `Ask first` exception applies in every approval mode and outranks the User's original request; `Never ask` only relaxes routine `Auto review`. Neither crosses a hard boundary or an `Ask first` rule. The built-in payment confirmation is on unless the User turns it off.
+_Avoid_: approval rule (when meaning an exception), preference, permission, allowlist
 
 **Memory entry**:
 What a Bot keeps from a Chat, Group, or Board: a Guideline or a Note.

@@ -373,6 +373,9 @@ export class FakeCommands {
       case "preference_list":
       case "preference_set":
       case "preference_approval_mode_set":
+      case "approval_exception_add":
+      case "approval_exception_remove":
+      case "approval_exception_toggle":
       case "space_review_model_set":
       case "attention_list":
       case "digest_snapshot":
