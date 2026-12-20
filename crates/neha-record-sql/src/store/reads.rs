@@ -48,10 +48,10 @@ use super::read::{
     RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
     StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
     SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
-    WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, read_limit,
-    run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
-    total, truncate_preview_text,
+    TaskAssignment, ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
+    WakeupHydrationRequest, WakeupQuietRun, history_list_limit, optional_id, ordered_events,
+    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
+    sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;

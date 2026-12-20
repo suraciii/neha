@@ -11,6 +11,31 @@ use neha_loop::tools::MemoryCall;
 use serde_json::{Value, json};
 
 use neha_record::state::{ContainerKind, MemoryView, ReplayState, State, StateAccess};
+use neha_record::store::{StoreError, StoreReader};
+
+/// Loads the active Memory entries for `bot`, then point-reads any named
+/// `replaces` or `forget` IDs that are absent from that active set.
+///
+/// The active query hits `memories_bot_active_seq`; superseded rows are only
+/// fetched when a caller names them, so a planner can still tell a missing
+/// entry from a superseded one without loading the Bot's history.
+pub async fn memory_entries_for_call(
+    reader: &StoreReader,
+    bot: Id,
+    named: &[Id],
+) -> Result<Vec<MemoryView>, StoreError> {
+    let mut entries = reader.bot_memories(bot, true).await?;
+    let mut seen: std::collections::HashSet<Id> =
+        entries.iter().map(|entry| entry.memory).collect();
+    for id in named {
+        if seen.insert(*id)
+            && let Some(entry) = reader.memory(*id).await?
+        {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
 
 /// The bytes each kind of one Bot's memory uses, keyed by kind, computed over
 /// SQL-fetched memory rows instead of resident `State::memories`.

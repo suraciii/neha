@@ -530,6 +530,82 @@ async fn attention_list_names_unread_outcomes_and_the_watermark_clears_them() {
 }
 
 #[tokio::test]
+async fn attention_list_pages_past_hidden_outcomes_to_recent_visible_ones() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (visible_board, visible_root) = seed_board(&space, &owner, "Visible Board").await;
+    let (hidden_board, hidden_root) = seed_board(&space, &other, "Hidden Board").await;
+    let visible_tasks: Vec<Id> = (0..10).map(|_| Id::new()).collect();
+    let hidden_tasks: Vec<Id> = (0..33).map(|_| Id::new()).collect();
+    let bot = Id::new();
+    let mut drafts = Vec::new();
+    let mut push_task = |board: Id, root: Id, task: Id| {
+        drafts.push(draft(
+            EventKind::TaskCreated,
+            Author::User(owner.id),
+            json!({
+                "task": task,
+                "group": board,
+                "root_message": root,
+                "owner": owner.id,
+                "state": "ready",
+            }),
+        ));
+        drafts.push(draft(
+            EventKind::TaskStateChanged,
+            Author::User(owner.id),
+            json!({
+                "task": task,
+                "state": "claimed",
+                "run": Id::new(),
+                "bot": bot,
+                "by": owner.id,
+            }),
+        ));
+        drafts.push(draft(
+            EventKind::TaskStateChanged,
+            Author::User(owner.id),
+            json!({"task": task, "state": "completed", "by": owner.id}),
+        ));
+    };
+    // The visible Tasks are older; the 33 newer hidden Tasks fill more than
+    // one 32-row page before the query reaches any readable outcome.
+    for task in &visible_tasks {
+        push_task(visible_board, visible_root, *task);
+    }
+    for task in &hidden_tasks {
+        push_task(hidden_board, hidden_root, *task);
+    }
+    space
+        .record(Id::new(), "digest-many-outcomes", drafts, json!({}))
+        .await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcomes = listed["recent_outcomes"]
+        .as_array()
+        .expect("the owner's recent outcomes");
+    assert_eq!(
+        outcomes.len(),
+        8,
+        "the digest stops once it has eight visible outcomes"
+    );
+    let expected: Vec<Id> = visible_tasks[2..].iter().rev().copied().collect();
+    let actual: Vec<Id> = outcomes
+        .iter()
+        .map(|outcome| outcome["task"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| outcome["board"] == json!(visible_board)),
+        "outcomes on the unreadable hidden Board never leak"
+    );
+}
+
+#[tokio::test]
 async fn digest_snapshot_reads_no_model_below_two_and_falls_back_without_one() {
     let space = TestSpace::open().await;
     let owner = super::super::fixtures::account(true);

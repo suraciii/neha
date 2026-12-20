@@ -4,17 +4,52 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
+use neha::usage::Usage;
+use neha_sql::db::DbRow;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::rows::{compute_usage_from_row, usage_from_row};
 use super::rows::{
-    compute_usage_from_row, credit_from_row, deployment_config_from_row, ensure_grant_capacity,
-    grant_from_row, model_from_row, positive_micro_usd, provider_from_row, usage_from_row,
+    credit_from_row, deployment_config_from_row, ensure_grant_capacity, grant_from_row,
+    model_from_row, positive_micro_usd, provider_from_row,
 };
 use super::{
-    HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig,
-    HostDeploymentConfigExt as _, HostDeploymentUsageRow, HostError, HostModelRecord,
-    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord, HostStore,
+    HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate, HostComputerUsageGroup,
+    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostError,
+    HostModelDayUsage, HostModelRecord, HostModelUsageAggregate, HostModelUsageGroup,
+    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceModelUsage,
+    HostStore,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::{HostComputeUsageRow, HostDeploymentUsageRow};
 use crate::control_plane::seam::{ComputeUsageDebit, UsageDebit as DeploymentUsageDebit};
+
+fn usage_from_sums(row: &DbRow) -> Result<Usage, sqlx::Error> {
+    Ok(Usage {
+        uncached_input: u64::try_from(row.get_i64("uncached_input")?.max(0)).unwrap_or(0),
+        cache_read: u64::try_from(row.get_i64("cache_read")?.max(0)).unwrap_or(0),
+        cache_write: u64::try_from(row.get_i64("cache_write")?.max(0)).unwrap_or(0),
+        output: u64::try_from(row.get_i64("output")?.max(0)).unwrap_or(0),
+        reasoning: u64::try_from(row.get_i64("reasoning")?.max(0)).unwrap_or(0),
+    })
+}
+
+fn non_negative_u64(value: i64) -> u64 {
+    u64::try_from(value.max(0)).unwrap_or(0)
+}
+
+fn push_deployment_usage_filter(
+    q: &mut neha_sql::db::Sql<'_>,
+    since_micros: Option<i64>,
+    space_id: Option<Id>,
+) {
+    if let Some(since) = since_micros {
+        q.push(" AND created_at >= ").bind(since);
+    }
+    if let Some(space_id) = space_id {
+        q.push(" AND space_id = ").bind(space_id);
+    }
+}
 
 impl HostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
@@ -742,6 +777,7 @@ impl HostStore {
         Ok(true)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn list_deployment_usage(
         &self,
         since_micros: Option<i64>,
@@ -769,6 +805,135 @@ impl HostStore {
             .map(usage_from_row)
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Aggregates Deployment Model usage in SQL along every Operator report
+    /// dimension, so the Control Plane never loads the ledger rows.
+    pub async fn deployment_model_usage_aggregate(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<HostModelUsageAggregate, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                    CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                    CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                    CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                    CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
+                        AS cache_savings_micro_usd \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        let totals = exec.fetch_one(q).await?;
+        let calls = non_negative_u64(totals.get_i64("calls")?);
+        let usage = usage_from_sums(&totals)?;
+        let cost_micro_usd = non_negative_u64(totals.get_i64("cost_micro_usd")?);
+        let cache_savings_micro_usd = non_negative_u64(totals.get_i64("cache_savings_micro_usd")?);
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT day_key, COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(uncached_input + cache_read + cache_write + output), 0) \
+                        AS BIGINT) AS tokens, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(" GROUP BY day_key ORDER BY day_key ASC");
+        let daily = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostModelDayUsage, sqlx::Error> {
+                Ok(HostModelDayUsage {
+                    day: row.get_str("day_key")?,
+                    calls: non_negative_u64(row.get_i64("calls")?),
+                    tokens: non_negative_u64(row.get_i64("tokens")?),
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT space_id, COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                    CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                    CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                    CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                    CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(" GROUP BY space_id ORDER BY space_id ASC");
+        let spaces = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostSpaceModelUsage, sqlx::Error> {
+                Ok(HostSpaceModelUsage {
+                    space_id: row.get_id("space_id")?,
+                    calls: non_negative_u64(row.get_i64("calls")?),
+                    usage: usage_from_sums(row)?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT provider_id, model_name, COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                    CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                    CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                    CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                    CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
+                        AS cache_savings_micro_usd \
+             FROM host_deployment_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(" GROUP BY provider_id, model_name ORDER BY provider_id ASC, model_name ASC");
+        let models = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostModelUsageGroup, sqlx::Error> {
+                Ok(HostModelUsageGroup {
+                    provider_id: row.get_id("provider_id")?,
+                    model_name: row.get_str("model_name")?,
+                    calls: non_negative_u64(row.get_i64("calls")?),
+                    usage: usage_from_sums(row)?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                    cache_savings_micro_usd: non_negative_u64(
+                        row.get_i64("cache_savings_micro_usd")?,
+                    ),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(HostModelUsageAggregate {
+            calls,
+            usage,
+            cost_micro_usd,
+            cache_savings_micro_usd,
+            daily,
+            spaces,
+            models,
+        })
     }
 
     /// Records one Hosted Compute slice idempotently and debits the Space
@@ -864,6 +1029,7 @@ impl HostStore {
         Ok(record)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn list_host_compute_usage(
         &self,
         since_micros: Option<i64>,
@@ -891,6 +1057,130 @@ impl HostStore {
             .map(compute_usage_from_row)
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Aggregates Hosted Compute usage in SQL along every Operator report
+    /// dimension, including each Space's distinct session count and each
+    /// Computer's latest billing snapshot.
+    pub async fn deployment_compute_usage_aggregate(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<HostComputeUsageAggregate, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        let totals = exec.fetch_one(q).await?;
+        let cost_micro_usd = non_negative_u64(totals.get_i64("cost_micro_usd")?);
+        let seconds = non_negative_u64(totals.get_i64("seconds")?);
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT day_key, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(" GROUP BY day_key ORDER BY day_key ASC");
+        let daily = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostComputeDayUsage, sqlx::Error> {
+                Ok(HostComputeDayUsage {
+                    day: row.get_str("day_key")?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                    seconds: non_negative_u64(row.get_i64("seconds")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT space_id, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                    CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(" GROUP BY space_id ORDER BY space_id ASC");
+        let spaces = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostComputeSpaceUsage, sqlx::Error> {
+                Ok(HostComputeSpaceUsage {
+                    space_id: row.get_id("space_id")?,
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                    seconds: non_negative_u64(row.get_i64("seconds")?),
+                    sessions: non_negative_u64(row.get_i64("sessions")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let sessions = spaces
+            .iter()
+            .fold(0u64, |total, space| total.saturating_add(space.sessions));
+
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push(
+            "SELECT computer_id, space_id, sessions, seconds, cost_micro_usd FROM ( \
+                SELECT computer_id, \
+                       MAX(CASE WHEN rn = 1 THEN space_id END) AS space_id, \
+                       CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions, \
+                       CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                       CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
+                FROM ( \
+                    SELECT space_id, computer_id, session_id, duration_seconds, \
+                           cost_micro_usd, \
+                           ROW_NUMBER() OVER ( \
+                               PARTITION BY computer_id \
+                               ORDER BY created_at DESC, id DESC \
+                           ) AS rn \
+                    FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        push_deployment_usage_filter(&mut q, since_micros, space_id);
+        q.push(
+            " \
+                ) ranked \
+                GROUP BY computer_id \
+             ) grouped ORDER BY computer_id ASC",
+        );
+        let computers = exec
+            .fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<HostComputerUsageGroup, sqlx::Error> {
+                Ok(HostComputerUsageGroup {
+                    space_id: row.get_id("space_id")?,
+                    computer_id: row.get_id("computer_id")?,
+                    sessions: non_negative_u64(row.get_i64("sessions")?),
+                    seconds: non_negative_u64(row.get_i64("seconds")?),
+                    cost_micro_usd: non_negative_u64(row.get_i64("cost_micro_usd")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(HostComputeUsageAggregate {
+            cost_micro_usd,
+            seconds,
+            sessions,
+            daily,
+            spaces,
+            computers,
+        })
     }
 
     /// Sums billed Hosted Compute seconds per Space without loading the ledger rows.

@@ -619,29 +619,30 @@ pub(super) async fn read_group_thread_activity(
     let bound = request.max_seq.as_i64();
     let mut q = exec.sql();
     q.push(
-        "SELECT m.thread_id, m.seq, m.at, \
-         (SELECT CAST(COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0) AS BIGINT) \
-            FROM messages m3 WHERE ",
+        "WITH activity AS ( \
+            SELECT thread_id, MAX(seq) AS max_seq, \
+                   CAST(COALESCE(SUM(CASE WHEN message_id <> thread_id THEN 1 ELSE 0 END), 0) \
+                       AS BIGINT) AS reply_count \
+            FROM messages WHERE ",
     )
-    .join_space("m3", "m")
-    .push("m3.chat_id = m.chat_id AND m3.thread_id = m.thread_id AND m3.seq <= ")
+    .where_space()
+    .push("chat_id = ")
+    .bind(request.group)
+    .push(" AND seq <= ")
     .bind(bound)
-    .push(") AS reply_count FROM messages m WHERE ")
+    .push(
+        " AND thread_id IS NOT NULL \
+         GROUP BY thread_id \
+         ) \
+         SELECT m.thread_id, m.seq, m.at, activity.reply_count \
+         FROM messages m \
+         JOIN activity ON activity.thread_id = m.thread_id AND activity.max_seq = m.seq \
+         WHERE ",
+    )
     .where_space_of("m")
     .push("m.chat_id = ")
     .bind(request.group)
-    .push(
-        " AND m.seq <= ",
-    )
-    .bind(bound)
-    .push(
-        " AND m.thread_id IS NOT NULL \
-         AND m.seq = (SELECT MAX(m2.seq) FROM messages m2 WHERE ",
-    )
-    .join_space("m2", "m")
-    .push("m2.chat_id = m.chat_id AND m2.thread_id = m.thread_id AND m2.seq <= ")
-    .bind(bound)
-    .push(")");
+    .push(" ORDER BY m.thread_id ASC");
 
     exec.fetch_all(q)
         .await?

@@ -849,21 +849,34 @@ pub fn visible_provider_id(
     state: &State,
     hosted: &[crate::state::ProviderView],
 ) -> Option<Id> {
-    match row.provider_scope {
+    visible_provider_id_for(
+        row.provider_scope,
+        row.provider_id,
+        caller_id,
+        state,
+        hosted,
+    )
+}
+
+fn visible_provider_id_for(
+    provider_scope: ProviderScope,
+    provider_id: Id,
+    caller_id: Id,
+    state: &State,
+    hosted: &[crate::state::ProviderView],
+) -> Option<Id> {
+    match provider_scope {
         ProviderScope::Personal => state
             .providers
-            .get(&row.provider_id)
+            .get(&provider_id)
             .filter(|provider| provider.owner == Some(caller_id))
-            .map(|_| row.provider_id),
+            .map(|_| provider_id),
         ProviderScope::Space => state
             .providers
-            .get(&row.provider_id)
+            .get(&provider_id)
             .filter(|provider| provider.owner.is_none())
-            .map(|_| row.provider_id),
-        ProviderScope::Deployment => hosted
-            .iter()
-            .find(|p| p.id == row.provider_id)
-            .map(|p| p.id),
+            .map(|_| provider_id),
+        ProviderScope::Deployment => hosted.iter().find(|p| p.id == provider_id).map(|p| p.id),
     }
 }
 
@@ -876,6 +889,225 @@ pub struct MemberComputeTotals {
     pub seconds: u64,
     /// Distinct billed sessions.
     pub sessions: u64,
+}
+
+/// Filters for one SQL-aggregated `usage_summary` read.
+///
+/// `include_model` and `include_compute` follow the requested usage family;
+/// `include_member_breakdown` is set for the Space-wide view, whose report
+/// carries each Member's Model period spend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageSummaryQuery {
+    /// Restrict Model rows to one Acting User (`Me` scope).
+    pub acting_user: Option<Id>,
+    /// Lower bound on ledger creation time, in Unix microseconds.
+    pub since_micros: Option<i64>,
+    /// Exclude Personal Provider rows (`Space` scope).
+    pub exclude_personal: bool,
+    /// Restrict Model rows to one Bot (`usage_summary` Bot filter).
+    pub bot: Option<Id>,
+    /// Include the Model usage family.
+    pub include_model: bool,
+    /// Include the Hosted Compute usage family.
+    pub include_compute: bool,
+    /// Include each Member's Model period spend.
+    pub include_member_breakdown: bool,
+}
+
+/// SQL-aggregated Model usage for one `usage_summary` query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageModelAggregate {
+    /// Model call rows in the period.
+    pub calls: u64,
+    /// Sum of every Model row's normalized usage.
+    pub usage: Usage,
+    /// Total Model cost, in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Total prompt cache savings, in micro-USD.
+    pub cache_savings_micro_usd: u64,
+    /// Calls whose cost is unpriced.
+    pub unpriced_calls: u64,
+    /// Distinct non-null Run ids across the Model rows.
+    pub runs: u64,
+    /// Model calls answered by a Deployment Provider (used to decide whether
+    /// the Deployment catalog is needed to resolve visible Provider ids).
+    pub deployment_calls: u64,
+    /// Model cost charged to Personal Providers.
+    pub personal_cost_micro_usd: u64,
+    /// Model cost charged to Space Providers.
+    pub space_cost_micro_usd: u64,
+    /// Model cost charged to Deployment Providers.
+    pub deployment_cost_micro_usd: u64,
+    /// Per-day Model aggregates, ordered by day key.
+    pub daily: Vec<UsageDayAggregate>,
+    /// Per-call-kind Model aggregates.
+    pub by_origin: Vec<UsageOriginAggregate>,
+    /// Per-`(provider_scope, provider_id, provider_name, model_name)` groups;
+    /// the report cleans and merges Provider labels in Rust.
+    pub by_model: Vec<UsageModelGroupAggregate>,
+    /// Per-`(bot_id, acting_user_id)` groups for Bot folding in Rust.
+    pub by_bot: Vec<UsageBotGroupAggregate>,
+    /// Per-Acting-User Model period aggregates for the Space-wide view.
+    pub by_member: Vec<UsageMemberAggregate>,
+}
+
+/// SQL-aggregated Model usage for one UTC day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageDayAggregate {
+    /// UTC day key (`YYYY-MM-DD`).
+    pub day: String,
+    /// Model calls made that day.
+    pub calls: u64,
+    /// Sum of `uncached_input + cache_read + cache_write + output`.
+    pub tokens: u64,
+    /// Calls that day whose cost is unpriced.
+    pub unpriced_calls: u64,
+    /// Total Model cost that day.
+    pub cost_micro_usd: u64,
+    /// Model cost charged to Personal Providers that day.
+    pub personal_cost_micro_usd: u64,
+    /// Model cost charged to Space Providers that day.
+    pub space_cost_micro_usd: u64,
+    /// Model cost charged to Deployment Providers that day.
+    pub deployment_cost_micro_usd: u64,
+}
+
+/// SQL-aggregated Model usage for one call kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageOriginAggregate {
+    /// The call kind (chat, group, automation, board task, subagent, compaction).
+    pub call_kind: UsageCallKind,
+    /// Calls of this kind.
+    pub calls: u64,
+    /// Sum of normalized usage.
+    pub usage: Usage,
+    /// Total cost in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Calls whose cost is unpriced.
+    pub unpriced_calls: u64,
+}
+
+/// SQL-aggregated Model usage for one Provider snapshot and Model name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageModelGroupAggregate {
+    /// Provider ownership scope.
+    pub provider_scope: ProviderScope,
+    /// Provider identifier.
+    pub provider_id: Id,
+    /// Provider label snapshot as stored on the ledger row.
+    pub provider_name: String,
+    /// Model API name snapshot.
+    pub model_name: String,
+    /// Calls in this group.
+    pub calls: u64,
+    /// Sum of normalized usage.
+    pub usage: Usage,
+    /// Total cost in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Total cache savings in micro-USD.
+    pub cache_savings_micro_usd: u64,
+    /// Calls whose cost is unpriced.
+    pub unpriced_calls: u64,
+}
+
+/// SQL-aggregated Model usage for one `(bot_id, acting_user_id)` group.
+///
+/// Rows meet here so Rust can apply the live Bot visibility policy and fold
+/// private Bots into one anonymous bucket without loading individual calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageBotGroupAggregate {
+    /// Bot identifier, if the calls belonged to a Bot.
+    pub bot_id: Option<Id>,
+    /// Acting User attributed to the calls.
+    pub acting_user_id: Id,
+    /// Earliest Bot name snapshot in this group.
+    pub bot_name: Option<String>,
+    /// Calls in this group.
+    pub calls: u64,
+    /// Sum of normalized usage.
+    pub usage: Usage,
+    /// Total cost in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Calls whose cost is unpriced.
+    pub unpriced_calls: u64,
+    /// Distinct non-null Run ids in this group.
+    pub runs: u64,
+}
+
+/// SQL-aggregated Model period spend for one Acting User.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageMemberAggregate {
+    /// The Acting User.
+    pub acting_user_id: Id,
+    /// Total Model cost in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Model cost charged to Space Providers.
+    pub space_cost_micro_usd: u64,
+    /// Model cost charged to Deployment Providers.
+    pub deployment_cost_micro_usd: u64,
+    /// Sum of normalized usage.
+    pub usage: Usage,
+    /// Calls in the period.
+    pub calls: u64,
+    /// Calls whose cost is unpriced.
+    pub unpriced_calls: u64,
+}
+
+/// SQL-aggregated Hosted Compute usage for one `usage_summary` query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageComputeAggregate {
+    /// Total Hosted Compute cost, in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Total billed seconds.
+    pub seconds: u64,
+    /// Distinct live session identifiers across the filtered slices.
+    pub sessions: u64,
+    /// Per-day Hosted Compute aggregates.
+    pub daily: Vec<UsageComputeDayAggregate>,
+    /// Per-Compute-owner totals, including each owner's distinct sessions.
+    pub by_member: HashMap<Id, MemberComputeTotals>,
+    /// Per-Computer totals with the latest billing snapshot.
+    pub by_computer: Vec<UsageComputerAggregate>,
+}
+
+/// SQL-aggregated Hosted Compute usage for one UTC day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageComputeDayAggregate {
+    /// UTC day key (`YYYY-MM-DD`).
+    pub day: String,
+    /// Hosted Compute cost that day.
+    pub cost_micro_usd: u64,
+    /// Billed seconds that day.
+    pub seconds: u64,
+}
+
+/// SQL-aggregated Hosted Compute usage for one Computer with its latest
+/// `(created_at, id)` snapshot and OR of `is_default` across the period.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageComputerAggregate {
+    /// The Computer.
+    pub computer_id: Id,
+    /// Snapshot name from the latest billing row.
+    pub computer_name: String,
+    /// Snapshot owner from the latest billing row.
+    pub owner_user_id: Id,
+    /// Whether any billing row in the period marked a Default Computer.
+    pub is_default: bool,
+    /// Distinct session identifiers.
+    pub sessions: u64,
+    /// Total billed seconds.
+    pub seconds: u64,
+    /// Total cost in micro-USD.
+    pub cost_micro_usd: u64,
+}
+
+/// The SQL-aggregated inputs of one `usage_summary` query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageSummaryAggregates {
+    /// The Model family, present when the query included Models.
+    pub model: Option<UsageModelAggregate>,
+    /// The Hosted Compute family, present when the query included Compute.
+    pub compute: Option<UsageComputeAggregate>,
 }
 
 /// Aggregates Hosted Compute ledger rows by Computer owner.
@@ -930,6 +1162,228 @@ pub fn model_period_spend_by_member(
             )
         })
         .collect()
+}
+
+struct BotAccumulator {
+    name: String,
+    deleted: bool,
+    runs: u64,
+    calls: u64,
+    usage: Usage,
+    cost_micro_usd: u64,
+    unpriced_calls: u64,
+}
+
+struct ComputerAccumulator {
+    name: String,
+    owner_user_id: Id,
+    is_default: bool,
+    sessions: u64,
+    seconds: u64,
+    cost_micro_usd: u64,
+}
+
+struct UsageSummaryTotals {
+    model_cost_micro_usd: u64,
+    cache_savings_micro_usd: u64,
+    usage: Usage,
+    distinct_runs: u64,
+    call_count: u64,
+    unpriced_calls: u64,
+    space_owned_cost_micro_usd: u64,
+    deployment_cost_micro_usd: u64,
+    personal_cost_micro_usd: u64,
+    compute_cost_micro_usd: u64,
+    compute_seconds: u64,
+    compute_sessions: u64,
+}
+
+struct UsageSummaryContext<'a> {
+    scope: UsageQueryScope,
+    period: UsagePeriod,
+    state: &'a State,
+    policy: &'a StoredQuotaPolicy,
+    member_overrides: &'a [StoredMemberQuota],
+    month_spend_by_member: &'a HashMap<Id, u64>,
+    my_quota: Option<MemberQuotaStatus>,
+    deployment_credit: Option<SpaceCreditSummary>,
+    compute_policy: ComputePolicy,
+    now: Timestamp,
+}
+
+struct UsageSummaryMaps {
+    totals: UsageSummaryTotals,
+    daily_map: BTreeMap<String, DailyUsagePoint>,
+    model_map: HashMap<(ProviderScope, Id, String, String), ModelUsageRow>,
+    bot_map: HashMap<Option<Id>, BotAccumulator>,
+    origin_map: HashMap<UsageCallKind, OriginUsageRow>,
+    member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64, u64)>,
+    compute_by_member: HashMap<Id, MemberComputeTotals>,
+    computer_map: HashMap<Id, ComputerAccumulator>,
+}
+
+fn finish_usage_summary(
+    context: UsageSummaryContext<'_>,
+    maps: UsageSummaryMaps,
+) -> UsageSummaryResult {
+    let UsageSummaryContext {
+        scope,
+        period,
+        state,
+        policy,
+        member_overrides,
+        month_spend_by_member,
+        my_quota,
+        deployment_credit,
+        compute_policy,
+        now,
+    } = context;
+    let UsageSummaryMaps {
+        totals,
+        daily_map,
+        model_map,
+        bot_map,
+        origin_map,
+        member_period_map,
+        compute_by_member,
+        computer_map,
+    } = maps;
+    let mut by_computer: Vec<(Id, ComputerUsageRow)> = computer_map
+        .into_iter()
+        .map(|(computer_id, agg)| {
+            let view = state.computers.get(&computer_id);
+            // Only a Space-wide view needs to attribute a Computer to its
+            // owner; the caller's own usage already identifies them.
+            let owner = (scope == UsageQueryScope::Space)
+                .then(|| state.users.get(&agg.owner_user_id))
+                .flatten()
+                .map(|user| (user.id, user.display_name.clone()));
+            (
+                computer_id,
+                ComputerUsageRow {
+                    computer_id: view.is_some().then_some(computer_id),
+                    computer_name: view.map_or(agg.name, |view| view.name.clone()),
+                    is_default: view.map_or(agg.is_default, |view| view.space),
+                    deleted: view.is_none(),
+                    sessions: agg.sessions,
+                    seconds: agg.seconds,
+                    cost_micro_usd: agg.cost_micro_usd,
+                    owner_user_id: owner.as_ref().map(|(user, _)| *user),
+                    owner_name: owner.map(|(_, name)| name),
+                },
+            )
+        })
+        .collect();
+    // A deleted Computer hides its id but still sorts by it, so two same-named
+    // deleted Computers keep one stable order.
+    by_computer.sort_by(|(a_id, a), (b_id, b)| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.seconds.cmp(&a.seconds))
+            .then_with(|| a.computer_name.cmp(&b.computer_name))
+            .then_with(|| a_id.cmp(b_id))
+    });
+    let by_computer: Vec<ComputerUsageRow> = by_computer.into_iter().map(|(_, row)| row).collect();
+    let model_cost_micro_usd = totals.model_cost_micro_usd;
+    let total_cost_micro_usd = model_cost_micro_usd.saturating_add(totals.compute_cost_micro_usd);
+
+    let mut by_model: Vec<(Id, ModelUsageRow)> = model_map
+        .into_iter()
+        .map(|((_, provider_id, _, _), row)| (provider_id, row))
+        .collect();
+    // A withheld Provider id still sorts by the real one, so same-named
+    // removed sources keep one stable order without exposing the id.
+    by_model.sort_by(|(a_id, a), (b_id, b)| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
+            .then_with(|| a.model_name.cmp(&b.model_name))
+            .then_with(|| a.provider_name.cmp(&b.provider_name))
+            .then_with(|| a.provider_scope.as_str().cmp(b.provider_scope.as_str()))
+            .then_with(|| a_id.cmp(b_id))
+    });
+    let by_model: Vec<ModelUsageRow> = by_model.into_iter().map(|(_, row)| row).collect();
+
+    let mut by_bot: Vec<BotUsageRow> = bot_map
+        .into_iter()
+        .map(|(bot_id, agg)| BotUsageRow {
+            bot_id,
+            bot_name: agg.name,
+            deleted: agg.deleted,
+            runs: agg.runs,
+            calls: agg.calls,
+            usage: agg.usage,
+            cost_micro_usd: agg.cost_micro_usd,
+            unpriced_calls: agg.unpriced_calls,
+        })
+        .collect();
+    by_bot.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
+            .then_with(|| a.bot_name.cmp(&b.bot_name))
+            .then_with(|| a.bot_id.cmp(&b.bot_id))
+    });
+
+    let mut by_origin: Vec<OriginUsageRow> = origin_map.into_values().collect();
+    by_origin.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.calls.cmp(&a.calls))
+            .then_with(|| a.kind.as_str().cmp(b.kind.as_str()))
+    });
+
+    let by_member = if scope == UsageQueryScope::Space {
+        build_member_usage_rows(
+            state,
+            policy,
+            member_overrides,
+            month_spend_by_member,
+            &compute_by_member,
+            &member_period_map,
+            now,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let unpriced = if scope == UsageQueryScope::Space {
+        unpriced_space_models(state)
+    } else {
+        Vec::new()
+    };
+
+    UsageSummaryResult {
+        scope,
+        period,
+        total_cost_micro_usd,
+        model_cost_micro_usd,
+        compute_cost_micro_usd: totals.compute_cost_micro_usd,
+        compute_seconds: totals.compute_seconds,
+        compute_sessions: totals.compute_sessions,
+        compute_rate_micro_usd_per_hour: compute_policy.rate_micro_usd_per_hour,
+        hosted_compute_paused: compute_policy.paused,
+        cache_savings_micro_usd: totals.cache_savings_micro_usd,
+        usage: totals.usage,
+        run_count: totals.distinct_runs,
+        call_count: totals.call_count,
+        unpriced_calls: totals.unpriced_calls,
+        space_provided_cost_micro_usd: totals
+            .space_owned_cost_micro_usd
+            .saturating_add(totals.deployment_cost_micro_usd),
+        space_owned_cost_micro_usd: totals.space_owned_cost_micro_usd,
+        deployment_cost_micro_usd: totals.deployment_cost_micro_usd,
+        personal_cost_micro_usd: totals.personal_cost_micro_usd,
+        daily: daily_map.into_values().collect(),
+        by_model,
+        by_bot,
+        by_origin,
+        by_computer,
+        by_member,
+        unpriced_space_models: unpriced,
+        my_quota,
+        deployment_credit,
+    }
 }
 
 /// Aggregates ledger rows into a `UsageSummaryResult`.
@@ -1246,142 +1700,347 @@ pub fn aggregate_usage_summary(
             totals.sessions = sessions.len() as u64;
         }
     }
-    let compute_sessions = compute_session_ids.len() as u64;
-    let mut by_computer: Vec<(Id, ComputerUsageRow)> = computer_map
+    let totals = UsageSummaryTotals {
+        model_cost_micro_usd: total_cost_micro_usd,
+        cache_savings_micro_usd,
+        usage,
+        distinct_runs: distinct_runs.len() as u64,
+        call_count,
+        unpriced_calls,
+        space_owned_cost_micro_usd,
+        deployment_cost_micro_usd,
+        personal_cost_micro_usd,
+        compute_cost_micro_usd,
+        compute_seconds,
+        compute_sessions: compute_session_ids.len() as u64,
+    };
+    let bot_map = bot_map
         .into_iter()
-        .map(|(computer_id, agg)| {
-            let view = state.computers.get(&computer_id);
-            // Only a Space-wide view needs to attribute a Computer to its
-            // owner; the caller's own usage already identifies them.
-            let owner = (scope == UsageQueryScope::Space)
-                .then(|| state.users.get(&agg.owner_user_id))
-                .flatten()
-                .map(|user| (user.id, user.display_name.clone()));
+        .map(|(bot_id, agg)| {
             (
-                computer_id,
-                ComputerUsageRow {
-                    computer_id: view.is_some().then_some(computer_id),
-                    computer_name: view.map_or(agg.name, |view| view.name.clone()),
-                    is_default: view.map_or(agg.is_default, |view| view.space),
-                    deleted: view.is_none(),
-                    sessions: agg.sessions.len() as u64,
-                    seconds: agg.seconds,
+                bot_id,
+                BotAccumulator {
+                    name: agg.name,
+                    deleted: agg.deleted,
+                    runs: agg.runs.len() as u64,
+                    calls: agg.calls,
+                    usage: agg.usage,
                     cost_micro_usd: agg.cost_micro_usd,
-                    owner_user_id: owner.as_ref().map(|(user, _)| *user),
-                    owner_name: owner.map(|(_, name)| name),
+                    unpriced_calls: agg.unpriced_calls,
                 },
             )
         })
         .collect();
-    // A deleted Computer hides its id but still sorts by it, so two same-named
-    // deleted Computers keep one stable order.
-    by_computer.sort_by(|(a_id, a), (b_id, b)| {
-        b.cost_micro_usd
-            .cmp(&a.cost_micro_usd)
-            .then_with(|| b.seconds.cmp(&a.seconds))
-            .then_with(|| a.computer_name.cmp(&b.computer_name))
-            .then_with(|| a_id.cmp(b_id))
-    });
-    let by_computer: Vec<ComputerUsageRow> = by_computer.into_iter().map(|(_, row)| row).collect();
-    let model_cost_micro_usd = total_cost_micro_usd;
-    let total_cost_micro_usd = model_cost_micro_usd.saturating_add(compute_cost_micro_usd);
-
-    let mut by_model: Vec<(Id, ModelUsageRow)> = model_map
+    let computer_map = computer_map
         .into_iter()
-        .map(|((_, provider_id, _, _), row)| (provider_id, row))
-        .collect();
-    // A withheld Provider id still sorts by the real one, so same-named
-    // removed sources keep one stable order without exposing the id.
-    by_model.sort_by(|(a_id, a), (b_id, b)| {
-        b.cost_micro_usd
-            .cmp(&a.cost_micro_usd)
-            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
-            .then_with(|| a.model_name.cmp(&b.model_name))
-            .then_with(|| a.provider_name.cmp(&b.provider_name))
-            .then_with(|| a.provider_scope.as_str().cmp(b.provider_scope.as_str()))
-            .then_with(|| a_id.cmp(b_id))
-    });
-    let by_model: Vec<ModelUsageRow> = by_model.into_iter().map(|(_, row)| row).collect();
-
-    let mut by_bot: Vec<BotUsageRow> = bot_map
-        .into_iter()
-        .map(|(bot_id, agg)| BotUsageRow {
-            bot_id,
-            bot_name: agg.name,
-            deleted: agg.deleted,
-            runs: agg.runs.len() as u64,
-            calls: agg.calls,
-            usage: agg.usage,
-            cost_micro_usd: agg.cost_micro_usd,
-            unpriced_calls: agg.unpriced_calls,
+        .map(|(computer_id, agg)| {
+            (
+                computer_id,
+                ComputerAccumulator {
+                    name: agg.name,
+                    owner_user_id: agg.owner_user_id,
+                    is_default: agg.is_default,
+                    sessions: agg.sessions.len() as u64,
+                    seconds: agg.seconds,
+                    cost_micro_usd: agg.cost_micro_usd,
+                },
+            )
         })
         .collect();
-    by_bot.sort_by(|a, b| {
-        b.cost_micro_usd
-            .cmp(&a.cost_micro_usd)
-            .then_with(|| b.usage.budgeted().cmp(&a.usage.budgeted()))
-            .then_with(|| a.bot_name.cmp(&b.bot_name))
-            .then_with(|| a.bot_id.cmp(&b.bot_id))
-    });
-
-    let mut by_origin: Vec<OriginUsageRow> = origin_map.into_values().collect();
-    by_origin.sort_by(|a, b| {
-        b.cost_micro_usd
-            .cmp(&a.cost_micro_usd)
-            .then_with(|| b.calls.cmp(&a.calls))
-            .then_with(|| a.kind.as_str().cmp(b.kind.as_str()))
-    });
-
-    let by_member = if scope == UsageQueryScope::Space {
-        build_member_usage_rows(
+    finish_usage_summary(
+        UsageSummaryContext {
+            scope,
+            period,
             state,
             policy,
             member_overrides,
             month_spend_by_member,
-            &compute_by_member,
-            &member_period_map,
+            my_quota,
+            deployment_credit,
+            compute_policy,
             now,
-        )
+        },
+        UsageSummaryMaps {
+            totals,
+            daily_map,
+            model_map,
+            bot_map,
+            origin_map,
+            member_period_map,
+            compute_by_member,
+            computer_map,
+        },
+    )
+}
+
+/// Aggregates SQL-pushed `usage_summary` groups into a `UsageSummaryResult`.
+///
+/// The SQL layer has summed every dimension; this function only cleans and
+/// merges Provider labels, folds private Bots through live Hot visibility, and
+/// finishes the Member, Computer, and ordering rules.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn aggregate_usage_summary_from_sql(
+    scope: UsageQueryScope,
+    period: UsagePeriod,
+    kind: UsageKindFilter,
+    caller_id: Id,
+    aggregates: &UsageSummaryAggregates,
+    state: &State,
+    hosted: &[crate::state::ProviderView],
+    policy: &StoredQuotaPolicy,
+    member_overrides: &[StoredMemberQuota],
+    month_spend_by_member: &HashMap<Id, u64>,
+    my_quota: Option<MemberQuotaStatus>,
+    deployment_credit: Option<SpaceCreditSummary>,
+    compute_policy: ComputePolicy,
+    now: Timestamp,
+) -> UsageSummaryResult {
+    let model = if kind.includes_model() {
+        aggregates.model.as_ref()
     } else {
-        Vec::new()
+        None
+    };
+    let compute = if kind.includes_compute() {
+        aggregates.compute.as_ref()
+    } else {
+        None
     };
 
-    let unpriced = if scope == UsageQueryScope::Space {
-        unpriced_space_models(state)
-    } else {
-        Vec::new()
+    let mut daily_map: BTreeMap<String, DailyUsagePoint> = BTreeMap::new();
+    let mut model_map: HashMap<(ProviderScope, Id, String, String), ModelUsageRow> = HashMap::new();
+    let mut bot_map: HashMap<Option<Id>, BotAccumulator> = HashMap::new();
+    let mut origin_map: HashMap<UsageCallKind, OriginUsageRow> = HashMap::new();
+    let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64, u64)> = HashMap::new();
+    let mut compute_by_member: HashMap<Id, MemberComputeTotals> = HashMap::new();
+    let mut computer_map: HashMap<Id, ComputerAccumulator> = HashMap::new();
+    let mut totals = UsageSummaryTotals {
+        model_cost_micro_usd: 0,
+        cache_savings_micro_usd: 0,
+        usage: Usage::default(),
+        distinct_runs: 0,
+        call_count: 0,
+        unpriced_calls: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
     };
 
-    UsageSummaryResult {
-        scope,
-        period,
-        total_cost_micro_usd,
-        model_cost_micro_usd,
-        compute_cost_micro_usd,
-        compute_seconds,
-        compute_sessions,
-        compute_rate_micro_usd_per_hour: compute_policy.rate_micro_usd_per_hour,
-        hosted_compute_paused: compute_policy.paused,
-        cache_savings_micro_usd,
-        usage,
-        run_count: distinct_runs.len() as u64,
-        call_count,
-        unpriced_calls,
-        space_provided_cost_micro_usd: space_owned_cost_micro_usd
-            .saturating_add(deployment_cost_micro_usd),
-        space_owned_cost_micro_usd,
-        deployment_cost_micro_usd,
-        personal_cost_micro_usd,
-        daily: daily_map.into_values().collect(),
-        by_model,
-        by_bot,
-        by_origin,
-        by_computer,
-        by_member,
-        unpriced_space_models: unpriced,
-        my_quota,
-        deployment_credit,
+    if let Some(model) = model {
+        totals.model_cost_micro_usd = model.cost_micro_usd;
+        totals.cache_savings_micro_usd = model.cache_savings_micro_usd;
+        totals.usage = model.usage;
+        totals.distinct_runs = model.runs;
+        totals.call_count = model.calls;
+        totals.unpriced_calls = model.unpriced_calls;
+        totals.personal_cost_micro_usd = model.personal_cost_micro_usd;
+        totals.space_owned_cost_micro_usd = model.space_cost_micro_usd;
+        totals.deployment_cost_micro_usd = model.deployment_cost_micro_usd;
+
+        for point in &model.daily {
+            daily_map.insert(
+                point.day.clone(),
+                DailyUsagePoint {
+                    day: point.day.clone(),
+                    cost_micro_usd: point.cost_micro_usd,
+                    personal_cost_micro_usd: point.personal_cost_micro_usd,
+                    space_cost_micro_usd: point.space_cost_micro_usd,
+                    deployment_cost_micro_usd: point.deployment_cost_micro_usd,
+                    compute_cost_micro_usd: 0,
+                    compute_seconds: 0,
+                    tokens: point.tokens,
+                    calls: point.calls,
+                    unpriced_calls: point.unpriced_calls,
+                },
+            );
+        }
+
+        for group in &model.by_origin {
+            origin_map.insert(
+                group.call_kind,
+                OriginUsageRow {
+                    kind: group.call_kind,
+                    calls: group.calls,
+                    usage: group.usage,
+                    cost_micro_usd: group.cost_micro_usd,
+                    unpriced_calls: group.unpriced_calls,
+                },
+            );
+        }
+
+        for group in &model.by_model {
+            let provider_name = safe_provider_label(&group.provider_name);
+            let model_entry = model_map
+                .entry((
+                    group.provider_scope,
+                    group.provider_id,
+                    provider_name.clone(),
+                    group.model_name.clone(),
+                ))
+                .or_insert_with(|| ModelUsageRow {
+                    provider_scope: group.provider_scope,
+                    provider_id: visible_provider_id_for(
+                        group.provider_scope,
+                        group.provider_id,
+                        caller_id,
+                        state,
+                        hosted,
+                    ),
+                    provider_name,
+                    model_name: group.model_name.clone(),
+                    calls: 0,
+                    usage: Usage::default(),
+                    cost_micro_usd: 0,
+                    cache_savings_micro_usd: 0,
+                    unpriced_calls: 0,
+                });
+            model_entry.calls = model_entry.calls.saturating_add(group.calls);
+            model_entry.usage += group.usage;
+            model_entry.cost_micro_usd = model_entry
+                .cost_micro_usd
+                .saturating_add(group.cost_micro_usd);
+            model_entry.cache_savings_micro_usd = model_entry
+                .cache_savings_micro_usd
+                .saturating_add(group.cache_savings_micro_usd);
+            model_entry.unpriced_calls = model_entry
+                .unpriced_calls
+                .saturating_add(group.unpriced_calls);
+        }
+
+        for group in &model.by_bot {
+            let (bot_key, fallback_label, is_deleted) = match group.bot_id {
+                Some(bot_id) => match state.bots.get(&bot_id) {
+                    Some(bot) => {
+                        if scope == UsageQueryScope::Space
+                            && !bot.access.allows(bot.owner, caller_id)
+                        {
+                            (None, "Private Bots".to_owned(), false)
+                        } else {
+                            (Some(bot_id), bot.name.clone(), false)
+                        }
+                    }
+                    None => {
+                        if scope == UsageQueryScope::Space && group.acting_user_id != caller_id {
+                            (None, "Private Bots".to_owned(), false)
+                        } else {
+                            (
+                                Some(bot_id),
+                                group
+                                    .bot_name
+                                    .clone()
+                                    .unwrap_or_else(|| "Deleted Bot".to_owned()),
+                                true,
+                            )
+                        }
+                    }
+                },
+                None => (None, "Unknown".to_owned(), true),
+            };
+            let bot_entry = bot_map.entry(bot_key).or_insert_with(|| BotAccumulator {
+                name: fallback_label,
+                deleted: is_deleted,
+                runs: 0,
+                calls: 0,
+                usage: Usage::default(),
+                cost_micro_usd: 0,
+                unpriced_calls: 0,
+            });
+            bot_entry.runs = bot_entry.runs.saturating_add(group.runs);
+            bot_entry.calls = bot_entry.calls.saturating_add(group.calls);
+            bot_entry.usage += group.usage;
+            bot_entry.cost_micro_usd = bot_entry
+                .cost_micro_usd
+                .saturating_add(group.cost_micro_usd);
+            bot_entry.unpriced_calls = bot_entry
+                .unpriced_calls
+                .saturating_add(group.unpriced_calls);
+        }
+
+        if scope == UsageQueryScope::Space {
+            for group in &model.by_member {
+                member_period_map.insert(
+                    group.acting_user_id,
+                    (
+                        group.cost_micro_usd,
+                        group.space_cost_micro_usd,
+                        group.deployment_cost_micro_usd,
+                        group.usage,
+                        group.calls,
+                        group.unpriced_calls,
+                    ),
+                );
+            }
+        }
     }
+
+    if let Some(compute) = compute {
+        totals.compute_cost_micro_usd = compute.cost_micro_usd;
+        totals.compute_seconds = compute.seconds;
+        totals.compute_sessions = compute.sessions;
+        compute_by_member = compute.by_member.clone();
+        for point in &compute.daily {
+            let day = daily_map
+                .entry(point.day.clone())
+                .or_insert_with(|| DailyUsagePoint {
+                    day: point.day.clone(),
+                    cost_micro_usd: 0,
+                    personal_cost_micro_usd: 0,
+                    space_cost_micro_usd: 0,
+                    deployment_cost_micro_usd: 0,
+                    compute_cost_micro_usd: 0,
+                    compute_seconds: 0,
+                    tokens: 0,
+                    calls: 0,
+                    unpriced_calls: 0,
+                });
+            day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+            day.compute_cost_micro_usd = day
+                .compute_cost_micro_usd
+                .saturating_add(point.cost_micro_usd);
+            day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
+        }
+        for computer in &compute.by_computer {
+            computer_map.insert(
+                computer.computer_id,
+                ComputerAccumulator {
+                    name: computer.computer_name.clone(),
+                    owner_user_id: computer.owner_user_id,
+                    is_default: computer.is_default,
+                    sessions: computer.sessions,
+                    seconds: computer.seconds,
+                    cost_micro_usd: computer.cost_micro_usd,
+                },
+            );
+        }
+    }
+
+    finish_usage_summary(
+        UsageSummaryContext {
+            scope,
+            period,
+            state,
+            policy,
+            member_overrides,
+            month_spend_by_member,
+            my_quota,
+            deployment_credit,
+            compute_policy,
+            now,
+        },
+        UsageSummaryMaps {
+            totals,
+            daily_map,
+            model_map,
+            bot_map,
+            origin_map,
+            member_period_map,
+            compute_by_member,
+            computer_map,
+        },
+    )
 }
 
 /// Builds Space Member usage + quota rows for both `usage_summary(space)` and `space_quota_get`.
