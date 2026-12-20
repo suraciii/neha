@@ -43,6 +43,28 @@ describe("DialogShell", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves the corner Close out for a surface that brings its own, and still closes on Escape", () => {
+    const onClose = vi.fn();
+    render(() => (
+      <DialogShell
+        ariaLabel="Search"
+        closeLabel="Close search"
+        hideClose
+        headerContent={() => <input type="text" aria-label="Search" />}
+        headerActions={<button type="button">Cancel</button>}
+        rawBody
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </DialogShell>
+    ));
+    expect(document.querySelector(".dialog__close")).toBeNull();
+    expect(document.querySelectorAll(".dialog__head button")).toHaveLength(1);
+
+    closeShortcutLayer();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("expands an expandable dialog without changing its role or labels", () => {
     const onClose = vi.fn();
     const view = render(() => (
