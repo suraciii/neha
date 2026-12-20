@@ -4,6 +4,7 @@ import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-librar
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { fileOf, space } from "@/test/fakeSpace";
 import {
   drain,
@@ -457,6 +458,11 @@ describe("App live composer", () => {
     expect(send().textContent).toBe("Join");
     expect(send().getAttribute("aria-label")).toBe("Join");
     expect(input().placeholder).toBe("Join the current work…");
+    flush(() => setLocale("zh-CN"));
+    expect(send().textContent).toBe("补充");
+    expect(send().getAttribute("aria-label")).toBe("补充");
+    expect(input().placeholder).toBe("补充当前工作…");
+    flush(() => setLocale("en-US"));
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
