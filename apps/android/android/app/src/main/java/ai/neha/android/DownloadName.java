@@ -78,7 +78,7 @@ final class DownloadName {
                         buffer.append(character);
                     }
                 }
-                if (!closed) return null;
+                if (!closed) break;
                 parameter = buffer.toString();
                 while (index < value.length() && value.charAt(index) != ';') index++;
             } else {
@@ -172,9 +172,16 @@ final class DownloadName {
     }
 
     private static boolean isIllegal(char character) {
-        return character < 0x20 ||
-            (character >= 0x7f && character <= 0x9f) ||
-            character == '/' ||
+        int type = Character.getType(character);
+        if (
+            type == Character.CONTROL ||
+            type == Character.FORMAT ||
+            type == Character.LINE_SEPARATOR ||
+            type == Character.PARAGRAPH_SEPARATOR
+        ) {
+            return true;
+        }
+        return character == '/' ||
             character == '\\' ||
             character == ':' ||
             character == '*' ||

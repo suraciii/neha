@@ -71,6 +71,23 @@ public class DownloadNameTest {
     }
 
     @Test
+    public void ignoresUnterminatedParametersWithoutDiscardingResolvedNames() {
+        assertEquals(
+            "good.pdf",
+            DownloadName.fromContentDisposition(
+                "attachment; filename*=UTF-8''good.pdf; filename=\"unterminated"
+            )
+        );
+        assertEquals(
+            "good.pdf",
+            DownloadName.fromContentDisposition(
+                "attachment; filename=\"good.pdf\"; size=\"unterminated"
+            )
+        );
+        assertNull(DownloadName.fromContentDisposition("attachment; filename=\"unterminated"));
+    }
+
+    @Test
     public void reducesToASafeBaseName() {
         assertEquals(
             "passwd",
@@ -101,6 +118,44 @@ public class DownloadNameTest {
         assertEquals(
             "a_b.txt",
             DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%C2%85b.txt")
+        );
+    }
+
+    @Test
+    public void replacesBidiAndInvisibleFormatCharacters() {
+        assertEquals(
+            "invoice_fdp.exe",
+            DownloadName.fromContentDisposition(
+                "attachment; filename*=UTF-8''invoice%E2%80%AEfdp.exe"
+            )
+        );
+        assertEquals(
+            "invoice_fdp.exe",
+            DownloadName.fromContentDisposition("attachment; filename=\"invoice\u202efdp.exe\"")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%E2%80%ADb.txt")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%E2%80%8Bb.txt")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%E2%80%8Cb.txt")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%E2%80%8Db.txt")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%EF%BB%BFb.txt")
+        );
+        assertEquals(
+            "a_b.txt",
+            DownloadName.fromContentDisposition("attachment; filename*=UTF-8''a%E2%80%A8b.txt")
         );
     }
 
