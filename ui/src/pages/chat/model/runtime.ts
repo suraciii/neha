@@ -483,6 +483,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     bots: () => chatState.bots,
     chatOf: registry.chatOf,
     botOf: registry.botOf,
+    isSubagent: isSubagentRun,
     muted: (scope) => notifications.muted(scope),
   });
 

@@ -2,12 +2,17 @@
 //
 // A Space page supplies the words, so the main process bounds and rate limits
 // them here: the payload names what happened, never work content, and a page
-// cannot grow an unbounded notification queue.
+// cannot grow an unbounded notification queue or rate table.
 const MAX_LIVE_NOTIFICATIONS = 32;
 const NOTIFY_INTERVAL_MS = 1500;
+const NOTIFY_BURST_WINDOW_MS = 5000;
+const NOTIFY_BURST_LIMIT = 5;
+const MAX_RATE_ENTRIES = 256;
 const MAX_TITLE = 120;
 const MAX_BODY = 240;
 const MAX_ID = 80;
+
+/** @typedef {{ keys: Map<string, number>, burst: number[] }} SpaceRate */
 
 /** One bounded line of payload text; a page cannot size or shape the shell. */
 /**
@@ -41,21 +46,49 @@ function notificationFrom(payload) {
   return { title, body, chat, message };
 }
 
-/** Whether one Space may show a notification now, and records the time. */
+/** Whether one Space may show this Chat's notification now, and records it. */
 /**
- * @param {Map<string, number>} times
- * @param {string} key
+ * @param {Map<string, SpaceRate>} spaces
+ * @param {string} spaceKey
+ * @param {string} chat
+ * @param {string} title
  * @param {number} now
  */
-function allowNotification(times, key, now) {
-  const last = times.get(key) ?? 0;
-  if (last + NOTIFY_INTERVAL_MS > now) return false;
-  times.set(key, now);
+function allowNotification(spaces, spaceKey, chat, title, now) {
+  // Drop expired keys and burst stamps first, so a page that invents Chats
+  // cannot grow the table or keep stale entries alive.
+  let entries = 0;
+  for (const [space, rate] of spaces) {
+    for (const [key, at] of rate.keys) {
+      if (at + NOTIFY_INTERVAL_MS <= now) rate.keys.delete(key);
+    }
+    rate.burst = rate.burst.filter((at) => at + NOTIFY_BURST_WINDOW_MS > now);
+    if (rate.keys.size === 0 && rate.burst.length === 0) {
+      spaces.delete(space);
+      continue;
+    }
+    entries += rate.keys.size;
+  }
+  const key = `${chat}\u0000${title}`;
+  const current = spaces.get(spaceKey);
+  // Two Chats or Bots in one Space notify independently; only the same Chat
+  // and title wait out the interval.
+  if (current?.keys.has(key)) return false;
+  if (current !== undefined && current.burst.length >= NOTIFY_BURST_LIMIT) return false;
+  if (entries >= MAX_RATE_ENTRIES) return false;
+  /** @type {SpaceRate} */
+  const rate = current ?? { keys: new Map(), burst: [] };
+  rate.keys.set(key, now);
+  rate.burst.push(now);
+  spaces.set(spaceKey, rate);
   return true;
 }
 
 module.exports = {
   MAX_LIVE_NOTIFICATIONS,
+  MAX_RATE_ENTRIES,
+  NOTIFY_BURST_LIMIT,
+  NOTIFY_BURST_WINDOW_MS,
   NOTIFY_INTERVAL_MS,
   allowNotification,
   notificationFrom,

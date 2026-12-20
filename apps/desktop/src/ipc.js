@@ -531,8 +531,8 @@ function createIpc({ ctx, electron, lib }) {
   // collect an object the main process no longer holds. The set is bounded so
   // a page that notifies repeatedly cannot grow it.
   const liveNotifications = new Set();
-  // The last notification each Space asked for; the page supplies the words,
-  // so the shell rate limits them.
+  // Recent notifications by Space, Chat, and title; the page supplies the
+  // words, so the shell bounds and rate limits them.
   const notifiedAt = new Map();
   /**
    * @param {unknown} sender
@@ -1254,8 +1254,9 @@ function createIpc({ ctx, electron, lib }) {
         if (key === null) return;
         if (typeof Notification !== "function" || !Notification.isSupported()) return;
         const parsed = notificationFrom(payload);
-        if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
+        if (parsed === null) return;
         const { title, body, chat, message } = parsed;
+        if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return;
         const notification = new Notification({ title, body });
         liveNotifications.add(notification);
         while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
@@ -1266,15 +1267,17 @@ function createIpc({ ctx, electron, lib }) {
         const forget = () => liveNotifications.delete(notification);
         notification.on("close", forget);
         notification.on("failed", forget);
-        notification.on("click", () => {
+        notification.on("click", async () => {
           forget();
           ctx.showMainWindow();
-          const entry = ctx.spaces.get(key);
-          if (entry === undefined || entry === null) return;
-          void ctx
-            .showSpace(key)
-            .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
-          const view = entry.view;
+          try {
+            // A recycled Space is recreated here; never read the old entry.
+            await ctx.showSpace(key);
+          } catch (error) {
+            ctx.logLoadError("cannot open that Space", key, error);
+          }
+          if (ctx.rootActive) return;
+          const view = ctx.spaces.get(key)?.view;
           if (view && !view.webContents.isDestroyed()) {
             view.webContents.send(CHANNELS.notificationOpen, { chat, message });
           }

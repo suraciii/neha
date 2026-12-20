@@ -340,7 +340,10 @@ export interface ShellContext {
     cookie: { name: string; value: string },
     signal: AbortSignal,
   ) => Promise<string>;
-  restartControllerDaemon: (controller: ComputerController) => void;
+  restartControllerDaemon: (
+    controller: ComputerController,
+    options?: { deferIfBusy?: boolean },
+  ) => void;
   resumeComputerControllers: () => void;
   resumeLocalComputer: () => void;
   retryLocalComputer: (

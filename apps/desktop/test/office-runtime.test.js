@@ -1761,6 +1761,7 @@ function serviceContext() {
   const live = { key: "local", daemon: { exitCode: null, signalCode: null } };
   const dead = { key: "remote", daemon: undefined };
   const restarts = [];
+  const restartOptions = [];
   const logs = [];
   let marked = 0;
   const ctx = {
@@ -1771,7 +1772,10 @@ function serviceContext() {
       [dead.key, dead],
     ]),
     controllerDaemonLive: (controller) => Boolean(controller.daemon),
-    restartControllerDaemon: (controller) => restarts.push(controller),
+    restartControllerDaemon: (controller, options) => {
+      restarts.push(controller);
+      restartOptions.push(options);
+    },
     markLocalServiceStarted: () => {
       marked += 1;
     },
@@ -1781,7 +1785,7 @@ function serviceContext() {
     systemLocale: () => "en-US",
     preferencesView: () => ({ systemTimeZone: "UTC" }),
   };
-  return { ctx, live, dead, restarts, logs, marked: () => marked };
+  return { ctx, live, dead, restarts, restartOptions, logs, marked: () => marked };
 }
 
 test("the office runtime scheduler is non-blocking, restarts only live daemons on change, and degrades with a clean log", async () => {
@@ -1818,6 +1822,7 @@ test("the office runtime scheduler is non-blocking, restarts only live daemons o
   finish({ changed: true });
   await service.ctx.officeTask;
   assert.deepEqual(service.restarts, [service.live]);
+  assert.deepEqual(service.restartOptions, [{ deferIfBusy: true }]);
   assert.equal(service.ctx.officeTasksRunning, 0);
 
   // changed=false leaves live daemons alone; a rejection only logs.
@@ -1896,6 +1901,7 @@ test("the office runtime scheduler serializes installs, cancels with a fresh sig
   await flush();
   assert.equal(order.length, 2);
   assert.deepEqual(service.restarts, [service.live]);
+  assert.deepEqual(service.restartOptions, [{ deferIfBusy: true }]);
   scheduler.cancel();
   assert.equal(order[1].aborted, true);
   await service.ctx.officeTask;
