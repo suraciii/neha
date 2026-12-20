@@ -1359,16 +1359,16 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-        let preload =
-            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let cold_read_req = ColdReadRequest::for_events(&state, applied_seq, &events);
+        let cold_read =
+            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), cold_read_req).await?;
         let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
-            Some(preload),
+            Some(cold_read),
         )
         .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
         let mut transaction = connection
@@ -1475,16 +1475,16 @@ async fn catch_up_projections(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-        let preload =
-            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let cold_read_req = ColdReadRequest::for_events(&state, applied_seq, &events);
+        let cold_read =
+            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), cold_read_req).await?;
         let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
-            Some(preload),
+            Some(cold_read),
         )
         .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
         let mut transaction = connection

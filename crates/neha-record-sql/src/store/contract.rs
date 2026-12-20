@@ -4300,7 +4300,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
 }
 
 /// A deleted Bot removes the writable Pages it hosts while its read-only
-/// archives survive. The deletion preloads the Bot's Pages as one snapshot
+/// archives survive. The deletion cold-reads the Bot's Pages as one snapshot
 /// (`sql_pages_by_bot`), and a Page archived in the same batch is kept by
 /// `PageBotDelete` even though its SQL row still reads `read_only = 0`.
 async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
@@ -6320,11 +6320,11 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     );
 }
 
-/// INT4-decoding projection reads, routing, preload, projection metadata,
+/// INT4-decoding projection reads, routing, cold read, projection metadata,
 /// rebuild parity, continuations, secret CAS/prefix deletion, atomic channel
 /// secret mutations, and offline restore credential invalidation agree across
 /// SQLite and PostgreSQL.
-async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() {
+async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>() {
     let fixture = F::open().await;
     let owner = Id::new();
     let computer = Id::new();
@@ -6983,32 +6983,32 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert_eq!(routing.pages[&page].owner, owner);
     assert!(!routing.pages[&page].read_only);
 
-    // preload (fresh hit + stale watermark).
+    // cold read (fresh hit + stale watermark).
     let bot_scope = RunScope::Bot {
         bot,
         chats: Vec::new(),
     };
-    let mut preload_req = ColdReadRequest {
+    let mut cold_read_req = ColdReadRequest {
         expected_seq: last_seq,
         ..Default::default()
     };
-    preload_req.file_ids.insert(file_id);
-    preload_req.read_set.insert_file(file_id, group);
-    preload_req.file_scopes.insert(group);
-    preload_req.sql_messages.insert((root_msg, group));
-    preload_req.sql_pages.insert(page);
-    preload_req.sql_runs.insert(finished_run);
-    preload_req.sql_questions.insert(question);
-    preload_req
+    cold_read_req.file_ids.insert(file_id);
+    cold_read_req.read_set.insert_file(file_id, group);
+    cold_read_req.file_scopes.insert(group);
+    cold_read_req.sql_messages.insert((root_msg, group));
+    cold_read_req.sql_pages.insert(page);
+    cold_read_req.sql_runs.insert(finished_run);
+    cold_read_req.sql_questions.insert(question);
+    cold_read_req
         .sql_standing_firing_occurrences
         .insert((work, sched_1));
-    preload_req
+    cold_read_req
         .sql_compactions
         .insert((group, Some(root_msg), bot));
-    preload_req.sql_group_threads.insert((group, root_msg));
-    preload_req.run_scopes.push(bot_scope.clone());
+    cold_read_req.sql_group_threads.insert((group, root_msg));
+    cold_read_req.run_scopes.push(bot_scope.clone());
 
-    let batch = reader.read_cold(preload_req).await.unwrap();
+    let batch = reader.read_cold(cold_read_req).await.unwrap();
     assert!(!batch.stale);
     assert_eq!(batch.watermark, last_seq);
     assert!(batch.cold.files.get_keyed(&(file_id, group)).is_some());
@@ -9858,6 +9858,12 @@ async fn vault_cold_read_never_returns_an_active_run_as_terminal<F: ContractFixt
             .read_set
             .contains::<neha_record::state::TerminalRuns>(&finished)
     );
+    assert!(
+        by_request
+            .read_set
+            .contains::<neha_record::state::TerminalRuns>(&waiting),
+        "the cold read still names the active Run so an evicted Hot fallback is gated, not silently absent"
+    );
 
     // VaultAnswered chases the same Run IDs by (run, step, call).
     let by_call = reader
@@ -9881,6 +9887,12 @@ async fn vault_cold_read_never_returns_an_active_run_as_terminal<F: ContractFixt
         by_call
             .read_set
             .contains::<neha_record::state::TerminalRuns>(&finished)
+    );
+    assert!(
+        by_call
+            .read_set
+            .contains::<neha_record::state::TerminalRuns>(&waiting),
+        "the cold read still names the active Run so an evicted Hot fallback is gated, not silently absent"
     );
 }
 
@@ -10001,7 +10013,7 @@ macro_rules! contract_tests {
 
             contract_case!(terminal_run_finished_at_survives_event_pruning);
 
-            contract_case!(int4_projections_preload_metadata_and_aux_parity);
+            contract_case!(int4_projections_cold_read_metadata_and_aux_parity);
 
             contract_case!(page_windows_walk_every_page_once);
 

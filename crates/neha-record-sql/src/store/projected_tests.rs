@@ -1453,7 +1453,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
 }
 
 #[tokio::test]
-async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_preloaded_writes() {
+async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_cold_read_writes() {
     let (_directory, record, projected) = sqlite_store().await;
     let owner = Id::new();
     let member = Id::new();
@@ -1652,7 +1652,7 @@ async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_prelo
         .append(
             AppendRequest::new(
                 Id::new(),
-                "2c4b:preload-writes".to_owned(),
+                "2c4b:cold-read-writes".to_owned(),
                 vec![
                     EventDraft::new(
                         EventKind::MessageAdded,

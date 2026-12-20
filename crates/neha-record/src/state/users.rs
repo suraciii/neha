@@ -254,17 +254,17 @@ where
     cold.remove_files_in_chats(&chats, event.seq);
     let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
     scope_chats.sort_unstable();
-    let preloaded_runs = match cold.cascaded_run_ids() {
-        Some(preloaded) => Some(
-            preloaded
+    let cold_read_runs = match cold.cascaded_run_ids() {
+        Some(cold_read) => Some(
+            cold_read
                 .get(&RunScope::Chats(scope_chats))
-                .ok_or("the preload omitted the Run scope of a User removal")?
+                .ok_or("the cold read omitted the Run scope of a User removal")?
                 .clone(),
         ),
         None => None,
     };
-    let typed_runs = preloaded_runs.is_some();
-    let removed_runs = match preloaded_runs {
+    let typed_runs = cold_read_runs.is_some();
+    let removed_runs = match cold_read_runs {
         Some(runs) => runs,
         None => state
             .runs_entries()

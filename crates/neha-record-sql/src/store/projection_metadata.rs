@@ -1416,19 +1416,19 @@ pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, 
             continue;
         }
         let next_applied = events.last().expect("nonempty event page").seq;
-        let preload_req = neha_record::state::cold_read::ColdReadRequest::for_events(
+        let cold_read_req = neha_record::state::cold_read::ColdReadRequest::for_events(
             &state,
             applied_seq,
             &events,
         );
-        let preload = reads::read_cold_unchecked(exec, preload_req).await?;
+        let cold_read = reads::read_cold_unchecked(exec, cold_read_req).await?;
         let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
-            Some(preload),
+            Some(cold_read),
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;

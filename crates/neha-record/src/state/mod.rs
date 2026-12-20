@@ -774,8 +774,8 @@ pub struct PageAcl {
     /// The Bot that hosts the Page.
     ///
     /// A Bot cascade finds its Pages from this index instead of scanning the
-    /// Page records, whose bodies and versions may be preloaded one batch at a
-    /// time.
+    /// Page records, whose bodies and versions may travel in one batch's cold
+    /// read.
     pub bot: Id,
     /// Whether the Page is a read-only archive. A Bot cascade keeps it.
     pub read_only: bool,
@@ -2917,7 +2917,7 @@ mod cold_state_tests {
         assert_eq!(
             cold.message_at(chat, Seq::from_i64(4).unwrap()),
             Ok(Some(&stored)),
-            "message_at reads the preloaded snapshot cursor"
+            "message_at reads the cold-read snapshot cursor"
         );
         assert_eq!(cold.message_at(chat, Seq::from_i64(5).unwrap()), Ok(None));
 

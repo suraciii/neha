@@ -754,7 +754,7 @@ pub trait StateAccess: StateCollections {
 
     /// Clears every transient/active-run side table for a set of discarded Runs.
     ///
-    /// Shared by [`Self::discard_runs`] (live preloaded cascades) and the full
+    /// Shared by [`Self::discard_runs`] (live cold-read cascades) and the full
     /// replay `else` branches in `bots.rs` / `users.rs` so live commits and
     /// replay stay 100% consistent when an active Run is cascaded away.
     fn clear_discarded_run_state(&mut self, runs: &BTreeSet<Id>) {
@@ -802,7 +802,7 @@ pub trait StateAccess: StateCollections {
         self.retain_reply_seqs(|(run_id, _), _| !runs.contains(run_id));
     }
 
-    /// Removes the Runs a preload snapshot typed for one cascade scope.
+    /// Removes the Runs a cold-read snapshot typed for one cascade scope.
     ///
     /// The Base State may not carry a Run the projection still holds, so the
     /// tombstone is recorded even for an absent key: the committed State must

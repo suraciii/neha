@@ -1754,8 +1754,8 @@ pub(crate) async fn present_action(
         card,
     )
     .into_draft();
-    // Count the action Cards this Run already committed; the projection may
-    // preload only part of the history, so the record is the authority.
+    // Count the action Cards this Run already committed; the batch cold read
+    // may load only part of the history, so the record is the authority.
     let recorded = recorded_action_cards(plane, log).await?;
     let mut cards = log
         .cards

@@ -4589,7 +4589,7 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
     // handoff -> steer -> handoff -> true. The later Handoff of a Run the
     // first Handoff queued continues its chain: the same root, the next hop,
     // and a path that extends the initiating one. It arrives while the
-    // initiating Message is resident, as the write path preloads that row.
+    // initiating Message is resident, as the write path cold-reads that row.
     let root4 = Id::new();
     let source_run4 = Id::new();
     let target_run4 = Id::new();

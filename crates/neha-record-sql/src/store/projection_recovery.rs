@@ -1006,7 +1006,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
         let view = &state.boards[&board];
         assert_eq!(view.canvas.as_ref(), Some(&canvas));
     }
-    // Cold-open deletion of a Board Library File must preload the File, remove
+    // Cold-open deletion of a Board Library File must cold-read the File, remove
     // its projection rows, and match a full rebuild.
     projected
         .append(AppendRequest::new(
@@ -5006,7 +5006,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     );
 
     // 2. Late approval decision revives the terminal Run via RunRow::into_view
-    //    preload and rewrites runs + active_run.
+    //    cold read and rewrites runs + active_run.
     reopened
         .append(AppendRequest::new(
             Id::new(),
@@ -5454,7 +5454,7 @@ async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_co
     let owner = Id::new();
     drafts.push(joined(owner, "BatchOwner"));
     // Exceed REBUILD_PAGE_SIZE (256) so rebuild runs across 2 batches and
-    // exercises preload and cold snapshots across batch boundaries.
+    // exercises cold reads and cold snapshots across batch boundaries.
     for i in 0..270 {
         let msg = Id::new();
         drafts.push(EventDraft::new(
@@ -7855,7 +7855,7 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
     );
 
     // Batch 2: decline req1 so the Run returns to Running; post-commit eviction
-    // removes req1 from Hot State so Batch 3 must preload req1 from SQL.
+    // removes req1 from Hot State so Batch 3 must cold-read req1 from SQL.
     projected
         .append(AppendRequest::new(
             Id::new(),

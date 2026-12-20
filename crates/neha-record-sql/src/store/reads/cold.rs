@@ -388,7 +388,7 @@ async fn read_cold_rows(
             request.read_set.insert_group_thread(*group, thread_id);
         }
     }
-    let messages = MessageLog::preloaded(
+    let messages = MessageLog::from_cold_read(
         messages_by_key.into_values(),
         request.message_cursors.iter().copied(),
     );
@@ -789,7 +789,7 @@ async fn read_cold_rows(
         compactions,
         standing_firings,
         messages,
-        files: FileLog::preloaded(files.into_values(), std::iter::empty::<(Id, Seq)>()),
+        files: FileLog::from_cold_read(files.into_values(), std::iter::empty::<(Id, Seq)>()),
         group_threads,
         pages,
         page_acls,
