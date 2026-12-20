@@ -1,0 +1,353 @@
+// The Add Computer page: choose how to connect, then the one form that choice
+// needs. The section owns which stage is open and its head and Escape layers;
+// this view owns the draft forms and the pairing and create submissions.
+import { Show } from "solid-js";
+import type { Computer } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { formatHourlyRate } from "@/shared/lib/usage";
+import Button from "@/shared/ui/Button";
+import CommandSnippet from "@/shared/ui/CommandSnippet";
+import CopyButton from "@/shared/ui/CopyButton";
+import { Field, Input } from "@/shared/ui/Field";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
+import SshComputerForm from "../SshComputerForm";
+import { DESKTOP_RELEASES_URL } from "./presentation";
+import type { ComputersViewContext } from "./types";
+
+export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
+  const ctx = props.ctx;
+  const sectionProps = ctx.props;
+  const { state, model, pairing } = ctx;
+  const {
+    addStage,
+    addOrigin,
+    computerName,
+    setComputerName,
+    computerSharing,
+    setComputerSharing,
+    pairingCode,
+    setPairingCode,
+  } = state;
+  const { computeSupported, computeRate, desktopQuotaFull } = model;
+
+  // The pair's Next step, shared by the add form and an offline Local
+  // Computer's detail page. The commands stay code literals, never catalog
+  // copy, so the same words reach every locale.
+  function onlineCommands(before: string) {
+    return (
+      <>
+        {before} <code class="mono">neha computer service install</code>{" "}
+        {t("settings.computers.pair.next.linux")} <code class="mono">neha computer run</code>{" "}
+        {t("settings.computers.pair.next.after")}
+      </>
+    );
+  }
+
+  async function createComputer() {
+    const name = computerName().trim();
+    if (name === "" || sectionProps.busy || desktopQuotaFull()) return;
+    sectionProps.onNote(null);
+    if (await sectionProps.onCreate({ name, sharing: computerSharing() })) {
+      setComputerName("");
+      setComputerSharing("exclusive");
+      sectionProps.onNote("settings.computers.create.done");
+      ctx.leaveAdd();
+    }
+  }
+
+  async function addComputer() {
+    const code = pairingCode().trim();
+    if (code === "" || sectionProps.busy) return;
+    sectionProps.onNote(null);
+    const id = await sectionProps.onAdd(code);
+    if (id === null) return;
+    setPairingCode("");
+    sectionProps.onNote("settings.computers.add.done");
+    if (!ctx.revealComputer(id)) ctx.setPendingDetail(id);
+  }
+
+  return (
+    <div
+      class="computers-add"
+      ref={(element) => {
+        ctx.setAddBody(element);
+      }}
+    >
+      <Show
+        when={addOrigin() !== "edit"}
+        fallback={
+          <Show when={!sectionProps.onHead}>
+            <h3 class="computers-add__title">{ctx.addStageTitle()}</h3>
+          </Show>
+        }
+      >
+        <Show when={!sectionProps.onHead}>
+          <div class="computers-add__head">
+            <IconButton
+              icon="chevron-left"
+              label={t("common.back")}
+              class="computers-add__back"
+              ref={(element) => {
+                ctx.setAddBack(element);
+              }}
+              onClick={() => ctx.backFromAdd()}
+            />
+            <h2 class="computers-add__title" aria-live="polite">
+              {ctx.addStageTitle()}
+            </h2>
+          </div>
+        </Show>
+      </Show>
+
+      <Show when={addStage() === "choose"}>
+        <div class="computers-add__options">
+          <Show when={pairing.bridge() === null}>
+            <section
+              class="computers-add__option computers-add__option--recommended"
+              aria-labelledby="computers-add-this-title"
+            >
+              <span class="computers-add__icon" aria-hidden="true">
+                <Icon name="monitor" />
+              </span>
+              <span class="computers-add__option-text">
+                <span class="computers-add__option-title" id="computers-add-this-title">
+                  {t("settings.computers.add.thisComputer")}
+                </span>
+                <span class="computers-add__option-note">
+                  {t("settings.computers.add.thisComputer.desc")}
+                </span>
+                <Button
+                  variant="soft"
+                  size="sm"
+                  class="computers-add__download"
+                  href={DESKTOP_RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Icon name="download" size="sm" />
+                  {t("settings.computers.add.thisComputer.download")}
+                </Button>
+              </span>
+            </section>
+          </Show>
+          <button
+            class="computers-add__option"
+            type="button"
+            ref={(element) => ctx.optionTriggers.set("pair", element)}
+            onClick={() => ctx.chooseAddStage("pair")}
+          >
+            <span class="computers-add__icon" aria-hidden="true">
+              <Icon name="monitor" />
+            </span>
+            <span class="computers-add__option-text">
+              <span class="computers-add__option-title">
+                {t("settings.computers.add.option.pair")}
+              </span>
+            </span>
+            <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+          </button>
+          <button
+            class="computers-add__option"
+            type="button"
+            ref={(element) => ctx.optionTriggers.set("ssh", element)}
+            onClick={() => ctx.chooseAddStage("ssh")}
+          >
+            <span class="computers-add__icon" aria-hidden="true">
+              <Icon name="server" />
+            </span>
+            <span class="computers-add__option-text">
+              <span class="computers-add__option-title">
+                {t("settings.computers.add.option.ssh")}
+              </span>
+            </span>
+            <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+          </button>
+          <Show when={sectionProps.computersCapability.desktops}>
+            <button
+              class="computers-add__option"
+              type="button"
+              ref={(element) => ctx.optionTriggers.set("hosted", element)}
+              onClick={() => ctx.chooseAddStage("hosted")}
+            >
+              <span class="computers-add__icon" aria-hidden="true">
+                <Icon name="cloud" />
+              </span>
+              <span class="computers-add__option-text">
+                <span class="computers-add__option-title">
+                  {t("settings.computers.add.hosted")}
+                </span>
+              </span>
+              <Icon name="chevron-right" size="sm" class="computers-add__chevron" />
+            </button>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={addStage() === "pair"}>
+        <form
+          class="panel__form computers-add__stage"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void addComputer();
+          }}
+        >
+          <CommandSnippet
+            command={`neha computer pair --space ${location.origin}`}
+            description="settings.computers.pair.commandHint"
+          />
+          <div class="computers-add__address">
+            <span class="field__label">{t("settings.computers.pair.address")}</span>
+            <code class="mono computers-add__address-value">{location.origin}</code>
+            <CopyButton
+              value={location.origin}
+              label={t("settings.computers.pair.copyAddress")}
+              copiedLabel={t("settings.computers.pair.addressCopied")}
+              failedLabel={t("settings.computers.pair.addressCopyFailed")}
+            />
+          </div>
+          <p class="field__hint">{onlineCommands(t("settings.computers.pair.next.before"))}</p>
+          <div class="settings-inline-add">
+            <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
+              <Input
+                id="computer-pairing-code"
+                class="mono"
+                name="pairing_code"
+                autocomplete="off"
+                spellcheck={false}
+                maxlength={16}
+                placeholder={t("settings.computers.add.placeholder")}
+                value={pairingCode()}
+                onInput={(event) => setPairingCode(event.currentTarget.value)}
+              />
+            </Field>
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={sectionProps.busy || pairingCode().trim() === ""}
+            >
+              {sectionProps.busy ? t("common.working") : t("settings.computers.add.action")}
+              <Icon name="arrow-right" size="sm" />
+            </Button>
+          </div>
+        </form>
+      </Show>
+
+      <Show when={addStage() === "hosted"}>
+        <form
+          class="panel__form computers-add__stage"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void createComputer();
+          }}
+        >
+          <div class="field-row">
+            <Field label={t("settings.computers.create.name")} forId="computer-name">
+              <Input
+                id="computer-name"
+                name="computer_name"
+                maxlength={64}
+                value={computerName()}
+                onInput={(event) => setComputerName(event.currentTarget.value)}
+              />
+            </Field>
+            <Field label={t("settings.computers.create.sharing")} forId="computer-sharing">
+              <SegmentedControl<Computer["sharing"]>
+                label={t("settings.computers.create.sharing")}
+                value={computerSharing()}
+                items={[
+                  {
+                    value: "shared",
+                    label: t("settings.computers.sharing.shared"),
+                  },
+                  {
+                    value: "exclusive",
+                    label: t("settings.computers.sharing.exclusive"),
+                  },
+                ]}
+                onChange={setComputerSharing}
+              />
+            </Field>
+          </div>
+          <span class="field__hint">
+            {t(
+              computerSharing() === "shared"
+                ? "settings.computers.create.sharedHint"
+                : "settings.computers.create.exclusiveHint",
+            )}
+          </span>
+          <Show when={!sectionProps.isLocalDeployment && computeSupported()}>
+            <span class="field__hint">
+              {computeRate() > 0
+                ? t("settings.computers.create.rate", {
+                    rate: formatHourlyRate(computeRate()),
+                  })
+                : t("settings.computers.create.free")}
+            </span>
+          </Show>
+          <span class="field__hint">
+            {t(
+              sectionProps.computersCapability.limit === 1
+                ? "settings.computers.desktop.quota.one"
+                : "settings.computers.desktop.quota",
+              {
+                used: sectionProps.computersCapability.used,
+                limit: sectionProps.computersCapability.limit,
+              },
+            )}
+          </span>
+          <Show
+            when={sectionProps.computersCapability.used >= sectionProps.computersCapability.limit}
+          >
+            <span class="field__error" role="alert">
+              {t("settings.computers.desktop.userFull")}
+            </span>
+          </Show>
+          <Show
+            when={
+              sectionProps.computersCapability.used < sectionProps.computersCapability.limit &&
+              sectionProps.computersCapability.space_used >=
+                sectionProps.computersCapability.space_limit
+            }
+          >
+            <span class="field__error" role="alert">
+              {t("settings.computers.desktop.full")}
+            </span>
+          </Show>
+          <Show when={sectionProps.computersCapability.always_on}>
+            <span class="field__hint">{t("settings.computers.admin.alwaysOn")}</span>
+          </Show>
+          <SubpageFormFoot
+            cancelLabel={t("common.cancel")}
+            onCancel={() => ctx.backFromAdd()}
+            confirmLabel={
+              sectionProps.busy ? t("common.working") : t("settings.computers.create.action")
+            }
+            type="submit"
+            busy={sectionProps.busy}
+            confirmDisabled={computerName().trim() === "" || desktopQuotaFull()}
+          />
+        </form>
+      </Show>
+
+      <Show when={addStage() === "ssh"}>
+        <div class="computers-add__stage">
+          <SshComputerForm
+            state={state}
+            computers={sectionProps.computers}
+            busy={sectionProps.busy}
+            onPendingChange={ctx.setSshBusy}
+            onProbe={sectionProps.onProbeSsh}
+            publicHostsOnly={sectionProps.publicHostsOnly === true}
+            onCreate={sectionProps.onCreateSsh}
+            onUpdate={sectionProps.onUpdateSsh}
+            onNote={sectionProps.onNote}
+            onClose={() => ctx.closeSshStage()}
+          />
+        </div>
+      </Show>
+    </div>
+  );
+}

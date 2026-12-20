@@ -4,7 +4,7 @@
 // dialog's route, its phone history and the session's sign-out; the page owns
 // everything the dialog does.
 import type { Accessor, StoreSetter } from "solid-js";
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, onCleanup, untrack } from "solid-js";
 import type {
   Account,
   ApprovalMode,
@@ -54,6 +54,7 @@ import {
   type ProviderPreviewInput,
   vendorConnectArguments,
 } from "@/shared/ui/ProviderConnectForm";
+import { effectiveSettingsSection, type SettingsSection } from "./route";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import type { SettingsState } from "./store";
@@ -61,114 +62,6 @@ import type { SettingsState } from "./store";
 // Space policy fields the Space-origin bootstrap may carry while an older
 // Control Plane config answer omits them.
 type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
-
-// A one-shot request from a navigation target to open the Computers section's
-// add flow. The counter stays pending until the section consumes it, so the
-// request survives the dialog opening and a repeated open never replays it.
-const [computerAddRequestSignal, setComputerAddRequest] = createSignal(0);
-let computerAddConsumed = 0;
-
-export function requestComputerAdd(): void {
-  setComputerAddRequest((count) => count + 1);
-}
-
-export function computerAddRequest(): number {
-  return computerAddRequestSignal();
-}
-
-export function consumeComputerAdd(requested: number): boolean {
-  if (requested === computerAddConsumed) return false;
-  computerAddConsumed = requested;
-  return true;
-}
-
-/** Drops a pending add-flow request when the signed-in session leaves. */
-export function clearComputerAddRequest(): void {
-  setComputerAddRequest(0);
-  computerAddConsumed = 0;
-}
-
-// What the Settings dialog lists: the Providers, the Models, the Computers, the
-// Vault, the People, the Devices, the catalog, the reader's own account, or the
-// theme this browser draws. The dialog shows one list of sections, and the
-// chosen section beside it.
-export type SettingsSection =
-  | "preferences"
-  | "approvals"
-  | "usage"
-  | "models"
-  // A legacy phone history entry opened the old Personal Models pane. The
-  // workbench now owns both scopes, so this name survives only to select the
-  // Personal scope on the way in; it is never a navigation row.
-  | "personal-models"
-  | "space-usage"
-  | "computers"
-  | "space-computers"
-  // Retired as a pane: never a navigation row. The name survives so a
-  // historical ActionTarget, Card link, or phone history entry that names
-  // General still resolves to the pane that owns its content now.
-  | "general"
-  | "vault"
-  | "members"
-  | "invitations"
-  | "notifications"
-  | "channels"
-  | "account";
-
-// A phone can keep a section name written by an older client. Read the name it
-// means now rather than leaving the pane on a section this build removed.
-export function normalizeSettingsSection(value: unknown): SettingsSection | null {
-  if (value === "appearance" || value === "sending") return "preferences";
-  if (value === "catalog") return "models";
-  if (value === "personal-models") return "personal-models";
-  if (value === "invitations") return "members";
-  if (value === "devices") return "account";
-  return value === "preferences" ||
-    value === "approvals" ||
-    value === "usage" ||
-    value === "models" ||
-    value === "space-usage" ||
-    value === "computers" ||
-    value === "space-computers" ||
-    value === "general" ||
-    value === "vault" ||
-    value === "members" ||
-    value === "notifications" ||
-    value === "channels" ||
-    value === "account"
-    ? value
-    : null;
-}
-
-// The sections a personal Local Space folds away: it has no Space-level
-// governance pages, so every one of them lands on Preferences. A historical
-// Local Space with more Members and every Hosted Deployment keep them. General
-// is folded everywhere: its Space name and member governance live in Members,
-// its model policies in Models, and its Automations pause on the Automations
-// page, so a legacy General address lands on Members outside a personal Local
-// Space and on Preferences inside one.
-const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
-  "general",
-  "members",
-  "invitations",
-  "space-usage",
-  "space-computers",
-]);
-
-// The one section authority shared by the route, the Settings model's reads,
-// and the dialog: the section a chosen or addressed name resolves to in the
-// current posture. A null choice stays null so a narrow viewport still opens
-// the section list; callers that show a pane coalesce it to Preferences.
-export function effectiveSettingsSection(
-  section: SettingsSection | null,
-  soloLocal: boolean,
-): SettingsSection | null {
-  if (section === null) return null;
-  if (soloLocal) return SOLO_LOCAL_FOLDED_SECTIONS.has(section) ? "preferences" : section;
-  // Invitations and the retired General pane live inside Members everywhere
-  // else, so a legacy anchor keeps landing on the pane that now owns it.
-  return section === "invitations" || section === "general" ? "members" : section;
-}
 
 // What the shell hands the page: its transport, the settings store it shares
 // with the shell's Bot panel, the account and the shell lists the handlers
@@ -190,8 +83,6 @@ export interface SettingsDeps {
   readComputers?: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
   refreshVault: () => Promise<"ready" | "error" | "superseded">;
-  peopleEvents: Accessor<number>;
-  providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
   ruleEvents: Accessor<number>;
   loadMutes: () => Promise<void>;
@@ -1712,19 +1603,6 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // The record's settings events ask the open lists to read again.
-  createEffect(
-    () => deps.peopleEvents(),
-    (count, previous) => {
-      if (previous !== undefined && count !== previous) void refreshPeople();
-    },
-  );
-  createEffect(
-    () => deps.providerEvents(),
-    (count, previous) => {
-      if (previous !== undefined && count !== previous) void refreshProviders();
-    },
-  );
   // A rule another client saved or removed reaches an open Approvals list.
   createEffect(
     () => deps.ruleEvents(),

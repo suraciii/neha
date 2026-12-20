@@ -64,6 +64,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     pool: "vmForks",
+    // First-open cold pages evaluate a code chunk inside the test; under a
+    // loaded parallel test run that can outlast Vitest's shorter default while
+    // a waitFor is still polling for the surface to paint.
+    testTimeout: 20000,
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/i18n.ts"],
     // `hostStyles.ts` reads tokens.css through `?raw`; Vitest stubs CSS imports

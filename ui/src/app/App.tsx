@@ -75,8 +75,10 @@ import { spacePageBridge } from "@/shared/desktop";
 import { t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
+  currentPushEnvironment,
   dismissBrowserConnectHint,
   lastKnownDeploymentMode,
+  syncExistingPushSubscription,
   takeBrowserConnectHint,
 } from "@/shared/lib/browser";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
@@ -134,6 +136,9 @@ export default function App() {
     hostFallback: () => hostFallback(),
   });
   const {
+    peopleEvents,
+    setPeopleEvents,
+    setProviderEvents,
     hostedSpace,
     deployment,
     setDeployment,
@@ -246,8 +251,6 @@ export default function App() {
     clearBoardFocus,
     groupMembersRequest,
     clearGroupMembersRequest,
-    peopleEvents,
-    providerEvents,
     computerEvents,
     ruleEvents,
     selectView,
@@ -371,6 +374,32 @@ export default function App() {
         : view() === "board"
           ? "board"
           : null;
+  // Cold surfaces stay mounted after their first open so an install or read in
+  // flight survives leaving the surface, and a return never repeats the
+  // first-open reads or loses the dialog's state. The route still owns what is
+  // on screen; these latches only keep the surfaces loaded.
+  const [libraryOpened, setLibraryOpened] = createSignal(false);
+  const [automationsOpened, setAutomationsOpened] = createSignal(false);
+  const [settingsOpened, setSettingsOpened] = createSignal(false);
+  createEffect(
+    () => [view(), settingsOpen()] as const,
+    ([nextView, open]) => {
+      if (nextView === "plugins") setLibraryOpened(true);
+      if (nextView === "automations") setAutomationsOpened(true);
+      if (open) setSettingsOpened(true);
+    },
+  );
+  // The latches belong to one signed-in visit: signing out drops them so the
+  // next visit enters from the cold root again.
+  createEffect(
+    () => shellState.account,
+    (account, previous) => {
+      if (account !== null || previous === undefined) return;
+      setLibraryOpened(false);
+      setAutomationsOpened(false);
+      setSettingsOpened(false);
+    },
+  );
   const manageMcpCredentials = () => {
     leaveSettingsTo({
       ...screen(),
@@ -411,8 +440,8 @@ export default function App() {
     screenOf,
     errorText,
     setLibraryEvents: route.setLibraryEvents,
-    setPeopleEvents: route.setPeopleEvents,
-    setProviderEvents: route.setProviderEvents,
+    setPeopleEvents,
+    setProviderEvents,
     setComputerEvents: route.setComputerEvents,
     setTaskEvents: route.setTaskEvents,
     setBoardEvents: route.setBoardEvents,
@@ -845,6 +874,17 @@ export default function App() {
       }
       void readHostedSpace();
       void readHostIdentity();
+    },
+  );
+
+  // Re-post the browser's existing Web Push subscription as soon as the
+  // signed-in page opens, before (and without) the User visiting Settings.
+  // The Notifications section still owns its inline state when opened.
+  createEffect(
+    () => (hostFallback() ? null : (shellState.account?.id ?? null)),
+    (account, previous) => {
+      if (account === null || account === previous) return;
+      void syncExistingPushSubscription(currentPushEnvironment());
     },
   );
 
@@ -1426,160 +1466,172 @@ export default function App() {
                             }`}
                             inert={libraryView()}
                           >
-                            <BoardsPage
-                              section={boardSection}
-                              soloLocal={soloLocal}
-                              publicPagesEnabled={publicPagesEnabled}
-                              boardId={board}
-                              boardTask={boardTask()}
-                              onOpenBoardTask={(task, replace) => openBoardTask(task, { replace })}
-                              onCloseBoardTask={closeBoardTask}
-                              focus={boardFocus()}
-                              account={account}
-                              commands={commands}
-                              boards={boards.active}
-                              archivedBoards={boards.archived}
-                              boardsStatus={boards.status}
-                              boardsError={boards.error}
-                              refreshBoards={boards.refresh}
-                              groups={() => chatState.groups}
-                              bots={() => chatState.bots}
-                              users={() => chatState.users}
-                              computers={() => chatState.computers}
-                              credentials={() => Object.values(chatState.requests)}
-                              attention={() => attentionEntries()}
-                              approvalDecisions={() => chatState.approvalDecisions}
-                              vaultEntries={() => settingsState.vault}
-                              onVaultChanged={refreshVault}
-                              onOpenBotChat={(bot) => {
-                                const known = chatState.bots.find((row) => row.id === bot);
-                                if (known) void openBotChat(known);
-                              }}
-                              onOpenApprovalsSettings={openApprovalsSettings}
-                              events={() => boardEvents() + boardContentEvents() + taskEvents()}
-                              openings={boardOpenings}
-                              pageEvents={pageEvents}
-                              notificationMuted={notificationMuted}
-                              notificationBusy={notificationBusy}
-                              onNotificationMute={setNotificationMuted}
-                              onNavigate={selectView}
-                              onOpenBoard={(known) => openBoard(known)}
-                              onCloseBoard={closeBoard}
-                              onOpenTask={(task) => void openTask(task)}
-                              peopleEvents={peopleEvents}
-                              onOpenAction={openActionTarget}
-                              onClearBoardFocus={clearBoardFocus}
-                            />
-                            <AutomationsPage
-                              open={view() === "automations"}
-                              commands={commands}
-                              bots={chatState.bots}
-                              account={account()}
-                              soloLocal={soloLocal()}
-                              spacePaused={chatState.spacePolicy.standingWorkPaused}
-                              onOpenBot={(bot) => void openBotDetails(bot, "standing")}
-                              onBack={() => selectView("chats")}
-                            />
+                            <Show when={boardSection() !== null}>
+                              <Loading fallback={null}>
+                                <BoardsPage
+                                  section={boardSection}
+                                  soloLocal={soloLocal}
+                                  publicPagesEnabled={publicPagesEnabled}
+                                  boardId={board}
+                                  boardTask={boardTask()}
+                                  onOpenBoardTask={(task, replace) =>
+                                    openBoardTask(task, { replace })
+                                  }
+                                  onCloseBoardTask={closeBoardTask}
+                                  focus={boardFocus()}
+                                  account={account}
+                                  commands={commands}
+                                  boards={boards.active}
+                                  archivedBoards={boards.archived}
+                                  boardsStatus={boards.status}
+                                  boardsError={boards.error}
+                                  refreshBoards={boards.refresh}
+                                  groups={() => chatState.groups}
+                                  bots={() => chatState.bots}
+                                  users={() => chatState.users}
+                                  computers={() => chatState.computers}
+                                  credentials={() => Object.values(chatState.requests)}
+                                  attention={() => attentionEntries()}
+                                  approvalDecisions={() => chatState.approvalDecisions}
+                                  vaultEntries={() => settingsState.vault}
+                                  onVaultChanged={refreshVault}
+                                  onOpenBotChat={(bot) => {
+                                    const known = chatState.bots.find((row) => row.id === bot);
+                                    if (known) void openBotChat(known);
+                                  }}
+                                  onOpenApprovalsSettings={openApprovalsSettings}
+                                  events={() => boardEvents() + boardContentEvents() + taskEvents()}
+                                  openings={boardOpenings}
+                                  pageEvents={pageEvents}
+                                  notificationMuted={notificationMuted}
+                                  notificationBusy={notificationBusy}
+                                  onNotificationMute={setNotificationMuted}
+                                  onNavigate={selectView}
+                                  onOpenBoard={(known) => openBoard(known)}
+                                  onCloseBoard={closeBoard}
+                                  onOpenTask={(task) => void openTask(task)}
+                                  peopleEvents={peopleEvents}
+                                  onOpenAction={openActionTarget}
+                                  onClearBoardFocus={clearBoardFocus}
+                                />
+                              </Loading>
+                            </Show>
+                            <Show when={automationsOpened()}>
+                              <Loading fallback={null}>
+                                <AutomationsPage
+                                  open={view() === "automations"}
+                                  commands={commands}
+                                  bots={chatState.bots}
+                                  account={account()}
+                                  soloLocal={soloLocal()}
+                                  spacePaused={chatState.spacePolicy.standingWorkPaused}
+                                  onOpenBot={(bot) => void openBotDetails(bot, "standing")}
+                                  onBack={() => selectView("chats")}
+                                />
+                              </Loading>
+                            </Show>
                             <Show when={showManage()}>
-                              <BotPanel
-                                initialTab={botEntry()}
-                                soloLocal={soloLocal()}
-                                mobile={isMobile()}
-                                account={account()}
-                                boards={[...boards.active(), ...boards.archived()]}
-                                commands={commands}
-                                vaultEvents={vaultEvents()}
-                                bot={chatState.pageBot}
-                                computer={chatState.pageComputer}
-                                computers={chatState.computers}
-                                models={shellState.models}
-                                providers={shellState.providers}
-                                allowPersonalProviders={
-                                  chatState.spacePolicy.allowPersonalProviders ??
-                                  settingsState.allowPersonalProviders
-                                }
-                                vendors={vendors()}
-                                rules={chatState.rules}
-                                memories={chatState.memories}
-                                users={chatState.pageUsers}
-                                skills={chatState.pageSkills}
-                                mcps={chatState.pageMcps}
-                                status={
-                                  chatState.activeChat?.bot === chatState.pageBot?.id
-                                    ? chatStatus()
-                                    : "idle"
-                                }
-                                activity={
-                                  chatState.activeChat?.bot === chatState.pageBot?.id
-                                    ? (activity() ?? null)
-                                    : null
-                                }
-                                busy={settingsState.managing}
-                                error={manageErrorText()}
-                                onClose={closeBotPanel}
-                                onRename={(name) => renameBot(name)}
-                                onDescription={saveBotDescription}
-                                onInstructions={saveBotInstructions}
-                                onPicture={saveBotPicture}
-                                onAccess={(access) => updateBotAccess(access)}
-                                onResponseMode={(mode) => setResponseMode(mode)}
-                                onManagePlugins={() => openPluginsTab("added")}
-                                onOpenChannels={() => {
-                                  openSettings();
-                                  chooseSettingsSection("channels");
-                                }}
-                                onOpenModelsSettings={openModelsSettings}
-                                onOpenPersonalModelsSettings={openPersonalModelsSettings}
-                                settingsOpen={settingsOpen()}
-                                onRequestDelete={() => {
-                                  const bot = chatState.pageBot;
-                                  if (bot) requestDelete(bot);
-                                }}
-                                onModel={(model, thinking) => saveBotModel(model, thinking)}
-                                onGrantAdd={(path) => grantFolder(path)}
-                                onGrantRemove={(path) => dropGrant(path)}
-                                onReadGrantAdd={(path) => grantReadFolder(path)}
-                                onReadGrantRemove={(path) => dropReadGrant(path)}
-                                onOpenApprovals={openApprovalsSettings}
-                                onFullAccess={(on) => setFullAccess(on)}
-                                onMove={(computer) => moveBotTo(computer)}
-                                onReset={() => resetWorkspace()}
-                                onRuleAdd={(rule) => addRule(rule)}
-                                onRulesRemove={(rules) => removeRules(rules)}
-                                onMemorySave={(write) => saveMemory(write)}
-                                onMemoryRemove={(memory) => removeMemory(memory)}
-                                standing={chatState.standing}
-                                onStandingLoad={() => {
-                                  const botId = untrack(() => chatState.pageBot?.id);
-                                  if (botId) void chatRuntime.loadStandingWork(botId);
-                                }}
-                                onStandingHistory={(work) =>
-                                  void chatRuntime.loadStandingHistory(work)
-                                }
-                                onStandingPause={(work, paused) =>
-                                  void chatRuntime.setStandingPaused(work, paused)
-                                }
-                                onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
-                                onStandingRemove={chatRuntime.removeStandingWork}
-                                onStandingEdit={(work, field) =>
-                                  void chatRuntime.editStandingWork(work, field)
-                                }
-                                notificationMuted={notificationMuted}
-                                notificationBusy={notificationBusy}
-                                onNotificationMute={setNotificationMuted}
-                                groupIds={chatState.groups.map((group) => group.id)}
-                                inGroup={
-                                  chatState.pageBot !== null &&
-                                  chatState.groups.some((group) =>
-                                    group.members.some(
-                                      (entry) =>
-                                        entry.member.kind === "bot" &&
-                                        entry.member.id === chatState.pageBot?.id,
-                                    ),
-                                  )
-                                }
-                                onOpenRun={runDetails.open}
-                              />
+                              <Loading fallback={null}>
+                                <BotPanel
+                                  initialTab={botEntry()}
+                                  soloLocal={soloLocal()}
+                                  mobile={isMobile()}
+                                  account={account()}
+                                  boards={[...boards.active(), ...boards.archived()]}
+                                  commands={commands}
+                                  vaultEvents={vaultEvents()}
+                                  bot={chatState.pageBot}
+                                  computer={chatState.pageComputer}
+                                  computers={chatState.computers}
+                                  models={shellState.models}
+                                  providers={shellState.providers}
+                                  allowPersonalProviders={
+                                    chatState.spacePolicy.allowPersonalProviders ??
+                                    settingsState.allowPersonalProviders
+                                  }
+                                  vendors={vendors()}
+                                  rules={chatState.rules}
+                                  memories={chatState.memories}
+                                  users={chatState.pageUsers}
+                                  skills={chatState.pageSkills}
+                                  mcps={chatState.pageMcps}
+                                  status={
+                                    chatState.activeChat?.bot === chatState.pageBot?.id
+                                      ? chatStatus()
+                                      : "idle"
+                                  }
+                                  activity={
+                                    chatState.activeChat?.bot === chatState.pageBot?.id
+                                      ? (activity() ?? null)
+                                      : null
+                                  }
+                                  busy={settingsState.managing}
+                                  error={manageErrorText()}
+                                  onClose={closeBotPanel}
+                                  onRename={(name) => renameBot(name)}
+                                  onDescription={saveBotDescription}
+                                  onInstructions={saveBotInstructions}
+                                  onPicture={saveBotPicture}
+                                  onAccess={(access) => updateBotAccess(access)}
+                                  onResponseMode={(mode) => setResponseMode(mode)}
+                                  onManagePlugins={() => openPluginsTab("added")}
+                                  onOpenChannels={() => {
+                                    openSettings();
+                                    chooseSettingsSection("channels");
+                                  }}
+                                  onOpenModelsSettings={openModelsSettings}
+                                  onOpenPersonalModelsSettings={openPersonalModelsSettings}
+                                  settingsOpen={settingsOpen()}
+                                  onRequestDelete={() => {
+                                    const bot = chatState.pageBot;
+                                    if (bot) requestDelete(bot);
+                                  }}
+                                  onModel={(model, thinking) => saveBotModel(model, thinking)}
+                                  onGrantAdd={(path) => grantFolder(path)}
+                                  onGrantRemove={(path) => dropGrant(path)}
+                                  onReadGrantAdd={(path) => grantReadFolder(path)}
+                                  onReadGrantRemove={(path) => dropReadGrant(path)}
+                                  onOpenApprovals={openApprovalsSettings}
+                                  onFullAccess={(on) => setFullAccess(on)}
+                                  onMove={(computer) => moveBotTo(computer)}
+                                  onReset={() => resetWorkspace()}
+                                  onRuleAdd={(rule) => addRule(rule)}
+                                  onRulesRemove={(rules) => removeRules(rules)}
+                                  onMemorySave={(write) => saveMemory(write)}
+                                  onMemoryRemove={(memory) => removeMemory(memory)}
+                                  standing={chatState.standing}
+                                  onStandingLoad={() => {
+                                    const botId = untrack(() => chatState.pageBot?.id);
+                                    if (botId) void chatRuntime.loadStandingWork(botId);
+                                  }}
+                                  onStandingHistory={(work) =>
+                                    void chatRuntime.loadStandingHistory(work)
+                                  }
+                                  onStandingPause={(work, paused) =>
+                                    void chatRuntime.setStandingPaused(work, paused)
+                                  }
+                                  onStandingRun={(work) => void chatRuntime.runStandingWork(work)}
+                                  onStandingRemove={chatRuntime.removeStandingWork}
+                                  onStandingEdit={(work, field) =>
+                                    void chatRuntime.editStandingWork(work, field)
+                                  }
+                                  notificationMuted={notificationMuted}
+                                  notificationBusy={notificationBusy}
+                                  onNotificationMute={setNotificationMuted}
+                                  groupIds={chatState.groups.map((group) => group.id)}
+                                  inGroup={
+                                    chatState.pageBot !== null &&
+                                    chatState.groups.some((group) =>
+                                      group.members.some(
+                                        (entry) =>
+                                          entry.member.kind === "bot" &&
+                                          entry.member.id === chatState.pageBot?.id,
+                                      ),
+                                    )
+                                  }
+                                  onOpenRun={runDetails.open}
+                                />
+                              </Loading>
                             </Show>
                             <ChatSurface deps={chatPageDeps} account={account} />
                             {/* A Page whose own Chat, Group, and Board are gone opens
@@ -1602,35 +1654,41 @@ export default function App() {
                             </Show>
                             <Show when={runDetails.run()} keyed>
                               {(run) => (
-                                <RunDetailsView
-                                  run={run}
-                                  focusAction={runDetails.focusAction()}
-                                  commands={commands}
-                                  computers={chatState.computers}
-                                  bots={chatState.bots}
-                                  onClose={runDetails.close}
-                                  onOpenRun={runDetails.open}
-                                  onOpenSettingsModels={openModelsSettings}
-                                />
+                                <Loading fallback={null}>
+                                  <RunDetailsView
+                                    run={run}
+                                    focusAction={runDetails.focusAction()}
+                                    commands={commands}
+                                    computers={chatState.computers}
+                                    bots={chatState.bots}
+                                    onClose={runDetails.close}
+                                    onOpenRun={runDetails.open}
+                                    onOpenSettingsModels={openModelsSettings}
+                                  />
+                                </Loading>
                               )}
                             </Show>
                           </main>
-                          <LibraryPage
-                            commands={commands}
-                            section={librarySection}
-                            tab={pluginsTab}
-                            setTab={selectPluginsTab}
-                            mobile={isMobile()}
-                            account={account}
-                            isAdmin={isAdmin}
-                            bots={() => chatState.bots}
-                            members={memberCount()}
-                            soloLocal={soloLocal()}
-                            setBots={(listed) => updateChat({ bots: listed })}
-                            events={libraryEvents}
-                            openings={libraryOpenings}
-                            onNavigate={selectView}
-                          />
+                          <Show when={libraryOpened()}>
+                            <Loading fallback={null}>
+                              <LibraryPage
+                                commands={commands}
+                                section={librarySection}
+                                tab={pluginsTab}
+                                setTab={selectPluginsTab}
+                                mobile={isMobile()}
+                                account={account}
+                                isAdmin={isAdmin}
+                                bots={() => chatState.bots}
+                                members={memberCount()}
+                                soloLocal={soloLocal()}
+                                setBots={(listed) => updateChat({ bots: listed })}
+                                events={libraryEvents}
+                                openings={libraryOpenings}
+                                onNavigate={selectView}
+                              />
+                            </Loading>
+                          </Show>
                           <SearchPage
                             commands={commands}
                             account={account}
@@ -1642,99 +1700,110 @@ export default function App() {
                             onOpen={(kind, result) => openSearchResult(kind, result)}
                             onClose={() => closeSearch()}
                           />
-                          <SettingsPage
-                            commands={commands}
-                            state={settingsState}
-                            setState={setSettingsState}
-                            account={account}
-                            setAccount={(next) => updateShell({ account: next })}
-                            chat={{
-                              computers: chatState.computers,
-                              bots: chatState.bots,
-                              users: chatState.users,
-                            }}
-                            shell={{ providers: shellState.providers, models: shellState.models }}
-                            setComputers={(list) => updateChat({ computers: list })}
-                            setProvidersModels={(providers, models) =>
-                              updateShell({ providers, models })
-                            }
-                            readComputers={readComputers}
-                            refreshVault={refreshVault}
-                            peopleEvents={peopleEvents}
-                            providerEvents={providerEvents}
-                            computerEvents={computerEvents}
-                            ruleEvents={ruleEvents}
-                            open={settingsOpen}
-                            section={settingsSection}
-                            mobile={isMobile}
-                            onSection={(next) => chooseSettingsSection(next)}
-                            onClose={closeSettings}
-                            sectionHead={() => vaultHead()}
-                            vaultPanel={() => (
-                              <VaultPage
-                                mcpEvents={libraryEvents}
+                          <Show when={settingsOpened()}>
+                            <Loading fallback={null}>
+                              <SettingsPage
                                 commands={commands}
-                                bots={() => chatState.bots}
-                                computers={() => chatState.computers}
-                                entries={() => settingsState.vault}
-                                status={() => settingsState.vaultStatus}
-                                onRefresh={refreshVault}
-                                onOpenPlugins={manageMcpCredentials}
-                                onHead={setVaultHead}
+                                state={settingsState}
+                                setState={setSettingsState}
+                                account={account}
+                                setAccount={(next) => updateShell({ account: next })}
+                                chat={{
+                                  computers: chatState.computers,
+                                  bots: chatState.bots,
+                                  users: chatState.users,
+                                }}
+                                shell={{
+                                  providers: shellState.providers,
+                                  models: shellState.models,
+                                }}
+                                setComputers={(list) => updateChat({ computers: list })}
+                                setProvidersModels={(providers, models) =>
+                                  updateShell({ providers, models })
+                                }
+                                readComputers={readComputers}
+                                refreshVault={refreshVault}
+                                computerEvents={computerEvents}
+                                ruleEvents={ruleEvents}
+                                open={settingsOpen}
+                                section={settingsSection}
+                                mobile={isMobile}
+                                onSection={(next) => chooseSettingsSection(next)}
+                                onClose={closeSettings}
+                                sectionHead={() => vaultHead()}
+                                vaultPanel={() => (
+                                  <Loading fallback={null}>
+                                    <VaultPage
+                                      mcpEvents={libraryEvents}
+                                      commands={commands}
+                                      bots={() => chatState.bots}
+                                      computers={() => chatState.computers}
+                                      entries={() => settingsState.vault}
+                                      status={() => settingsState.vaultStatus}
+                                      onRefresh={refreshVault}
+                                      onOpenPlugins={manageMcpCredentials}
+                                      onHead={setVaultHead}
+                                      soloLocal={soloLocal()}
+                                    />
+                                  </Loading>
+                                )}
+                                onOpenDesktop={(bot) => void openDesktop(bot)}
+                                onSessionExpired={leaveSession}
+                                onLeaveSpace={completeSpaceLeave}
+                                onEnterDeviceCode={openDeviceEntry}
+                                autoOpenPhoneConnect={phoneConnectAutoOpen}
+                                signOut={signOut}
+                                signOutEverywhere={signOutEverywhere}
+                                spaceMuted={notificationMuted({ kind: "space" })}
+                                onSpaceMuted={(muted) =>
+                                  setNotificationMuted({ kind: "space" }, muted)
+                                }
+                                loadMutes={loadMutes}
+                                notificationMuted={notificationMuted}
+                                notificationBusy={notificationBusy}
+                                onNotificationMute={setNotificationMuted}
+                                boards={allBoards()}
+                                readInFlightMode={readInFlightMode}
+                                writeInFlightMode={writeInFlightMode}
+                                readApprovalMode={readApprovalMode}
+                                writeApprovalMode={writeApprovalMode}
+                                writeReviewModel={writeReviewModel}
+                                onSpaceRenamed={handleSpaceRenamed}
                                 soloLocal={soloLocal()}
+                                memberCount={memberCount()}
+                                hostIdentity={hostIdentity()}
+                                onHostIdentityChange={(identity) => {
+                                  // A credential change is the newest word on the
+                                  // Account: invalidate any read still in flight so
+                                  // a slow cold-start answer cannot overwrite it.
+                                  // The lockout state never clears to an unknown
+                                  // identity; signing out is the one reset.
+                                  if (identity === null) return;
+                                  acceptHostIdentity(identity);
+                                }}
+                                lockedOutIfSignedOut={lockedOutIfSignedOut()}
                               />
-                            )}
-                            onOpenDesktop={(bot) => void openDesktop(bot)}
-                            onSessionExpired={leaveSession}
-                            onLeaveSpace={completeSpaceLeave}
-                            onEnterDeviceCode={openDeviceEntry}
-                            autoOpenPhoneConnect={phoneConnectAutoOpen}
-                            signOut={signOut}
-                            signOutEverywhere={signOutEverywhere}
-                            spaceMuted={notificationMuted({ kind: "space" })}
-                            onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
-                            loadMutes={loadMutes}
-                            notificationMuted={notificationMuted}
-                            notificationBusy={notificationBusy}
-                            onNotificationMute={setNotificationMuted}
-                            boards={allBoards()}
-                            readInFlightMode={readInFlightMode}
-                            writeInFlightMode={writeInFlightMode}
-                            readApprovalMode={readApprovalMode}
-                            writeApprovalMode={writeApprovalMode}
-                            writeReviewModel={writeReviewModel}
-                            onSpaceRenamed={handleSpaceRenamed}
-                            soloLocal={soloLocal()}
-                            memberCount={memberCount()}
-                            hostIdentity={hostIdentity()}
-                            onHostIdentityChange={(identity) => {
-                              // A credential change is the newest word on the
-                              // Account: invalidate any read still in flight so
-                              // a slow cold-start answer cannot overwrite it.
-                              // The lockout state never clears to an unknown
-                              // identity; signing out is the one reset.
-                              if (identity === null) return;
-                              acceptHostIdentity(identity);
-                            }}
-                            lockedOutIfSignedOut={lockedOutIfSignedOut()}
-                          />
+                            </Loading>
+                          </Show>
+                          <Show when={newBoardOpen()}>
+                            <Loading fallback={null}>
+                              <BoardFormSheet
+                                account={account()}
+                                soloLocal={soloLocal()}
+                                bots={chatState.bots}
+                                users={chatState.users}
+                                computers={chatState.computers}
+                                commands={commands}
+                                onClose={() => setNewBoardOpen(false)}
+                                onCreated={(createdBoard) => {
+                                  setNewBoardOpen(false);
+                                  void boards.refresh().then(() => openBoard(createdBoard));
+                                }}
+                              />
+                            </Loading>
+                          </Show>
                         </FaultBoundary>
                       </div>
-                      <Show when={newBoardOpen()}>
-                        <BoardFormSheet
-                          account={account()}
-                          soloLocal={soloLocal()}
-                          bots={chatState.bots}
-                          users={chatState.users}
-                          computers={chatState.computers}
-                          commands={commands}
-                          onClose={() => setNewBoardOpen(false)}
-                          onCreated={(createdBoard) => {
-                            setNewBoardOpen(false);
-                            void boards.refresh().then(() => openBoard(createdBoard));
-                          }}
-                        />
-                      </Show>
                       <Show keyed when={groupSettings()}>
                         {(group) => (
                           <GroupSettingsSheet

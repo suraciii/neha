@@ -3211,7 +3211,7 @@ describe("App Groups", () => {
     expect(view.queryByRole("dialog", { name: "Run details" })).toBeNull();
     const scoutRow = element<HTMLButtonElement>(view, '.chat__live [data-action="act-0"]');
     flush(() => fireEvent.click(scoutRow));
-    const page = view.getByRole("dialog", { name: "Run details" });
+    const page = await waitFor(() => view.getByRole("dialog", { name: "Run details" }));
     expect(page.getAttribute("data-run-details")).toBe(runs[0]);
     expect(page.textContent).not.toContain("Write file");
     const back = page.querySelector<HTMLButtonElement>(".run-details__back");

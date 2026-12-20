@@ -25,6 +25,7 @@ import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { createCapabilities } from "./capabilities";
 import type { DirectoryMeta } from "./directory";
+import { clearPendingPluginFocus, pendingPluginFocusSignal, setPendingPluginFocus } from "./focus";
 import { browseBase } from "./selectors";
 import { isNewerVersion } from "./version";
 
@@ -48,25 +49,6 @@ function skillDocument(name: string, description: string, body: string): string 
 
 export type LibrarySection = "plugins";
 export type PluginsTab = "discover" | "added";
-
-// A one-shot focus request from a Card or deep link. The Library consumes it
-// after its lists and busy state settle, so a queued request is never lost to
-// a read that was already in flight.
-const [pendingPluginFocusSignal, setPendingPluginFocus] = createSignal<string[]>([]);
-
-export function pendingPluginFocus(): readonly string[] {
-  return pendingPluginFocusSignal();
-}
-
-export function requestPluginFocus(plugin: string): void {
-  const value = plugin.trim();
-  if (value === "") return;
-  setPendingPluginFocus((queue) => [...queue, value]);
-}
-
-export function clearPendingPluginFocus(): void {
-  setPendingPluginFocus([]);
-}
 
 export interface LibraryDeps {
   commands: Commands;

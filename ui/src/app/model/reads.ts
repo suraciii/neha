@@ -3,12 +3,12 @@
 // identity factors, and the Console links/operator posture. Signals live here
 // so the shell and Settings observe the same answers; writes stay with the
 // app that owns the stores.
-import { createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import type { ChatState } from "@/pages/chat";
 import type { SettingsState } from "@/pages/settings";
 import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/account";
-import type { Commands, Computer, DeploymentConfig, HostMe } from "@/shared/api";
+import type { Commands, Computer, DeploymentConfig, HostMe, User } from "@/shared/api";
 import { api, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { computerDisplayName } from "@/shared/lib/computers";
@@ -260,6 +260,184 @@ export function createAppReads(inputs: AppReadsInputs) {
     computersGeneration += 1;
   }
 
+  // The record events other clients raise for People and Providers. They live
+  // here, above the lazily loaded Settings page, so a changed role, member
+  // list, or Model list still reaches the shell while the dialog has never
+  // been opened (or is closed again). The Settings model owns the same reads
+  // for its own Retry controls when it is open.
+  const [peopleEvents, setPeopleEvents] = createSignal(0);
+  const [providerEvents, setProviderEvents] = createSignal(0);
+  let peopleSyncRead = 0;
+  let policiesSyncRead = 0;
+  let invitationsSyncRead = 0;
+  let providersSyncRead = 0;
+  let defaultThinkingSyncRead = 0;
+
+  // A sign-out or account change retires every in-flight event read exactly
+  // as the Settings page's cleanup did before these syncs moved above it.
+  createEffect(
+    () => shellState.account?.id ?? null,
+    (account, previous) => {
+      if (previous === undefined || account === previous) return;
+      peopleSyncRead += 1;
+      policiesSyncRead += 1;
+      invitationsSyncRead += 1;
+      providersSyncRead += 1;
+      defaultThinkingSyncRead += 1;
+    },
+  );
+
+  function applyMembers(members: Awaited<ReturnType<typeof api.spaceMembers>>): void {
+    const users: User[] = members.map((member) => ({
+      id: member.local_user_id,
+      display_name: member.display_name,
+      role: member.role === "owner" || member.role === "admin" ? member.role : "member",
+      authenticator: member.has_authenticator,
+    }));
+    const me = shellState.account;
+    const self = me ? users.find((known) => known.id === me.id) : undefined;
+    const patch: Partial<SettingsState> = { members, users, usersStatus: "ready" };
+    if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
+      const isAdmin = self.role === "owner" || self.role === "admin";
+      updateShell({ account: { ...me, role: self.role, is_admin: isAdmin } });
+      if (!isAdmin) {
+        invitationsSyncRead += 1;
+        patch.adminComputers = [];
+        patch.invitations = [];
+        patch.invitationsStatus = "idle";
+      }
+    }
+    updateSettings(patch);
+  }
+
+  async function syncSpacePolicies(): Promise<boolean> {
+    const read = ++policiesSyncRead;
+    updateSettings({ policiesStatus: "loading" });
+    try {
+      const space = await commands.command("space_settings");
+      if (read !== policiesSyncRead) return false;
+      const known = settingsState.deployment ?? deployment();
+      const patch: Partial<SettingsState> = {
+        standingWorkPaused: space.standing_work_paused,
+        allowPersonalProviders: space.allow_personal_providers ?? true,
+        spaceSettingsLoaded: true,
+        policiesStatus: "ready",
+        defaultThinking: space.default_thinking ?? null,
+      };
+      if (known !== null) {
+        patch.deployment = space.space_name ? { ...known, space_name: space.space_name } : known;
+      }
+      updateSettings(patch);
+      return true;
+    } catch {
+      if (read === policiesSyncRead) updateSettings({ policiesStatus: "error" });
+      return false;
+    }
+  }
+
+  async function syncDesktopCapability(): Promise<void> {
+    try {
+      const capabilities = await commands.command("computer_capabilities");
+      updateSettings({ computersCapability: capabilities });
+    } catch {
+      // The next Settings open reads the capability again.
+    }
+  }
+
+  async function syncInvitations(): Promise<void> {
+    const read = ++invitationsSyncRead;
+    if (soloLocal()) {
+      updateSettings({ invitations: [], invitationsStatus: "idle" });
+      return;
+    }
+    if (shellState.account?.is_admin !== true) {
+      updateSettings({ invitations: [], invitationsStatus: "idle" });
+      return;
+    }
+    updateSettings({ invitationsStatus: "loading" });
+    try {
+      const invitations = await api.spaceInvitations();
+      if (read !== invitationsSyncRead) return;
+      updateSettings({ invitations, invitationsStatus: "ready" });
+    } catch {
+      if (read === invitationsSyncRead) updateSettings({ invitationsStatus: "error" });
+    }
+  }
+
+  // A User joined, moved role, or an Admin changed the Space's settings or
+  // Desktop quotas: the People list, the Space policies, the Desktop
+  // capability, and an Admin's invitations read again. The signed-in Account
+  // takes its own role from the same answer.
+  async function syncPeople(): Promise<void> {
+    const read = ++peopleSyncRead;
+    updateSettings({ usersStatus: "loading" });
+    const readDeployment = untrack(() => settingsState.deployment) === null;
+    if (readDeployment) await syncSpacePolicies();
+    if (read !== peopleSyncRead) return;
+    let members: Awaited<ReturnType<typeof api.spaceMembers>>;
+    try {
+      members = await api.spaceMembers();
+    } catch {
+      if (read === peopleSyncRead) updateSettings({ usersStatus: "error" });
+      return;
+    }
+    if (read !== peopleSyncRead) return;
+    applyMembers(members);
+    // The answer is in the store; let one settle turn pass so the invitation
+    // read sees the Account role and member posture it just produced.
+    await Promise.resolve();
+    if (read !== peopleSyncRead) return;
+    await Promise.all([
+      !readDeployment ? syncSpacePolicies() : Promise.resolve(),
+      syncDesktopCapability(),
+      shellState.account?.is_admin === true ? syncInvitations() : Promise.resolve(),
+    ]);
+  }
+
+  async function syncDefaultThinking(): Promise<void> {
+    const read = ++defaultThinkingSyncRead;
+    try {
+      const space = await commands.command("space_settings");
+      if (read !== defaultThinkingSyncRead) return;
+      updateSettings({ defaultThinking: space.default_thinking ?? null });
+    } catch {
+      if (read === defaultThinkingSyncRead) updateSettings({ defaultThinking: null });
+    }
+  }
+
+  // Another client changed a Provider or its Model list: the shell's lists
+  // are read again so every Chat and Bot surface sees the same Models, even
+  // when Settings is closed.
+  async function syncProviders(): Promise<void> {
+    const read = ++providersSyncRead;
+    updateSettings({ providersStatus: "loading" });
+    try {
+      const [providers, models] = await Promise.all([
+        commands.command("provider_list"),
+        commands.command("model_list"),
+      ]);
+      if (read !== providersSyncRead) return;
+      updateShell({ providers, models });
+      updateSettings({ providersStatus: "ready" });
+      void syncDefaultThinking();
+    } catch {
+      if (read === providersSyncRead) updateSettings({ providersStatus: "error" });
+    }
+  }
+
+  createEffect(
+    () => peopleEvents(),
+    (count, previous) => {
+      if (previous !== undefined && count !== previous) void syncPeople();
+    },
+  );
+  createEffect(
+    () => providerEvents(),
+    (count, previous) => {
+      if (previous !== undefined && count !== previous) void syncProviders();
+    },
+  );
+
   return {
     hostedSpace,
     hostedInvitationsPending,
@@ -286,5 +464,9 @@ export function createAppReads(inputs: AppReadsInputs) {
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,
+    peopleEvents,
+    setPeopleEvents,
+    providerEvents,
+    setProviderEvents,
   };
 }

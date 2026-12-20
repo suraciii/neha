@@ -585,8 +585,15 @@ export function useView() {
     space.reset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
+    // jsdom dispatches a queued history traversal a couple of macrotask turns
+    // after history.back(). Left pending, a previous test's Back reaches this
+    // window while a lazy page is still evaluating and closes the surface the
+    // next test just opened. Drain it before resetting the address bar.
+    for (let turn = 0; turn < 3; turn += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     vi.restoreAllMocks();
     flush(() => setLocale("en-US"));
     viewWidth = 1024;
