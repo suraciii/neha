@@ -5,9 +5,9 @@ use tempfile::tempdir;
 
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::postgres::{test_pool_shared, test_pool_shared_space};
-use crate::store::postgres::PostgresStore;
-use crate::store::{RecordBackend, Store};
+use neha_record_sql::postgres::{test_pool_shared, test_pool_shared_space};
+use neha_record_sql::store::postgres::PostgresStore;
+use neha_record_sql::store::{RecordBackend, Store};
 
 use super::{ContractFixture, ContractStores};
 
@@ -44,7 +44,7 @@ impl PostgresFixture {
 
 impl ContractFixture for PostgresFixture {
     fn skip_reason() -> Option<&'static str> {
-        if crate::postgres::test_database_url().is_none() {
+        if neha_record_sql::postgres::test_database_url().is_none() {
             Some("NEHA_TEST_DATABASE_URL is not set")
         } else {
             None
@@ -52,7 +52,7 @@ impl ContractFixture for PostgresFixture {
     }
 
     async fn open() -> ContractStores {
-        let url = crate::postgres::test_database_url().unwrap();
+        let url = neha_record_sql::postgres::test_database_url().unwrap();
         let shared =
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
@@ -65,7 +65,7 @@ impl ContractFixture for PostgresFixture {
     }
 
     async fn open_pair() -> (ContractStores, ContractStores) {
-        let url = crate::postgres::test_database_url().unwrap();
+        let url = neha_record_sql::postgres::test_database_url().unwrap();
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let first = Self::open_in_pool(&pool).await;
         let second = Self::open_in_pool(&pool).await;

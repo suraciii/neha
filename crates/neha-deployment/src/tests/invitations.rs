@@ -2577,7 +2577,7 @@ async fn forged_and_expired_desktop_handoff_codes_are_refused() {
             HANDOFF_KIND,
             key,
             stored.value.clone(),
-            neha_space::auth_state::unix_micros_now() - 1,
+            neha::auth_state::unix_micros_now() - 1,
         )
         .await
         .expect("the expired handoff");

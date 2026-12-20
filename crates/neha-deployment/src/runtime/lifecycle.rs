@@ -169,7 +169,7 @@ impl DeploymentRuntime {
     pub(crate) async fn fence_space(&self, id: Id) -> Result<u64, HostingError> {
         #[cfg(feature = "postgres")]
         if let Some(control_pool) = self.cp.store.control_pool() {
-            return neha_space::postgres::cluster::bump_fencing_token(&control_pool, id)
+            return neha_record_sql::postgres::cluster::bump_fencing_token(&control_pool, id)
                 .await
                 .map_err(|error| {
                     HostingError::Host(neha_host::store::HostError::Invalid(error.to_string()))
@@ -188,7 +188,7 @@ impl DeploymentRuntime {
     ) -> Result<u64, HostingError> {
         #[cfg(feature = "postgres")]
         if let Some(control_pool) = self.cp.store.control_pool() {
-            return neha_space::postgres::cluster::bump_fencing_token_with_worker_cleanup(
+            return neha_record_sql::postgres::cluster::bump_fencing_token_with_worker_cleanup(
                 &control_pool,
                 id,
                 keep_data,
@@ -222,7 +222,7 @@ impl DeploymentRuntime {
             spaces.retain(|space| space.compute_pool == self.compute_pool);
             for space in spaces {
                 let Some((epoch, keep_data)) =
-                    neha_space::postgres::cluster::pending_worker_cleanup(pool, space.id)
+                    neha_record_sql::postgres::cluster::pending_worker_cleanup(pool, space.id)
                         .await
                         .map_err(|error| HostingError::Message(error.to_string()))?
                 else {
@@ -249,7 +249,7 @@ impl DeploymentRuntime {
         let _ = (id, epoch);
         #[cfg(feature = "postgres")]
         if let Some(pool) = &self.cp.cluster_pool {
-            neha_space::postgres::cluster::clear_worker_cleanup(pool, id, epoch)
+            neha_record_sql::postgres::cluster::clear_worker_cleanup(pool, id, epoch)
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -449,12 +449,12 @@ impl DeploymentRuntime {
         let ticket_path = if self.cp.single_origin()
             && self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local
         {
-            neha_space::ticket::path(&home)
+            neha_space::identity::ticket::path(&home)
         } else {
             None
         };
         let desktop_ticket_path = ticket_path.as_ref().and_then(|_| {
-            neha_space::ticket::desktop_session_path(
+            neha_space::identity::ticket::desktop_session_path(
                 &home,
                 &super::local_domain(&self.cp.config.root),
             )
@@ -507,7 +507,7 @@ impl DeploymentRuntime {
             kek: self.kek.clone(),
             containerized: self.containerized,
             database_plan: Some(self.database_plan.clone()),
-            clock: Arc::new(neha_space::clock::SystemClock),
+            clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
             private_roots: self.stdio_private_roots(),
             delegated: Some(neha_space::server::DelegatedSpaceOptions {
@@ -529,10 +529,10 @@ impl DeploymentRuntime {
         };
         #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
         if let Some((pool, control)) = &self.cluster_test_pool {
-            let heartbeat = neha_space::postgres::heartbeat_pool_from(pool)
+            let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(pool)
                 .await
                 .expect("the test heartbeat pool opens");
-            let pools = Arc::new(neha_space::postgres::PgPools {
+            let pools = Arc::new(neha_record_sql::postgres::PgPools {
                 business: Arc::new(pool.clone()),
                 control: Arc::new(control.clone()),
                 heartbeat: Arc::new(heartbeat),
@@ -541,7 +541,7 @@ impl DeploymentRuntime {
                 .delegated
                 .as_mut()
                 .expect("a delegated open carries its seams");
-            delegated.database = Some(neha_space::postgres::Database::Postgres(pools));
+            delegated.database = Some(neha_record_sql::postgres::Database::Postgres(pools));
             delegated.space_id_override = Some(space.id);
         }
         let opening = neha_space::OpeningSpace::open(options)
@@ -718,7 +718,7 @@ impl DeploymentRuntime {
         {
             Some(ticket) => {
                 if let Some(path) = ticket_path {
-                    neha_space::ticket::write(path, &ticket, public_url)
+                    neha_space::identity::ticket::write(path, &ticket, public_url)
                         .await
                         .map_err(|error| HostingError::Server(error.to_string()))?;
                 }
@@ -1421,7 +1421,7 @@ impl DeploymentRuntime {
             let Some(pod_addr) = self.placement.pod_addr().map(str::to_owned) else {
                 return Ok(());
             };
-            return match neha_space::postgres::cluster::ClusterNode::start(
+            return match neha_record_sql::postgres::cluster::ClusterNode::start(
                 heartbeat_pool,
                 pod_addr,
                 &self.compute_pool,
@@ -1731,7 +1731,7 @@ impl DeploymentRuntime {
             .collect::<Vec<_>>();
         let Some(mut scanner) = tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            neha_space::postgres::cluster::try_wake_scanner_lock(pool, &self.compute_pool),
+            neha_record_sql::postgres::cluster::try_wake_scanner_lock(pool, &self.compute_pool),
         )
         .await
         .map_err(|_| HostingError::Message("the wakeup scanner lock timed out".to_owned()))?
@@ -1743,7 +1743,7 @@ impl DeploymentRuntime {
         };
         let mut due = tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            neha_space::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
+            neha_record_sql::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
         )
         .await
         .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?

@@ -726,8 +726,8 @@ async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
         .unwrap();
     let raw = [0x42_u8; 32];
     let token = URL_SAFE_NO_PAD.encode(raw);
-    let hash = neha_space::blobs::digest(&raw);
-    let blobs = neha_space::blobs::Blobs::open(
+    let hash = neha::blob::digest(&raw);
+    let blobs = neha_blob::blobs::Blobs::open(
         &fixture._running.hosting.space_path(space.id).join("blobs"),
         &neha_space::config::Storage::Local,
     )
@@ -1636,12 +1636,12 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL directory ordering test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let config = |root: &std::path::Path| Config {
@@ -1828,7 +1828,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     second.shutdown().await;
     first.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -1836,7 +1836,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL two-connection leave test: NEHA_TEST_DATABASE_URL is not set"
         );
@@ -1850,7 +1850,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
             .await
             .unwrap(),
     );
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -1948,7 +1948,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
     drop(server);
     running.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -1956,12 +1956,12 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Host recovery test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let config = |root: &std::path::Path| Config {
@@ -2067,7 +2067,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
     space.shutdown().await;
     first.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -2075,14 +2075,14 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL cold-cursor recovery test: NEHA_TEST_DATABASE_URL is not set"
         );
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let config = |root: &std::path::Path| Config {
@@ -2243,7 +2243,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     space.shutdown().await;
     first.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -2251,14 +2251,14 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL concurrent cold-create test: NEHA_TEST_DATABASE_URL is not set"
         );
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -2344,7 +2344,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
     );
     running.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }

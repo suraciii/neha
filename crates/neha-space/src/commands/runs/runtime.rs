@@ -26,12 +26,12 @@ use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::{Value, json};
 
 use super::{RunRuntime, ssh_runtime};
-use crate::blobs::Blobs;
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
+use neha_blob::blobs::Blobs;
 use neha_bot::process_sessions::LaunchSecrets;
 use neha_bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 use neha_bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
@@ -40,10 +40,10 @@ use neha_bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn neha_bot::ports::BotSecrets> {
     secrets.map(|secrets| secrets as &dyn neha_bot::ports::BotSecrets)
 }
-use crate::state::StateAccess as _;
 #[cfg(test)]
 use crate::vault::VaultValueRef;
 use crate::vault::{VaultSelection, secret_environment, secret_scrubber_selection};
+use neha_record::state::StateAccess as _;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::pause_after_screen_check;
@@ -68,7 +68,7 @@ const DIRECT_SSH_DECISION_CHANGED: &str =
 /// Computer is not paused, and only while its channel is live and speaks the
 /// Computer MCP version.
 pub(crate) fn computer_mcp_denial(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     acting: Id,
     run: Id,
     target: Id,
@@ -315,11 +315,11 @@ fn managed_reply(result: Result<neha_computer::ProcessReply, String>) -> ActionR
 /// explicit disarm and needs no budget; a process that already exited cannot
 /// arm one either, because there is nothing left to observe.
 pub(crate) fn watch_budget_refusal(
-    row: &crate::store::background::BackgroundProcessRow,
+    row: &neha_record_sql::store::background::BackgroundProcessRow,
     watch: Option<u32>,
 ) -> Option<String> {
     watch.filter(|secs| *secs > 0)?;
-    if row.status != crate::store::background::BackgroundProcessStatus::Running {
+    if row.status != neha_record_sql::store::background::BackgroundProcessStatus::Running {
         return Some(
             "this background process has already ended, so it cannot arm a silence watch; read its remaining output instead"
                 .to_owned(),
@@ -347,7 +347,7 @@ fn managed_list(reply: neha_computer::ProcessListReply) -> ActionResult {
 /// Kept free so a unit test can state each context's Run, Bot, and Computer
 /// without binding a channel: the rules are about the record, not a connection.
 pub(crate) fn background_start_refusal(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     run_id: Id,
     bot_id: Id,
     acting: Id,
@@ -432,9 +432,9 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The Computer the run works on: its actions run there, and a User may
     /// hold its screen.
     pub(crate) computer: Id,
-    pub(crate) state: crate::state::StateRef<'a>,
+    pub(crate) state: neha_record::state::StateRef<'a>,
     /// The record and its current Vault values.
-    pub(crate) store: &'a dyn crate::store::RecordBackend,
+    pub(crate) store: &'a dyn neha_record_sql::store::RecordBackend,
     /// The local Package-data root, absent when this deployment refuses
     /// `stdio` MCP servers.
     pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
@@ -812,7 +812,7 @@ impl RedactingRuntime<'_> {
                 ..
             }
         );
-        let mut background: Option<crate::store::background::BackgroundProcessRow> = None;
+        let mut background: Option<neha_record_sql::store::background::BackgroundProcessRow> = None;
         let mut background_start: Option<BackgroundStart> = None;
         if starting_background {
             if let Some(reason) = self.background_start_refusal(target) {
@@ -1140,7 +1140,7 @@ impl RedactingRuntime<'_> {
     /// still runs it.
     fn background_session_refusal(
         &self,
-        row: &crate::store::background::BackgroundProcessRow,
+        row: &neha_record_sql::store::background::BackgroundProcessRow,
     ) -> Option<String> {
         if row.bot_id != self.bot {
             return Some("this background process belongs to another Bot".to_owned());
@@ -1168,7 +1168,7 @@ impl RedactingRuntime<'_> {
         }
         if state
             .container_kind(row.chat_id)
-            .is_some_and(|kind| kind == crate::state::ContainerKind::Board)
+            .is_some_and(|kind| kind == neha_record::state::ContainerKind::Board)
             && state
                 .boards
                 .get(&row.chat_id)
@@ -1511,7 +1511,7 @@ impl RedactingRuntime<'_> {
             neha_loop::tools::MAX_PROCESS_LABEL_CHARS,
         )
         .unwrap_or_default();
-        let row = crate::store::background::BackgroundProcessRow {
+        let row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: reply.session.clone(),
             bot_id: self.bot,
@@ -1538,9 +1538,9 @@ impl RedactingRuntime<'_> {
             watch_max_secs,
             consecutive_auto_wakes: 0,
             status: if reply.exited {
-                crate::store::background::BackgroundProcessStatus::Exited
+                neha_record_sql::store::background::BackgroundProcessStatus::Exited
             } else {
-                crate::store::background::BackgroundProcessStatus::Running
+                neha_record_sql::store::background::BackgroundProcessStatus::Running
             },
             exit_code: reply.exit_code,
             created_at: now,
@@ -2043,7 +2043,7 @@ impl RedactingRuntime<'_> {
                 .await
                 .map_err(|_| "the skill's reference cannot be read".to_owned())?;
             if bytes.len() as u64 > crate::plugins::MAX_PACKAGE_FILE_BYTES
-                || crate::blobs::digest(&bytes) != file.sha256
+                || neha::blob::digest(&bytes) != file.sha256
             {
                 return Err("the skill's reference is not the text the Space recorded".to_owned());
             }
@@ -2068,8 +2068,8 @@ impl RedactingRuntime<'_> {
 
 /// Resolves the Vault selection shared by action and reasoning redaction.
 async fn selected_vault_values(
-    state: crate::state::StateRef<'_>,
-    store: &dyn crate::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record_sql::store::RecordBackend,
     secrets: Option<&Secrets>,
     system_env: &[(String, String)],
     acting: Id,
@@ -2105,8 +2105,8 @@ async fn selected_vault_values(
 pub(crate) struct VaultReasoningRedactor<'a> {
     secret: Option<String>,
     system_env: Vec<(String, String)>,
-    state: crate::state::StateRef<'a>,
-    store: &'a dyn crate::store::RecordBackend,
+    state: neha_record::state::StateRef<'a>,
+    store: &'a dyn neha_record_sql::store::RecordBackend,
     secrets: Option<&'a Secrets>,
     computer: Id,
     bot: Id,
@@ -2119,8 +2119,8 @@ impl<'a> VaultReasoningRedactor<'a> {
     pub(crate) fn new(
         secret: Option<String>,
         system_env: Vec<(String, String)>,
-        state: crate::state::StateRef<'a>,
-        store: &'a dyn crate::store::RecordBackend,
+        state: neha_record::state::StateRef<'a>,
+        store: &'a dyn neha_record_sql::store::RecordBackend,
         secrets: Option<&'a Secrets>,
         computer: Id,
         bot: Id,
@@ -2147,8 +2147,9 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
         capture: ReasoningCapture,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<crate::store::ReasoningRow, LoopError>>
-                + Send
+            dyn std::future::Future<
+                    Output = Result<neha_record_sql::store::ReasoningRow, LoopError>,
+                > + Send
                 + '_,
         >,
     > {
@@ -2959,9 +2960,9 @@ impl RedactingRuntime<'_> {
         let current = computer
             .ssh
             .as_ref()
-            .map(|config| crate::ssh::settings_digest(config, &computer.workspace));
+            .map(|config| neha_ssh::settings_digest(config, &computer.workspace));
         (current.as_deref() != Some(recorded))
-            .then(|| crate::ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
+            .then(|| neha_ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
     }
 
     /// Refuses an SSH action a rule allowed when the bound snapshot no longer
@@ -3452,7 +3453,7 @@ impl RedactingRuntime<'_> {
         let Some(picture) = runtime.take_picture() else {
             return result;
         };
-        let digest = crate::blobs::digest(&picture.bytes);
+        let digest = neha::blob::digest(&picture.bytes);
         if self.previous_screen_digest(target).as_deref() == Some(digest.as_str()) {
             result.output = ToolOutput::full(UNCHANGED_SCREEN_TEXT.to_owned());
             result.error = None;
@@ -3845,9 +3846,9 @@ impl RedactingRuntime<'_> {
             };
             let status = match view.kind.as_str() {
                 "ssh" => match ssh.map(|plane| plane.ssh.status(id)) {
-                    Some(crate::ssh::SshStatus::Connected) => "online",
-                    Some(crate::ssh::SshStatus::Ready) => "ready",
-                    Some(crate::ssh::SshStatus::Unreachable(_)) => "unreachable",
+                    Some(neha_ssh::SshStatus::Connected) => "online",
+                    Some(neha_ssh::SshStatus::Ready) => "ready",
+                    Some(neha_ssh::SshStatus::Unreachable(_)) => "unreachable",
                     None if online => "online",
                     None => "offline",
                 },
@@ -4156,7 +4157,7 @@ impl RedactingRuntime<'_> {
 fn sealed_settings_changed(sealed: Option<&str>, runtime: &RunRuntime) -> Option<String> {
     let sealed = sealed?;
     (runtime.ssh_settings_digest().as_deref() != Some(sealed))
-        .then(|| crate::ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
+        .then(|| neha_ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
 }
 
 /// Builds the result of a transfer whose outcome never came back.
@@ -4572,7 +4573,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             )));
                         }
                     };
-                    if crate::blobs::digest(content.as_bytes()) != identity.sha256 {
+                    if neha::blob::digest(content.as_bytes()) != identity.sha256 {
                         return Ok(ActionResult::failed(
                             "the script's bytes are not the ones the Space recorded",
                         ));
@@ -4746,7 +4747,7 @@ async fn handoff_to_bot(
         let mut runtime = runtime
             .lock()
             .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
-        let token = crate::state::BotToken {
+        let token = neha_record::state::BotToken {
             bot: log.bot,
             chat: log.chat,
             run: log.run,
@@ -4879,7 +4880,11 @@ fn app_action_kind(action: &neha::computer::AppAction) -> &'static str {
 /// read is not a look at the screen, and a text-only unchanged screenshot
 /// carries no new digest, so the last actual picture stays the comparison
 /// point across restarts and replay.
-fn last_screen_digest_in(run: &crate::state::RunView, home: Id, target: Id) -> Option<String> {
+fn last_screen_digest_in(
+    run: &neha_record::state::RunView,
+    home: Id,
+    target: Id,
+) -> Option<String> {
     run.actions.iter().rev().find_map(|action| {
         if action.computer.unwrap_or(home) != target {
             return None;
@@ -4904,7 +4909,11 @@ fn last_screen_digest_in(run: &crate::state::RunView, home: Id, target: Id) -> O
 ///
 /// This is derived from the record's actions, so a Space restart or resume
 /// continues the count from the recorded outputs rather than starting over.
-fn unchanged_screen_act_streak_in(run: &crate::state::RunView, home: Id, target: Id) -> usize {
+fn unchanged_screen_act_streak_in(
+    run: &neha_record::state::RunView,
+    home: Id,
+    target: Id,
+) -> usize {
     let mut count = 0;
     for action in run.actions.iter().rev() {
         if action.computer.unwrap_or(home) != target {
@@ -4987,16 +4996,16 @@ mod tests {
     };
     use crate::commands::fixtures::{TestSpace, ask, bot_view, run_view};
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, ScreenDeclaration};
-    use crate::locks::GroupLocks;
     use crate::remote::RemoteRuntime;
-    use crate::ssh::{SshRuntime, SshTarget};
-    use crate::state::{AccessView, ActionView, RunStatus, StateCollections as _};
     use neha_bot::run::redaction::process_scrubber;
     use neha_bot::run::{McpCatalog, PromptParts, RunLog};
+    use neha_record::locks::GroupLocks;
+    use neha_record::state::{AccessView, ActionView, RunStatus, StateCollections as _};
+    use neha_ssh::{SshRuntime, SshTarget};
 
     /// One Computer as the live State holds it.
-    fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
-        crate::state::ComputerView {
+    fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
+        neha_record::state::ComputerView {
             id,
             paired: None,
             owner: Id::new(),
@@ -5208,7 +5217,7 @@ mod tests {
         let bot = Id::new();
         let chat = Id::new();
         let acting = Id::new();
-        let mut row = crate::store::background::BackgroundProcessRow {
+        let mut row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: "bg-1".to_owned(),
             bot_id: bot,
@@ -5226,7 +5235,7 @@ mod tests {
             watch_idle_secs: None,
             watch_max_secs: None,
             consecutive_auto_wakes: 7,
-            status: crate::store::background::BackgroundProcessStatus::Running,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
             exit_code: None,
             created_at: 0,
             updated_at: 0,
@@ -5769,7 +5778,7 @@ mod tests {
                     .acting(owner),
                 ],
                 json!({}),
-                vec![crate::store::VaultValueWrite::Upsert {
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
                     entry,
                     owner,
                     sealed,
@@ -6295,7 +6304,7 @@ mod tests {
             written: 0,
             note: None,
         };
-        crate::store::refuse_next_background_insert_for_test();
+        neha_record_sql::store::refuse_next_background_insert_for_test();
         let failed = runtime
             .record_background_start(
                 computer,
@@ -6450,7 +6459,7 @@ mod tests {
                 .secrets
                 .seal_vault_value(entry, owner, sealed, value)
                 .unwrap();
-            writes.push(crate::store::VaultValueWrite::Upsert {
+            writes.push(neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed,
@@ -6765,8 +6774,8 @@ mod tests {
         let home = Id::new();
         let mut run = run_view(None);
         run.computer = Some(home);
-        let digest_a = crate::blobs::digest(b"picture-a");
-        let digest_b = crate::blobs::digest(b"picture-b");
+        let digest_a = neha::blob::digest(b"picture-a");
+        let digest_b = neha::blob::digest(b"picture-b");
         run.actions.push(screen_action_view(
             "read_file",
             json!({"path": "diagram.jpg"}),
@@ -6892,7 +6901,7 @@ mod tests {
 
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
-        let digest = crate::blobs::digest(&picture.bytes);
+        let digest = neha::blob::digest(&picture.bytes);
         {
             let mut state = space.plane.state.write().unwrap();
             state
@@ -6977,7 +6986,7 @@ mod tests {
 
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
-        let digest = crate::blobs::digest(&picture.bytes);
+        let digest = neha::blob::digest(&picture.bytes);
         {
             let mut state = space.plane.state.write().unwrap();
             state
@@ -7275,7 +7284,7 @@ mod tests {
         assert_eq!(UNCHANGED_SCREEN_LOOP, 3);
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
-        let digest = crate::blobs::digest(&picture.bytes);
+        let digest = neha::blob::digest(&picture.bytes);
         let unchanged = format!("1 action completed\nscreenshot: {UNCHANGED_SCREEN_TEXT}");
         {
             let mut state = space.plane.state.write().unwrap();

@@ -22,15 +22,15 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::model::catalog::{
+use neha_model_client::catalog::{
     Catalog, CatalogProvider, DefaultModelCandidate, compare_default_models,
 };
-use crate::model::{
+use neha_model_client::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
     is_likely_chat_model, is_unsupported_listing, suggested_v1_base,
 };
-use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
-use crate::store::{AppendRequest, QuotaPolicyWrite};
+use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels};
+use neha_record_sql::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
     catalog_error, check_provider_replay_access, checked_provider_base_url, checked_provider_name,
@@ -331,7 +331,7 @@ fn check_connect_authority(
 }
 
 fn check_provider_replay_owner(
-    record: &crate::store::CommandRecord,
+    record: &neha_record_sql::store::CommandRecord,
     account: &Account,
     requested_owner: Option<Id>,
 ) -> Result<(), ApiError> {
@@ -407,7 +407,7 @@ fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
 /// Resolves one Model from the four layers.
 fn resolve_model(
     name: &str,
-    catalog: Option<(&str, &crate::model::catalog::CatalogModel)>,
+    catalog: Option<(&str, &neha_model_client::catalog::CatalogModel)>,
     discovered: Option<&DiscoveredModel>,
     overrides: &ModelOverrides,
     protocol: ProviderProtocol,
@@ -1702,7 +1702,7 @@ fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> Mode
 fn reset_legacy_fields(
     resolved: &mut ResolvedModel,
     fields: &[ModelOverrideField],
-    entry: Option<(&str, &crate::model::catalog::CatalogModel)>,
+    entry: Option<(&str, &neha_model_client::catalog::CatalogModel)>,
     protocol: ProviderProtocol,
 ) {
     for field in fields {
@@ -2500,7 +2500,7 @@ fn catalog_model<'a>(
     selected: &ModelView,
     provider: &ProviderView,
     catalog: Option<&'a Catalog>,
-) -> Option<(String, &'a crate::model::catalog::CatalogModel)> {
+) -> Option<(String, &'a neha_model_client::catalog::CatalogModel)> {
     let catalog = catalog?;
     let vendor = match &selected.source {
         Some(ModelSource::Catalog { vendor, .. }) => vendor.clone(),

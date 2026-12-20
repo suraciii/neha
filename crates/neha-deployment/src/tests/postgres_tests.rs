@@ -10,11 +10,11 @@ use crate::postgres::{
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_host::HOST_SCHEMA_VERSION;
-use neha_space::db::ScopedPgTx;
-use neha_space::postgres::build_pool;
+use neha_record_sql::postgres::build_pool;
 use neha_space::test_support::postgres::{
     purge_space_for_test, purge_tables_for_test, seed_space_secret_for_test,
 };
+use neha_sql::db::ScopedPgTx;
 use sqlx::postgres::PgConnectOptions;
 
 use neha_host::HostStore;
@@ -73,7 +73,7 @@ fn unique_token() -> [u8; 32] {
 
 #[tokio::test]
 async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
-    use neha_space::postgres::schema::test_support::{
+    use neha_record_sql::postgres::schema::test_support::{
         compare_tables, index_expressions, normalize_expression, postgres_indexes, postgres_tables,
         sqlite_table_shape,
     };
@@ -184,7 +184,7 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
 
 #[tokio::test]
 async fn a_closed_space_can_be_purged_with_its_host_row() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL purge test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -214,7 +214,7 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
         .await
         .unwrap();
 
-    let token_before = neha_space::postgres::cluster::fencing_token_for_test(&pool, space)
+    let token_before = neha_record_sql::postgres::cluster::fencing_token_for_test(&pool, space)
         .await
         .unwrap();
     purge_space_for_test(&pool, space).await.unwrap();
@@ -232,7 +232,7 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
         assert_eq!(count, 0, "{table} still has rows for the purged Space");
     }
     tx.commit().await.unwrap();
-    let tombstone = neha_space::postgres::cluster::lease_for_test(&pool, space)
+    let tombstone = neha_record_sql::postgres::cluster::lease_for_test(&pool, space)
         .await
         .unwrap()
         .unwrap();
@@ -247,7 +247,7 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
 
 #[tokio::test]
 async fn concurrent_space_reservations_have_one_quota_winner() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL quota race test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -280,7 +280,7 @@ async fn concurrent_space_reservations_have_one_quota_winner() {
 
 #[tokio::test]
 async fn concurrent_space_reservations_obey_deployment_capacity() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL capacity race test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -308,14 +308,14 @@ async fn concurrent_space_reservations_obey_deployment_capacity() {
             || matches!(second, Err(neha_host::HostError::Capacity))
     );
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn hosting_maintenance_has_one_cross_process_owner() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL maintenance test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -344,7 +344,7 @@ async fn hosting_maintenance_has_one_cross_process_owner() {
     );
     drop(host);
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
@@ -353,7 +353,7 @@ async fn hosting_maintenance_has_one_cross_process_owner() {
 async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     use sqlx::Connection as _;
 
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool_shared_host(&url).await.unwrap();
@@ -416,7 +416,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
 async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
     use sqlx::Connection as _;
 
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, _schema) = test_pool_shared_host(&url).await.unwrap();
@@ -576,42 +576,45 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
 
 #[tokio::test]
 async fn control_pool_survives_a_full_business_pool() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL control-pool test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let max = neha_space::postgres::pool_max_connections() as usize;
+    let max = neha_record_sql::postgres::pool_max_connections() as usize;
     let (pool, schema) = test_pool(&url).await.unwrap();
-    let control_pool = neha_space::postgres::control_pool_from(&pool)
+    let control_pool = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let first = Id::new();
     let second = Id::new();
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         control_pool.clone(),
         "test".to_owned(),
         "default",
     )
     .await
     .unwrap();
-    let first_lease =
-        neha_space::postgres::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
-            .await
-            .unwrap();
+    let first_lease = neha_record_sql::postgres::lease::SpaceLease::acquire(
+        control_pool.clone(),
+        first,
+        node.clone(),
+    )
+    .await
+    .unwrap();
     let second_lease =
-        neha_space::postgres::lease::SpaceLease::acquire(control_pool.clone(), second, node)
+        neha_record_sql::postgres::lease::SpaceLease::acquire(control_pool.clone(), second, node)
             .await
             .unwrap();
     let host =
         neha_host::HostStore::open_postgres_with_control((*pool).clone(), control_pool.clone())
             .await
             .unwrap();
-    let first_permit = neha_space::postgres::space_semaphore(first)
+    let first_permit = neha_record_sql::postgres::space_semaphore(first)
         .clone()
         .acquire_owned()
         .await
         .unwrap();
-    let second_permit = neha_space::postgres::space_semaphore(second)
+    let second_permit = neha_record_sql::postgres::space_semaphore(second)
         .clone()
         .acquire_owned()
         .await
@@ -632,10 +635,10 @@ async fn control_pool_survives_a_full_business_pool() {
     .expect("maintenance must not wait for the full business pool");
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            neha_space::postgres::lease::renew_for_test(&first_lease)
+            neha_record_sql::postgres::lease::renew_for_test(&first_lease)
                 .await
                 .unwrap()
-                && neha_space::postgres::lease::renew_for_test(&second_lease)
+                && neha_record_sql::postgres::lease::renew_for_test(&second_lease)
                     .await
                     .unwrap()
         })
@@ -650,14 +653,14 @@ async fn control_pool_survives_a_full_business_pool() {
     drop(host);
     control_pool.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool(&url).await.unwrap();
@@ -769,8 +772,8 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     assert_eq!(
         space_after_start,
         (
-            neha_space::schema::SCHEMA_VERSION,
-            neha_space::schema::SCHEMA_VERSION
+            neha_record_sql::schema::SCHEMA_VERSION,
+            neha_record_sql::schema::SCHEMA_VERSION
         )
     );
     initialize(&admin).await.unwrap();
@@ -816,14 +819,14 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     drop(host);
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool(&url).await.unwrap();
@@ -866,14 +869,14 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
     drop(host);
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn postgres_host_v16_baseline_expands_landing_columns_without_advancing() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool(&url).await.unwrap();
@@ -921,14 +924,14 @@ async fn postgres_host_v16_baseline_expands_landing_columns_without_advancing() 
     assert_eq!(retained, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_commits_cleanly() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool(&url).await.unwrap();
@@ -980,7 +983,7 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
 
     drop(store);
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }

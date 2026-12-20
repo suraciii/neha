@@ -7,7 +7,6 @@
 use super::super::*;
 use super::test_support::*;
 use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
-use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::surface::{
     CommandCall, MessageSend, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
@@ -18,6 +17,7 @@ use neha_bot::process_sessions::LaunchSecrets;
 use neha_computer::{
     ActionResult, HostFrame, ProcessChunk, ProcessReply, ProcessScreen, ToolOutput,
 };
+use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 fn session() -> crate::identity::Session {
     crate::identity::Session {

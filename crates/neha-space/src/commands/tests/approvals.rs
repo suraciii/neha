@@ -3,10 +3,12 @@
 use super::super::fixtures::{TestSpace, account, bot_view, run_view};
 use super::super::*;
 use crate::identity::Session;
-use crate::state::{ApprovalView, BoardView, ChatView, GroupView, RunStatus, State, UserView};
 use neha::record::{BotAccess, ComputerSharing};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
+use neha_record::state::{
+    ApprovalView, BoardView, ChatView, GroupView, RunStatus, State, UserView,
+};
 use serde_json::{Value, json};
 
 const PRIVATE: &str = "/home/ada/private";

@@ -614,7 +614,7 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         .queue_run_for_test(bot, board, fixture.member_id);
     let token = fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat: board,
@@ -665,7 +665,7 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         .queue_run_for_test(bot, other_board, fixture.member_id);
     let other_token = fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat: other_board,
@@ -694,7 +694,7 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         .queue_run_for_test(bot, board, fixture.owner_id);
     let owner_bot_token = fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat: board,
@@ -736,7 +736,7 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
     );
     let subagent_token = fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: Some(subagent),
             bot,
             chat: board,
@@ -1045,7 +1045,7 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
         let running = &fixture.running;
         let member_id = fixture.member_id;
         let run = running.queue_run_for_test(bot, board, member_id);
-        let token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+        let token = running.issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat: board,

@@ -3,8 +3,6 @@
 pub(super) use super::super::fixtures::*;
 use super::super::*;
 pub(super) use crate::config::PluginsConfig;
-pub(super) use crate::state::{AccessView, ModelView, ProviderView, VaultView};
-pub(super) use crate::store::AppendRequest;
 pub(super) use neha::error::ErrorCode;
 pub(super) use neha::id::Id;
 pub(super) use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
@@ -15,6 +13,8 @@ pub(super) use neha::seq::Seq;
 pub(super) use neha::time::Timestamp;
 pub(super) use neha::vault::{MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultKind};
 pub(super) use neha_loop::Recorder;
+pub(super) use neha_record::state::{AccessView, ModelView, ProviderView, VaultView};
+pub(super) use neha_record_sql::store::AppendRequest;
 pub(super) use serde_json::{Value, json};
 pub(super) use std::collections::HashMap;
 pub(super) use std::sync::Mutex;
@@ -45,7 +45,7 @@ pub(super) fn recovering_state(
     first_calls: serde_json::Value,
     first_actions: &[(Id, &str, serde_json::Value)],
     second: Option<(serde_json::Value, Vec<(Id, &str, serde_json::Value, bool)>)>,
-) -> (crate::state::ReplayState, crate::state::RunView) {
+) -> (neha_record::state::ReplayState, neha_record::state::RunView) {
     let user = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -186,7 +186,7 @@ pub(super) fn recovering_state(
             }
         }
     }
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -202,7 +202,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         subagent: None,
         input: None,
         run: Id::new(),
-        chat: crate::state::ConversationView::Chat(chat),
+        chat: neha_record::state::ConversationView::Chat(chat),
         bot: bot.clone(),
         computer: bot.computer,
         acting,

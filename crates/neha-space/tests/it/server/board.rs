@@ -606,7 +606,7 @@ async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id
                 return runs.into_iter().map(|run| run.id).collect();
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -2504,7 +2504,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
                 return subagent;
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -4413,7 +4413,7 @@ async fn account_of(running: &Running, token: &str) -> neha_space::identity::Acc
 async fn make_primary_historically(running: &Running, bot: Id) {
     let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
     running
-        .append_for_test(neha_space::store::AppendRequest::new(
+        .append_for_test(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             format!("legacy-primary:{bot}"),
             vec![neha::record::EventDraft::new(

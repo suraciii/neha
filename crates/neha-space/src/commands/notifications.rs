@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::State;
+use neha_record::state::State;
 
 use super::{CommandContext, Outcome, append, replay_owned};
 

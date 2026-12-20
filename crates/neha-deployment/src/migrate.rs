@@ -15,12 +15,14 @@ use neha::id::Id;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPool};
 
+use neha_crypto::kek::{EnvKek, FileKek, KekProvider};
 use neha_host::store::schema::HOST_SHARED_TABLES;
 use neha_host::store::{
     DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION, valid_compute_pool,
 };
+use neha_record_sql::postgres;
+use neha_record_sql::schema::SCHEMA_VERSION;
 use neha_space::config::WorkspaceArchivePolicy;
-use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{
     SourceSpace, SpaceKeyConfig, SpaceMigrationOptions, TablePlan, copy_table, count_sqlite,
@@ -32,8 +34,6 @@ use neha_space::migration::{
     verify_runtime_identity, verify_space_read_only, verify_target_space_objects,
     verify_target_space_version, version_label,
 };
-use neha_space::postgres;
-use neha_space::schema::SCHEMA_VERSION;
 
 /// Host tables a stopped older source may predate.
 ///
@@ -250,7 +250,7 @@ async fn migrate_locked(
             }
             let dry_run_space_min = target_versions
                 .map(|versions| versions.space_min_reader_version)
-                .unwrap_or(neha_space::schema::SCHEMA_VERSION);
+                .unwrap_or(neha_record_sql::schema::SCHEMA_VERSION);
             for space in &source.spaces {
                 let space_plans = space
                     .build_plans(&mut transaction, dry_run_space_min)
@@ -979,8 +979,8 @@ mod tests {
     use neha::seq::Seq;
     use neha::time::Timestamp;
     use neha_host::HostStore;
-    use neha_space::store::postgres::PostgresStore;
-    use neha_space::store::{ProjectedStore, RecordBackend};
+    use neha_record_sql::store::postgres::PostgresStore;
+    use neha_record_sql::store::{ProjectedStore, RecordBackend};
     use neha_space::test_support::manifest_version;
     use neha_space::test_support::postgres::{
         RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
@@ -1748,7 +1748,7 @@ mod tests {
         async fn cleanup(self) {
             self.admin.close().await;
             self.runtime.close().await;
-            neha_space::postgres::drop_test_schema(&self.base, &self.schema)
+            neha_record_sql::postgres::drop_test_schema(&self.base, &self.schema)
                 .await
                 .unwrap();
         }
@@ -1825,7 +1825,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn invalid_targets_are_refused_before_any_target_write() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL migration refusal test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -1886,9 +1886,9 @@ mod tests {
                         "missing-v40" => &V40_TABLES,
                         "missing-v44" => &V44_TABLES,
                         "missing-v45" => &V45_TABLES,
-                        "missing-v50" => &neha_space::schema::V50_TABLES,
-                        "missing-v51" => &neha_space::schema::V51_TABLES,
-                        "missing-v52" => &neha_space::schema::V52_TABLES,
+                        "missing-v50" => &neha_record_sql::schema::V50_TABLES,
+                        "missing-v51" => &neha_record_sql::schema::V51_TABLES,
+                        "missing-v52" => &neha_record_sql::schema::V52_TABLES,
                         _ => unreachable!(),
                     };
                     for table in tables {
@@ -2044,7 +2044,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_sources_migrate_added_columns_and_compute_pools() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL host migration test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -2170,7 +2170,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_host_source_without_the_compute_ledger_migrates_with_billing_defaults() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL host billing test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -2286,7 +2286,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_host_deployment_with_two_spaces_migrates_authenticators() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL multi-space migration test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -2482,7 +2482,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expanded_host_targets_keep_baselines() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL expanded target test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -2616,7 +2616,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expanded_space_target_and_confirmed_authenticator_gate() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL expanded target test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -2719,7 +2719,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn space_source_versions_copy_v45_v38_data_and_refuse_v37() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL space source test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -2871,7 +2871,7 @@ mod tests {
                 .await
                 .unwrap();
         let has_actions_json =
-            neha_space::postgres::schema::column_exists(&mut tx, "runs", "actions_json")
+            neha_record_sql::postgres::schema::column_exists(&mut tx, "runs", "actions_json")
                 .await
                 .unwrap();
         tx.rollback().await.unwrap();
@@ -3038,7 +3038,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn untrusted_v38_sources_rebuild_projections_and_copy_auxiliary_rows() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL untrusted v38 test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -3178,7 +3178,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn old_and_empty_v38_sources_rebuild_missing_additive_projections() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL old v38 test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -3311,7 +3311,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_checksum_mismatch_rolls_back_the_space_transaction() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL checksum rollback test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -3374,7 +3374,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chunked_migration_commits_multiple_batches_and_cleans_up_on_error() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL chunked migration test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -3460,7 +3460,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn migration_derives_wakeups_from_standing_work_and_archive_ledger() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL wakeup migration test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -3631,7 +3631,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn master_keys_are_copied_rotated_or_sealed_and_load_through_secrets() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -3640,7 +3640,7 @@ mod tests {
         let source_kek = [0x11_u8; 32];
         let target_kek = [0x22_u8; 32];
         let source_master_key: [u8; 32] = seed.master_key.as_slice().try_into().unwrap();
-        let source_ciphertext = neha_space::kek::seal_master_key(
+        let source_ciphertext = neha_crypto::kek::seal_master_key(
             &source_kek,
             &seed.space.to_string(),
             &source_master_key,
@@ -3758,7 +3758,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn archive_enabled_migration_preserves_deadlines_and_archived_only_expanded_target() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -3910,7 +3910,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn archive_enabled_migration_preserves_inflight_deadlines_on_expanded_target() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -4026,7 +4026,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn certified_v57_source_copies_directly_into_v58_and_resumes_on_expanded_57_target() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
         let directory = tempfile::tempdir().unwrap();

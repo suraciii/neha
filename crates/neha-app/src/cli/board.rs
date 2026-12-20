@@ -5,12 +5,12 @@ use clap::{Args, Subcommand};
 use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupRole};
 use neha::surface::CommandCall;
+use neha_record::state::{BoardView, TaskView};
 use neha_space::commands::responses::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotContainerKind,
     BotTaskReadResult, BotTaskView, GroupCanvasSaveResult, TaskCreateResult, TaskPromoteResult,
     TaskStateResult, TaskUpdateResult,
 };
-use neha_space::state::{BoardView, TaskView};
 use std::io::IsTerminal as _;
 
 use super::escape_text;

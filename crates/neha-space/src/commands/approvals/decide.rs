@@ -1,8 +1,8 @@
 //! Answers one approval and records its consequences.
 
 use super::*;
-use crate::state::{ApprovalRefusal, ApprovalView};
 use neha::record::ApprovalScope;
+use neha_record::state::{ApprovalRefusal, ApprovalView};
 
 /// Answers an approval the acting User is shown.
 #[allow(clippy::too_many_arguments)]
@@ -34,7 +34,7 @@ pub(crate) async fn approval_decide(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.bots.contains_key(&projected.bot)
-            || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
+            || neha_record::state::StateAccess::container_kind(&*state, projected.chat).is_none()
         {
             return Err(ApiError::not_found("no such Approval"));
         }
@@ -53,8 +53,9 @@ pub(crate) async fn approval_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             answerable_group(&state, &view, account.id)?,
-            crate::state::StateAccess::is_solo_owner_container(&*state, view.chat, account.id)
-                && view.acting == account.id,
+            neha_record::state::StateAccess::is_solo_owner_container(
+                &*state, view.chat, account.id,
+            ) && view.acting == account.id,
             state
                 .computers
                 .get(&first_use_computer)
@@ -168,7 +169,7 @@ pub(crate) async fn approval_decide(
         neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
-            crate::state::waits::ExpirableWait::Approval(approval),
+            neha_record::state::waits::ExpirableWait::Approval(approval),
             current_approval.as_ref(),
             None,
         )
@@ -379,7 +380,7 @@ pub(crate) async fn approval_decide(
 /// later ones. The answer may then allow this action once only; the dispatch
 /// refuses the action itself when the settings differ.
 fn refuse_stale_ssh_lasting(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     view: &ApprovalView,
     lasting: bool,
 ) -> Result<(), ApiError> {
@@ -393,7 +394,7 @@ fn refuse_stale_ssh_lasting(
         computer
             .ssh
             .as_ref()
-            .map(|config| crate::ssh::settings_digest(config, &computer.workspace))
+            .map(|config| neha_ssh::settings_digest(config, &computer.workspace))
     });
     if current.as_deref() == Some(recorded) {
         return Ok(());
@@ -466,7 +467,7 @@ fn refuse_scoped_management_lasting(
 fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<bool, ApiError> {
     match state.approval_refusal(view, account) {
         // Both Board and Group decisions take the container lock.
-        None => Ok(crate::state::StateAccess::is_threaded_container(
+        None => Ok(neha_record::state::StateAccess::is_threaded_container(
             state, view.chat,
         )),
         Some(ApprovalRefusal::NotActing) => Err(ApiError::forbidden(

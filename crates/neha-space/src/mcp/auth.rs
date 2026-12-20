@@ -1,7 +1,7 @@
 //! The one rule that decides whether an anonymous MCP server needs a sign-in.
 
 use crate::config::OAuthClientConfig;
-use crate::state::McpServerView;
+use neha_record::state::McpServerView;
 
 /// Whether a server without a bearer must ask its reader to sign in.
 ///

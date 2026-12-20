@@ -386,7 +386,7 @@ command_specs! {
 /// caller may do. A role change writes both, but a crash between the two
 /// leaves the row behind, and this closes that gap for every command.
 fn account_with_recorded_role(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     account: &Account,
 ) -> Result<Account, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;

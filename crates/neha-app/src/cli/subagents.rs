@@ -6,10 +6,10 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
 use neha::surface::CommandCall;
+use neha_record::state::{ChatListEntry, GroupView};
 use neha_space::commands::responses::{
     BotListEntry, SubagentListResult, SubagentShowResult, SubagentStopResult,
 };
-use neha_space::state::{ChatListEntry, GroupView};
 
 use super::visible_text;
 use crate::client::{self, Credential};

@@ -11,11 +11,11 @@ use neha::usage::ComputePolicy;
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::*;
+use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels};
 use neha_space::server::{
     BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit,
 };
-use neha_space::state::{ModelView, ProviderView, legacy_thinking_levels};
 
 impl DeploymentRuntime {
     fn catalog_views(&self, catalog: DeploymentCatalog) -> DeploymentModelCatalog {

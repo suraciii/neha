@@ -2,14 +2,14 @@ use super::*;
 
 #[test]
 fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
-    neha_space::blobs::test_s3::block_on(async {
-        let Some(storage) = neha_space::blobs::test_s3::storage() else {
+    neha_blob::blobs::test_s3::block_on(async {
+        let Some(storage) = neha_blob::blobs::test_s3::storage() else {
             return;
         };
         let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
         let root_cookie = fixture.set_up().await;
         let bytes = b"the same bytes in both Spaces";
-        let digest = neha_space::blobs::digest(bytes);
+        let digest = neha::blob::digest(bytes);
         let mut expected = Vec::new();
 
         for name in ["First", "Second"] {
@@ -73,10 +73,7 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
 
         fixture._running.shutdown().await;
         expected.sort();
-        assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
-            expected
-        );
+        assert_eq!(neha_blob::blobs::test_s3::objects(&storage).await, expected);
     });
 }
 
@@ -690,7 +687,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .computers
         .insert(
             computer,
-            neha_space::state::ComputerView {
+            neha_record::state::ComputerView {
                 id: computer,
                 owner: account.id,
                 kind: "hosted".to_owned(),
@@ -2175,12 +2172,12 @@ async fn a_failed_database_purge_has_already_removed_public_page_snapshots() {
     let space = fixture.create_space(&root_cookie, "Public Purge").await;
     let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
     let address = space["address"].as_str().unwrap().to_owned();
-    let blobs = neha_space::blobs::Blobs::open(
+    let blobs = neha_blob::blobs::Blobs::open(
         &fixture._running.hosting.space_path(id).join("blobs"),
         &Storage::Local,
     )
     .unwrap();
-    let hash = neha_space::blobs::digest(b"public snapshot");
+    let hash = neha::blob::digest(b"public snapshot");
     blobs
         .put_public_page(&hash, bytes::Bytes::from_static(b"public snapshot"))
         .await
@@ -2401,14 +2398,14 @@ fn expired_space_purge_removes_only_its_s3_objects() {
         cookie: String,
     }
 
-    neha_space::blobs::test_s3::block_on(async {
-        let Some(storage) = neha_space::blobs::test_s3::storage() else {
+    neha_blob::blobs::test_s3::block_on(async {
+        let Some(storage) = neha_blob::blobs::test_s3::storage() else {
             return;
         };
         let fixture = Fixture::start_with_options(None, None, Storage::S3(storage.clone())).await;
         let root_cookie = fixture.set_up().await;
         let bytes = b"the same bytes in both Spaces";
-        let digest = neha_space::blobs::digest(bytes);
+        let digest = neha::blob::digest(bytes);
         let mut expected = Vec::new();
         let mut uploaded = Vec::new();
 
@@ -2476,10 +2473,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
             });
         }
         expected.sort();
-        assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
-            expected
-        );
+        assert_eq!(neha_blob::blobs::test_s3::objects(&storage).await, expected);
 
         let first = &uploaded[0];
         let second = &uploaded[1];
@@ -2491,7 +2485,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
             StatusCode::NO_CONTENT
         );
         assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
+            neha_blob::blobs::test_s3::objects(&storage).await,
             expected,
             "cold retention keeps the deleted Space's objects"
         );
@@ -2505,7 +2499,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                 .is_empty()
         );
         assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
+            neha_blob::blobs::test_s3::objects(&storage).await,
             expected,
             "a purge before the retention ends keeps the objects"
         );
@@ -2526,7 +2520,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
             bytes.len() as u64,
         )];
         assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
+            neha_blob::blobs::test_s3::objects(&storage).await,
             remaining
         );
         assert!(
@@ -2572,7 +2566,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                 .is_empty()
         );
         assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
+            neha_blob::blobs::test_s3::objects(&storage).await,
             remaining
         );
         fixture._running.shutdown().await;
@@ -2581,8 +2575,8 @@ fn expired_space_purge_removes_only_its_s3_objects() {
 
 #[test]
 fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
-    neha_space::blobs::test_s3::block_on(async {
-        let Some(storage) = neha_space::blobs::test_s3::storage() else {
+    neha_blob::blobs::test_s3::block_on(async {
+        let Some(storage) = neha_blob::blobs::test_s3::storage() else {
             return;
         };
         let mut unavailable = storage.clone();
@@ -2593,14 +2587,10 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
         let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
         let path = fixture._running.hosting.space_path(id);
         assert!(path.is_dir());
-        let digest = neha_space::blobs::digest(b"retained");
-        neha_space::blobs::test_s3::write_object(&storage.for_space(id), &digest, b"retained")
-            .await;
+        let digest = neha::blob::digest(b"retained");
+        neha_blob::blobs::test_s3::write_object(&storage.for_space(id), &digest, b"retained").await;
         let expected = [(format!("spaces/{id}/{}/{}", &digest[..2], digest), 8)];
-        assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
-            expected
-        );
+        assert_eq!(neha_blob::blobs::test_s3::objects(&storage).await, expected);
 
         assert_eq!(
             fixture
@@ -2634,10 +2624,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
             "deleted"
         );
         assert!(path.is_dir(), "the directory remains for the retry");
-        assert_eq!(
-            neha_space::blobs::test_s3::objects(&storage).await,
-            expected
-        );
+        assert_eq!(neha_blob::blobs::test_s3::objects(&storage).await, expected);
 
         let root = fixture._directory.path().to_path_buf();
         fixture._running.shutdown().await;
@@ -2679,7 +2666,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
         );
         assert!(!path.exists(), "the recovered purge removes the directory");
         assert!(
-            neha_space::blobs::test_s3::objects(&storage)
+            neha_blob::blobs::test_s3::objects(&storage)
                 .await
                 .is_empty()
         );
@@ -2950,7 +2937,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
             .computers
             .insert(
                 computer,
-                neha_space::state::ComputerView {
+                neha_record::state::ComputerView {
                     id: computer,
                     owner: account.id,
                     kind: "hosted".to_owned(),

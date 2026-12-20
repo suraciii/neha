@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 use neha::id::Id;
 use tokio::sync::broadcast;
 
-use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{DeploymentMode, SpaceConfig};
@@ -21,13 +20,14 @@ use crate::screens::Screens;
 use crate::seam::{DelegatedModels, HostedComputePricing, SessionAuthority, SpaceDirectory};
 use crate::secrets::Secrets;
 use crate::server::{FanoutRouter, PairingAttempts};
-use crate::ssh::SshPool;
 use crate::state::SharedRuntime;
-use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
+use neha_blob::blobs::Blobs;
 use neha_bot::automation::StandingControl;
 use neha_bot::expiry::Expiry;
 use neha_bot::run::RunQueue;
+use neha_record_sql::store::ProjectedStore;
+use neha_ssh::SshPool;
 
 use super::{CommandContext, Locks, McpToolsCache, PendingSignIn};
 
@@ -67,7 +67,7 @@ pub struct CommandPlane {
     #[doc(hidden)]
     pub store: Arc<ProjectedStore>,
     #[doc(hidden)]
-    pub state: crate::state::SharedState,
+    pub state: neha_record::state::SharedState,
     /// The Space's process-local runtime state: bound URL, Hosted Workspace
     /// roots, and Workspace reset marks.
     pub(crate) runtime: SharedRuntime,
@@ -139,7 +139,7 @@ pub struct CommandPlane {
     /// runs under a Hosting process.
     pub(crate) deployment_plugins: Option<Arc<dyn crate::seam::DeploymentPlugins>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
-    pub(crate) quota_reservations: Arc<crate::billing::QuotaReservations>,
+    pub(crate) quota_reservations: Arc<neha_record::billing::QuotaReservations>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
     /// The external HTTPS origin a Local Space also serves, when its operator
@@ -263,7 +263,7 @@ impl CommandPlane {
     pub(crate) async fn board_delivery_locked(
         &self,
         bot: Id,
-        child: &crate::state::RunView,
+        child: &neha_record::state::RunView,
     ) -> Result<super::board::DeliveryDecision, ApiError> {
         super::board::delivery_decision_locked(self, bot, child).await
     }

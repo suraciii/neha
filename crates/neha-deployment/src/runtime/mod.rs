@@ -28,14 +28,14 @@ use axum::http::StatusCode;
 use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_space::blobs::Blobs;
+use neha_blob::blobs::Blobs;
+#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
+use neha_net::proxy::ProxyConfig;
 #[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
 use neha_space::config::DeploymentPolicy;
 use neha_space::config::{AddressMode, Storage};
 #[allow(unused_imports)]
 pub(in crate::runtime) use neha_space::identity::SessionClient;
-#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
-use neha_space::proxy::ProxyConfig;
 use neha_space::server::ServerError;
 #[cfg(any(test, feature = "test-support"))]
 use neha_space::server::SpaceServer;
@@ -131,7 +131,7 @@ pub struct DeploymentRuntime {
     pub(crate) default_space_lock: tokio::sync::Mutex<()>,
     pub(crate) shared_transport: Arc<SharedTransport>,
     pub(crate) workers: neha_space::config::WorkerPlan,
-    pub(crate) kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
+    pub(crate) kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     pub(crate) containerized: bool,
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
@@ -571,7 +571,7 @@ pub mod test_support {
     /// Seals a test Authenticator seed with the production Host-key format.
     #[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
     pub fn seal_authenticator_seed(key: &[u8; 32], account: Id, seed: &[u8]) -> Vec<u8> {
-        neha_space::crypto::seal(
+        neha_crypto::crypto::seal(
             key,
             seed,
             &neha_host::control_plane::security::authenticator_aad(account),
@@ -1693,7 +1693,7 @@ impl DeploymentRuntime {
     #[cfg(all(test, feature = "postgres"))]
     pub(crate) fn install_cluster_node_for_test(
         &mut self,
-        node: Arc<neha_space::postgres::cluster::ClusterNode>,
+        node: Arc<neha_record_sql::postgres::cluster::ClusterNode>,
     ) {
         self.placement = SpacePlacement::cluster(Role::All, Some(node));
     }
@@ -2221,10 +2221,10 @@ impl DeploymentRuntime {
         let mut cluster_pool = None;
         #[cfg(feature = "postgres")]
         let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
-            neha_space::postgres::Database::Postgres(pools) => {
+            neha_record_sql::postgres::Database::Postgres(pools) => {
                 if hosts_spaces {
                     cluster_node = Some(
-                        neha_space::postgres::cluster::ClusterNode::start(
+                        neha_record_sql::postgres::cluster::ClusterNode::start(
                             (*pools.heartbeat).clone(),
                             addr.to_string(),
                             &pool_config.compute_pool,
@@ -2246,7 +2246,7 @@ impl DeploymentRuntime {
                     ));
                 (store, space_backend)
             }
-            neha_space::postgres::Database::Sqlite => {
+            neha_record_sql::postgres::Database::Sqlite => {
                 let store = HostStore::open(&config.root).await?;
                 let space_backend: Arc<dyn SpaceBackend> =
                     Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
@@ -2667,7 +2667,7 @@ impl DeploymentRuntime {
         host_key: [u8; 32],
         gateway_secret: &str,
         trusted_proxies: &str,
-        kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
+        kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     ) -> Result<RunningHosting, HostingError> {
         let pool_config = ComputePoolConfig::default();
         let workers =
@@ -2698,7 +2698,7 @@ impl DeploymentRuntime {
             None
         } else {
             Some(
-                neha_space::postgres::cluster::ClusterNode::start(
+                neha_record_sql::postgres::cluster::ClusterNode::start(
                     control.clone(),
                     addr.to_string(),
                     &pool_config.compute_pool,

@@ -3,7 +3,7 @@
 //! A write handler validates the caller and records the Conversation's
 //! events; a read handler projects what that caller may see. The Message send
 //! lives in `crate::dispatch::send`, its routing and access rules in
-//! `crate::conversation`, and shared record/replay helpers in the parent
+//! `neha_record::conversation`, and shared record/replay helpers in the parent
 //! module.
 
 use std::collections::HashSet;
@@ -20,15 +20,15 @@ use neha::seq::Seq;
 use neha::surface::{FileSummary, GroupCreate, GroupUpdate};
 use serde_json::json;
 
-use crate::blobs::{Blobs, BlobsError};
-use crate::conversation::access::require_group_bot_access;
-use crate::conversation::drafts::file_added;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{
+use neha_blob::blobs::{Blobs, BlobsError};
+use neha_record::conversation::access::require_group_bot_access;
+use neha_record::conversation::drafts::file_added;
+use neha_record::state::{
     ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State, StateAccess,
 };
-use crate::store::ProjectedStore;
+use neha_record_sql::store::ProjectedStore;
 
 use super::{
     CommandContext, FileUpload, Outcome, append, append_confirming, can_use_bot_or_not_found,
@@ -384,7 +384,7 @@ enum StopGroup {
 async fn end_group_runs(
     context: &CommandContext<'_>,
     group: Id,
-    select: impl Fn(&crate::state::RunView) -> bool,
+    select: impl Fn(&neha_record::state::RunView) -> bool,
 ) -> Result<
     (
         Vec<EventDraft>,
@@ -876,7 +876,7 @@ pub(crate) struct PreparedFile {
 
 /// Checks and stores a File without holding any Conversation or Bot lock.
 pub(crate) async fn prepare_file(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     blobs: &Blobs,
     owner: Id,
     chat: Id,
@@ -915,7 +915,7 @@ pub(crate) async fn prepare_file(
 /// upload stops at the File size limit with a `413` instead of buffering the
 /// body. The bytes are written before the record that names them.
 pub(crate) async fn prepare_file_stream<S>(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     blobs: &Blobs,
     owner: Id,
     chat: Id,
@@ -964,7 +964,7 @@ where
 /// corresponding Group or Bot lock across this permission check and append.
 pub(crate) async fn record_prepared_file(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     owner: Id,
     author: Author,
     chat: Id,
@@ -1328,7 +1328,7 @@ pub(crate) async fn group_canvas_save(
     };
     let at = context.expiry.clock().now();
     let updated_by = Author::User(account.id);
-    let mut result = serde_json::to_value(crate::state::CanvasView {
+    let mut result = serde_json::to_value(neha_record::state::CanvasView {
         revision,
         content: content.clone(),
         updated_at: at,
@@ -1353,7 +1353,7 @@ pub(crate) async fn group_canvas_save(
     let appended = context
         .store
         .append(
-            crate::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+            neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
                 .with_result(result.clone())
                 .with_at(at),
         )
@@ -1804,7 +1804,7 @@ pub(crate) async fn group_threads_list(
             .map(|snapshot| {
                 let background =
                     state.background_for_thread(group, snapshot.thread.id, Some(account.id));
-                crate::state::ThreadSummary {
+                neha_record::state::ThreadSummary {
                     thread: snapshot.thread,
                     status: snapshot.status,
                     background: Some(background),
@@ -1891,14 +1891,14 @@ fn validate_message_page_params(
 
 #[derive(serde::Serialize)]
 struct BorrowedMessagePage<'a> {
-    messages: &'a [crate::state::MessageView],
+    messages: &'a [neha_record::state::MessageView],
     has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     older_cursor: Option<Seq>,
 }
 
 fn borrowed_message_page<'a>(
-    messages: &'a [crate::state::MessageView],
+    messages: &'a [neha_record::state::MessageView],
     has_more: bool,
     forward: bool,
     single_message: bool,
@@ -1918,7 +1918,7 @@ fn borrowed_message_page<'a>(
 /// metadata so the caller can fetch the rest cleanly. Runs outside any `State`
 /// lock and inspects borrowed slices without cloning `MessageView`s per iteration.
 fn build_message_page(
-    messages: Vec<crate::state::MessageView>,
+    messages: Vec<neha_record::state::MessageView>,
     mut has_more: bool,
     forward: bool,
     single_message: bool,

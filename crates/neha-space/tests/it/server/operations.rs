@@ -198,7 +198,7 @@ async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
     assert!(
         first.contains(&format!(
             "schema_version=\"{}\"",
-            neha_space::schema::build_schema_version()
+            neha_record_sql::schema::build_schema_version()
         )),
         "a scrape names the Space's schema version: {first}"
     );

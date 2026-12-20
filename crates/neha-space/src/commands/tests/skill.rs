@@ -133,7 +133,7 @@ async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
         shown.result["scripts"],
         json!([{
             "name": "collect.sh",
-            "sha256": crate::blobs::digest(b"printf collected"),
+            "sha256": neha::blob::digest(b"printf collected"),
             "content": "printf collected",
         }])
     );
@@ -141,14 +141,14 @@ async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
         shown.result["references"],
         json!([{
             "name": "guides/runbook.md",
-            "sha256": crate::blobs::digest(b"Reference text."),
+            "sha256": neha::blob::digest(b"Reference text."),
         }])
     );
     assert_eq!(
         shown.result["assets"],
         json!([{
             "name": "logo.svg",
-            "sha256": crate::blobs::digest(b"<svg/>"),
+            "sha256": neha::blob::digest(b"<svg/>"),
         }])
     );
     assert_eq!(
@@ -162,7 +162,7 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
     let space = TestSpace::open().await;
     let owner = account(true);
     let skill = Id::new();
-    let expected = crate::blobs::digest(b"expected");
+    let expected = neha::blob::digest(b"expected");
     space
         .plane
         .blobs
@@ -209,7 +209,7 @@ async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
         .put_slice(content.as_bytes())
         .await
         .unwrap();
-    assert_eq!(sha256, crate::blobs::digest(content.as_bytes()));
+    assert_eq!(sha256, neha::blob::digest(content.as_bytes()));
     space
         .record(
             Id::new(),
@@ -417,7 +417,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     assert_eq!(shown.result["scripts"][0]["content"], json!("printf new"));
     assert_eq!(
         shown.result["scripts"][0]["sha256"],
-        json!(crate::blobs::digest(b"printf new"))
+        json!(neha::blob::digest(b"printf new"))
     );
     {
         let state = space.plane.state.read().unwrap();

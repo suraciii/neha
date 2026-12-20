@@ -37,7 +37,8 @@ async fn members_list_installed_packages() {
         None
     );
     let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
-    let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let replayed =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     neha_bot::error::BotError::apply(&replayed, &page.events).unwrap();
     assert_eq!(replayed.read().unwrap().plugins[0].source_identity, None);
 }
@@ -758,7 +759,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
         virtual_host: false,
         sse_kms_key_id: None,
     };
-    let remote = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+    let remote = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let mut context = space.context();
     context.blobs = &remote;
 
@@ -1230,7 +1231,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     };
     let sha256 = skill.scripts[0].sha256.clone();
     assert_eq!(
-        crate::blobs::digest(b"printf hi"),
+        neha::blob::digest(b"printf hi"),
         sha256,
         "the record names the script's bytes"
     );
@@ -2262,7 +2263,7 @@ async fn package_removal_serializes_with_rule_removal() {
             .count(),
         1
     );
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert!(replayed.rules.is_empty());
     assert!(replayed.plugins.is_empty());
@@ -2321,7 +2322,7 @@ async fn package_removal_serializes_with_rule_addition() {
             .iter()
             .all(|event| event.kind != EventKind::RuleAdded)
     );
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert!(replayed.rules.is_empty());
 }
@@ -2439,7 +2440,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
             }),
         ),
     ];
-    for index in 0..(crate::state::MAX_MCP_SERVERS - 1) {
+    for index in 0..(neha_record::state::MAX_MCP_SERVERS - 1) {
         drafts.push(EventDraft::new(
             EventKind::McpServerAdded,
             Author::User(admin.id),
@@ -2481,7 +2482,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
     assert_eq!(installed.result["servers"][0]["server"], json!(old_server));
     assert_eq!(
         space.plane.state.read().unwrap().mcps.len(),
-        crate::state::MAX_MCP_SERVERS
+        neha_record::state::MAX_MCP_SERVERS
     );
 }
 
@@ -2800,7 +2801,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
                 .collect::<Vec<_>>(),
         )
     };
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert_eq!(replayed.plugins, live_plugins);
     assert_eq!(replayed.mcps, live_mcps);
@@ -5185,7 +5186,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
                 .users
                 .insert(
                     admin.id,
-                    crate::state::UserView {
+                    neha_record::state::UserView {
                         id: admin.id,
                         display_name: "Admin".to_owned(),
                         role: neha::role::Role::Member,
@@ -5320,7 +5321,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
                 .users
                 .insert(
                     admin.id,
-                    crate::state::UserView {
+                    neha_record::state::UserView {
                         id: admin.id,
                         display_name: "Admin".to_owned(),
                         role: neha::role::Role::Member,
@@ -5611,7 +5612,8 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         "an installed built-in package lists its icon: {}",
         listed.result[0]["icon"]
     );
-    let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let replayed =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     neha_bot::error::BotError::apply(&replayed, &page.events).unwrap();
     assert_eq!(
         replayed.read().unwrap().plugins[0]
@@ -5825,7 +5827,7 @@ async fn an_index_preview_rechecks_the_role_after_its_fetch() {
                 .users
                 .insert(
                     admin_id,
-                    crate::state::UserView {
+                    neha_record::state::UserView {
                         id: admin_id,
                         display_name: "Admin".to_owned(),
                         role: neha::role::Role::Member,
@@ -6451,7 +6453,7 @@ async fn plugin_list_omits_an_icon_it_cannot_read_or_one_past_the_bound() {
         .create_new(true)
         .open(&stored)
         .unwrap();
-    file.set_len(crate::blobs::MAX_PLUGIN_ARCHIVE_BYTES + 1)
+    file.set_len(neha_blob::blobs::MAX_PLUGIN_ARCHIVE_BYTES + 1)
         .unwrap();
 
     let listed = plugin_list(&context, &admin).await.unwrap();

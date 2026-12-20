@@ -4,15 +4,19 @@
 //! bytes, Computer workspaces, logs, and the scratch directories a running
 //! Space needs.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use neha::id::Id;
+use neha_record::ownership::OwnershipGuard;
+use neha_record::store_error::StoreError;
+use neha_record_sql::store::StoreDbPath;
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub use crate::schema::SCHEMA_VERSION;
+pub use neha_record_sql::schema::SCHEMA_VERSION;
 
 /// The file name of the Space's database inside `db`.
 pub const DATABASE_FILE: &str = "neha.sqlite3";
@@ -257,6 +261,18 @@ impl Home {
     #[must_use]
     pub fn bot_workspace_dir(&self, computer: Id, bot: Id) -> PathBuf {
         self.workspace_dir(computer).join(bot.to_string())
+    }
+}
+
+impl StoreDbPath for Home {
+    fn store_db_path(&self) -> Cow<'_, Path> {
+        Cow::Owned(self.db_path())
+    }
+}
+
+impl OwnershipGuard for HomeLock {
+    fn assert_live(&self) -> Result<(), StoreError> {
+        Ok(())
     }
 }
 

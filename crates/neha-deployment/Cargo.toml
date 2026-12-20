@@ -13,8 +13,11 @@ layer = "app"
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
 test-support = [
+    "neha-blob/test-support",
     "neha-host/test-support",
     "neha-net/test-support",
+    "neha-record/test-support",
+    "neha-record-sql/test-support",
     "neha-space/test-support",
     "neha-channel/test-support",
     "neha-supervisor-client/test-support",
@@ -22,6 +25,7 @@ test-support = [
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = [
+    "neha-record-sql/postgres",
     "neha-host/postgres",
     "neha-space/postgres",
     "neha-sql/postgres",
@@ -38,12 +42,15 @@ data-encoding.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
+neha-blob = { path = "../neha-blob" }
 neha-channel = { path = "../neha-channel" }
 neha-crypto = { path = "../neha-crypto" }
 neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
 neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
+neha-record = { path = "../neha-record" }
+neha-record-sql = { path = "../neha-record-sql" }
 neha-space = { path = "../neha-space" }
 neha-sql = { path = "../neha-sql" }
 neha-supervisor-client = { path = "../neha-supervisor-client" }
@@ -63,9 +70,11 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+neha-blob = { path = "../neha-blob", features = ["test-support"] }
 neha-computer = { path = "../neha-computer" }
 neha-host = { path = "../neha-host", features = ["test-support"] }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
+neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 p256.workspace = true

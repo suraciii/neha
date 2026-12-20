@@ -9,8 +9,8 @@ use serde_json::json;
 use super::super::preferences::{preference_list, space_review_model_set};
 use super::test_support::*;
 use crate::identity::Account;
-use crate::state::{ModelView, ProviderView};
 use neha::usage::ProviderScope;
+use neha_record::state::{ModelView, ProviderView};
 
 fn account_with(id: Id, role: Role) -> Account {
     Account {

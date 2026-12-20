@@ -2554,7 +2554,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             chat_messages.len(),
         )
     };
-    assert_eq!(status, neha_space::state::RunStatus::Failed);
+    assert_eq!(status, neha_record::state::RunStatus::Failed);
     assert!(started.is_none());
     assert!(kept_bot);
     // A quiet check posts nothing: its failure is the Run's end alone.
@@ -2793,7 +2793,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             .expect("the cancelled Run is projected");
         assert_eq!(
             cancelled_run.status,
-            neha_space::state::RunStatus::Cancelled
+            neha_record::state::RunStatus::Cancelled
         );
         assert!(cancelled_run.actions.is_empty());
         {

@@ -10,8 +10,8 @@ use neha_loop::tools::{LibraryKind, LibrarySearchCall, MemoryCall};
 use serde_json::{Value, json};
 
 use crate::home::Home;
-use crate::store::{AppendRequest, ProjectedStore, Store};
 use neha_bot::run::{HistoryScope, McpCatalog, answer, group_refusal_for_test};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 /// An instant `seconds` after the Unix epoch.
 fn at(seconds: i64) -> Timestamp {
@@ -27,7 +27,7 @@ fn draft(kind: EventKind, author: Author, data: Value) -> EventDraft {
 struct LibrarySpace {
     _directory: tempfile::TempDir,
     projected: Arc<ProjectedStore>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     owner: Id,
     member: Id,
     scout: Id,

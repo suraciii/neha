@@ -15,8 +15,8 @@ use neha::cluster::GatewaySignature;
 use neha::id::Id;
 #[cfg(feature = "postgres")]
 use neha::role::Role as SpaceRole;
+use neha_net::proxy::ProxyConfig;
 use neha_space::config::Storage;
-use neha_space::proxy::ProxyConfig;
 use neha_space::space_backend::{
     DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError,
 };
@@ -899,7 +899,7 @@ impl PgFixture {
     }
 
     async fn open_with(shared: bool) -> Option<Self> {
-        let url = neha_space::postgres::test_database_url()?;
+        let url = neha_record_sql::postgres::test_database_url()?;
         let directory = tempfile::tempdir().unwrap();
         let (pool, schema) = if shared {
             crate::postgres::test_pool_shared_host(&url).await.unwrap()
@@ -990,7 +990,7 @@ impl PgFixture {
         control.close().await;
         admin.close().await;
         if let Some((url, schema)) = cleanup {
-            neha_space::postgres::drop_test_schema(&url, &schema)
+            neha_record_sql::postgres::drop_test_schema(&url, &schema)
                 .await
                 .unwrap();
         }
@@ -1026,7 +1026,7 @@ impl PgFixture {
     }
 
     async fn seed_node(&self, pod: uuid::Uuid, addr: &str, compute_pool: &str) {
-        let label = neha_space::schema::schema_build_label();
+        let label = neha_record_sql::schema::schema_build_label();
         self.seed_node_with_app_version(pod, addr, compute_pool, Some(&label))
             .await;
     }
@@ -1071,7 +1071,7 @@ impl PgFixture {
     }
 
     async fn set_owner(&self, space: Id, pod: uuid::Uuid, epoch: i64) {
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&self.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&self.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -1434,7 +1434,7 @@ async fn a_fenced_remote_control_still_names_the_original_owner_pod() {
         .await
         .unwrap();
     assert_eq!(epoch, 2);
-    let lease = neha_space::postgres::cluster::lease_for_test(&fixture.pool, space)
+    let lease = neha_record_sql::postgres::cluster::lease_for_test(&fixture.pool, space)
         .await
         .unwrap()
         .unwrap();
@@ -1999,7 +1999,7 @@ async fn worker_cleanup_retry_touches_only_this_pools_spaces() {
         .seed_space(pool_b, "cleanup-b", &fixture.pool_b, "disabled")
         .await;
     for space in [pool_a, pool_b] {
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -2012,7 +2012,7 @@ async fn worker_cleanup_retry_touches_only_this_pools_spaces() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -2123,7 +2123,7 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
         .seed_space(pool_b, "wake-b", &fixture.pool_b, "active")
         .await;
     for space in [pool_a, pool_b] {
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -2142,7 +2142,7 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
         .gateway_url
         .set(gateway.base.clone())
         .unwrap();
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:1".to_owned(),
         &fixture.pool_a,
@@ -2164,7 +2164,7 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
     assert_eq!(calls[0].path, format!("/internal/spaces/{pool_a}/wake"));
     assert!(calls[0].signature_valid);
     assert_eq!(
-        neha_space::postgres::cluster::next_wakeup(&fixture.pool, pool_b)
+        neha_record_sql::postgres::cluster::next_wakeup(&fixture.pool, pool_b)
             .await
             .unwrap(),
         Some(neha::time::Timestamp::from_microseconds(1).unwrap()),
@@ -2183,7 +2183,7 @@ async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
         .seed_space(space, "slow-wake", &fixture.pool_a, "active")
         .await;
     {
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -2196,7 +2196,7 @@ async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
         .unwrap();
         tx.commit().await.unwrap();
     }
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:1".to_owned(),
         &fixture.pool_a,
@@ -2228,7 +2228,7 @@ async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
 
 #[cfg(feature = "postgres")]
 async fn seed_due_wakeup(pool: &sqlx::PgPool, space: Id) {
-    let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(pool, space)
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(pool, space)
         .await
         .unwrap();
     sqlx::query(
@@ -2244,7 +2244,7 @@ async fn seed_due_wakeup(pool: &sqlx::PgPool, space: Id) {
 
 #[cfg(feature = "postgres")]
 async fn clear_due_wakeup(pool: &sqlx::PgPool, space: Id) {
-    let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(pool, space)
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(pool, space)
         .await
         .unwrap();
     sqlx::query("DELETE FROM space_next_wakeups WHERE space_id = $1")
@@ -2312,7 +2312,7 @@ async fn a_fenced_rejoin_cancels_a_paused_wake_and_retries_next_scan() {
         .seed_space(space, "cancelled-wake", &fixture.pool_a, "active")
         .await;
     seed_due_wakeup(&fixture.pool, space).await;
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:1".to_owned(),
         &fixture.pool_a,
@@ -2377,7 +2377,7 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
         pauses.push((space, reached, release));
         spaces.push(space);
     }
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:1".to_owned(),
         &fixture.pool_a,
@@ -2471,7 +2471,7 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
         let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
         pauses.push((space, reached, release));
     }
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:1".to_owned(),
         &fixture.pool_a,
@@ -2621,15 +2621,16 @@ async fn compute_pool_lock_keys_isolate_pools_and_keep_the_default_key() {
     .unwrap();
     assert!(legacy_acquired);
     assert!(
-        neha_space::postgres::cluster::try_wake_scanner_lock(&fixture.pool, "default")
+        neha_record_sql::postgres::cluster::try_wake_scanner_lock(&fixture.pool, "default")
             .await
             .unwrap()
             .is_none(),
         "the default wake scanner keeps the N-1 lock key"
     );
-    let other_pool = neha_space::postgres::cluster::try_wake_scanner_lock(&fixture.pool, "pool-a")
-        .await
-        .unwrap();
+    let other_pool =
+        neha_record_sql::postgres::cluster::try_wake_scanner_lock(&fixture.pool, "pool-a")
+            .await
+            .unwrap();
     assert!(
         other_pool.is_some(),
         "another pool's wake scanner is independent of the default key"
@@ -2646,7 +2647,7 @@ async fn a_wrong_pool_space_never_claims_a_lease_or_reaches_the_supervisor() {
         return;
     };
     let supervisor = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
-    let node = neha_space::postgres::cluster::ClusterNode::start(
+    let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
         "127.0.0.1:7337".to_owned(),
         &fixture.pool_a,
@@ -2707,7 +2708,7 @@ async fn a_wrong_pool_space_never_claims_a_lease_or_reaches_the_supervisor() {
         );
     }
     assert!(
-        neha_space::postgres::cluster::lease_for_test(&fixture.pool, space)
+        neha_record_sql::postgres::cluster::lease_for_test(&fixture.pool, space)
             .await
             .unwrap()
             .is_none(),
@@ -3620,7 +3621,7 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
         cp.space_backend = backend;
     });
-    let space_version = neha_space::schema::SCHEMA_VERSION;
+    let space_version = neha_record_sql::schema::SCHEMA_VERSION;
     let host_version = neha_host::HOST_SCHEMA_VERSION;
     // The test fixture starts fully contracted: the first allocation succeeds.
     let first = fixture
@@ -3630,7 +3631,7 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
         .unwrap();
     assert_eq!(first.compute_pool, "pool-a");
 
-    let compute_pools_space = neha_space::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
+    let compute_pools_space = neha_record_sql::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
     for (space_v, space_min, host_v, host_min) in [
         (
             space_version,
@@ -4253,7 +4254,7 @@ async fn concurrent_reservations_follow_one_lock_order() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_change_locks_never_starve_the_business_pool() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
     let directory = tempfile::tempdir().unwrap();

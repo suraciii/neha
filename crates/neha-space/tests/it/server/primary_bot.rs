@@ -592,7 +592,7 @@ async fn a_legacy_zero_bot_member_restores_neha_once() {
     let restored_bot: Id = serde_json::from_value(first[0]["id"].clone()).unwrap();
     assert_ne!(restored_bot, old_bot);
 
-    let restore_command = neha_space::state::primary_bot_restore_command(eve);
+    let restore_command = neha_record::state::primary_bot_restore_command(eve);
     let events = record_events(&restarted).await;
     let restore_events: Vec<_> = events
         .iter()

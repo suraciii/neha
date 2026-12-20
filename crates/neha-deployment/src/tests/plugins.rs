@@ -665,7 +665,7 @@ async fn oauth_client_override_materializes_seeds_and_keeps_omitted_secrets() {
     let sealed = record.sealed_client_secret.expect("a sealed client secret");
     assert_ne!(sealed, b"seed-secret");
     assert_eq!(
-        neha_space::crypto::open(&seeded.hosting.cp.key, &sealed, &secret_aad(stored_id))
+        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, &secret_aad(stored_id))
             .expect("the sealed secret opens"),
         b"seed-secret"
     );
@@ -756,13 +756,13 @@ async fn creating_and_updating_oauth_clients_seals_secrets_and_clears_them_for_p
     assert_ne!(sealed, b"top-secret");
     let aad = secret_aad(created_id);
     assert_eq!(
-        neha_space::crypto::open(&seeded.hosting.cp.key, &sealed, &aad)
+        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, &aad)
             .expect("the sealed secret opens with the client's AAD"),
         b"  top-secret  ",
         "a client secret is opaque bytes, so its surrounding spaces stay part of it"
     );
     assert!(
-        neha_space::crypto::open(&seeded.hosting.cp.key, &sealed, b"wrong aad").is_err(),
+        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, b"wrong aad").is_err(),
         "the secret is bound to its client id"
     );
 
@@ -1126,7 +1126,7 @@ async fn admin_plugin_and_oauth_routes_round_trip_for_hosted_operator() {
     let sealed = record.sealed_client_secret.expect("a sealed client secret");
     assert_ne!(sealed, b"route-secret");
     assert_eq!(
-        neha_space::crypto::open(
+        neha_crypto::crypto::open(
             &fixture._running.hosting.cp.key,
             &sealed,
             &secret_aad(parsed_id)
@@ -1218,7 +1218,7 @@ async fn admin_plugin_and_oauth_routes_round_trip_for_hosted_operator() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe() {
-    let Some(url) = neha_space::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL plugin settings test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
@@ -1310,7 +1310,7 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
     assert!(stored.oauth_clients.is_empty());
 
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }

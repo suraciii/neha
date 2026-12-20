@@ -4,8 +4,8 @@ use anyhow::{Result, bail};
 use neha::id::Id;
 use neha::record::BotAccess;
 use neha::surface::CommandCall;
+use neha_record::state::UserView;
 use neha_space::commands::responses::BotShowResult;
-use neha_space::state::UserView;
 
 use crate::client;
 use crate::client::Credential;

@@ -12,8 +12,8 @@ pub(crate) mod schema;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 
+use neha_record_sql::postgres::{Database, PostgresError, open_database_with_init};
 use neha_space::config::{DeploymentMode, Storage};
-use neha_space::postgres::{Database, PostgresError, open_database_with_init};
 use sqlx::postgres::PgPool;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
@@ -25,14 +25,14 @@ pub(crate) use schema::{
 pub use schema::{initialize, initialize_connection};
 
 #[cfg(any(test, feature = "test-support"))]
-pub use neha_space::postgres::{control_pool_from, test_admin_pool, test_database_url};
+pub use neha_record_sql::postgres::{control_pool_from, test_admin_pool, test_database_url};
 
 /// Returns the Host schema version this build claims to understand, tracking
-/// any test override applied to [`neha_space::schema::build_schema_version`].
+/// any test override applied to [`neha_record_sql::schema::build_schema_version`].
 #[must_use]
 pub fn host_build_schema_version() -> i64 {
-    let space = neha_space::schema::build_schema_version();
-    (neha_host::HOST_SCHEMA_VERSION - (neha_space::schema::SCHEMA_VERSION - space)).max(1)
+    let space = neha_record_sql::schema::build_schema_version();
+    (neha_host::HOST_SCHEMA_VERSION - (neha_record_sql::schema::SCHEMA_VERSION - space)).max(1)
 }
 
 /// Opens and schema-checks the Host and Space PostgreSQL database from a
@@ -91,11 +91,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         }
         key
     };
-    neha_space::postgres::verify_schema_versions(pool).await?;
+    neha_record_sql::postgres::verify_schema_versions(pool).await?;
     let mut connection = pool.acquire().await?;
     let supported = host_build_schema_version();
     let current = neha_host::HOST_SCHEMA_VERSION;
-    let found = neha_space::postgres::verify_version_table(
+    let found = neha_record_sql::postgres::verify_version_table(
         &mut connection,
         "host_schema",
         supported,
@@ -152,7 +152,7 @@ mod shared_host_verify_cache {
 /// Creates an isolated Space + Host schema and runtime pool for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
-    neha_space::postgres::test_pool_with(url, |connection| {
+    neha_record_sql::postgres::test_pool_with(url, |connection| {
         Box::pin(schema::initialize_connection(connection))
     })
     .await
@@ -163,7 +163,7 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
-    neha_space::postgres::test_pool_shared_with(url, |connection| {
+    neha_record_sql::postgres::test_pool_shared_with(url, |connection| {
         Box::pin(schema::initialize_connection(connection))
     })
     .await
@@ -180,15 +180,15 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
 pub async fn test_pool_shared_host(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     let schema = format!(
         "neha_test_host_shared_v{}_{}",
-        neha_space::schema::SCHEMA_VERSION,
+        neha_record_sql::schema::SCHEMA_VERSION,
         neha_host::HOST_SCHEMA_VERSION
     );
-    neha_space::postgres::test_pool_shared_schema_with(
+    neha_record_sql::postgres::test_pool_shared_schema_with(
         url,
         &schema,
         734_220_007,
         &[
-            ("neha_schema", neha_space::schema::SCHEMA_VERSION),
+            ("neha_schema", neha_record_sql::schema::SCHEMA_VERSION),
             ("host_schema", neha_host::HOST_SCHEMA_VERSION),
         ],
         &["events"],
@@ -334,7 +334,7 @@ mod tests {
     use super::{
         initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
     };
-    use neha_space::postgres::drop_test_schema;
+    use neha_record_sql::postgres::drop_test_schema;
 
     #[tokio::test]
     async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
@@ -357,8 +357,8 @@ mod tests {
         assert_eq!(
             space,
             (
-                neha_space::schema::SCHEMA_VERSION,
-                neha_space::schema::SCHEMA_VERSION
+                neha_record_sql::schema::SCHEMA_VERSION,
+                neha_record_sql::schema::SCHEMA_VERSION
             )
         );
         assert_eq!(
@@ -370,7 +370,7 @@ mod tests {
         );
 
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(neha_space::schema::SCHEMA_VERSION - 1)
+            .bind(neha_record_sql::schema::SCHEMA_VERSION - 1)
             .execute(&admin)
             .await
             .unwrap();
@@ -388,8 +388,8 @@ mod tests {
         assert_eq!(
             expanded,
             (
-                neha_space::schema::SCHEMA_VERSION - 1,
-                neha_space::schema::SCHEMA_VERSION - 1
+                neha_record_sql::schema::SCHEMA_VERSION - 1,
+                neha_record_sql::schema::SCHEMA_VERSION - 1
             )
         );
         assert_eq!(
@@ -418,8 +418,8 @@ mod tests {
             .unwrap();
         assert!(matches!(
             verify_schema_versions(&pool).await,
-            Err(neha_space::postgres::PostgresError::Schema(
-                neha_space::schema::SchemaError::TooNew { found: 99_999, .. }
+            Err(neha_record_sql::postgres::PostgresError::Schema(
+                neha_record_sql::schema::SchemaError::TooNew { found: 99_999, .. }
             ))
         ));
         sqlx::query("UPDATE host_schema SET version = $1")

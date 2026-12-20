@@ -8,7 +8,7 @@ use neha::surface::GroupCreate;
 /// Issues the run token a Bot's shell carries for one Container.
 fn bot_pull_token(running: &Running, bot: Id, container: Id, acting: Id) -> (Id, String) {
     let run = running.queue_run_for_test(bot, container, acting);
-    let token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat: container,
@@ -453,7 +453,7 @@ async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
         restored.error = None;
         state.runs.insert(run, restored);
     }
-    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat: group,

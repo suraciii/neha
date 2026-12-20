@@ -824,7 +824,7 @@ fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
 fn group_bot_token(fixture: &GroupFixture, bot: Id, run: Id) -> String {
     fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat: fixture.group,
@@ -890,7 +890,7 @@ fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, _run: Id) -> (Str
         .queue_run_for_test(bot, chat, fixture.owner_id);
     let token = fixture
         .running
-        .issue_bot_token_for_test(neha_space::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat,

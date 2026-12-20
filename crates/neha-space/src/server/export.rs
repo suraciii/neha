@@ -79,7 +79,7 @@ pub(super) async fn export_space(
         space_id,
         name,
         address: String::new(),
-        schema_version: crate::schema::SCHEMA_VERSION,
+        schema_version: neha_record_sql::schema::SCHEMA_VERSION,
         host_schema_version: SPACE_EXPORT_HOST_SCHEMA_VERSION,
     };
     let tmp_dir = server.home.root().join("tmp");

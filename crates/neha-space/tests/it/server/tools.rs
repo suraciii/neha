@@ -341,7 +341,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
             .map(|run| run.status);
         if matches!(
             status,
-            Some(neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed)
+            Some(neha_record::state::RunStatus::Succeeded | neha_record::state::RunStatus::Failed)
         ) {
             break;
         }
@@ -358,7 +358,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
             .unwrap();
         assert_eq!(
             finished.status,
-            neha_space::state::RunStatus::Succeeded,
+            neha_record::state::RunStatus::Succeeded,
             "the verified write lets the run continue: {:?}",
             finished.error
         );

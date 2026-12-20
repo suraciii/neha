@@ -369,7 +369,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
     // every other answer.
     let sha256: String = serde_json::from_value(files[0].data["sha256"].clone()).unwrap();
     let bytes = running.test_fields().blobs.get(&sha256).await.unwrap();
-    assert_eq!(neha_space::blobs::digest(&bytes), sha256);
+    assert_eq!(neha::blob::digest(&bytes), sha256);
     let stored = String::from_utf8(bytes).unwrap();
     assert!(stored.contains("the app"));
     assert!(stored.contains("[redacted]"));

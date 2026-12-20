@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 use neha::surface::{BotUpdate, CommandCall};
+use neha_record::state::BotView;
 use neha_space::commands::responses::{BotShowResult, BotUpdateResult};
-use neha_space::state::BotView;
 
 use super::owns_bot;
 use crate::client;
@@ -240,7 +240,7 @@ mod tests {
     use clap::Parser as _;
     use neha::id::Id;
     use neha::record::BotAccess;
-    use neha_space::state::{BotUsage, BotView};
+    use neha_record::state::{BotUsage, BotView};
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
@@ -567,7 +567,7 @@ mod tests {
         view.granted_computers = vec![granted];
         view.computer_access.insert(
             granted,
-            neha_space::state::ComputerAccess {
+            neha_record::state::ComputerAccess {
                 full_access: true,
                 grants: vec!["/srv/repo".to_owned()],
                 read_grants: Vec::new(),

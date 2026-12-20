@@ -675,7 +675,7 @@ mod channel_inbound_route_tests {
         });
         crate::runtime::with_control_plane_mut(hosting, |cp| {
             cp.proxy =
-                neha_space::proxy::ProxyConfig::cluster_for_test("gateway-secret", "127.0.0.1/32")
+                neha_net::proxy::ProxyConfig::cluster_for_test("gateway-secret", "127.0.0.1/32")
                     .expect("the Cluster proxy policy");
         });
     }

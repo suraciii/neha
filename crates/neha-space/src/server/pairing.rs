@@ -15,9 +15,9 @@ use serde_json::Value;
 
 pub use crate::identity::PairingAttempts;
 use crate::identity::PairingState;
-use crate::store::AppendRequest;
-use crate::ticket::{self, TicketError};
+use crate::identity::ticket::{self, TicketError};
 use neha::diagnostics::scrub_error;
+use neha_record_sql::store::AppendRequest;
 
 use super::proxy::local_ticket_only;
 use super::{ApiError, Authed, SpaceServer, identity_error};

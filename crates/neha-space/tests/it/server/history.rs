@@ -9,7 +9,7 @@ use super::*;
 /// projection keeps the Run for the later status wait.
 async fn wait_for_child(running: &Running, chat: Id) -> Id {
     for _ in 0..500 {
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -513,7 +513,7 @@ async fn a_library_search_finds_the_bots_own_pages_and_files_without_an_approval
     // The Bot delivered a Page and a File to its Chat through its own run
     // token, as a real Run does.
     let run = running.queue_run_for_test(bot, chat, acting);
-    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,

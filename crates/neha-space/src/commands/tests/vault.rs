@@ -669,7 +669,10 @@ async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
         assert_eq!(view.label, "Site API key");
         assert_eq!(view.hint, "Use it to call the site.");
         assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
-        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
+        assert_eq!(
+            state.runs[&run].status,
+            neha_record::state::RunStatus::Running
+        );
         assert_eq!(state.runs[&run].vault_request, Some(request));
     }
     {
@@ -999,7 +1002,7 @@ async fn a_replaced_unreadable_historical_value_withholds_the_output() {
                 .acting(owner),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed: new_sealed,
@@ -1067,7 +1070,7 @@ async fn a_historical_value_whose_generation_changed_while_read_withholds() {
                 .acting(owner),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed: new_sealed,
@@ -1319,7 +1322,7 @@ async fn a_declined_request_resumes_the_run_and_the_queue_continues() {
     {
         let state = space.plane.state.read().unwrap();
         let resumed = state.runs.get(&run).expect("the resumed run");
-        assert_eq!(resumed.status, crate::state::RunStatus::Running);
+        assert_eq!(resumed.status, neha_record::state::RunStatus::Running);
         assert_eq!(resumed.vault_request, None);
         assert!(state.vault.is_empty());
     }
@@ -1667,7 +1670,7 @@ async fn a_vault_last_use_survives_a_replay() {
 
     // A replay derives the same state from the record: the use is not a
     // record event of its own, the projection rebuilds it.
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
 
     assert_eq!(replayed.vault_last_use(entry), Some(expected));
@@ -1774,7 +1777,10 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
         "the card stays"
     );
     let state = space.plane.state.read().unwrap();
-    assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+    assert_eq!(
+        state.runs[&run].status,
+        neha_record::state::RunStatus::Waiting
+    );
     assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
 }
 
@@ -2765,7 +2771,11 @@ fn vault_resume_state(
     requested_call: &str,
     requested_index: u32,
     saved: bool,
-) -> (crate::state::ReplayState, crate::state::RunView, Id) {
+) -> (
+    neha_record::state::ReplayState,
+    neha_record::state::RunView,
+    Id,
+) {
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -2910,7 +2920,7 @@ fn vault_resume_state(
             10,
         ));
     }
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -3082,7 +3092,7 @@ fn an_old_refused_vault_call_replays_its_failed_action() {
 #[test]
 fn a_credential_request_is_checked_against_the_vault() {
     let owner = Id::new();
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3097,7 +3107,7 @@ fn a_credential_request_is_checked_against_the_vault() {
 
     let bot = Id::new();
     fn request(
-        state: &crate::state::ReplayState,
+        state: &neha_record::state::ReplayState,
         owner: Id,
         bot: Id,
         kind: VaultKind,
@@ -3512,7 +3522,7 @@ async fn an_unreadable_value_is_left_out_of_only_its_action() {
     );
     assert_eq!(
         space.plane.state.read().unwrap().runs[&run].status,
-        crate::state::RunStatus::Running,
+        neha_record::state::RunStatus::Running,
         "an unreadable entry does not end the run"
     );
     let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
@@ -3938,7 +3948,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         Ok(vec![value.to_owned()])
     );
 
-    let action = crate::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "write_file".to_owned(),
@@ -4074,7 +4084,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     // The entry is unreadable, and the Computer's own read error echoes the
     // value: that answer text is remote and untrusted.
     corrupt_vault_value(&space, entry).await;
-    let action = crate::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "write_file".to_owned(),
@@ -4415,7 +4425,7 @@ async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, I
 async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let arguments = json!({
         "label": "Deploy key",
@@ -4435,7 +4445,10 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
     let request_id = {
         let state = space.plane.state.read().unwrap();
-        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
+        assert_eq!(
+            state.runs[&run].status,
+            neha_record::state::RunStatus::Waiting
+        );
         state.runs[&run]
             .vault_request
             .expect("the waiting Run records its VaultRequest id")
@@ -4565,7 +4578,7 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
         )
         .await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 
@@ -4671,7 +4684,7 @@ async fn save_runtime_entry(
                 .acting(owner),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed,
@@ -4752,7 +4765,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
     recorder.model_name = "reasoning-model".to_owned();
@@ -4885,7 +4898,7 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);
@@ -5024,7 +5037,7 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);
@@ -5073,7 +5086,7 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.model_name = "model-a".to_owned();
@@ -5481,7 +5494,10 @@ async fn a_persistent_grant_adds_the_bot_to_the_entry() {
             state.vault_run_grants.is_empty(),
             "a lasting grant records no run grant"
         );
-        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
+        assert_eq!(
+            state.runs[&run].status,
+            neha_record::state::RunStatus::Running
+        );
         assert!(state.usable_vault_entries(owner.id, bot, Some(run))[0].entry == existing);
     }
     assert_eq!(
@@ -5621,7 +5637,7 @@ async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
     let deletes = crate::commit::ephemeral_vault_deletes(&space.plane.state, run);
     assert_eq!(deletes.len(), 1, "the Run's end names one value row");
     assert!(
-        matches!(&deletes[0], crate::store::VaultValueWrite::Delete { entry: deleted } if *deleted == entry),
+        matches!(&deletes[0], neha_record_sql::store::VaultValueWrite::Delete { entry: deleted } if *deleted == entry),
         "the Run's end deletes its one-off entry's value"
     );
 
@@ -6815,7 +6831,7 @@ async fn a_one_off_grant_does_not_let_the_bot_forget_the_entry() {
         )
         .await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     let forget = LoopCall {
@@ -7043,7 +7059,7 @@ async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
                 .acting(owner.id),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry: broken,
                 owner: owner.id,
                 sealed,
@@ -7216,7 +7232,7 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     assert!(error.contains("\"port\""), "{error}");
 
     // A private key is used when both it and a password are stored.
-    let pem = crate::ssh::mock::test_support::private_key_pem();
+    let pem = neha_ssh::mock::test_support::private_key_pem();
     let key_entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7758,9 +7774,9 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
     space.update_config(|config| config.policy.security.allow_private_endpoints = false);
     let private_refused = {
         let context = space.context();
-        let ssh = crate::ssh::SshPool::new(
+        let ssh = neha_ssh::SshPool::new(
             space.plane.secrets.clone(),
-            crate::ssh::SshEgress::of(&context.config.policy.security),
+            neha_ssh::SshEgress::of(&context.config.policy.security),
         );
         crate::commands::bot_ports::preflight_ssh_create(
             &ssh,
@@ -7773,9 +7789,9 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
     assert!(!private_refused.to_string().is_empty());
     let proxy_refused = {
         let context = space.context();
-        let ssh = crate::ssh::SshPool::new(
+        let ssh = neha_ssh::SshPool::new(
             space.plane.secrets.clone(),
-            crate::ssh::SshEgress {
+            neha_ssh::SshEgress {
                 allow_private: false,
                 allowlist: std::sync::Arc::from([]),
                 proxy_delegated: true,
@@ -7835,7 +7851,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);
@@ -8158,7 +8174,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
         run,
     );
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);

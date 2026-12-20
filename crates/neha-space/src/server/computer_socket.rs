@@ -1275,7 +1275,10 @@ async fn handle_computer_socket(
                     // until its next slice. A store outage is not evidence
                     // that the Space lost eligibility, so it keeps running
                     // and the next settlement retries the check.
-                    if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
+                    if !matches!(
+                        refusal,
+                        neha_record::billing::ComputeRefusal::StoreUnavailable
+                    ) {
                         let code = crate::workers::DrainCode::for_refusal(&refusal);
                         let reason = crate::space::workers::compute_drain_reason(&refusal);
                         refuse_reconnecting_compute(
@@ -2137,10 +2140,10 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{WriterTeardown, restate_controls, writer_saw_stop, writer_teardown};
-    use crate::clock::ManualClock;
     use crate::computer_link::{AccessCapabilities, ComputerLinks};
     use crate::home::Home;
     use crate::server::{start_with_clock, test_support::server_for_test};
+    use neha_record::clock::ManualClock;
 
     #[test]
     fn a_stopping_space_outranks_a_cancelled_computer_send() {

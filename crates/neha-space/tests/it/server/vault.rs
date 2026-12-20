@@ -428,7 +428,7 @@ async fn a_secret_reaches_a_shell_and_is_scrubbed_from_its_result() {
     assert!(!shell_stdout.contains(short), "{shell_stdout}");
     assert_eq!(
         action_finished[0].data["shell"]["stdout_sha256"],
-        json!(neha_space::blobs::digest(shell_stdout.as_bytes())),
+        json!(neha::blob::digest(shell_stdout.as_bytes())),
         "the fingerprint covers the redacted stdout"
     );
     assert_eq!(

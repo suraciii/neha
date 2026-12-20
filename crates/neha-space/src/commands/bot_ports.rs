@@ -22,12 +22,7 @@ use serde_json::Value;
 use crate::commands::plane::CommandPlane;
 use crate::config::ApprovalsConfig;
 use crate::error::ApiError;
-use crate::model::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
 use crate::secrets::Secrets;
-use crate::state::{
-    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateRef,
-};
-use crate::store::{ProjectedStore, RecordBackend};
 use neha_bot::error::BotError;
 use neha_bot::ports::{
     BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
@@ -39,6 +34,11 @@ use neha_bot::run::auto_review::{
     ResolvedReviewModel, ReviewModelSource, ReviewResolution, ReviewTarget,
 };
 use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
+use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
+use neha_record::state::{
+    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateRef,
+};
+use neha_record_sql::store::{ProjectedStore, RecordBackend};
 
 /// Maps one command-surface failure to the Bot domain's error.
 pub(crate) fn bot_error(error: ApiError) -> BotError {
@@ -256,7 +256,7 @@ impl BotHost for WeakPlaneHost {
     fn board_delivery<'a>(
         &'a self,
         bot: Id,
-        child: &'a crate::state::RunView,
+        child: &'a neha_record::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
         Box::pin(async move {
             let Some(plane) = self.0.upgrade() else {
@@ -349,7 +349,7 @@ impl BotHost for CommandPlane {
     fn board_delivery<'a>(
         &'a self,
         bot: Id,
-        child: &'a crate::state::RunView,
+        child: &'a neha_record::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
         Box::pin(async move {
             let decision = self
@@ -456,7 +456,7 @@ impl BotLinksPort for CommandPlane {
         self.links.read_isolation(computer)
     }
 
-    fn lock_revocations(&self) -> BoxFuture<'_, crate::locks::LockGuard<'_>> {
+    fn lock_revocations(&self) -> BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
         Box::pin(async move { self.links.lock_revocations().await })
     }
 
@@ -486,7 +486,7 @@ impl BotLinksPort for CommandPlane {
         self.links.offers_screen(computer, kind)
     }
 
-    fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+    fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
         self.links.offers_apps(computer, acting)
     }
 
@@ -506,7 +506,7 @@ impl BotLinksPort for CommandPlane {
         self.links.mcp_servers(computer)
     }
 
-    fn offers_computer_mcp(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+    fn offers_computer_mcp(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
         self.links.offers_computer_mcp(computer, acting)
     }
 
@@ -638,7 +638,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::read_isolation(self, computer)
     }
 
-    fn lock_revocations(&self) -> BoxFuture<'_, crate::locks::LockGuard<'_>> {
+    fn lock_revocations(&self) -> BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
         Box::pin(async move { ComputerLinks::lock_revocations(self).await })
     }
 
@@ -672,7 +672,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::offers_screen(self, computer, kind)
     }
 
-    fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+    fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
         ComputerLinks::offers_apps(self, computer, acting)
     }
 
@@ -690,7 +690,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::mcp_servers(self, computer)
     }
 
-    fn offers_computer_mcp(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+    fn offers_computer_mcp(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
         ComputerLinks::offers_computer_mcp(self, computer, acting)
     }
 
@@ -826,11 +826,11 @@ fn mcp_call_links<'a>(
 
 impl BotComputerPort for CommandPlane {
     fn ssh_settings_digest(&self, config: &SshComputerConfig, workspace: &str) -> String {
-        crate::ssh::settings_digest(config, workspace)
+        neha_ssh::settings_digest(config, workspace)
     }
 
     fn ssh_read_only_refusal(&self, tool: &str) -> Option<&'static str> {
-        crate::ssh::read_only_refusal(tool)
+        neha_ssh::read_only_refusal(tool)
     }
 
     fn preflight_ssh_create<'a>(
@@ -849,7 +849,7 @@ impl BotComputerPort for CommandPlane {
 
 /// Returns the planned-settings digest for one resolved target and pinned key.
 pub(crate) fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &str) -> String {
-    crate::ssh::planned_settings_digest(&crate::ssh::PlannedSshSettings {
+    neha_ssh::planned_settings_digest(&neha_ssh::PlannedSshSettings {
         entry: target.entry,
         sealed: target.sealed,
         host: &target.host,
@@ -868,7 +868,7 @@ pub(crate) fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &st
 /// before the probe so an unreachable or forbidden address refuses the card
 /// with the same sentence the create command answers. No secret is read.
 pub(crate) async fn preflight_ssh_create(
-    ssh: &crate::ssh::SshPool,
+    ssh: &neha_ssh::SshPool,
     security: &crate::net::SecurityPolicy,
     target: &SshCreateTarget,
 ) -> Result<SshCreatePlan, BotError> {
@@ -887,7 +887,7 @@ pub(crate) async fn preflight_ssh_create(
         .probe(
             None,
             None,
-            crate::ssh::SshProbeInput {
+            neha_ssh::SshProbeInput {
                 host: &target.host,
                 port: target.port,
                 username: &target.username,
@@ -912,7 +912,7 @@ pub(crate) async fn preflight_ssh_create(
             target.host, target.port
         )));
     };
-    crate::ssh::validate_settings(
+    neha_ssh::validate_settings(
         &target.host,
         target.port,
         &target.username,
@@ -931,7 +931,7 @@ pub(crate) async fn preflight_ssh_create(
 struct QuotaSeams<'a> {
     store: &'a ProjectedStore,
     delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
-    reservations: &'a Arc<crate::billing::QuotaReservations>,
+    reservations: &'a Arc<neha_record::billing::QuotaReservations>,
     worker_runtime: Option<&'a crate::workers::WorkerRuntime>,
     compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
 }
@@ -965,9 +965,9 @@ impl QuotaSeams<'_> {
         };
         let worker_runtime = self
             .worker_runtime
-            .map(|worker| worker as &dyn crate::billing::BillingNotifier);
+            .map(|worker| worker as &dyn neha_record::billing::BillingNotifier);
         if let Err(refusal) =
-            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+            neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
                 store,
                 delegated_models: delegated,
                 space_id,
@@ -1078,9 +1078,9 @@ impl QuotaSeams<'_> {
         let worker_runtime = self
             .worker_runtime
             .or(meter_worker.as_deref())
-            .map(|worker| worker as &dyn crate::billing::BillingNotifier);
+            .map(|worker| worker as &dyn neha_record::billing::BillingNotifier);
         if let Err(refusal) =
-            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+            neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
                 store: record.as_ref(),
                 delegated_models: delegated,
                 space_id,
@@ -1321,7 +1321,7 @@ impl PlaneModel {
 
     async fn resolve_run_model(
         &self,
-        store: Option<&dyn crate::store::RecordBackend>,
+        store: Option<&dyn neha_record_sql::store::RecordBackend>,
         state: StateRef<'_>,
         bot: &BotView,
         acting: Id,
@@ -1381,7 +1381,7 @@ impl PlaneModel {
             // 3. Operator's recommended Deployment default Model
             let policy = match store {
                 Some(store) => store.quota_policy().await.unwrap_or_default(),
-                None => crate::billing::StoredQuotaPolicy::default(),
+                None => neha_record::billing::StoredQuotaPolicy::default(),
             };
             let mut resolved_dep = None;
             if let Some(dep_default) = policy.default_deployment_model
@@ -1582,7 +1582,7 @@ impl BotModelPort for PlaneModel {
 
     fn resolve_run_model<'a>(
         &'a self,
-        store: Option<&'a dyn crate::store::RecordBackend>,
+        store: Option<&'a dyn neha_record_sql::store::RecordBackend>,
         state: StateRef<'a>,
         bot: &'a BotView,
         acting: Id,
@@ -1620,7 +1620,7 @@ impl BotRunExecutor for CommandPlane {
     fn resume_run<'a>(
         &'a self,
         deps: &'a RunDeps,
-        run: &'a crate::state::RunView,
+        run: &'a neha_record::state::RunView,
         recovered_at_takeover: bool,
     ) -> BoxFuture<'a, Result<neha_bot::run::Finished, BotError>> {
         Box::pin(async move {
@@ -1701,7 +1701,7 @@ impl<'a> ReviewSource<'a> {
         &self,
         acting: Id,
         catalog: Option<&crate::seam::DeploymentModelCatalog>,
-        policy: &crate::billing::StoredQuotaPolicy,
+        policy: &neha_record::billing::StoredQuotaPolicy,
     ) -> (Option<Id>, Option<Selection>) {
         let Ok(state) = self.state.read() else {
             return (None, None);

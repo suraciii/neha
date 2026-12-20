@@ -16,19 +16,19 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
-use crate::db::{DbRead, DbTx};
 use crate::home::Home;
-use crate::schema;
+use neha_record_sql::schema;
+use neha_sql::db::{DbRead, DbTx};
 
 #[cfg(feature = "postgres")]
-use crate::postgres::lease::SpaceLease;
+use neha_record::store_error::StoreError;
 #[cfg(feature = "postgres")]
-use crate::store_error::StoreError;
+use neha_record_sql::postgres::lease::SpaceLease;
 
 pub(crate) mod account;
 pub(crate) mod delegated;
 pub(crate) mod pairing;
-pub(crate) mod ticket;
+pub mod ticket;
 
 pub use crate::seam::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use account::Account;
@@ -136,7 +136,7 @@ impl Identity {
         let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(crate::identity::database)?;
-        crate::schema::sqlite_template::verify_copy(&mut connection).await?;
+        neha_record_sql::schema::sqlite_template::verify_copy(&mut connection).await?;
         Ok(connection)
     }
 
@@ -149,14 +149,14 @@ impl Identity {
         let used_template = if db_path.exists() {
             false
         } else {
-            crate::schema::sqlite_template::copy_to(&db_path).await
+            neha_record_sql::schema::sqlite_template::copy_to(&db_path).await
         };
         #[cfg(any(test, feature = "test-support"))]
         let connection = if used_template {
             match Self::connect_from_template(&db_path).await {
                 Ok(connection) => connection,
                 Err(_) => {
-                    crate::schema::sqlite_template::remove_database_files(&db_path);
+                    neha_record_sql::schema::sqlite_template::remove_database_files(&db_path);
                     Self::connect_and_migrate(&db_path).await?
                 }
             }
@@ -653,10 +653,10 @@ pub mod test_support {
     pub const CODE_ALPHABET: &[u8] = neha::identity::CODE_ALPHABET;
 
     /// The statements that create a version-one record.
-    pub const VERSION_ONE_STATEMENTS: [&str; 5] = crate::schema::VERSION_ONE_STATEMENTS;
+    pub const VERSION_ONE_STATEMENTS: [&str; 5] = neha_record_sql::schema::VERSION_ONE_STATEMENTS;
 
     /// The statements that upgrade a version-one record to version two.
-    pub const VERSION_TWO_STATEMENTS: [&str; 2] = crate::schema::VERSION_TWO_STATEMENTS;
+    pub const VERSION_TWO_STATEMENTS: [&str; 2] = neha_record_sql::schema::VERSION_TWO_STATEMENTS;
 
     /// Hashes a token the way the identity store does.
     pub fn digest(token: &str) -> [u8; 32] {
@@ -759,7 +759,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{SCHEMA_VERSION, SchemaError};
+    use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError};
 
     #[tokio::test]
     async fn identity_open_refuses_a_newer_min_reader_version_at_current_schema() {

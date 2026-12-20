@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use neha::error::ErrorCode;
 
-use crate::blobs::BlobsError;
 use crate::identity::IdentityError;
+use neha_blob::blobs::BlobsError;
 
 /// The failing component of a 5xx response, for the one error event.
 #[derive(Clone)]

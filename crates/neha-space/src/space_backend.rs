@@ -23,9 +23,11 @@ use sqlx::{Connection as _, Row as _, SqliteConnection};
 
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::projection::{HydratedProjectionTrust, ProjectionMetadata, runtime_rebuild_refused};
-use crate::state::{GroupMemberView, ReplayState, State};
-use crate::store::Store;
+use neha_record::projection::{
+    HydratedProjectionTrust, ProjectionMetadata, runtime_rebuild_refused,
+};
+use neha_record::state::{GroupMemberView, ReplayState, State};
+use neha_record_sql::store::Store;
 
 pub use neha::space_backend::{DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError};
 
@@ -48,7 +50,7 @@ pub(crate) fn store<E: std::fmt::Display>(error: E) -> SpaceBackendError {
 
 /// Maps a SQL-layer error through the Record store error it becomes.
 #[cfg(feature = "postgres")]
-pub(crate) fn sql<E: Into<crate::store::StoreError>>(error: E) -> SpaceBackendError {
+pub(crate) fn sql<E: Into<neha_record_sql::store::StoreError>>(error: E) -> SpaceBackendError {
     SpaceBackendError::Store(error.into().to_string())
 }
 
@@ -183,7 +185,7 @@ pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
         ..metadata.clone()
     };
     at_marker
-        .needs_cache_validation(crate::schema::build_schema_version())
+        .needs_cache_validation(neha_record_sql::schema::build_schema_version())
         .then_some(projection_seq)
 }
 
@@ -244,7 +246,7 @@ impl SqliteSpaceBackend {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&mut *connection)
             .await?;
-        if version <= 0 || version > crate::schema::SCHEMA_VERSION {
+        if version <= 0 || version > neha_record_sql::schema::SCHEMA_VERSION {
             return Ok(None);
         }
         let rows = sqlx::query(
@@ -304,7 +306,7 @@ impl SqliteSpaceBackend {
             let Ok(reader_version) = raw.parse::<i64>() else {
                 return Ok(None);
             };
-            if reader_version > crate::schema::SCHEMA_VERSION {
+            if reader_version > neha_record_sql::schema::SCHEMA_VERSION {
                 return Ok(None);
             }
         }
@@ -659,7 +661,7 @@ impl SpaceBackend for SqliteSpaceBackend {
                     Ok(departure_impact_for_state(&state, account.id))
                 }
                 HydratedProjectionTrust::Corrupt(reason) => Err(crate::space_backend::store(
-                    crate::store::StoreError::Corrupt(reason),
+                    neha_record_sql::store::StoreError::Corrupt(reason),
                 )),
             }
         })
@@ -698,7 +700,7 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
         Ok(metadata) if metadata.file_type().is_dir() => {}
         Ok(_) => {
             return Err(crate::space_backend::store(
-                crate::store::StoreError::Corrupt(
+                neha_record_sql::store::StoreError::Corrupt(
                     "the restored Space Worker state is not a real directory".to_owned(),
                 ),
             ));
@@ -714,7 +716,7 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
     };
     if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
         return Err(crate::space_backend::store(
-            crate::store::StoreError::Corrupt(
+            neha_record_sql::store::StoreError::Corrupt(
                 "the restored Space Worker state is not a real directory".to_owned(),
             ),
         ));
@@ -865,10 +867,10 @@ impl DeparturePageTally {
 
 /// Feeds every Page `account` owns from bounded keyset SQL windows into `tally`.
 pub(crate) async fn tally_owned_departure_pages(
-    reader: &crate::store::StoreReader,
+    reader: &neha_record_sql::store::StoreReader,
     account: Id,
     tally: &mut DeparturePageTally,
-) -> Result<(), crate::store::StoreError> {
+) -> Result<(), neha_record_sql::store::StoreError> {
     let mut after = None;
     loop {
         let window = reader
@@ -1045,7 +1047,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "offline-directory".to_owned(),
                 vec![EventDraft::new(
@@ -1075,14 +1077,14 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(store.clone())
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
         projected
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "marker-used-bot-folders".to_owned(),
                 vec![
@@ -1149,7 +1151,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(store.clone())
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let owner = Id::new();
@@ -1157,7 +1159,7 @@ mod tests {
         let archived_board = Id::new();
         let group = Id::new();
         projected
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "landing-title".to_owned(),
                 vec![
@@ -1315,7 +1317,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(store.clone())
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
@@ -1338,7 +1340,7 @@ mod tests {
             .await
             .unwrap();
         projected
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "sqlite-direct-roster".to_owned(),
                 vec![
@@ -1404,13 +1406,13 @@ mod tests {
 
         // Newer min_reader_version disables direct/watermark fast paths.
         sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
-            .bind((crate::schema::SCHEMA_VERSION + 1).to_string())
+            .bind((neha_record_sql::schema::SCHEMA_VERSION + 1).to_string())
             .execute(&mut conn)
             .await
             .unwrap();
         assert_eq!(backend.roster_watermark(space_id).await.unwrap(), None);
         sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
-            .bind(crate::schema::SCHEMA_VERSION.to_string())
+            .bind(neha_record_sql::schema::SCHEMA_VERSION.to_string())
             .execute(&mut conn)
             .await
             .unwrap();
@@ -1449,7 +1451,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(store.clone())
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
@@ -1483,7 +1485,7 @@ mod tests {
         .unwrap();
         projected
             .append(
-                crate::store::AppendRequest::new(
+                neha_record_sql::store::AppendRequest::new(
                     Id::new(),
                     "sqlite-pruned-departure".to_owned(),
                     vec![
@@ -1599,7 +1601,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(store.clone())
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();
@@ -1627,7 +1629,7 @@ mod tests {
         let shared_page = Id::new();
         let private_page = Id::new();
         projected
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "sqlite-untrusted-departure".to_owned(),
                 vec![

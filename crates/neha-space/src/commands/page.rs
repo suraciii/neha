@@ -28,8 +28,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{HasGrants, StateAccess};
-use crate::store::SecretWrite;
+use neha_record::state::{HasGrants, StateAccess};
+use neha_record_sql::store::SecretWrite;
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
@@ -167,7 +167,7 @@ async fn owned_page(
 
 /// Checks that a new Page access names only other Users of the Space.
 fn checked_page_access(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     owner: Id,
     access: PageAccess,
 ) -> Result<PageAccess, ApiError> {
@@ -663,11 +663,11 @@ pub(super) async fn page_show(
 /// starve an older readable Page; the scan stops as soon as it collects
 /// `MAX_LIBRARY_ITEMS` readable Pages or exhausts the Conversation.
 pub(crate) async fn read_library_pages(
-    reader: &crate::store::StoreReader,
-    state: crate::state::StateRef<'_>,
+    reader: &neha_record_sql::store::StoreReader,
+    state: neha_record::state::StateRef<'_>,
     chat: Id,
     viewer: Id,
-) -> Result<Vec<PageView>, crate::store::StoreError> {
+) -> Result<Vec<PageView>, neha_record_sql::store::StoreError> {
     let mut pages = Vec::new();
     let mut after = None;
     loop {
@@ -677,7 +677,7 @@ pub(crate) async fn read_library_pages(
         let remaining = neha::surface::MAX_LIBRARY_ITEMS.saturating_sub(pages.len());
         if remaining > 0 && !window.pages.is_empty() {
             let guard = state.read().map_err(|_| {
-                crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+                neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
             })?;
             pages.extend(
                 window
@@ -734,7 +734,7 @@ pub(crate) async fn board_library(
             .into_iter()
             .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, account.id))
             .take(neha::surface::MAX_LIBRARY_ITEMS)
-            .map(|page| crate::store::read::page_summary(page, account.id))
+            .map(|page| neha_record_sql::store::read::page_summary(page, account.id))
             .collect::<Vec<_>>();
         let pins = pins_among(pins, &pages, &files);
         Ok(json!(super::responses::BoardLibraryResult {
@@ -750,7 +750,7 @@ pub(crate) async fn board_library(
 /// A Bot's Library is readable to whoever may chat with it, to the readers of
 /// a standalone Board that granted it a role, and to the members of a Group
 /// it belongs to.
-fn bot_library_usable(state: &crate::state::State, bot: Id, account: Id) -> bool {
+fn bot_library_usable(state: &neha_record::state::State, bot: Id, account: Id) -> bool {
     state.can_use_bot(bot, account).is_some()
         || state.boards.values().any(|board| {
             board.standalone
@@ -814,7 +814,7 @@ pub(super) async fn page_library(
         .pages
         .into_iter()
         .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, account.id))
-        .map(|page| crate::store::read::page_summary(page, account.id))
+        .map(|page| neha_record_sql::store::read::page_summary(page, account.id))
         .collect::<Vec<_>>();
     let files = library
         .files
@@ -839,7 +839,7 @@ pub(super) async fn page_library(
 /// One Library item as the record holds it.
 enum LibraryItem {
     Page(PageView),
-    File(crate::state::FileView),
+    File(neha_record::state::FileView),
 }
 
 /// Checks that `item` is readable right now in the Library `scope` names.

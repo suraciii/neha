@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{CredentialRefusal, RunStatus, VaultView};
-use crate::store::VaultValueWrite;
+use neha_record::state::{CredentialRefusal, RunStatus, VaultView};
+use neha_record_sql::store::VaultValueWrite;
 
 #[cfg(test)]
 pub(super) use crate::vault::vault_entry_readable;
@@ -157,7 +157,7 @@ fn check_entry_metadata(
 ///
 /// An identifier that names nothing would leave the entry usable by nobody and
 /// hide the typo until the entry is used.
-fn check_bots_exist(state: &crate::state::State, bots: &VaultBots) -> Result<(), ApiError> {
+fn check_bots_exist(state: &neha_record::state::State, bots: &VaultBots) -> Result<(), ApiError> {
     if let VaultBots::Chosen(chosen) = bots
         && let Some(missing) = chosen.iter().find(|bot| !state.bots.contains_key(bot))
     {
@@ -224,7 +224,7 @@ fn with_defaults(
 }
 
 /// Returns the shape one request names.
-fn request_shape(request: &crate::state::VaultRequestView) -> EntryShape {
+fn request_shape(request: &neha_record::state::VaultRequestView) -> EntryShape {
     EntryShape::of_record(request.template, request.schema.clone())
 }
 
@@ -863,7 +863,7 @@ pub(super) async fn vault_submit(
         neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
-            crate::state::waits::ExpirableWait::Credential(request.request),
+            neha_record::state::waits::ExpirableWait::Credential(request.request),
             None,
             Some(&current),
         )
@@ -1177,7 +1177,7 @@ pub(super) async fn vault_submit(
 
 /// Validates one new entry's submitted value against the request's schema.
 async fn submitted_new_value(
-    request: &crate::state::VaultRequestView,
+    request: &neha_record::state::VaultRequestView,
     shape: &EntryShape,
     value: Option<neha::surface::VaultSecret>,
     secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
@@ -1219,7 +1219,7 @@ async fn submitted_new_value(
 /// checked against the entry's own schema, so the sealed payload can never
 /// disagree with the shape the record holds.
 fn submitted_replacement(
-    request: &crate::state::VaultRequestView,
+    request: &neha_record::state::VaultRequestView,
     shape: &EntryShape,
     existing: &VaultView,
     value: Option<neha::surface::VaultSecret>,
@@ -1393,7 +1393,7 @@ pub(super) async fn vault_decline(
         neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
-            crate::state::waits::ExpirableWait::Credential(current.request),
+            neha_record::state::waits::ExpirableWait::Credential(current.request),
             None,
             Some(&current),
         )

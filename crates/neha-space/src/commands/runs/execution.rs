@@ -17,7 +17,6 @@ use neha_computer::{ComputerRuntime, LocalRuntime};
 use neha_loop::{LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome};
 use serde_json::json;
 
-use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
 use crate::commands::runs::{
     McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
@@ -29,9 +28,8 @@ use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
-use crate::state::RunStatus;
-use crate::store::ProjectedStore;
 use crate::workers::DemandKind;
+use neha_blob::blobs::Blobs;
 use neha_bot::expiry::Expiry;
 use neha_bot::ports::BotModelPort;
 use neha_bot::run::RunDeps;
@@ -42,6 +40,8 @@ use neha_bot::run::{
     build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
     finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
 };
+use neha_record::state::RunStatus;
+use neha_record_sql::store::ProjectedStore;
 
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
 
@@ -91,7 +91,7 @@ pub(crate) async fn finish_quiet_run(
     pending: PendingRun,
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
-    let state: crate::state::StateRef<'_> = &plane.state;
+    let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
@@ -564,7 +564,7 @@ fn quiet_error(error: LoopError) -> ApiError {
 
 async fn finish_quiet_terminal(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
     runs: &RunQueue,
     succeeded: bool,
@@ -626,7 +626,7 @@ async fn finish_quiet_terminal(
 
 async fn finish_quiet_cancelled(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
     runs: &RunQueue,
     error: &str,
@@ -692,7 +692,7 @@ async fn finish_quiet_cancelled(
 fn build_run_usage_meter(
     plane: &CommandPlane,
     pending: &PendingRun,
-) -> Arc<crate::billing::RunUsageMeter> {
+) -> Arc<neha_record::billing::RunUsageMeter> {
     let (space_id, delegated_models) = match plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
         // A single-Space deployment has no delegated seam but still carries
@@ -701,7 +701,7 @@ fn build_run_usage_meter(
     };
     // Both kinds of Thread use the shared Conversation billing category.
     let is_group = pending.chat.is_threaded();
-    let mut meter = crate::billing::RunUsageMeter::new(
+    let mut meter = neha_record::billing::RunUsageMeter::new(
         plane.store.record().clone(),
         plane.expiry.clock(),
         delegated_models,
@@ -710,10 +710,10 @@ fn build_run_usage_meter(
         pending.bot.id,
         pending.bot.name.clone(),
         pending.run,
-        crate::billing::call_kind_for_run(pending.origin, is_group),
+        neha_record::billing::call_kind_for_run(pending.origin, is_group),
         pending.provider.scope,
         pending.provider.id,
-        crate::billing::provider_label(&pending.provider),
+        neha_record::billing::provider_label(&pending.provider),
         pending.model.id,
         pending.model.name.clone(),
         pending.model.pricing.clone(),
@@ -731,7 +731,7 @@ pub(crate) async fn finish_run(
     pending: PendingRun,
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
-    let state: crate::state::StateRef<'_> = &plane.state;
+    let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
@@ -868,10 +868,10 @@ pub(crate) struct FinishInput {
     pub(super) continuation: Option<neha_loop::Continuation>,
     pub(super) resume: Option<Resume>,
     pub(super) base_usage: neha::usage::Usage,
-    pub(super) recovery: Option<(u32, Option<crate::state::ActionView>)>,
+    pub(super) recovery: Option<(u32, Option<neha_record::state::ActionView>)>,
     pub(super) attempted: std::sync::Arc<AtomicBool>,
     pub(super) offered: OfferedTools,
-    pub(super) meter: Option<Arc<crate::billing::RunUsageMeter>>,
+    pub(super) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
 }
 
 pub(crate) async fn finish_run_with(
@@ -892,7 +892,7 @@ pub(crate) async fn finish_run_with(
         meter,
     } = input;
     let store: &ProjectedStore = plane.store.as_ref();
-    let state: crate::state::StateRef<'_> = &plane.state;
+    let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
@@ -1219,9 +1219,9 @@ pub(super) async fn deployment_oauth_clients_for_run(
 /// Builds the tools one run offers through the command surface's MCP capabilities.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     blobs: &Blobs,
     security: crate::config::SecurityPolicy,
     oauth: &crate::oauth::OAuthClient,
@@ -1261,9 +1261,9 @@ pub(crate) async fn offered_tools(
     .await;
     // Thread history, Tasks and handoffs are available on Boards too.
     let in_group = chat.is_some_and(|chat| {
-        state
-            .read()
-            .is_ok_and(|state| crate::state::StateAccess::is_threaded_container(&*state, chat))
+        state.read().is_ok_and(|state| {
+            neha_record::state::StateAccess::is_threaded_container(&*state, chat)
+        })
     });
     if !in_group {
         offered.tools.retain(|tool| {
@@ -1328,7 +1328,7 @@ pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<
 /// Computer Bot pays no token and its prompt prefix does not move.
 pub(crate) fn offer_multi_computer_tools(
     offered: &mut OfferedTools,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     run: Id,
     bot: Id,
 ) {
@@ -1394,12 +1394,12 @@ impl RunMcpCapabilities for CommandMcp<'_> {
 
     fn stdio_spec<'a>(
         &'a self,
-        state: crate::state::StateRef<'a>,
+        state: neha_record::state::StateRef<'a>,
         local_plugins: Option<&'a LocalPluginRoot>,
         secrets: &'a Secrets,
         bot: Id,
         acting: Id,
-        server: &'a crate::state::McpServerView,
+        server: &'a neha_record::state::McpServerView,
     ) -> StdioSpecFuture<'a> {
         Box::pin(stdio_spec(
             state,

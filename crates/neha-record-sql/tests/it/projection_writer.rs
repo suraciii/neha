@@ -1,4 +1,4 @@
-//! Projection planner and writer behavior tests.
+//! Projection writer and rebuild contract tests.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,19 +13,18 @@ use sqlx::Acquire as _;
 use sqlx::Row;
 use tempfile::tempdir;
 
-use crate::home::Home;
-use crate::search::fold_search_text;
-use crate::state::{
+use neha::search::fold_search_text;
+use neha_record::entities::{EntityKindName, EntityPayload};
+use neha_record::state::{
     ApprovalView, Change, ChatStatus, ChatView, ColdDelta, ColdSnapshot, CompactionView,
     MessageView, PageRecord, PageView, State, StateCollections, StateDelta, Touch,
 };
-use crate::store::read::{
+use neha_record_sql::store::read::{
     BotReplyQuery, FromDbRow, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS,
 };
-use crate::store::{AppendRequest, ProjectedStore, Store};
-use neha_record::entities::{EntityKindName, EntityPayload};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
-use super::*;
+use neha_record::projection::*;
 
 const PROJECTION_TABLES: [&str; 45] = [
     "messages",
@@ -96,10 +95,15 @@ type SubagentRunFields = (
     i64,
 );
 
+fn sqlite_db_path(directory: &tempfile::TempDir) -> std::path::PathBuf {
+    let db_dir = directory.path().join("db");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    db_dir.join("neha.sqlite3")
+}
+
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     (directory, record, projected)
 }
@@ -107,11 +111,7 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
 async fn pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
     let url = format!(
         "sqlite://{}",
-        directory
-            .path()
-            .join("db")
-            .join(crate::SPACE_DATABASE_FILE)
-            .display()
+        directory.path().join("db").join("neha.sqlite3").display()
     );
     sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -774,8 +774,11 @@ async fn sqlite_projection_writer_chunks_file_rows_at_999_binds() {
         "file":Id::new(),"chat":chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
         "size":index,"sha256":"a".repeat(64),
     }))).collect();
-    let limit =
-        super::writer::chunk_row_limit(crate::db::Dialect::Sqlite, ProjectionTable::Files, 11);
+    let limit = neha_record_sql::projection::writer::chunk_row_limit(
+        neha_sql::db::Dialect::Sqlite,
+        ProjectionTable::Files,
+        11,
+    );
     assert!(
         limit * 11 <= 999,
         "every file chunk stays below the bind budget"
@@ -1627,7 +1630,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
             .unwrap()
             .into_iter()
             .map(|row| {
-                MessageRow::from_db_row(&crate::db::DbRow::Sqlite(row))
+                MessageRow::from_db_row(&neha_sql::db::DbRow::Sqlite(row))
                     .unwrap()
                     .into_view()
                     .unwrap()
@@ -1737,7 +1740,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     .await
     .unwrap();
     let compaction: CompactionView =
-        CompactionRow::from_db_row(&crate::db::DbRow::Sqlite(compaction_row))
+        CompactionRow::from_db_row(&neha_sql::db::DbRow::Sqlite(compaction_row))
             .unwrap()
             .into_view()
             .unwrap();
@@ -1838,7 +1841,7 @@ async fn load_prompt_messages(pool: &sqlx::SqlitePool, chat: Id, cutoff: i64) ->
     .unwrap()
     .into_iter()
     .map(|row| {
-        MessageRow::from_db_row(&crate::db::DbRow::Sqlite(row))
+        MessageRow::from_db_row(&neha_sql::db::DbRow::Sqlite(row))
             .unwrap()
             .into_view()
             .unwrap()
@@ -2708,8 +2711,7 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
 
     // Opening a manifest 3 database cannot trust the projection, so it
     // replays from seq0 and signs the current manifest.
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record).await.unwrap();
     let pool = pool(&directory).await;
     let manifest: Option<String> =
@@ -2771,8 +2773,7 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
         pool.close().await;
     }
 
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record).await.unwrap();
     let pool = pool(&directory).await;
     let manifest: Option<String> =
@@ -2861,8 +2862,7 @@ async fn sqlite_a_manifest_twenty_eight_projection_rebuilds_and_recovers_the_scr
         pool.close().await;
     }
 
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record).await.unwrap();
     let pool = pool(&directory).await;
     let manifest: Option<String> =
@@ -2891,7 +2891,7 @@ impl ProjectionBase for CountingBase<'_> {
         self.state
     }
 
-    fn run(&self, id: &Id) -> Option<&crate::state::RunView> {
+    fn run(&self, id: &Id) -> Option<&neha_record::state::RunView> {
         self.reads.set(self.reads.get() + 1);
         self.run_reads.set(self.run_reads.get() + 1);
         self.state.runs.get(id)
@@ -2904,20 +2904,20 @@ impl ProjectionBase for CountingBase<'_> {
 
     fn is_threaded_container(&self, group: &Id) -> bool {
         self.reads.set(self.reads.get() + 1);
-        crate::state::StateAccess::is_threaded_container(self.state, *group)
+        neha_record::state::StateAccess::is_threaded_container(self.state, *group)
     }
 
-    fn chat(&self, id: &Id) -> Option<&crate::state::ChatView> {
+    fn chat(&self, id: &Id) -> Option<&neha_record::state::ChatView> {
         self.reads.set(self.reads.get() + 1);
         self.state.chats.get(id)
     }
 
-    fn group(&self, id: &Id) -> Option<&crate::state::GroupView> {
+    fn group(&self, id: &Id) -> Option<&neha_record::state::GroupView> {
         self.reads.set(self.reads.get() + 1);
         self.state.groups.get(id)
     }
 
-    fn board(&self, id: &Id) -> Option<&crate::state::BoardView> {
+    fn board(&self, id: &Id) -> Option<&neha_record::state::BoardView> {
         self.reads.set(self.reads.get() + 1);
         self.state.boards.get(id)
     }
@@ -4004,8 +4004,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     drop(projected);
     drop(record);
 
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record).await.unwrap();
     let reopened_pool = pool(&directory).await;
     let history_index: Option<String> = sqlx::query_scalar(
@@ -4089,14 +4088,14 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         .await
         .unwrap();
 
-    let entry_key = crate::projection::ActiveRunEntryRow::answer_key(1, "call-subagent");
+    let entry_key = neha_record::projection::ActiveRunEntryRow::answer_key(1, "call-subagent");
     let entity_pool = pool(&directory).await;
     let data_json: String = sqlx::query_scalar(
         "SELECT data_json FROM active_run_entries \
          WHERE run_id = ? AND entry_kind = ? AND entry_key = ?",
     )
     .bind(ids.run.to_string())
-    .bind(crate::projection::ActiveRunEntryRow::KIND_ANSWER)
+    .bind(neha_record::projection::ActiveRunEntryRow::KIND_ANSWER)
     .bind(&entry_key)
     .fetch_one(&entity_pool)
     .await
@@ -4118,8 +4117,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     entity_pool.close().await;
     drop(projected);
 
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let reloaded = ProjectedStore::open(record).await.unwrap();
     {
         let shared = reloaded.shared_state();
@@ -4675,17 +4673,19 @@ fn run_row_with_origin(
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
     let space = Id::new();
     let group = Id::new();
     let thread = Id::new();
-    let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
         .await
         .unwrap();
-    super::writer::write_projections(
+    neha_record_sql::projection::writer::write_projections(
         &mut tx.exec(),
         &[
             ProjectionMutation::ThreadUpsert(Box::new(thread_row(thread, group))),
@@ -4715,7 +4715,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     .unwrap();
     assert_eq!(status, "failed");
 
-    super::writer::write_projections(
+    neha_record_sql::projection::writer::write_projections(
         &mut tx.exec(),
         &[
             ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
@@ -4747,7 +4747,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
         "legacy origin without a Subagent identity stays visible"
     );
 
-    super::writer::write_projections(
+    neha_record_sql::projection::writer::write_projections(
         &mut tx.exec(),
         &[
             ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
@@ -4782,10 +4782,12 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_recreated_run_id_reconciles_old_actions() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -4807,7 +4809,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         .await
         .unwrap();
     {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let actions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
@@ -4841,7 +4843,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         .await
         .unwrap();
     let actions: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
@@ -4859,10 +4861,12 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -4901,7 +4905,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     tables.extend(["space_users", "events", "commands"]);
     let mut before = Vec::new();
     let wakeup_before: Option<i64> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for table in &tables {
@@ -4940,7 +4944,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     assert_eq!(projected.wakeup(), before_wakeup);
     assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     let wakeup_after: Option<i64> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for (table, expected) in before {
@@ -4994,12 +4998,14 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
         .await
         .unwrap();
     let mut connection = pool.acquire().await.unwrap();
-    crate::schema::migrate(&mut connection).await.unwrap();
+    neha_record_sql::schema::migrate(&mut connection)
+        .await
+        .unwrap();
     let mut transaction = connection.begin().await.unwrap();
     let chat = Id::new();
     let message = Id::new();
-    super::writer::write_projections(
-        &mut crate::db::DbExec::Sqlite(&mut transaction),
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageUpsert(Box::new(message_row(
             message, chat, "Grüße",
         )))],
@@ -5014,8 +5020,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     .fetch_one(&mut *transaction)
     .await
     .unwrap();
-    super::writer::write_projections(
-        &mut crate::db::DbExec::Sqlite(&mut transaction),
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageUpsert(Box::new(message_row(
             message, chat, "ΣΥΣ",
         )))],
@@ -5039,8 +5045,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
             .unwrap(),
         1
     );
-    super::writer::write_projections(
-        &mut crate::db::DbExec::Sqlite(&mut transaction),
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::MessageDelete(message)],
     )
     .await
@@ -5062,8 +5068,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
 
     let group = Id::new();
     let thread = Id::new();
-    super::writer::write_projections(
-        &mut crate::db::DbExec::Sqlite(&mut transaction),
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
         &[ProjectionMutation::ThreadUpsert(Box::new(thread_row(
             thread, group,
         )))],
@@ -5095,8 +5101,8 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
             chat_id: group,
             thread_id: thread,
         });
-        super::writer::write_projections(
-            &mut crate::db::DbExec::Sqlite(&mut transaction),
+        neha_record_sql::projection::writer::write_projections(
+            &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
             &mutations,
         )
         .await
@@ -5117,11 +5123,11 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
+    let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+    let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
     let space = Id::new();
@@ -5138,7 +5144,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         .await
         .unwrap();
     {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for (table, expected) in [
@@ -5163,7 +5169,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         tx.commit().await.unwrap();
     }
     let hidden: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
@@ -5212,10 +5218,10 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     .await
     .unwrap();
     {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
-        super::writer::write_projections(
+        neha_record_sql::projection::writer::write_projections(
             &mut tx.exec(),
             &[ProjectionMutation::MessageUpsert(Box::new(message_row(
                 ids.root,
@@ -5228,7 +5234,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         tx.commit().await.unwrap();
     }
     let updated: String = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let text = sqlx::query_scalar("SELECT text FROM messages WHERE message_id = $1")
@@ -5245,7 +5251,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     let rollback_tables = ["events", "commands", "space_users", "messages"];
     let mut before_counts = Vec::new();
     {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for table in rollback_tables {
@@ -5276,7 +5282,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(projected.wakeup(), before_wakeup);
     assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
     {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for (table, expected) in before_counts {
@@ -5312,7 +5318,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         .await
         .unwrap();
     let files: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
@@ -5324,7 +5330,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     };
     assert_eq!(files, 121);
     let hidden_files: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
@@ -5337,7 +5343,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(hidden_files, 0);
 
     {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
         let chunk_rows = (0..6_000)
@@ -5350,13 +5356,13 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
             })
             .collect::<Vec<_>>();
         // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
-        super::writer::write_projections(&mut tx.exec(), &chunk_rows)
+        neha_record_sql::projection::writer::write_projections(&mut tx.exec(), &chunk_rows)
             .await
             .unwrap();
         tx.commit().await.unwrap();
     }
     let chunked: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
@@ -5371,7 +5377,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     // These direct writer rows are not part of State and therefore are not
     // cascade inputs. Remove them before exercising the real BotDeleted delta.
     {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
         sqlx::query("DELETE FROM files")
@@ -5421,7 +5427,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         .await
         .unwrap();
     let versions: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM page_versions")
@@ -5446,7 +5452,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         .await
         .unwrap();
     {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
         for table in [
@@ -5469,7 +5475,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     }
     admin.close().await;
     pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
 }
@@ -5924,10 +5930,12 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_and_sqlite_write_the_same_message_cursors() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;
     };
-    let (pg_pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let (pg_pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
     let space = Id::new();
     let pg_record = Arc::new(
         Store::open_postgres((*pg_pool).clone(), space)
@@ -6000,7 +6008,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
     }
 
     let pg_rows: Vec<(String, i64, Option<String>)> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pg_pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pg_pool, space)
             .await
             .unwrap();
         let rows = sqlx::query(
@@ -6104,8 +6112,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
 #[tokio::test]
 async fn bot_deleted_removes_group_compactions_from_compactions() {
     let dir = tempfile::tempdir().unwrap();
-    let home = crate::home::Home::open(dir.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open(sqlite_db_path(&dir)).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
 
     let owner = Id::new();

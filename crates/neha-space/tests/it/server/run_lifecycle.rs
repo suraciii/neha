@@ -1577,7 +1577,8 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
             .is_some_and(|view| {
                 matches!(
                     view.status,
-                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                    neha_record::state::RunStatus::Succeeded
+                        | neha_record::state::RunStatus::Failed
                 )
             });
         if done {
@@ -1594,7 +1595,7 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
+        assert_eq!(view.status, neha_record::state::RunStatus::Succeeded);
         let messages = running
             .test_fields()
             .store
@@ -1793,7 +1794,8 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
             .is_some_and(|view| {
                 matches!(
                     view.status,
-                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                    neha_record::state::RunStatus::Succeeded
+                        | neha_record::state::RunStatus::Failed
                 )
             });
         if done {
@@ -2041,7 +2043,8 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
             .is_some_and(|view| {
                 matches!(
                     view.status,
-                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                    neha_record::state::RunStatus::Succeeded
+                        | neha_record::state::RunStatus::Failed
                 )
             });
         if done {
@@ -2202,7 +2205,8 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
             .is_some_and(|view| {
                 matches!(
                     view.status,
-                    neha_space::state::RunStatus::Succeeded | neha_space::state::RunStatus::Failed
+                    neha_record::state::RunStatus::Succeeded
+                        | neha_record::state::RunStatus::Failed
                 )
             });
         if done {
@@ -2219,7 +2223,7 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
+        assert_eq!(view.status, neha_record::state::RunStatus::Succeeded);
         let messages = running
             .test_fields()
             .store

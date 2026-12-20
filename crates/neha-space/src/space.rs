@@ -18,7 +18,7 @@ use crate::config::Storage;
 use crate::seam::DelegatedModels;
 use crate::server::{ServerError, SpaceOptions, SpaceServer};
 use crate::space_tasks::SpaceTasks;
-use crate::store::StoreError;
+use neha_record_sql::store::StoreError;
 
 /// Returns whether this Space's cluster node has self-fenced.
 fn server_is_fenced(server: &SpaceServer) -> bool {
@@ -322,13 +322,13 @@ impl OpeningSpace {
             let store = self.server.store.record().clone();
             let worker_runtime = self.server.plane.worker_runtime.clone();
             self.tasks.spawn(async move {
-                crate::billing::reconcile_unsynced_deployment_usage(
+                neha_record::billing::reconcile_unsynced_deployment_usage(
                     store.as_ref(),
                     &delegated,
                     parsed_space_id,
                     worker_runtime
                         .as_deref()
-                        .map(|worker| worker as &dyn crate::billing::BillingNotifier),
+                        .map(|worker| worker as &dyn neha_record::billing::BillingNotifier),
                 )
                 .await;
             });
@@ -1062,8 +1062,8 @@ impl Running {
     #[cfg(feature = "test-support")]
     pub async fn append_for_test(
         &self,
-        request: crate::store::AppendRequest,
-    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        request: neha_record_sql::store::AppendRequest,
+    ) -> Result<neha_record_sql::store::AppendResult, neha_record_sql::store::StoreError> {
         self.server.plane.store.append(request).await
     }
 
@@ -1083,9 +1083,9 @@ mod tests {
     use super::*;
     use crate::config::{DeploymentMode, DeploymentPolicy};
     use crate::home::Home;
-    use crate::proxy::ProxyConfig;
     use crate::server::DelegatedSpaceOptions;
     use crate::server::test_support::{TestSessionAuthority, TestSpaceDirectory};
+    use neha_net::proxy::ProxyConfig;
 
     async fn open_test_hosted_space(dir: &std::path::Path) -> HostedSpace {
         let home = Home::open(dir.to_path_buf()).expect("open test home");

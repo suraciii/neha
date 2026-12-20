@@ -2,8 +2,8 @@
 
 use std::sync::LazyLock;
 
-use neha_space::postgres::schema as space_schema;
-use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_database};
+use neha_record_sql::postgres::schema as space_schema;
+use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_database};
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
@@ -385,7 +385,7 @@ mod tests {
         host_v16_schema_present, host_v17_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
-    use neha_space::postgres::drop_test_schema;
+    use neha_record_sql::postgres::drop_test_schema;
 
     #[test]
     fn host_schema_names_do_not_collide_with_space_tables() {

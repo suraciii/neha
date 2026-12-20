@@ -887,7 +887,7 @@ async fn a_running_runs_usage_and_usage_seq_are_authoritative_and_replay() {
         .collect();
     assert_eq!(replies.len(), 2);
     assert_eq!(shown["usage_seq"], json!(replies[1].seq));
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     for event in &events {
         replayed.apply(event).unwrap();
     }
@@ -1084,7 +1084,7 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
         .unwrap();
     assert_eq!(bot["usage"]["total"], usage_json(30, 5));
 
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     for event in &events {
         replayed.apply(event).unwrap();
     }
@@ -1220,7 +1220,7 @@ async fn a_steer_that_races_a_wall_clock_deadline_is_not_read() {
         "the steer never queued a second Run"
     );
 
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     for event in &events {
         replayed.apply(event).unwrap();
     }

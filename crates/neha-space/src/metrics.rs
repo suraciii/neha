@@ -22,11 +22,11 @@ struct SpaceMcpTelemetry;
 
 impl neha_mcp::telemetry::Telemetry for SpaceMcpTelemetry {
     fn inject_headers(&self, headers: &mut reqwest::header::HeaderMap) {
-        crate::diagnostics::inject_headers(headers);
+        neha_telemetry::diagnostics::inject_headers(headers);
     }
 
     fn inject_json_meta(&self, params: &mut serde_json::Value) {
-        crate::diagnostics::inject_json_meta(params);
+        neha_telemetry::diagnostics::inject_json_meta(params);
     }
 
     fn record_mcp_call(&self, outcome: &'static str) {
@@ -44,7 +44,7 @@ pub fn install_mcp_telemetry() {
 pub fn install() -> &'static Metrics {
     install_mcp_telemetry();
     neha_telemetry::metrics::set_schema_version(|| {
-        crate::schema::build_schema_version().to_string()
+        neha_record_sql::schema::build_schema_version().to_string()
     });
     neha_telemetry::metrics::install()
 }

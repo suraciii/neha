@@ -8,7 +8,7 @@
 
 use neha::id::Id;
 
-use crate::state::{BotView, ModelView, ProviderView, State};
+use neha_record::state::{BotView, ModelView, ProviderView, State};
 
 /// The refusal a Space gives when it turned Personal Providers off.
 pub(crate) const DISABLED_MESSAGE: &str = "Personal Providers are disabled in this Space";

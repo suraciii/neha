@@ -559,7 +559,7 @@ impl Hosting {
             neha::cluster::CLUSTER_LEASE_TTL_SECS,
         );
         let row = tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, async {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(pool, space_id)
                 .await
                 .map_err(|error| {
                     HostingError::Message(format!("the Space Owner lookup failed: {error}"))
@@ -920,7 +920,7 @@ impl Hosting {
                 request,
                 target,
                 attempts: 0,
-                expires_at: neha_space::auth_state::unix_micros_now()
+                expires_at: neha::auth_state::unix_micros_now()
                     + CONTROL_RETRY_TTL_SECONDS * 1_000_000,
             });
         }
@@ -1038,7 +1038,7 @@ impl Hosting {
         deadline: tokio::time::Instant,
     ) -> bool {
         if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
-            && pending.expires_at > neha_space::auth_state::unix_micros_now()
+            && pending.expires_at > neha::auth_state::unix_micros_now()
         {
             return true;
         }
@@ -1063,7 +1063,7 @@ impl Hosting {
             }
             match tokio::time::timeout(
                 remaining,
-                neha_space::postgres::cluster::pending_worker_cleanup(pool, space_id),
+                neha_record_sql::postgres::cluster::pending_worker_cleanup(pool, space_id),
             )
             .await
             {

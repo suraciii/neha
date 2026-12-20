@@ -7,10 +7,8 @@
 //! and content out of logs even when an error message or header is hostile.
 //!
 //! The shared trace-context and user-value rules live in
-//! [`neha_telemetry::diagnostics`]; this module keeps the Space's existing
-//! paths and adds [`storage_kind`], which names the Space's app-level storage.
-
-pub use neha_telemetry::diagnostics::*;
+//! [`neha_telemetry::diagnostics`]; this module owns only [`storage_kind`],
+//! which names the Space's app-level storage.
 
 /// Names the kind of storage a Space uses, for logs and support reports.
 #[must_use]

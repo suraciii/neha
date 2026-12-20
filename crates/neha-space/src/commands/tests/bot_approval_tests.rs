@@ -13,14 +13,14 @@ use serde_json::{Value, json};
 
 use crate::commands::fixtures::TestSpace;
 use crate::home::Home;
-use crate::state::{SharedState, State};
-use crate::store::{AppendRequest, ProjectedStore, RecordBackend as _, Store};
 use neha_bot::process_events::owner_key;
 use neha_bot::run::process_wake::{WakeKind, WakeOutcome, enqueue};
 use neha_bot::run::{
     HistoryScope, McpCatalog, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,
     chat_group_refusal_for_test, group_refusal_for_test,
 };
+use neha_record::state::{SharedState, State};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, RecordBackend as _, Store};
 
 fn history_scope() -> HistoryScope {
     HistoryScope {

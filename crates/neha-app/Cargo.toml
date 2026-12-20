@@ -12,9 +12,22 @@ layer = "app"
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-host/test-support", "neha-deployment/test-support", "neha-space/test-support", "neha-computer/test-support"]
+test-support = [
+    "neha-host/test-support",
+    "neha-deployment/test-support",
+    "neha-space/test-support",
+    "neha-computer/test-support",
+    "neha-record/test-support",
+    "neha-record-sql/test-support",
+]
 # Server builds can forward this explicitly; desktop builds leave it off.
-postgres = ["neha-host/postgres", "neha-deployment/postgres", "neha-space/postgres", "gateway"]
+postgres = [
+    "neha-host/postgres",
+    "neha-deployment/postgres",
+    "neha-space/postgres",
+    "neha-record-sql/postgres",
+    "gateway",
+]
 gateway = ["dep:neha-gateway", "neha-gateway/postgres"]
 
 [[bin]]
@@ -44,10 +57,14 @@ jiff.workspace = true
 libc.workspace = true
 neha = { path = "../neha" }
 neha-computer = { path = "../neha-computer", features = ["daemon"] }
+neha-crypto = { path = "../neha-crypto" }
 neha-deployment = { path = "../neha-deployment" }
 neha-gateway = { path = "../neha-gateway", optional = true }
 neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
+neha-net = { path = "../neha-net" }
+neha-record = { path = "../neha-record" }
+neha-record-sql = { path = "../neha-record-sql" }
 neha-relay = { path = "../neha-relay" }
 neha-space = { path = "../neha-space" }
 neha-space-api = { path = "../neha-space-api" }

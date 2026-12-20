@@ -3,7 +3,7 @@
 //! A User send validates the caller against the Conversation, resolves its
 //! Bot targets, takes the Group and Bot locks in the order the queue expects,
 //! plans the Runs it starts, and records the Message and those Runs in one
-//! transaction. The Conversation rules live in [`crate::conversation`]; the
+//! transaction. The Conversation rules live in [`neha_record::conversation`]; the
 //! Run placement lives in [`neha_bot::run::admission`].
 //!
 //! A Bot handoff records one Bot Message that starts a Run for another Bot in
@@ -27,20 +27,20 @@ use crate::commands::{
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
 };
 use crate::commit::store_error;
-use crate::conversation::access::{
-    require_group_file, require_readable_conversation, require_reply,
-};
-use crate::conversation::drafts::MessageDraft;
-use crate::conversation::route::{GroupRoute, resolve_group_route};
 use crate::dispatch::locks::LockPlan;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{QuestionView, RunStatus, RunView, State, StateAccess};
-use crate::store::read::HandoffBudgetRequest;
-use crate::store::{CommandRecord, ProjectedStore};
 use neha_bot::run::RunQueue;
 use neha_bot::run::admission::{self, NewRun};
 use neha_bot::runtime::SharedRuntime;
+use neha_record::conversation::access::{
+    require_group_file, require_readable_conversation, require_reply,
+};
+use neha_record::conversation::drafts::MessageDraft;
+use neha_record::conversation::route::{GroupRoute, resolve_group_route};
+use neha_record::state::{QuestionView, RunStatus, RunView, State, StateAccess};
+use neha_record_sql::store::read::HandoffBudgetRequest;
+use neha_record_sql::store::{CommandRecord, ProjectedStore};
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
@@ -294,11 +294,11 @@ async fn answered_send(
 }
 
 struct SendLookups {
-    files: Vec<crate::state::FileView>,
+    files: Vec<neha_record::state::FileView>,
     files_in_scope: bool,
-    reply: Option<crate::state::MessageView>,
-    reply_thread: Option<crate::state::ThreadView>,
-    app_context_messages: std::collections::HashMap<Id, crate::state::MessageView>,
+    reply: Option<neha_record::state::MessageView>,
+    reply_thread: Option<neha_record::state::ThreadView>,
+    app_context_messages: std::collections::HashMap<Id, neha_record::state::MessageView>,
 }
 
 async fn load_send_lookups(
@@ -429,7 +429,7 @@ fn check_send_rules(
 /// client cannot attach a state to an unrelated Message or borrow another
 /// Thread's open app.
 fn validate_app_context(
-    messages: &std::collections::HashMap<Id, crate::state::MessageView>,
+    messages: &std::collections::HashMap<Id, neha_record::state::MessageView>,
     is_group: bool,
     intended_thread: Option<Id>,
     entries: &[neha::record::AppContextEntry],
@@ -970,7 +970,7 @@ struct SendInput<'a> {
     session: Id,
     is_group: bool,
     intended_thread: Option<Id>,
-    files: &'a [crate::state::FileView],
+    files: &'a [neha_record::state::FileView],
 }
 
 /// What one send records, decided before anything is written.
@@ -1082,7 +1082,7 @@ async fn plan_send(
             neha_bot::expiry::due_request_with(
                 &state,
                 &context.expiry,
-                crate::state::waits::ExpirableWait::Question(question.question),
+                neha_record::state::waits::ExpirableWait::Question(question.question),
                 None,
                 None,
             )
@@ -1091,7 +1091,7 @@ async fn plan_send(
             question_expiries.push(due);
             continue;
         }
-        let answer_text = crate::state::format_message_text(&arguments.text, files.iter());
+        let answer_text = neha_record::state::format_message_text(&arguments.text, files.iter());
         question_answers.push((question, run, answer_text));
     }
 
@@ -1236,7 +1236,7 @@ async fn plan_send(
 
 async fn pending_question_candidates(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     chat: Id,
     account: Id,
     thread: Option<Id>,
@@ -1286,7 +1286,7 @@ async fn pending_question_candidates(
 /// The services a Bot's handoff writes through.
 pub(crate) struct HandoffDeps<'a> {
     pub(crate) store: &'a ProjectedStore,
-    pub(crate) state: crate::state::StateRef<'a>,
+    pub(crate) state: neha_record::state::StateRef<'a>,
     pub(crate) runtime: &'a SharedRuntime,
     pub(crate) groups: &'a GroupLocks,
     pub(crate) runs: &'a RunQueue,
@@ -1294,7 +1294,7 @@ pub(crate) struct HandoffDeps<'a> {
 
 /// What one Bot hands another: from which Run, to which Bot, and what it says.
 pub(crate) struct HandoffRequest<'a> {
-    pub(crate) token: &'a crate::state::BotToken,
+    pub(crate) token: &'a neha_record::state::BotToken,
     pub(crate) chat: Id,
     pub(crate) to: Id,
     pub(crate) text: String,

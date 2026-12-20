@@ -7,8 +7,8 @@ use clap::{Args, Subcommand};
 use neha::id::Id;
 use neha::record::PageAccess;
 use neha::surface::{CommandCall, LibraryPinKind, PageLibraryView};
+use neha_record::state::PageView;
 use neha_space::commands::responses::{LibraryPinSetResult, PageWriteResult};
-use neha_space::state::PageView;
 
 use crate::client::{self, Credential};
 

@@ -23,8 +23,8 @@ use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
 use crate::server::SpaceServer;
-use crate::state::waits::{ActiveWait, WaitSlots};
-use crate::state::{ChatStatus, ContainerKind, State, StateAccess};
+use neha_record::state::waits::{ActiveWait, WaitSlots};
+use neha_record::state::{ChatStatus, ContainerKind, State, StateAccess};
 
 /// The most Files one inbound message may hand to the Space.
 const MAX_FILES: usize = 4;
@@ -806,7 +806,7 @@ async fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
 
 /// Returns whether the Approval still waits for an answer in any container.
 #[cfg(test)]
-fn approval_waiting(state: &crate::state::ReplayState, approval: Id) -> bool {
+fn approval_waiting(state: &neha_record::state::ReplayState, approval: Id) -> bool {
     state
         .cold()
         .approvals_iter()
@@ -917,8 +917,8 @@ fn delivered_bare_reply(
     account: Id,
     target_chat: Id,
     delivered: &[DeliveredCard],
-    pending_approvals: &[crate::state::ApprovalView],
-    pending_vault_requests: &[crate::state::VaultRequestView],
+    pending_approvals: &[neha_record::state::ApprovalView],
+    pending_vault_requests: &[neha_record::state::VaultRequestView],
 ) -> (BareReply, Vec<DeliveredCard>) {
     let mut live = Vec::new();
     let mut pending = Vec::new();
@@ -1144,7 +1144,7 @@ async fn allow_all(
 
 /// Returns every Approval this Chat still waits on, oldest first.
 #[cfg(test)]
-fn pending_approvals(state: &crate::state::ReplayState, chat: Id) -> Vec<Id> {
+fn pending_approvals(state: &neha_record::state::ReplayState, chat: Id) -> Vec<Id> {
     let mut waiting = state
         .cold()
         .approvals_iter()
@@ -1773,7 +1773,7 @@ async fn record_origins(
     server: &SpaceServer,
     connection: Id,
     outcome: &Outcome,
-) -> Result<(), crate::store::StoreError> {
+) -> Result<(), neha_record_sql::store::StoreError> {
     let Ok(result) = serde_json::from_value::<MessageSendResult>(outcome.result.clone()) else {
         return Ok(());
     };
@@ -1809,7 +1809,7 @@ fn default_file_name(kind: &str, index: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::{ApprovalView, ColdAccess as _, ColdSnapshot, ReplayState};
+    use neha_record::state::{ApprovalView, ColdAccess as _, ColdSnapshot, ReplayState};
 
     use super::*;
 
@@ -2215,7 +2215,7 @@ mod tests {
         for user in [owner, other] {
             state.users.insert(
                 user,
-                crate::state::UserView {
+                neha_record::state::UserView {
                     id: user,
                     display_name: format!("User {user}"),
                     role: neha::role::Role::Member,
@@ -2235,7 +2235,7 @@ mod tests {
         state.runs.insert(run, run_view);
         state.questions.insert(
             question,
-            crate::state::QuestionView {
+            neha_record::state::QuestionView {
                 question,
                 message: Id::new(),
                 run,
@@ -2328,7 +2328,7 @@ mod tests {
 
     /// A shared standalone Board with a waiting Question and its Bot member.
     fn add_board_question(state: &mut State, owner: Id, bot: Id, text: &str) -> (Id, Id, Id) {
-        use crate::state::{BoardView, QuestionView};
+        use neha_record::state::{BoardView, QuestionView};
         let board = Id::new();
         let run = Id::new();
         let question = Id::new();
@@ -2388,7 +2388,7 @@ mod tests {
 
     /// A shared standalone Board with a waiting Approval and its Bot member.
     fn add_board_approval(state: &mut ReplayState, owner: Id, bot: Id) -> (Id, Id, ApprovalView) {
-        use crate::state::BoardView;
+        use neha_record::state::BoardView;
         let board = Id::new();
         let run = Id::new();
         let approval = Id::new();
@@ -2473,7 +2473,7 @@ mod tests {
         let (_board, _board_run, board_question) =
             add_board_question(&mut state, owner, bot, "Board only?");
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
-        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let vaults: Vec<neha_record::state::VaultRequestView> = Vec::new();
 
         // Undelivered shared Question: a bare private message is not settled.
         let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
@@ -2504,7 +2504,7 @@ mod tests {
         }
         let (_board, _board_run, approval) = add_board_approval(&mut state, owner, bot);
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
-        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let vaults: Vec<neha_record::state::VaultRequestView> = Vec::new();
 
         let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
         assert!(
@@ -2524,7 +2524,7 @@ mod tests {
     fn a_card_inside_the_four_second_window_is_not_bare_answerable() {
         let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
-        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let vaults: Vec<neha_record::state::VaultRequestView> = Vec::new();
 
         // Nothing has been delivered yet: the Question is still waiting in its
         // four-second batch window and a bare reply is an ordinary message.
@@ -2567,7 +2567,7 @@ mod tests {
         let (_board, _board_run, board_question) =
             add_board_question(&mut state, owner, bot, "Board too?");
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
-        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let vaults: Vec<neha_record::state::VaultRequestView> = Vec::new();
 
         let both = [
             card(DeliveredCardKind::Question, chat_question),
@@ -2611,7 +2611,7 @@ mod tests {
         let old_chat = Id::new();
         state.chats.insert(
             old_chat,
-            serde_json::from_value::<crate::state::ChatView>(serde_json::json!({
+            serde_json::from_value::<neha_record::state::ChatView>(serde_json::json!({
                 "id": old_chat,
                 "owner": owner,
                 "bot": bot,
@@ -2620,7 +2620,7 @@ mod tests {
         );
         let (_old_run, old_approval) = add_chat_approval(&mut state, owner, bot, old_chat);
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
-        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let vaults: Vec<neha_record::state::VaultRequestView> = Vec::new();
         let delivered = [
             card(DeliveredCardKind::Question, target_question),
             card(DeliveredCardKind::Approval, old_approval.approval),
@@ -2648,7 +2648,7 @@ mod tests {
 
     #[test]
     fn a_bare_reply_rechecks_answer_permission_and_credential_wait() {
-        use crate::state::VaultRequestView;
+        use neha_record::state::VaultRequestView;
         let (mut state, owner, other, bot, chat, _run, question) = chat_question_state();
         let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<VaultRequestView> = Vec::new();

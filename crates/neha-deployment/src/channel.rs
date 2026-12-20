@@ -27,13 +27,13 @@ use crate::DeploymentRuntime;
 #[cfg(feature = "postgres")]
 use crate::runtime::control::Owner;
 use neha_host::HostingError;
+use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
     ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
     STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, reconcile_interval, secret_name,
 };
 use neha_space::home::Home;
-use neha_space::store::InboundClaim;
 
 /// How often one poll task renews its cross-Pod lease.
 const CLAIM_INTERVAL: Duration = Duration::from_secs(6);
@@ -1431,7 +1431,7 @@ pub(crate) fn this_pod_polls(
     pod_id: &str,
     pods: &[String],
     connection: Id,
-    row: &neha_space::store::StoredChannelConnection,
+    row: &neha_record_sql::store::StoredChannelConnection,
     db_now: Option<i64>,
 ) -> bool {
     if row.poller_pod_id.as_deref() == Some(pod_id) {
@@ -1856,8 +1856,8 @@ mod tests {
     use std::time::Duration;
 
     use neha::id::Id;
+    use neha_record_sql::store::InboundClaim;
     use neha_space::config::Storage;
-    use neha_space::store::InboundClaim;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
 
@@ -2201,7 +2201,7 @@ mod tests {
     #[tokio::test]
     async fn local_delivery_reopens_a_closed_cached_runtime() {
         use neha::record::{Author, EventDraft, EventKind};
-        use neha_space::store::RecordBackend as _;
+        use neha_record_sql::store::RecordBackend as _;
 
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = HostStore::open(directory.path())
@@ -2261,7 +2261,7 @@ mod tests {
             .server
             .store
             .record()
-            .save_channel_connection(neha_space::store::StoredChannelConnection {
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
                 id: connection,
                 user_id: user,
                 channel_kind: "weixin".to_owned(),
@@ -2300,7 +2300,7 @@ mod tests {
         neha_space::server::test_support::fail_after_apply_for_test(&dead.server);
         neha_space::server::test_support::append_for_test(
             &dead.server,
-            neha_space::store::AppendRequest::new(
+            neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "fatal-projection".to_owned(),
                 vec![EventDraft::new(
@@ -2364,7 +2364,7 @@ mod tests {
     /// window passes the poller takes the claim over and delivers it.
     #[tokio::test]
     async fn run_poll_keeps_the_cursor_for_a_live_inflight_receipt_until_takeover() {
-        use neha_space::store::RecordBackend as _;
+        use neha_record_sql::store::RecordBackend as _;
         use sqlx::Connection as _;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2436,7 +2436,7 @@ mod tests {
             .server
             .store
             .record()
-            .save_channel_connection(neha_space::store::StoredChannelConnection {
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
                 id: connection,
                 user_id: user,
                 channel_kind: "weixin".to_owned(),
@@ -2540,7 +2540,7 @@ mod tests {
             "UPDATE channel_inbound_messages SET created_at = created_at - ? \
              WHERE message_id = ?",
         )
-        .bind(neha_space::store::channel::CHANNEL_INBOUND_STALE_US)
+        .bind(neha_record_sql::store::channel::CHANNEL_INBOUND_STALE_US)
         .bind("message-stale")
         .execute(&mut db)
         .await
@@ -2582,15 +2582,15 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn a_rejoined_pod_identity_invalidates_the_old_generation_poller() {
-        let Some(url) = neha_space::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL channel identity test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let old = neha_space::postgres::cluster::ClusterNode::start(
-            neha_space::postgres::heartbeat_pool_from(&pool)
+        let old = neha_record_sql::postgres::cluster::ClusterNode::start(
+            neha_record_sql::postgres::heartbeat_pool_from(&pool)
                 .await
                 .unwrap(),
             "127.0.0.1:7337".to_owned(),
@@ -2641,8 +2641,8 @@ mod tests {
             !super::poll_allowed(&spec).await,
             "a fenced identity may not poll"
         );
-        let next = neha_space::postgres::cluster::ClusterNode::start(
-            neha_space::postgres::heartbeat_pool_from(&pool)
+        let next = neha_record_sql::postgres::cluster::ClusterNode::start(
+            neha_record_sql::postgres::heartbeat_pool_from(&pool)
                 .await
                 .unwrap(),
             "127.0.0.1:7338".to_owned(),
@@ -2664,7 +2664,7 @@ mod tests {
         drop(next);
         drop(old);
         pool.close().await;
-        neha_space::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }

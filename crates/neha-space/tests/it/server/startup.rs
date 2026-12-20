@@ -1165,7 +1165,7 @@ async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
             !running
                 .server_home()
                 .join("state")
-                .join(neha_space::ticket::TICKET_FILE)
+                .join(neha_space::identity::ticket::TICKET_FILE)
                 .exists(),
             "the Space's state directory is not a ticket fallback"
         );
@@ -1697,11 +1697,11 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         public_url: Some("http://neha-dual.localhost:7337".to_owned()),
         external_origin: Some("https://remote.neha.test".to_owned()),
         workers: neha_space::WorkerPlan::LocalOnly,
-        proxy: neha_space::proxy::ProxyConfig::local_for_test(),
+        proxy: neha_net::proxy::ProxyConfig::local_for_test(),
         kek: None,
         containerized: false,
         database_plan: None,
-        clock: Arc::new(neha_space::clock::SystemClock),
+        clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(neha_space::presence::SystemClock),
         private_roots: neha_space::PrivateRoots::default(),
         delegated: Some(neha_space::server::DelegatedSpaceOptions {
@@ -1798,11 +1798,11 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         public_url: Some("https://team.neha.example.com".to_owned()),
         external_origin: None,
         workers: neha_space::WorkerPlan::LocalOnly,
-        proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
+        proxy: neha_net::proxy::ProxyConfig::standalone_for_test(),
         kek: None,
         containerized: false,
         database_plan: Some(neha_space::DatabasePlan::Sqlite),
-        clock: Arc::new(neha_space::clock::SystemClock),
+        clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(neha_space::presence::SystemClock),
         private_roots: neha_space::PrivateRoots::default(),
         delegated: Some(neha_space::server::DelegatedSpaceOptions {
@@ -1865,11 +1865,11 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             public_url: Some("https://team.neha.example.com".to_owned()),
             external_origin: None,
             workers: neha_space::WorkerPlan::LocalOnly,
-            proxy: neha_space::proxy::ProxyConfig::standalone_for_test(),
+            proxy: neha_net::proxy::ProxyConfig::standalone_for_test(),
             kek: None,
             containerized: false,
             database_plan: Some(neha_space::DatabasePlan::Sqlite),
-            clock: Arc::new(neha_space::clock::SystemClock),
+            clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
             private_roots: neha_space::PrivateRoots::default(),
             delegated: Some(neha_space::server::DelegatedSpaceOptions {

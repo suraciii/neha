@@ -10,8 +10,8 @@ use neha::id::Id;
 use serde_json::{Value, json};
 
 use super::{ManagerSpawn, ManagerState, ManagerTask};
-pub(crate) use crate::test_fake_s3::{FakeStore, fake_s3};
 use crate::workers::{WorkerConfig, WorkerRuntime};
+pub(crate) use neha_blob::test_fake_s3::{FakeStore, fake_s3};
 
 /// Closes a Space opened by [`manager_space`] without a background manager.
 pub(crate) async fn close_space(server: &crate::server::SpaceServer) {
@@ -414,7 +414,7 @@ impl FakeSupervisor {
             "the presigned upload answered {}",
             response.status()
         );
-        let sha256 = crate::blobs::digest(bytes);
+        let sha256 = neha::blob::digest(bytes);
         let mut inner = self.state();
         inner.archives.insert(
             computer.to_string(),
@@ -440,7 +440,7 @@ impl FakeSupervisor {
         }
         let response = put.send().await.expect("the fake S3 accepts the upload");
         assert!(response.status().is_success());
-        let sha256 = crate::blobs::digest(bytes);
+        let sha256 = neha::blob::digest(bytes);
         let mut inner = self.state();
         inner.archives.insert(
             computer.to_string(),
@@ -472,7 +472,7 @@ impl FakeSupervisor {
         );
         let bytes = response.bytes().await.expect("download body").to_vec();
         assert_eq!(
-            crate::blobs::digest(&bytes),
+            neha::blob::digest(&bytes),
             request.sha256,
             "the restored bytes match the recorded archive digest"
         );
@@ -816,7 +816,7 @@ pub(crate) async fn archive_space(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();
-    crate::blobs::set_test_s3_credentials_for_endpoint(s3_endpoint, "neha-test", "neha-test");
+    neha_blob::blobs::set_test_s3_credentials_for_endpoint(s3_endpoint, "neha-test", "neha-test");
     let storage = crate::config::S3Storage {
         bucket: "neha".to_owned(),
         region: "us-east-1".to_owned(),

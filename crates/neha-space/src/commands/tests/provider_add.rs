@@ -64,10 +64,10 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
 #[tokio::test]
 async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     use super::test_support::*;
-    use crate::billing::StoredQuotaPolicy;
     use neha::surface::{
         MemberQuotaMode, ModelSpec, ProviderUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
     };
+    use neha_record::billing::StoredQuotaPolicy;
 
     let space = TestSpace::open().await;
     let owner = account(true);

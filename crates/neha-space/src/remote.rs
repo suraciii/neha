@@ -20,7 +20,7 @@ use neha_computer::{
 use crate::computer_link::{
     Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, RequestAttempt,
 };
-use crate::wait_window::WaitWindow;
+use neha_record::wait_window::WaitWindow;
 
 use crate::workers::{RunDemandGuard, WorkerRuntime};
 #[allow(unused_imports)]
@@ -61,7 +61,7 @@ pub struct RemoteConnector {
     workers: Option<Arc<WorkerRuntime>>,
     meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
     drain: watch::Receiver<bool>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     stop: watch::Receiver<bool>,
     budget: Option<neha::time::Timestamp>,
     /// How long the Worker may take to attach after its image is ready.
@@ -85,7 +85,7 @@ impl RemoteConnector {
         workers: Option<Arc<WorkerRuntime>>,
         meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
         drain: watch::Receiver<bool>,
-        state: crate::state::SharedState,
+        state: neha_record::state::SharedState,
         stop: watch::Receiver<bool>,
         budget: Option<neha::time::Timestamp>,
     ) -> Self {

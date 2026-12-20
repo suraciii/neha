@@ -752,7 +752,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
         neha_app::client::SendAnswer::Receipt(receipt) if receipt.message == message
     ));
 
-    let works: Vec<neha_space::state::StandingWorkView> = neha_app::client::command_typed(
+    let works: Vec<neha_record::state::StandingWorkView> = neha_app::client::command_typed(
         &credential,
         neha::surface::CommandCall::StandingWorkList { bot: Some(bot) },
     )
@@ -761,7 +761,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
     assert_eq!(works.len(), 1);
     assert_eq!(works[0].work, work);
 
-    let history: Vec<neha_space::state::StandingWorkFireView> = neha_app::client::command_typed(
+    let history: Vec<neha_record::state::StandingWorkFireView> = neha_app::client::command_typed(
         &credential,
         neha::surface::CommandCall::StandingWorkHistory { work, limit: None },
     )

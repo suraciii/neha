@@ -11,7 +11,7 @@ use neha::surface::{
     UsageSummaryResult,
 };
 use neha::usage::{ProviderScope, UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
-use neha_space::billing::safe_provider_label;
+use neha_record::billing::safe_provider_label;
 
 use super::{compute_usage_text, escape_text, format_duration};
 use crate::client::{self, Credential};
@@ -328,7 +328,7 @@ async fn resolve_user(credential: &Credential, reference: &str) -> Result<Id> {
     if let Ok(id) = reference.parse::<Id>() {
         return Ok(id);
     }
-    let users: Vec<neha_space::state::UserView> =
+    let users: Vec<neha_record::state::UserView> =
         client::command_typed(credential, CommandCall::UserList).await?;
     let matching: Vec<_> = users
         .iter()

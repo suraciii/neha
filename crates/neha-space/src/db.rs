@@ -1,21 +1,21 @@
-//! Compatibility facade for the shared SQL execution layer in [`neha_sql::db`]
-//! and the fenced transaction constructors in `neha-record-sql`.
+//! Fenced PostgreSQL transaction entry points for the Space layer.
 //!
 //! The dialect-aware query builder, row/executor/transaction wrappers, and the
 //! low-level Space-scoped PostgreSQL transaction constructors live in
-//! `neha-sql`; the Record SQL crate owns the lease-fenced constructors.
-
-pub use neha_sql::db::*;
+//! [`neha_sql::db`]; this module owns only the Space's lease-fenced
+//! constructor.
 
 #[cfg(feature = "postgres")]
 use neha::id::Id;
 #[cfg(feature = "postgres")]
+use neha_sql::db::DbTx;
+#[cfg(feature = "postgres")]
 use sqlx::postgres::PgPool;
 
 #[cfg(feature = "postgres")]
-use crate::postgres::lease::SpaceLease;
+use neha_record::store_error::StoreError;
 #[cfg(feature = "postgres")]
-use crate::store_error::StoreError;
+use neha_record_sql::postgres::lease::SpaceLease;
 
 /// Starts a fenced, Space-scoped PostgreSQL transaction.
 #[cfg(feature = "postgres")]

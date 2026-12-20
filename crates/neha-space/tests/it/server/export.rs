@@ -144,7 +144,7 @@ async fn export_returns_429_when_another_export_is_in_progress_and_streams_blobs
     let entries = tar_entries(&archive);
     let expected_blob_path = format!(
         "blobs/{}",
-        neha_space::transfer::format::content_blob_path(&neha_space::blobs::digest(&payload))
+        neha_space::transfer::format::content_blob_path(&neha::blob::digest(&payload))
             .expect("content blob path")
     );
     assert!(

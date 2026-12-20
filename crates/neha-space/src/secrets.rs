@@ -29,12 +29,12 @@ use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::DeploymentMode;
-use crate::crypto::{self, KEY_BYTES};
 use crate::home::Home;
-use crate::kek::{self, KekProvider};
-use crate::store::SecretWrite;
+use neha_crypto::crypto::{self, KEY_BYTES};
+use neha_crypto::kek::{self, KekProvider};
+use neha_record_sql::store::SecretWrite;
 #[cfg(any(test, feature = "test-support"))]
-use crate::store::Store;
+use neha_record_sql::store::Store;
 
 const VAPID_BYTES: usize = 32;
 
@@ -48,7 +48,7 @@ pub struct Secrets {
     key: [u8; KEY_BYTES],
     /// The stable per-Space identity authenticated by every auxiliary secret.
     space_scope: String,
-    store: Arc<dyn crate::store::RecordBackend>,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
     /// Set when the one-time legacy import did not commit.
     legacy_import_pending: AtomicBool,
     /// Legacy paths consulted before generating a replacement secret.
@@ -88,7 +88,7 @@ impl Secrets {
     /// layer never derives it from a path or a Hosting configuration.
     pub async fn load(
         home: &Home,
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
     ) -> Result<Self, SecretsError> {
         let deployment = DeploymentMode::from_env()?;
@@ -104,7 +104,7 @@ impl Secrets {
     /// optional envelope provider, without reading environment variables.
     pub async fn load_with_kek(
         home: &Home,
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
         deployment: DeploymentMode,
         kek: Option<Arc<dyn KekProvider>>,
@@ -124,7 +124,7 @@ impl Secrets {
 
     async fn load_master_key(
         home: &Home,
-        store: &dyn crate::store::RecordBackend,
+        store: &dyn neha_record_sql::store::RecordBackend,
     ) -> Result<[u8; KEY_BYTES], SecretsError> {
         let directory = home.root().join("secrets");
         let master_key = directory.join("master.key");
@@ -137,7 +137,7 @@ impl Secrets {
 
     fn from_key(
         home: &Home,
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
         key: [u8; KEY_BYTES],
     ) -> Result<Self, SecretsError> {
@@ -160,7 +160,7 @@ impl Secrets {
     #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn with_key_for_test(
         home: &Home,
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
         key: [u8; KEY_BYTES],
     ) -> Result<Self, SecretsError> {
@@ -222,7 +222,7 @@ impl Secrets {
         format!("v2:{}", URL_SAFE_NO_PAD.encode(hasher.finalize()))
     }
 
-    /// Seals a Provider's API key into an atomic [`SecretWrite`] for [`crate::store::AppendRequest`].
+    /// Seals a Provider's API key into an atomic [`SecretWrite`] for [`neha_record_sql::store::AppendRequest`].
     pub fn seal_provider_key_write(
         &self,
         provider: Id,
@@ -831,7 +831,7 @@ impl Secrets {
         )
         .await?;
         let name = worker_name(computer);
-        let candidate = self.seal_named(&name, crate::ticket::secret().as_bytes())?;
+        let candidate = self.seal_named(&name, crate::identity::ticket::secret().as_bytes())?;
         let sealed = self.store.get_or_create_secret(name, candidate).await?;
         let plain = self.open_named(&worker_name(computer), &sealed)?;
         String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
@@ -981,7 +981,7 @@ impl Secrets {
 
 async fn load_enveloped_master_key(
     home: &Home,
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     space_scope: &str,
     kek: &dyn KekProvider,
 ) -> Result<[u8; KEY_BYTES], SecretsError> {
@@ -1064,7 +1064,7 @@ pub(crate) fn open_auxiliary_secret(
 /// master key or no such row answers `None`.
 pub async fn open_secret_read_only_with_kek(
     home: &Home,
-    store: Arc<dyn crate::store::RecordBackend>,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
     name: &str,
     deployment: DeploymentMode,
     kek: Option<&dyn KekProvider>,
@@ -1100,7 +1100,7 @@ pub async fn open_secret_read_only_with_kek(
 #[doc(hidden)]
 pub async fn open_secret_read_only(
     home: &Home,
-    store: Arc<dyn crate::store::RecordBackend>,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
     name: &str,
 ) -> Result<Option<String>, SecretsError> {
     let deployment = DeploymentMode::from_env()?;
@@ -1513,7 +1513,7 @@ pub enum SecretsError {
     Config(#[from] crate::config::ConfigError),
     /// A deployment KEK cannot be read or cannot open the master key.
     #[error(transparent)]
-    Kek(#[from] crate::kek::KekError),
+    Kek(#[from] neha_crypto::kek::KekError),
     /// A stored value does not decode.
     #[error("the stored credential is corrupt")]
     Corrupt,
@@ -1533,7 +1533,7 @@ pub enum SecretsError {
     LegacyImportPending(String),
     /// The database cannot store or return the credential.
     #[error("cannot use the credential database: {0}")]
-    Database(#[from] crate::store::StoreError),
+    Database(#[from] neha_record_sql::store::StoreError),
 }
 
 #[cfg(test)]
@@ -1550,10 +1550,10 @@ mod tests {
     };
     use crate::config::DeploymentMode;
     use crate::home::Home;
-    use crate::kek::{EnvKek, KekProvider, open_master_key};
-    use crate::store::SecretWrite;
+    use neha_crypto::kek::{EnvKek, KekProvider, open_master_key};
+    use neha_record_sql::store::SecretWrite;
     #[cfg(any(test, feature = "test-support"))]
-    use crate::store::Store;
+    use neha_record_sql::store::Store;
 
     #[tokio::test]
     async fn a_provider_key_survives_reopening_the_database() {

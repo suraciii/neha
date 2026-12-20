@@ -42,8 +42,8 @@ use super::format::{
     content_blob_path, hex_lower, is_sha256_hex, plugin_blob_path, sha256_hex, table_archive_path,
 };
 #[cfg(feature = "postgres")]
-use crate::blobs::{BlobStream, Blobs, BlobsError};
-use crate::schema::SCHEMA_VERSION;
+use neha_blob::blobs::{BlobStream, Blobs, BlobsError};
+use neha_record_sql::schema::SCHEMA_VERSION;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -930,14 +930,14 @@ fn resolve_export_meta(
                     "source meta.hot_state_manifest_version is not an integer: {value:?}"
                 )));
             }
-            if !crate::projection::manifest_version_compatible(Some(value)) {
+            if !neha_record::projection::manifest_version_compatible(Some(value)) {
                 return Err(TransferError::source(format!(
                     "source meta.hot_state_manifest_version {value:?} is not supported by this build"
                 )));
             }
-            crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned()
+            neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned()
         }
-        None if last_seq == 0 => crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
+        None if last_seq == 0 => neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
         None => {
             return Err(TransferError::source(
                 "source Space meta has no hot_state_manifest_version",
@@ -951,15 +951,15 @@ fn resolve_export_meta(
                     "source meta.max_authority_kind_version is not an integer: {value:?}"
                 ))
             })?;
-            if !(0..=crate::projection::MAX_AUTHORITY_KIND_VERSION).contains(&parsed) {
+            if !(0..=neha_record::projection::MAX_AUTHORITY_KIND_VERSION).contains(&parsed) {
                 return Err(TransferError::source(format!(
                     "source meta.max_authority_kind_version {parsed} is outside 0..={}",
-                    crate::projection::MAX_AUTHORITY_KIND_VERSION
+                    neha_record::projection::MAX_AUTHORITY_KIND_VERSION
                 )));
             }
             value.to_owned()
         }
-        None if last_seq == 0 => crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+        None if last_seq == 0 => neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
         None => {
             return Err(TransferError::source(
                 "source Space meta has no max_authority_kind_version",
@@ -2201,11 +2201,11 @@ mod tests {
             ("projection_seq", "7".to_owned()),
             (
                 "hot_state_manifest_version",
-                crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
+                neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
             ),
             (
                 "max_authority_kind_version",
-                crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+                neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
             ),
             (
                 "used_bot_workspace_dirs",
@@ -3890,7 +3890,7 @@ mod tests {
             projection_seq: Some("7".to_owned()),
             hot_state_manifest_version: manifest.map(str::to_owned),
             max_authority_kind_version: Some(
-                crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+                neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
             ),
             used_bot_workspace_dirs: Some("[]".to_owned()),
             min_reader_version: Some(SCHEMA_VERSION.to_string()),
@@ -4066,11 +4066,11 @@ mod tests {
                 ("projection_seq", "4".to_owned()),
                 (
                     "hot_state_manifest_version",
-                    crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
+                    neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
                 ),
                 (
                     "max_authority_kind_version",
-                    crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+                    neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
                 ),
                 (
                     "used_bot_workspace_dirs",
@@ -4160,11 +4160,11 @@ mod tests {
 
         #[tokio::test]
         async fn postgres_export_reads_snapshot_and_redacts() {
-            let Some(url) = crate::postgres::test_database_url() else {
+            let Some(url) = neha_record_sql::postgres::test_database_url() else {
                 eprintln!("skipping PostgreSQL export test: NEHA_TEST_DATABASE_URL is not set");
                 return;
             };
-            let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+            let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
             let blobs_dir = tempfile::tempdir().unwrap();
             let blobs = Blobs::open(
                 &blobs_dir.path().join("blobs"),
@@ -4189,7 +4189,7 @@ mod tests {
                 .unwrap();
             let space_id = Id::new();
             let owner_id = Id::new().to_string();
-            let admin = crate::postgres::test_admin_pool(&url, &schema)
+            let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
                 .await
                 .unwrap();
             insert_fixture(&admin, space_id, &owner_id, &content_sha, &plugin_digest).await;

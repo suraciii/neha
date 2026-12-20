@@ -25,7 +25,6 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
-use crate::blobs::BlobsError;
 use crate::commands::CommandPlane;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus};
@@ -35,21 +34,20 @@ pub use crate::error::ApiError;
 pub(crate) use crate::error::identity_error;
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity, IdentityError};
-use crate::model::{ModelClient, ModelError};
-use crate::ownership::OwnershipGuard;
-use crate::proxy::ProxyConfig;
+use neha_blob::blobs::BlobsError;
+use neha_model_client::{ModelClient, ModelError};
+use neha_net::proxy::ProxyConfig;
+use neha_record::ownership::OwnershipGuard;
 
-pub(crate) use crate::authority::split_authority;
+pub(crate) use neha_net::authority::split_authority;
 #[doc(hidden)]
-pub use crate::authority::{canonical_authority, same_authority};
+pub use neha_net::authority::{canonical_authority, same_authority};
 /// The default Computer tool timeout.
 #[doc(hidden)]
 pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
+use crate::identity::ticket::{PairLimiter, TicketError};
 use crate::secrets::SecretsError;
 use crate::space::Running;
-use crate::state::State as SpaceState;
-use crate::store::StoreError;
-use crate::ticket::{PairLimiter, TicketError};
 pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use auth::{BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 use card_sandbox::mcp_card_sandbox;
@@ -88,6 +86,8 @@ pub use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit, HostedComputePricing,
 };
+use neha_record::state::State as SpaceState;
+use neha_record_sql::store::StoreError;
 pub(crate) use origin::{OriginKind, ResolvedOrigin};
 pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};
 #[cfg(any(test, feature = "test-support"))]
@@ -217,7 +217,7 @@ pub struct SpaceServer {
     /// Bounded 2-second positive Session liveness cache for live fanout frames.
     pub(crate) session_liveness: delegated::SessionLivenessCache,
     /// The ticket file this start wrote for its Admin, with its digest.
-    start_ticket: Mutex<Option<crate::ticket::StartTicket>>,
+    start_ticket: Mutex<Option<crate::identity::ticket::StartTicket>>,
     /// Set once the Space stops: no command may then start new work.
     closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
@@ -270,7 +270,7 @@ impl crate::screens::ScreenHost for SpaceServer {
         &self.plane.screens
     }
 
-    fn state(&self) -> &crate::state::SharedState {
+    fn state(&self) -> &neha_record::state::SharedState {
         &self.plane.state
     }
 
@@ -288,7 +288,7 @@ impl crate::screens::ScreenHost for SpaceServer {
         self.plane.worker_runtime.as_ref()
     }
 
-    fn store(&self) -> &crate::store::ProjectedStore {
+    fn store(&self) -> &neha_record_sql::store::ProjectedStore {
         &self.plane.store
     }
 }
@@ -345,7 +345,7 @@ impl Drop for AcceptedSocket {
 pub async fn start_with_presence_clock(
     home: Home,
     port: u16,
-    expiry_clock: Arc<dyn crate::clock::Clock>,
+    expiry_clock: Arc<dyn neha_record::clock::Clock>,
     presence_clock: Box<dyn crate::presence::Clock>,
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
@@ -368,7 +368,7 @@ pub struct Startup {
     public_url: Option<String>,
     proxy: ProxyConfig,
     workers: crate::config::WorkerPlan,
-    kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     containerized: bool,
     database_plan: crate::config::DatabasePlan,
     /// Credential directories outside the Space home that the `stdio`
@@ -436,12 +436,13 @@ impl SpaceServer {
         let Some(path) = path else {
             return Ok(None);
         };
-        crate::ticket::clear(&self.identity).await?;
-        crate::ticket::remove_file(&path).await?;
+        crate::identity::ticket::clear(&self.identity).await?;
+        crate::identity::ticket::remove_file(&path).await?;
         let Some(owner) = self.identity.owner_account().await? else {
             return Ok(None);
         };
-        let start = crate::ticket::issue_for_start(&self.identity, &path, owner.id, url).await?;
+        let start =
+            crate::identity::ticket::issue_for_start(&self.identity, &path, owner.id, url).await?;
         *self.start_ticket.lock().map_err(|_| {
             ServerError::IdentityOutOfStep("the start ticket is unavailable".to_owned())
         })? = Some(start.clone());
@@ -812,9 +813,9 @@ pub mod test_support {
     use crate::home::{Home, HomeError};
     use crate::identity::Identity;
     use crate::secrets::Secrets;
-    use crate::state::State;
-    use crate::store::{Store, StoreError, StoreReader};
     use neha_bot::run::RunQueue;
+    use neha_record::state::State;
+    use neha_record_sql::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_external_origin, start_with_presence_clock};
 
@@ -1339,7 +1340,7 @@ pub mod test_support {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         space_id: neha::id::Id,
-        clock: Arc<dyn crate::clock::Clock>,
+        clock: Arc<dyn neha_record::clock::Clock>,
     ) -> Result<SpaceServer, ServerError> {
         super::SpaceServer::open_postgres_for_test_with_clock(
             home,
@@ -1367,15 +1368,15 @@ pub mod test_support {
 
     /// Returns the runtime's Record.
     pub fn store(server: &SpaceServer) -> &Store {
-        crate::store::raw_store(server.store.as_ref())
+        neha_record_sql::store::raw_store(server.store.as_ref())
     }
 
     /// Appends through the production projection, State, wakeup, and publish path.
     #[cfg(feature = "test-support")]
     pub async fn append_for_test(
         server: &SpaceServer,
-        request: crate::store::AppendRequest,
-    ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
+        request: neha_record_sql::store::AppendRequest,
+    ) -> Result<neha_record_sql::store::AppendResult, neha_record_sql::store::StoreError> {
         server.plane.store.append(request).await
     }
 
@@ -1385,7 +1386,7 @@ pub mod test_support {
     }
 
     /// Returns the runtime's projection.
-    pub fn state(server: &SpaceServer) -> crate::state::StateRef<'_> {
+    pub fn state(server: &SpaceServer) -> neha_record::state::StateRef<'_> {
         &server.state
     }
 
@@ -1393,7 +1394,7 @@ pub mod test_support {
     pub async fn run_status_for_test(
         server: &SpaceServer,
         run: neha::id::Id,
-    ) -> Option<crate::state::RunStatus> {
+    ) -> Option<neha_record::state::RunStatus> {
         server
             .store
             .reader()
@@ -1471,7 +1472,7 @@ pub mod test_support {
     /// Inserts an active Run into the projection for a passivation boundary test.
     pub fn set_active_run_for_test(server: &SpaceServer) {
         let id = neha::id::Id::new();
-        let run = crate::state::RunView {
+        let run = neha_record::state::RunView {
             cwd_configured: false,
             result: None,
             delivered: false,
@@ -1505,7 +1506,7 @@ pub mod test_support {
             started: None,
             started_at: None,
             finished_at: None,
-            status: crate::state::RunStatus::Running,
+            status: neha_record::state::RunStatus::Running,
             reply: None,
             usage: None,
             usage_seq: neha::seq::Seq::ZERO,
@@ -1641,7 +1642,7 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     pub async fn save_push_for_test(
         server: &SpaceServer,
-        subscriptions: Vec<crate::store::StoredPushSubscription>,
+        subscriptions: Vec<neha_record_sql::store::StoredPushSubscription>,
     ) -> Result<(), StoreError> {
         server.store.save_push_subscriptions(subscriptions).await
     }
@@ -1667,7 +1668,7 @@ pub mod test_support {
         /// The record.
         pub store: &'a Store,
         /// The in-process projection.
-        pub state: crate::state::StateRef<'a>,
+        pub state: neha_record::state::StateRef<'a>,
         /// The Provider keys.
         pub secrets: &'a Secrets,
         /// Accounts, device tokens, and pairings.
@@ -1687,7 +1688,7 @@ pub mod test_support {
         /// The models.dev catalog and its cache.
         pub catalog: &'a Arc<CatalogStore>,
         /// The File store.
-        pub blobs: &'a crate::blobs::Blobs,
+        pub blobs: &'a neha_blob::blobs::Blobs,
         /// The screens clients are watching.
         pub screens: &'a crate::screens::Screens,
         pub presence: &'a crate::presence::Presence,
@@ -1757,7 +1758,7 @@ pub mod test_support {
         }
     }
 
-    /// Returns whether two Spaces share the same [`crate::model::ModelClient`].
+    /// Returns whether two Spaces share the same [`neha_model_client::ModelClient`].
     pub fn model_ptr_eq_for_test(first: &SpaceServer, second: &SpaceServer) -> bool {
         Arc::ptr_eq(&first.model, &second.model)
     }
@@ -1912,7 +1913,7 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     pub fn cluster_node_for_test(
         server: &SpaceServer,
-    ) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+    ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
         server.cluster_node()
     }
 
@@ -1939,7 +1940,7 @@ pub mod test_support {
     /// Runs the resume entry point for one Run in tests.
     pub async fn resume_run_for_test(
         server: &SpaceServer,
-        run: &crate::state::RunView,
+        run: &neha_record::state::RunView,
         recovered_at_takeover: bool,
     ) -> Result<(), ApiError> {
         let deps = server.run_deps();
@@ -1969,7 +1970,7 @@ pub mod test_support {
     /// Issues one process-local Bot token directly on a [`SpaceServer`].
     pub fn issue_bot_token_for_server(
         server: &SpaceServer,
-        binding: crate::state::BotToken,
+        binding: neha_record::state::BotToken,
     ) -> String {
         server
             .bot_runtime
@@ -1993,7 +1994,7 @@ pub mod test_support {
     pub async fn message_by_id_for_test(
         server: &SpaceServer,
         id: neha::id::Id,
-    ) -> Result<Option<crate::state::MessageView>, StoreError> {
+    ) -> Result<Option<neha_record::state::MessageView>, StoreError> {
         server.store.reader().message_by_id(id).await
     }
 
@@ -2045,9 +2046,9 @@ pub mod test_support {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<crate::state::State, crate::state::ColdStore>(
+        neha_record::state::apply_event::<neha_record::state::State, neha_record::state::ColdStore>(
             &mut server.state.write().expect("state lock"),
-            &mut crate::state::ColdStore::complete(),
+            &mut neha_record::state::ColdStore::complete(),
             &event,
         )
         .expect("the test Run is valid");
@@ -2080,7 +2081,7 @@ pub mod test_support {
                 .acting(acting);
             server
                 .store
-                .append(crate::store::AppendRequest::new(
+                .append(neha_record_sql::store::AppendRequest::new(
                     neha::id::Id::new(),
                     format!("test-run:{run}:{kind:?}"),
                     vec![draft],
@@ -2105,12 +2106,12 @@ pub mod test_support {
         pub async fn run_status_for_test(
             &self,
             run: neha::id::Id,
-        ) -> Option<crate::state::RunStatus> {
+        ) -> Option<neha_record::state::RunStatus> {
             run_status_for_test(&self.server, run).await
         }
 
         /// Issues a process-local Bot token for an integration test.
-        pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+        pub fn issue_bot_token_for_test(&self, binding: neha_record::state::BotToken) -> String {
             self.server
                 .bot_runtime
                 .lock()
@@ -2121,7 +2122,7 @@ pub mod test_support {
         /// Returns the process-local Bot tokens an integration test inspects.
         pub fn bot_tokens_for_test(
             &self,
-        ) -> std::collections::HashMap<String, crate::state::BotToken> {
+        ) -> std::collections::HashMap<String, neha_record::state::BotToken> {
             self.server
                 .bot_runtime
                 .lock()
@@ -2182,9 +2183,12 @@ pub mod test_support {
                 command: Some(neha::id::Id::new()),
                 data: serde_json::json!({"run": run, "status": "cancelled"}),
             };
-            crate::state::apply_event::<crate::state::State, crate::state::ColdStore>(
+            neha_record::state::apply_event::<
+                neha_record::state::State,
+                neha_record::state::ColdStore,
+            >(
                 &mut self.server.state.write().expect("state lock"),
-                &mut crate::state::ColdStore::complete(),
+                &mut neha_record::state::ColdStore::complete(),
                 &event,
             )
             .expect("the test Run is active");
@@ -2245,7 +2249,7 @@ pub mod test_support {
 
             Fields {
                 home: Home::resolve(&self.home_root).expect("the running Space home"),
-                store: crate::store::raw_store(server.store.as_ref()),
+                store: neha_record_sql::store::raw_store(server.store.as_ref()),
                 state: &server.state,
                 secrets: &server.secrets,
                 identity: &server.identity,
@@ -2411,7 +2415,7 @@ pub mod test_support {
             state
                 .runs
                 .entry(run)
-                .or_insert_with(|| crate::state::RunView {
+                .or_insert_with(|| neha_record::state::RunView {
                     cwd_configured: false,
                     id: run,
                     chat: neha::id::Id::new(),
@@ -2437,7 +2441,7 @@ pub mod test_support {
                     started: None,
                     started_at: None,
                     finished_at: None,
-                    status: crate::state::RunStatus::Running,
+                    status: neha_record::state::RunStatus::Running,
                     reply: None,
                     usage: None,
                     usage_seq: neha::seq::Seq::ZERO,
@@ -2579,7 +2583,7 @@ pub mod test_support {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
             .unwrap_or(0);
-        let row = crate::store::StoredChannelConnection {
+        let row = neha_record_sql::store::StoredChannelConnection {
             id,
             user_id: user,
             channel_kind: "weixin".to_owned(),

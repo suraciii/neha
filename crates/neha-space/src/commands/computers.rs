@@ -17,9 +17,9 @@ use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, SCREEN_GEOM
 use crate::error::identity_error;
 use crate::identity::PairingRequest;
 use crate::secrets::SshSecret;
-use crate::ssh::{SshPool, SshProbeInput, SshStatus};
-use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::workers::WorkerPhase;
+use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+use neha_ssh::{SshPool, SshProbeInput, SshStatus};
 
 use super::*;
 
@@ -490,7 +490,7 @@ async fn fill_paired_computers(
 
 /// Returns the caller's paired Local Computer, earliest first.
 pub(crate) fn local_computer(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     owner: Id,
 ) -> Result<Option<ComputerView>, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -866,7 +866,7 @@ pub(crate) fn offer_computer(
 
 /// Returns the earliest paired Local Computer the User can place a Bot on.
 fn usable_local_computer(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     owner: Id,
 ) -> Result<Option<ComputerView>, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -1080,9 +1080,7 @@ pub(crate) async fn computer_ssh_probe(
         mut host_key_fingerprint,
     } = arguments;
     let provided = match auth {
-        Some(auth) => {
-            Some(crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?)
-        }
+        Some(auth) => Some(neha_ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?),
         None => None,
     };
     let mut expected_generation = None;
@@ -1159,7 +1157,7 @@ pub(crate) async fn computer_ssh_probe(
         provided
     };
     if let Some(fingerprint) = host_key_fingerprint.as_deref() {
-        crate::ssh::validate_settings(&host, port, &username, fingerprint)
+        neha_ssh::validate_settings(&host, port, &username, fingerprint)
             .map_err(ApiError::invalid_argument)?;
     }
     let result = context
@@ -1362,7 +1360,7 @@ async fn computer_ssh_create_inner(
     let host = host.trim().to_owned();
     let username = username.trim().to_owned();
     let workspace = normalize_ssh_workspace(&workspace.unwrap_or_default())?;
-    crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
+    neha_ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     let owned = {
         let state = context
@@ -1403,7 +1401,7 @@ async fn computer_ssh_create_inner(
         // global locks and passes `verify_network = false`.
         confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
     }
-    let secret = crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?;
+    let secret = neha_ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?;
     let config = SshComputerConfig {
         host,
         port,
@@ -1465,12 +1463,13 @@ async fn computer_ssh_create_inner(
             )
             .acting(account.id),
         );
-        vault_writes.push(crate::store::VaultValueWrite::Delete { entry });
+        vault_writes.push(neha_record_sql::store::VaultValueWrite::Delete { entry });
     }
-    let request = crate::store::AppendRequest::new(command_id, fingerprint.clone(), drafts)
-        .with_result(result.clone())
-        .with_secret_writes(vec![secret_write])
-        .with_vault_writes(vault_writes);
+    let request =
+        neha_record_sql::store::AppendRequest::new(command_id, fingerprint.clone(), drafts)
+            .with_result(result.clone())
+            .with_secret_writes(vec![secret_write])
+            .with_vault_writes(vault_writes);
     let appended = crate::commands::append_request(context.store, request).await?;
     if appended.existing {
         return replay_owned_computer(context.store, command_id, &fingerprint, account)
@@ -1568,7 +1567,7 @@ pub(crate) async fn computer_ssh_update(
             "the host or port changed; confirm the new host key fingerprint",
         ));
     }
-    crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
+    neha_ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     if host != recorded.host {
         if let Some(refusal) = context.ssh.dial_refusal() {
@@ -1593,7 +1592,7 @@ pub(crate) async fn computer_ssh_update(
     let secret = arguments
         .auth
         .as_ref()
-        .map(crate::ssh::secret_from_input)
+        .map(neha_ssh::secret_from_input)
         .transpose()
         .map_err(ApiError::invalid_argument)?;
     let config = SshComputerConfig {
@@ -3259,18 +3258,18 @@ pub(crate) async fn computer_reset(
 /// Failure outcome of the owned local Hosted Computer reset task.
 enum LocalResetFailure {
     Clear(String),
-    Settle(crate::store::StoreError),
+    Settle(neha_record_sql::store::StoreError),
 }
 
 /// Settles one `ComputerReset` command row, honoring test-only failure hooks.
 async fn settle_reset_command(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     result: Value,
-) -> Result<(), crate::store::StoreError> {
+) -> Result<(), neha_record_sql::store::StoreError> {
     #[cfg(any(test, feature = "test-support"))]
     if crate::workers::take_fail_reset_settle_for_test(command_id) {
-        return Err(crate::store::StoreError::WriterGone);
+        return Err(neha_record_sql::store::StoreError::WriterGone);
     }
     store.settle_command(command_id, result).await
 }
@@ -3776,23 +3775,23 @@ pub(crate) fn computer_admin_inventory(
 /// releases: no lease will settle it once the screen is gone, so it ends with
 /// the screen. Every other wait (an answer, a Vault request) holds no demand and
 /// resumes on its own, so the stop leaves it alone.
-fn force_stop_ends_run(run: &crate::state::RunView, computer: Id) -> bool {
+fn force_stop_ends_run(run: &neha_record::state::RunView, computer: Id) -> bool {
     match run.status {
-        crate::state::RunStatus::Running => {
+        neha_record::state::RunStatus::Running => {
             run.computer == Some(computer)
                 || run
                     .actions
                     .iter()
                     .any(|action| !action.finished && action.computer == Some(computer))
         }
-        crate::state::RunStatus::Waiting => run
+        neha_record::state::RunStatus::Waiting => run
             .waiting
             .as_ref()
             .is_some_and(|waiting| waiting.computer == Some(computer)),
-        crate::state::RunStatus::Queued
-        | crate::state::RunStatus::Succeeded
-        | crate::state::RunStatus::Failed
-        | crate::state::RunStatus::Cancelled => false,
+        neha_record::state::RunStatus::Queued
+        | neha_record::state::RunStatus::Succeeded
+        | neha_record::state::RunStatus::Failed
+        | neha_record::state::RunStatus::Cancelled => false,
     }
 }
 
@@ -3807,9 +3806,9 @@ fn force_stop_ends_run(run: &crate::state::RunView, computer: Id) -> bool {
 /// released its demand, so neither is added.
 fn runs_a_force_stop_ends(
     context: &CommandContext<'_>,
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     computer: Id,
-) -> Vec<crate::state::RunView> {
+) -> Vec<neha_record::state::RunView> {
     let mut runs = state
         .runs
         .values()
@@ -3821,7 +3820,7 @@ fn runs_a_force_stop_ends(
             let Some(view) = state.runs.get(&run) else {
                 continue;
             };
-            if view.status != crate::state::RunStatus::Running
+            if view.status != neha_record::state::RunStatus::Running
                 || runs.iter().any(|known| known.id == run)
             {
                 continue;
@@ -4711,7 +4710,7 @@ impl Drop for LocalReset {
 
 /// Returns the result of a reset this command id already recorded.
 fn reset_replayed(
-    record: crate::store::CommandRecord,
+    record: neha_record_sql::store::CommandRecord,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
@@ -4984,7 +4983,7 @@ fn rate_limited(message: &str) -> ApiError {
 /// it; a result written before that check answered any caller, so it is
 /// refused rather than replayed.
 async fn replay_owned_computer(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
@@ -5198,7 +5197,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let ssh = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let ssh = neha_ssh::SshPool::new(secrets, neha_ssh::SshEgress::private_for_test());
         let hosted = computer("hosted", "/old/snapshot/workspace");
         let local = computer("local", "/machine/workspace");
         let runtime = crate::state::SharedRuntime::default();
@@ -5229,7 +5228,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let ssh = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let ssh = neha_ssh::SshPool::new(secrets, neha_ssh::SshEgress::private_for_test());
         let hosted = computer("hosted", "/workspace");
         let runtime = crate::state::SharedRuntime::default();
         let links = ComputerLinks::with_hosted_workers();
@@ -6190,7 +6189,7 @@ mod tests {
             );
             assert_eq!(
                 state.runs[&approval_run].status,
-                crate::state::RunStatus::Waiting,
+                neha_record::state::RunStatus::Waiting,
                 "a Run waiting for an answer holds no demand and stays"
             );
             assert_eq!(state.runs[&approval_run].approval, Some(approval));
@@ -6293,7 +6292,7 @@ mod tests {
             );
             assert_eq!(
                 state.runs[&run_other].status,
-                crate::state::RunStatus::Running,
+                neha_record::state::RunStatus::Running,
                 "another Computer's demanding Run is not this stop's"
             );
         }
@@ -6346,11 +6345,11 @@ mod tests {
 
     fn archived_row(
         computer: Id,
-        state: crate::store::archive::WorkspaceArchiveState,
+        state: neha_record_sql::store::archive::WorkspaceArchiveState,
         key: Option<String>,
         now: i64,
-    ) -> crate::store::archive::WorkspaceArchiveRow {
-        crate::store::archive::WorkspaceArchiveRow {
+    ) -> neha_record_sql::store::archive::WorkspaceArchiveRow {
+        neha_record_sql::store::archive::WorkspaceArchiveRow {
             computer_id: computer,
             state,
             last_awake_at: now - 10 * 86_400_000_000,
@@ -6359,7 +6358,7 @@ mod tests {
             object_key: key.clone(),
             sha256: key
                 .as_ref()
-                .map(|_| crate::blobs::digest(b"archived-payload")),
+                .map(|_| neha::blob::digest(b"archived-payload")),
             bytes: key.as_ref().map(|_| b"archived-payload".len() as i64),
             updated_at: now,
         }
@@ -6419,9 +6418,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
-        use crate::store::archive::WorkspaceArchiveState;
         use crate::workers::{WorkerConfig, WorkerRuntime};
         use axum::http::StatusCode;
+        use neha_record_sql::store::archive::WorkspaceArchiveState;
 
         let (space, account) = computer_space().await;
         let computer = Id::new();
@@ -6441,7 +6440,7 @@ mod tests {
             std::time::Duration::from_secs(3600),
         ))
         .unwrap();
-        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
         let storage = crate::config::S3Storage {
             bucket: "neha".to_owned(),
             region: "us-east-1".to_owned(),
@@ -6451,8 +6450,9 @@ mod tests {
             virtual_host: false,
             sse_kms_key_id: None,
         };
-        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
+        let blobs =
+            neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -6628,9 +6628,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retries() {
-        use crate::store::archive::WorkspaceArchiveState;
         use crate::workers::{WorkerConfig, WorkerRuntime};
         use axum::http::StatusCode;
+        use neha_record_sql::store::archive::WorkspaceArchiveState;
 
         let (space, account) = computer_space().await;
         let computer = Id::new();
@@ -6650,7 +6650,7 @@ mod tests {
             std::time::Duration::from_secs(3600),
         ))
         .unwrap();
-        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
         let storage = crate::config::S3Storage {
             bucket: "neha".to_owned(),
             region: "us-east-1".to_owned(),
@@ -6660,8 +6660,9 @@ mod tests {
             virtual_host: false,
             sse_kms_key_id: None,
         };
-        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
+        let blobs =
+            neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -6758,9 +6759,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_delete_fails() {
-        use crate::store::archive::WorkspaceArchiveState;
         use crate::workers::{WorkerConfig, WorkerRuntime};
         use axum::http::StatusCode;
+        use neha_record_sql::store::archive::WorkspaceArchiveState;
 
         let (space, account) = computer_space().await;
         let computer = Id::new();
@@ -6780,7 +6781,7 @@ mod tests {
             std::time::Duration::from_secs(3600),
         ))
         .unwrap();
-        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
         objects.set_delete_failure(true);
         let storage = crate::config::S3Storage {
             bucket: "neha".to_owned(),
@@ -6791,8 +6792,9 @@ mod tests {
             virtual_host: false,
             sse_kms_key_id: None,
         };
-        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
+        let blobs =
+            neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -6846,9 +6848,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries() {
-        use crate::store::archive::WorkspaceArchiveState;
         use crate::workers::{WorkerConfig, WorkerRuntime};
         use axum::http::StatusCode;
+        use neha_record_sql::store::archive::WorkspaceArchiveState;
 
         let (space, account) = computer_space().await;
         let computer = Id::new();
@@ -6868,7 +6870,7 @@ mod tests {
             std::time::Duration::from_secs(3600),
         ))
         .unwrap();
-        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
         let storage = crate::config::S3Storage {
             bucket: "neha".to_owned(),
             region: "us-east-1".to_owned(),
@@ -6878,8 +6880,9 @@ mod tests {
             virtual_host: false,
             sse_kms_key_id: None,
         };
-        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
+        let blobs =
+            neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -6998,8 +7001,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_restoring_computer_view_reports_the_optional_restoring_flag() {
-        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
         use crate::workers::{WorkerConfig, WorkerRuntime};
+        use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
         let computer = Id::new();
         let owner = Id::new();
@@ -7016,9 +7019,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let ssh = crate::ssh::SshPool::new(
+        let ssh = neha_ssh::SshPool::new(
             secrets,
-            crate::ssh::SshEgress::of(&crate::config::SecurityPolicy::default()),
+            neha_ssh::SshEgress::of(&crate::config::SecurityPolicy::default()),
         );
         let now = neha::time::Timestamp::now().as_microseconds();
         let active = viewed_computer(&view, &runtime, &links, &ssh, Some(&worker), None);
@@ -7030,7 +7033,7 @@ mod tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
-            object_key: Some(crate::blobs::workspace_archive_key(
+            object_key: Some(neha_blob::blobs::workspace_archive_key(
                 Id::new(),
                 1,
                 "000000000001",

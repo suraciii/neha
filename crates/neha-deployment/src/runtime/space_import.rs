@@ -18,9 +18,9 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::stream::Stream;
 use neha::id::Id;
-use neha_host_api::routes::ImportedSpace;
 #[cfg(feature = "postgres")]
-use neha_space::blobs::Blobs;
+use neha_blob::blobs::Blobs;
+use neha_host_api::routes::ImportedSpace;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
 

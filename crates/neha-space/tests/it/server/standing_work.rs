@@ -149,8 +149,8 @@ impl Fixture {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 
-    async fn full_state(&self) -> neha_space::state::ReplayState {
-        let mut state = neha_space::state::ReplayState::default();
+    async fn full_state(&self) -> neha_record::state::ReplayState {
+        let mut state = neha_record::state::ReplayState::default();
         self.running
             .test_fields()
             .store
@@ -163,7 +163,7 @@ impl Fixture {
     async fn wait_for_full(
         &self,
         what: &str,
-        mut ready: impl FnMut(&neha_space::state::ReplayState) -> bool,
+        mut ready: impl FnMut(&neha_record::state::ReplayState) -> bool,
     ) {
         tokio::time::timeout(Duration::from_secs(60), async {
             while !ready(&self.full_state().await) {
@@ -554,7 +554,7 @@ async fn reply_shell_frame(
         omitted_bytes: 0,
         shell: Some(Box::new(neha_computer::ShellOutput {
             exit_code: Some(exit_code),
-            stdout_sha256: neha_space::blobs::digest(stdout.as_bytes()),
+            stdout_sha256: neha::blob::digest(stdout.as_bytes()),
             stdout: stdout.to_owned(),
             stdout_truncated: false,
             stdout_complete: true,
@@ -3258,7 +3258,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
 async fn make_primary(running: &Running, bot: Id) {
     let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
     running
-        .append_for_test(neha_space::store::AppendRequest::new(
+        .append_for_test(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             format!("legacy-primary:{bot}"),
             vec![neha::record::EventDraft::new(
@@ -3406,8 +3406,8 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
 /// Waits for a Space management card the predicate accepts.
 async fn wait_management_card(
     fixture: &Fixture,
-    keep: impl Fn(&neha_space::state::ApprovalView) -> bool,
-) -> neha_space::state::ApprovalView {
+    keep: impl Fn(&neha_record::state::ApprovalView) -> bool,
+) -> neha_record::state::ApprovalView {
     let mut found = None;
     fixture
         .wait_for_full("the management approval", |state| {

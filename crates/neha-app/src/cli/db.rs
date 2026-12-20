@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha_space::store::projection_metadata::SpaceVerifyReport;
+use neha_record_sql::store::projection_metadata::SpaceVerifyReport;
 use serde::Serialize;
 
 #[derive(Subcommand)]
@@ -59,7 +59,7 @@ async fn verify(data: Option<&Path>, space: Option<Id>, json: bool) -> Result<()
     let mut results = Vec::with_capacity(targets.len());
     let mut failures = Vec::new();
     for (label, db_path) in targets {
-        match neha_space::store::sqlite::verify_database(&db_path).await {
+        match neha_record_sql::store::sqlite::verify_database(&db_path).await {
             Ok(report) => results.push(VerifiedSpaceEntry {
                 space: label,
                 report,
@@ -77,7 +77,7 @@ async fn verify(data: Option<&Path>, space: Option<Id>, json: bool) -> Result<()
 
 #[cfg(feature = "postgres")]
 async fn verify_postgres(url: &str, space: Option<Id>, json: bool) -> Result<()> {
-    let outcomes = neha_space::store::postgres::verify_database(url, space)
+    let outcomes = neha_record_sql::store::postgres::verify_database(url, space)
         .await
         .context("PostgreSQL database verification failed")?;
     let mut results = Vec::with_capacity(outcomes.len());
@@ -208,7 +208,7 @@ mod tests {
     use std::sync::Arc;
 
     use neha::record::{Author, EventDraft, EventKind};
-    use neha_space::store::{AppendRequest, ProjectedStore, Store};
+    use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
     use serde_json::json;
 
     async fn seed_home(root: &Path) {

@@ -22,7 +22,7 @@ use crate::mcp::{
     MAX_UI_RESOURCE_URI, McpAnswer, McpClient, McpCredentialError, McpError, McpResource,
     ResolvedMcpCredential, refresh_after_rejection,
 };
-use crate::state::McpServerView;
+use neha_record::state::McpServerView;
 
 use super::mcp::{
     STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec_with_credential,
@@ -270,7 +270,9 @@ async fn app_server(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        crate::conversation::access::require_readable_conversation(&state, view.chat, account.id)?;
+        neha_record::conversation::access::require_readable_conversation(
+            &state, view.chat, account.id,
+        )?;
     }
     let card = view
         .card

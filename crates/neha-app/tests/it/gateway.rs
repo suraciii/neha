@@ -303,7 +303,7 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
         .unwrap();
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
     drop(pool);
@@ -481,7 +481,7 @@ async fn the_gateway_directory_loads_only_local_compute_pool_nodes() {
         .unwrap();
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
     drop(pool);
@@ -730,7 +730,7 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
     s3.abort();
     admin.close().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
     drop(pool);

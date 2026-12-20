@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{ModelView, ProviderView, State};
-use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
+use neha_record::state::{ModelView, ProviderView, State};
+use neha_record_sql::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
 use super::provider_metadata::{edit_provider_models, ensure_event_fits, recorded_model_view};
 use super::{

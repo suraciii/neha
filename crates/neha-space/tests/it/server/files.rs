@@ -1192,7 +1192,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     };
     let issued = |_run, chat, expires| {
         let run = running.queue_run_for_test(bot, chat, acting);
-        running.issue_bot_token_for_test(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat,
@@ -1361,7 +1361,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     };
     let run = running.queue_run_for_test(bot, chat, acting);
     let bot_token = {
-        running.issue_bot_token_for_test(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat,
@@ -1523,7 +1523,7 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         state.bots[&bot].owner
     };
     let run = running.record_active_run_for_test(bot, chat, acting).await;
-    let token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -1588,7 +1588,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     };
     let run = running.queue_run_for_test(bot, chat, acting);
     let bot_token = {
-        running.issue_bot_token_for_test(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot,
             chat,
@@ -1937,7 +1937,7 @@ fn an_upload_to_a_store_that_is_down_answers_unavailable() {
 fn s3_uploads_and_downloads_always_stream_through_the_space() {
     test_s3::block_on(async {
         let (endpoint, store) = neha_blob::test_fake_s3::fake_s3().await;
-        neha_space::blobs::set_test_s3_credentials_for_endpoint(
+        neha_blob::blobs::set_test_s3_credentials_for_endpoint(
             &endpoint,
             "test-key",
             "test-secret",
@@ -2120,7 +2120,7 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
     let token = {
         let subagent = Id::new();
         let run = running.queue_run_for_test_with_subagent(bot, chat, acting, Some(subagent));
-        running.issue_bot_token_for_test(neha_space::state::BotToken {
+        running.issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: Some(subagent),
             bot,
             chat,

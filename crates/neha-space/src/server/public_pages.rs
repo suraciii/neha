@@ -156,7 +156,7 @@ mod tests {
         let home = Home::open(directory.path()).unwrap();
         let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
         options.public_url = Some("https://space.example.com".to_owned());
-        options.proxy = crate::proxy::ProxyConfig::standalone_for_test();
+        options.proxy = neha_net::proxy::ProxyConfig::standalone_for_test();
         options.workers = crate::config::WorkerPlan::LocalOnly;
         options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
         options.delegated = None;
@@ -310,7 +310,7 @@ mod tests {
             let home = Home::open(directory.path()).unwrap();
             let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
             options.public_url = Some(space_origin.to_owned());
-            options.proxy = crate::proxy::ProxyConfig::standalone_for_test();
+            options.proxy = neha_net::proxy::ProxyConfig::standalone_for_test();
             options.workers = crate::config::WorkerPlan::LocalOnly;
             options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
             options.delegated = None;

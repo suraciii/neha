@@ -21,7 +21,7 @@ use crate::screens::control::{claim_control, inherit_control};
 use crate::screens::control::{claim_control_with_pause, inherit_control_with_pause};
 use neha::diagnostics::scrub_error;
 
-use crate::wait_window::WaitWindow;
+use neha_record::wait_window::WaitWindow;
 
 pub(crate) use crate::screens::control::{
     control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
@@ -371,7 +371,7 @@ async fn attach_viewer(
 }
 
 /// The stable viewer refusal code for one Hosted Compute refusal.
-fn refusal_code(refusal: &crate::billing::ComputeRefusal) -> &'static str {
+fn refusal_code(refusal: &neha_record::billing::ComputeRefusal) -> &'static str {
     crate::workers::DrainCode::for_refusal(refusal).as_str()
 }
 
@@ -2219,8 +2219,8 @@ mod tests {
     /// single generic quota code.
     #[test]
     fn hosted_compute_refusals_carry_their_three_client_codes() {
-        use crate::billing::ComputeRefusal;
         use crate::workers::{DrainCode, DrainView};
+        use neha_record::billing::ComputeRefusal;
 
         let resets_at = neha::time::Timestamp::now();
         for (refusal, code) in [

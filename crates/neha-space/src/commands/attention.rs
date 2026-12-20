@@ -42,10 +42,10 @@ use crate::commands::suggestions::Locale;
 use crate::commands::{CommandContext, Outcome, json_error, store_error};
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::waits::{ActiveWait, WaitSlots};
-use crate::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
-use crate::store::RecordBackend as _;
-use crate::store::read::MessagePageQuery;
+use neha_record::state::waits::{ActiveWait, WaitSlots};
+use neha_record::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
+use neha_record_sql::store::RecordBackend as _;
+use neha_record_sql::store::read::MessagePageQuery;
 
 /// The most recent unread Board Task results one attention answer lists.
 const MAX_RECENT_OUTCOMES: usize = 8;
@@ -399,7 +399,7 @@ async fn enrich_outcomes(
 /// bounded title when readable.
 async fn readable_page(
     context: &CommandContext<'_>,
-    reader: &crate::store::StoreReader,
+    reader: &neha_record_sql::store::StoreReader,
     cache: &mut HashMap<Id, Option<String>>,
     account: Id,
     page: Id,
@@ -914,7 +914,7 @@ pub(crate) async fn attention_summary(
 #[cfg(test)]
 #[must_use]
 pub(crate) fn attention_list(
-    state: &crate::state::ReplayState,
+    state: &neha_record::state::ReplayState,
     account: Id,
 ) -> AttentionListResult {
     let pending_requests: Vec<VaultRequestView> = state
@@ -1256,7 +1256,7 @@ mod tests {
 
     /// One owner, their Bot and Chat, and a second User who reads none of it.
     struct Fixture {
-        state: crate::state::ReplayState,
+        state: neha_record::state::ReplayState,
         owner: Id,
         other: Id,
         bot: Id,
@@ -1274,7 +1274,7 @@ mod tests {
             let bot = Id::new();
             let chat = Id::new();
             let run = Id::new();
-            let mut state = crate::state::ReplayState::default();
+            let mut state = neha_record::state::ReplayState::default();
             let mut seq = 1;
             for (user, name) in [(owner, "Ada"), (other, "Grace")] {
                 state

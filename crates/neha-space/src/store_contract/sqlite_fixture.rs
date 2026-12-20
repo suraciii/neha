@@ -4,8 +4,8 @@ use tempfile::tempdir;
 
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::store::sqlite::SqliteStore;
-use crate::store::{RecordBackend, Store};
+use neha_record_sql::store::sqlite::SqliteStore;
+use neha_record_sql::store::{RecordBackend, Store};
 
 use super::{ContractFixture, ContractStores};
 

@@ -14,8 +14,8 @@ use axum::routing::post;
 use neha::computer::Picture;
 use neha_loop::model::{Message, ModelRequest, ToolCall};
 
-use crate::model::{ModelClient, SpaceModel};
 use neha::surface::ProviderProtocol;
+use neha_model_client::{ModelClient, SpaceModel};
 
 fn request() -> ModelRequest {
     ModelRequest {
@@ -73,7 +73,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
     use neha::id::Id;
     use neha::usage::{ModelPricing, ProviderScope, TierPricing, UsageCallKind};
 
-    use crate::billing::{QuotaReservations, RunUsageMeter, StoredQuotaPolicy};
+    use neha_record::billing::{QuotaReservations, RunUsageMeter, StoredQuotaPolicy};
 
     // Pricing: $1/1M input (<=200K), $10/1M input (>200K tier), $0 output.
     // Two 150K-token attempts MUST bill $0.15 + $0.15 = $0.30 (two ledger rows),
@@ -122,8 +122,8 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
 
     let dir = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(dir.path()).unwrap();
-    let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
-    let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+    let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+    let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
     let reservations = Arc::new(QuotaReservations::default());
     let user_id = Id::new();
 
@@ -259,7 +259,7 @@ async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost()
     use neha::id::Id;
     use neha::usage::{ModelPricing, ProviderScope, UsageCallKind};
 
-    use crate::billing::RunUsageMeter;
+    use neha_record::billing::RunUsageMeter;
 
     let app = Router::new().route(
             "/v1/responses",
@@ -275,11 +275,11 @@ async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost()
 
     let dir = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(dir.path()).unwrap();
-    let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+    let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
     let user_id = Id::new();
     let meter = Arc::new(RunUsageMeter::new(
         store.clone(),
-        Arc::new(crate::clock::SystemClock),
+        Arc::new(neha_record::clock::SystemClock),
         None,
         None,
         user_id,

@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 
 use crate::identity::Account;
-use crate::store::AppendRequest;
+use neha_record_sql::store::AppendRequest;
 
 use super::{ApiError, Authed, SpaceServer, browser_request, identity_error, resolve_headers};
 

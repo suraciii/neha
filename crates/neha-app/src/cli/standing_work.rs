@@ -14,10 +14,10 @@ use neha::record::{
 };
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
+use neha_record::state::{StandingWorkFireView, StandingWorkView};
 use neha_space::commands::responses::{
     BotListEntry, StandingWorkRemoveResult, StandingWorkRunResult, StandingWorkUpdateResult,
 };
-use neha_space::state::{StandingWorkFireView, StandingWorkView};
 
 use super::escape_text;
 use crate::client::{self, Credential};

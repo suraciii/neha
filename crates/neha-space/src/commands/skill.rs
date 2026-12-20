@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::State;
+use neha_record::state::State;
 
 use super::{
     CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, append, ensure_result_size, json_error,
@@ -187,7 +187,7 @@ async fn read_skill_text(
     maximum: usize,
 ) -> Result<String, ApiError> {
     let bytes = context.blobs.get(sha256).await?;
-    if bytes.len() > maximum || crate::blobs::digest(&bytes) != sha256 {
+    if bytes.len() > maximum || neha::blob::digest(&bytes) != sha256 {
         return Err(ApiError::internal(
             "the skill's stored bytes are not the ones the Space recorded",
         ));
@@ -440,7 +440,7 @@ fn validate_description_and_body(description: &str, body: &str) -> Result<(), Ap
 /// Lists the skills the caller may see: one owned Bot's enabled skills, or
 /// the Space's library and the libraries of the caller's Bots.
 pub(super) fn skills_list(state: &State, user: Id, bot: Option<Id>) -> Result<Value, ApiError> {
-    let listed: Vec<&crate::state::SkillView> = match bot {
+    let listed: Vec<&neha_record::state::SkillView> = match bot {
         Some(bot) => {
             if state.owned_bot(bot, user).is_none() {
                 return Err(ApiError::not_found("no such Bot"));

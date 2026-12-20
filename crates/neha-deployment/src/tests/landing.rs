@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::*;
 use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::role::Role;
-use neha_space::state::GroupMemberView;
+use neha_record::state::GroupMemberView;
 
 async fn space_post(
     fixture: &Fixture,
@@ -2046,14 +2046,14 @@ async fn demoted_creator_keeps_invitation_control_while_role_authority_follows_s
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!(
             "skipping PostgreSQL Cluster Owner remote landing test: NEHA_TEST_DATABASE_URL is not set"
         );
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let config = |root: &std::path::Path| Config {
@@ -2289,7 +2289,7 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
     space_pod.shutdown().await;
     drop(control);
     drop(pool);
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }

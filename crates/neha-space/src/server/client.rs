@@ -335,7 +335,7 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
         parts: &mut Parts,
         server: &Arc<SpaceServer>,
     ) -> Result<Self, Self::Rejection> {
-        let token = match crate::credentials::request_credential(&parts.headers) {
+        let token = match neha_net::credentials::request_credential(&parts.headers) {
             Ok(Some(token)) => token,
             Ok(None) => {
                 let origin = parts
@@ -386,7 +386,7 @@ pub(super) fn cookie_token<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Opt
 
 /// Returns a valid bearer credential for token-only routes.
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    crate::credentials::request_credential(headers)
+    neha_net::credentials::request_credential(headers)
         .ok()
         .flatten()
 }

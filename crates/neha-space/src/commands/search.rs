@@ -10,7 +10,7 @@ use neha::record::Author;
 use neha::surface::{PageView, Search, SearchGroup, SearchKind, SearchResult, SearchResults};
 
 use crate::error::ApiError;
-use crate::state::{BotView, State, StateAccess};
+use neha_record::state::{BotView, State, StateAccess};
 
 use super::{CommandContext, store_error};
 
@@ -60,7 +60,7 @@ pub(super) async fn search(
             "a search's time range ends before it starts",
         ));
     }
-    let needle = crate::search::fold_search_text(query);
+    let needle = neha::search::fold_search_text(query);
     let limit = if arguments.older {
         SEARCH_WIDENED_MATCHES
     } else {
@@ -172,7 +172,7 @@ pub(super) async fn search(
                     // is the one rule that decides whether the words really
                     // match.
                     let matches_fold =
-                        crate::search::fold_search_text(&page.title).contains(&needle);
+                        neha::search::fold_search_text(&page.title).contains(&needle);
                     if !in_range(page.updated)
                         || arguments.chat.is_some_and(|named| named != page.chat)
                         || !scope_matches
@@ -311,7 +311,7 @@ pub(super) async fn search(
                 None => true,
             })
             .filter(|bot| in_range(bot.created))
-            .filter(|bot| crate::search::fold_search_text(&bot.name).contains(&needle))
+            .filter(|bot| neha::search::fold_search_text(&bot.name).contains(&needle))
             .collect();
         // The newest Bot comes first; its identifier breaks a tie, so the
         // order never depends on how the state stores its map.
@@ -350,7 +350,7 @@ pub(super) async fn search(
             .groups
             .values()
             .filter(|group| state.reads_group(group.id, viewer).is_some())
-            .filter(|group| crate::search::fold_search_text(&group.name).contains(&needle))
+            .filter(|group| neha::search::fold_search_text(&group.name).contains(&needle))
             .cloned()
             .collect::<Vec<_>>();
         matched.sort_by(|left, right| {
@@ -393,7 +393,7 @@ pub(super) async fn search(
                 continue;
             };
             if in_range(board.created)
-                && crate::search::fold_search_text(&board.name).contains(&needle)
+                && neha::search::fold_search_text(&board.name).contains(&needle)
             {
                 matches.push(SearchResult {
                     id: *id,
@@ -446,7 +446,7 @@ pub(super) async fn search(
             .filter(|group| {
                 group.canvas.as_ref().is_some_and(|canvas| {
                     in_range(canvas.updated_at)
-                        && crate::search::fold_search_text(&canvas.content).contains(&needle)
+                        && neha::search::fold_search_text(&canvas.content).contains(&needle)
                 })
             })
             .collect::<Vec<_>>();
@@ -549,7 +549,7 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
     if characters.is_empty() {
         return None;
     }
-    let (folded, offsets) = crate::search::fold_search_text_with_offsets(text);
+    let (folded, offsets) = neha::search::fold_search_text_with_offsets(text);
     let starts: Vec<(usize, usize)> = offsets
         .into_iter()
         .enumerate()

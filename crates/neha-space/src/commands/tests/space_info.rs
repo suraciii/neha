@@ -14,7 +14,7 @@ use super::super::fixtures::TestSpace;
 use super::super::space_info::{is_solo_local, space_info};
 use super::test_support::{pending, vault_recorder_space};
 use crate::config::{DeploymentMode, SpaceConfig};
-use crate::ssh::{SshEgress, SshPool};
+use neha_ssh::{SshEgress, SshPool};
 
 /// Records `count` Users joining the Space with the given role.
 async fn seed_members(space: &TestSpace, count: usize, is_admin: bool) {

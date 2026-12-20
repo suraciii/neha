@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use crate::server::SpaceServer;
-use crate::state::HasGrants;
+use neha_record::state::HasGrants;
 
 use super::{
     CommandContext, append, append_confirming, append_with_secrets,
@@ -618,7 +618,7 @@ fn personal_providers(context: &CommandContext<'_>, account: Id) -> Result<Vec<I
     Ok(providers)
 }
 
-fn is_solo_standalone_board(state: &crate::state::State, board: Id, account: Id) -> bool {
+fn is_solo_standalone_board(state: &neha_record::state::State, board: Id, account: Id) -> bool {
     state
         .boards
         .get(&board)
@@ -626,7 +626,7 @@ fn is_solo_standalone_board(state: &crate::state::State, board: Id, account: Id)
 }
 
 fn is_private_page_for_departure(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     owner: Id,
     access: &PageAccess,
     source_chat: Id,
@@ -659,7 +659,7 @@ fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<V
 async fn owned_pages<T>(
     context: &CommandContext<'_>,
     account: Id,
-    mut map: impl FnMut(&crate::state::State, neha::surface::PageView) -> Option<T>,
+    mut map: impl FnMut(&neha_record::state::State, neha::surface::PageView) -> Option<T>,
 ) -> Result<Vec<T>, ApiError> {
     let reader = context.store.reader();
     let mut items = Vec::new();
@@ -923,14 +923,17 @@ async fn stop_member_runs(
 /// The Accounts a bound Task's claim belongs to: the User who owns the Task
 /// and the User who owns the Bot that claimed it.
 fn claim_accounts(
-    task: &crate::state::TaskView,
+    task: &neha_record::state::TaskView,
     bot_owner: Option<Id>,
 ) -> impl Iterator<Item = Id> {
     std::iter::once(task.owner).chain(bot_owner)
 }
 
 /// The owner of the Bot that claimed one Task.
-fn claiming_bot_owner(state: &crate::state::State, task: &crate::state::TaskView) -> Option<Id> {
+fn claiming_bot_owner(
+    state: &neha_record::state::State,
+    task: &neha_record::state::TaskView,
+) -> Option<Id> {
     task.claimed_by
         .and_then(|bot| state.bots.get(&bot))
         .map(|bot| bot.owner)

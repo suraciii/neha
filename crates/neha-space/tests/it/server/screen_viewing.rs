@@ -2133,7 +2133,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
         );
     }
     // The record replays from scratch with one resume for the one wait.
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store
@@ -2315,7 +2315,7 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
     assert_eq!(resumed.len(), 1, "one wait records one resume: {resumed:?}");
 
     // The record replays from scratch: the second resume would be rejected.
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store

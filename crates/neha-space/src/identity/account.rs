@@ -7,7 +7,7 @@ use neha::role::Role;
 
 pub use neha_space_api::identity::Account;
 
-use crate::db::DbRow;
+use neha_sql::db::DbRow;
 
 use super::{Identity, IdentityError, MAX_DISPLAY_NAME_CHARS};
 

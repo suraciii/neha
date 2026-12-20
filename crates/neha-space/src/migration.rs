@@ -29,19 +29,19 @@ use uuid::Uuid;
 use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
-use crate::kek;
-use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
-use crate::postgres::{self, PostgresError};
-use crate::projection::{ProjectionTable, ProjectionTrust};
-use crate::schema::{
+use crate::secrets::{self, SecretsError};
+use neha_crypto::kek;
+use neha_record::projection::{ProjectionTable, ProjectionTrust};
+use neha_record::state::{ColdSnapshot, ReplayState, State, WakeupState};
+use neha_record_sql::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
+use neha_record_sql::postgres::{self, PostgresError};
+use neha_record_sql::schema::{
     CONFIG_ENTITIES_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION, RETIRED_V39_TABLES,
     SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
     V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES,
     V58_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
-use crate::secrets::{self, SecretsError};
-use crate::state::{ColdSnapshot, ReplayState, State, WakeupState};
-use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
+use neha_record_sql::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
 const SPACE_SOURCE_TABLES: [&str; 13] = [
     "meta",
@@ -131,13 +131,13 @@ pub enum MigrationError {
     Secrets(#[from] SecretsError),
     /// A PostgreSQL baseline schema is incompatible.
     #[error("{0}")]
-    Schema(#[from] crate::schema::SchemaError),
+    Schema(#[from] neha_record_sql::schema::SchemaError),
     /// A deployment key could not be loaded.
     #[error("{0}")]
     Kek(#[from] kek::KekError),
 }
-impl From<crate::store::sql_error::SqlError> for MigrationError {
-    fn from(error: crate::store::sql_error::SqlError) -> Self {
+impl From<neha_record_sql::store::sql_error::SqlError> for MigrationError {
+    fn from(error: neha_record_sql::store::sql_error::SqlError) -> Self {
         Self::Store(error.into())
     }
 }
@@ -460,7 +460,7 @@ impl SourceSpace {
             // older source predates any additive projection table/column. Fail
             // closed on `Corrupt` (including a pruned source whose markers
             // cannot be trusted).
-            match metadata.trust(crate::schema::build_schema_version()) {
+            match metadata.trust(neha_record_sql::schema::build_schema_version()) {
                 ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
                 ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
                 ProjectionTrust::Corrupt(reason) => {
@@ -748,7 +748,7 @@ async fn projection_oracle(
     last: Seq,
 ) -> Result<SqliteConnection, MigrationError> {
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
-    crate::schema::migrate(&mut oracle).await?;
+    neha_record_sql::schema::migrate(&mut oracle).await?;
     let mut state = State::default();
     let mut cold = ColdSnapshot::default();
     let mut wakeup = WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
@@ -776,9 +776,12 @@ async fn projection_oracle(
         )
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
-        let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
-        crate::projection::writer::write_projections(&mut exec, plan.projection_mutations())
-            .await?;
+        let mut exec = neha_sql::db::DbExec::Sqlite(&mut transaction);
+        neha_record_sql::projection::writer::write_projections(
+            &mut exec,
+            plan.projection_mutations(),
+        )
+        .await?;
         transaction.commit().await?;
         let cold_delta = plan.cold_delta().clone();
         plan.apply(applied_seq, &mut state, &mut wakeup)
@@ -793,19 +796,21 @@ async fn projection_oracle(
         )));
     }
     let mut transaction = oracle.begin().await?;
-    let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
+    let mut exec = neha_sql::db::DbExec::Sqlite(&mut transaction);
     if last == Seq::ZERO {
-        let settings_row = crate::projection::SpaceSettingsRow::from_state(&state, Seq::ZERO)
+        let settings_row = neha_record::projection::SpaceSettingsRow::from_state(&state, Seq::ZERO)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        crate::projection::writer::write_projections(
+        neha_record_sql::projection::writer::write_projections(
             &mut exec,
-            &[crate::projection::ProjectionMutation::SpaceSettingsUpsert(
-                Box::new(settings_row),
-            )],
+            &[
+                neha_record::projection::ProjectionMutation::SpaceSettingsUpsert(Box::new(
+                    settings_row,
+                )),
+            ],
         )
         .await?;
     }
-    crate::projection::writer::write_marker(&mut exec, last).await?;
+    neha_record_sql::projection::writer::write_marker(&mut exec, last).await?;
     transaction.commit().await?;
     let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&mut oracle)
@@ -1760,11 +1765,11 @@ async fn migrated_archive_due(
         return Ok(None);
     }
     set_space_scope(connection, space).await?;
-    let mut exec = crate::db::DbExec::Postgres {
+    let mut exec = neha_sql::db::DbExec::Postgres {
         conn: connection,
         space_id: Some(*space.as_uuid()),
     };
-    Ok(crate::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
+    Ok(neha_record_sql::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
 }
 
 async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String>, MigrationError> {
@@ -2478,10 +2483,10 @@ async fn verify_space_in_transaction(
         .fetch_optional(&mut *connection)
         .await?;
         require(
-            manifest.as_deref() == Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+            manifest.as_deref() == Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
             || "the rebuilt target has no supported hot-state manifest".to_owned(),
         )?;
-        crate::state::schedule::next_wakeup_at_including_overdue_with_cold(
+        neha_record::state::schedule::next_wakeup_at_including_overdue_with_cold(
             state.hot(),
             state.cold(),
             pg_now,
@@ -2489,7 +2494,7 @@ async fn verify_space_in_transaction(
     } else if source.max_seq == Seq::ZERO {
         None
     } else {
-        let mut exec = crate::db::DbExec::Postgres {
+        let mut exec = neha_sql::db::DbExec::Postgres {
             conn: connection,
             space_id: Some(*source.id.as_uuid()),
         };
@@ -3121,16 +3126,16 @@ mod tests {
 
     #[tokio::test]
     async fn migrated_archive_due_gates_on_the_fixed_schema_45_baseline() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping migrated archive deadline test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
         let space = Id::new();
         let now = Timestamp::now();
         let last_awake_at = 1_000_000_000_000_i64;
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -3185,7 +3190,7 @@ mod tests {
         tx.rollback().await.unwrap();
         connection.close().await.unwrap();
         pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }
@@ -3252,12 +3257,12 @@ mod tests {
     async fn pruned_source_lacking_projection_tables_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = crate::store::Store::open(&home).await.unwrap();
+        let store = neha_record_sql::store::Store::open(&home).await.unwrap();
         let owner = Id::new();
         let second = Id::new();
         for (i, user) in [(1, owner), (2, second)] {
             store
-                .append(crate::store::AppendRequest::new(
+                .append(neha_record_sql::store::AppendRequest::new(
                     Id::new(),
                     format!("pruned-v52:{i}"),
                     vec![neha::record::EventDraft::new(
@@ -3312,13 +3317,13 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = crate::store::Store::open(&home).await.unwrap();
-        let projected = crate::store::ProjectedStore::open(store.backend())
+        let store = neha_record_sql::store::Store::open(&home).await.unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open(store.backend())
             .await
             .unwrap();
         let owner = Id::new();
         projected
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "v57-source-boundary".to_owned(),
                 vec![neha::record::EventDraft::new(
@@ -3419,10 +3424,10 @@ mod tests {
     async fn a_schema_fifty_seven_source_without_the_pin_table_loads_as_optional() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = crate::store::Store::open(&home).await.unwrap();
+        let store = neha_record_sql::store::Store::open(&home).await.unwrap();
         let owner = Id::new();
         store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "library-pins-optional".to_owned(),
                 vec![neha::record::EventDraft::new(

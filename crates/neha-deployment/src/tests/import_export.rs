@@ -28,7 +28,7 @@ async fn export_space_archive(
         space_id,
         name: name.to_owned(),
         address: address.to_owned(),
-        schema_version: neha_space::schema::SCHEMA_VERSION,
+        schema_version: neha_record_sql::schema::SCHEMA_VERSION,
         host_schema_version: neha_host::HOST_SCHEMA_VERSION,
     };
     neha_space::transfer::export_sqlite_snapshot(
@@ -242,7 +242,7 @@ async fn source_archive_with_blobs() -> PortableBlobArchive {
     assert_eq!(uploaded.status(), StatusCode::OK);
     let uploaded: Value = uploaded.json().await.expect("the uploaded File");
     let file_id: Id = serde_json::from_value(uploaded["id"].clone()).expect("a File id");
-    let file_digest = neha_space::blobs::digest(&file_bytes);
+    let file_digest = neha::blob::digest(&file_bytes);
 
     let official = neha_space::builtin_plugins::OFFICIAL.to_owned();
     let preview = execute_test_command(
@@ -652,12 +652,12 @@ async fn single_origin_local_refuses_space_import() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Space import: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
 
@@ -858,7 +858,7 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     running.shutdown().await;
     drop(control);
     drop(pool);
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -866,12 +866,12 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Cluster import: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let (archive, chat, _) = source_archive_with_group_message("cluster portable hello").await;
@@ -1131,7 +1131,7 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
     space.shutdown().await;
     drop(control);
     drop(pool);
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }
@@ -1152,11 +1152,11 @@ async fn pg_space_row_total(admin: &sqlx::PgPool) -> i64 {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL S3 Space import: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let Some(s3) = neha_space::blobs::test_s3::storage() else {
+    let Some(s3) = neha_blob::blobs::test_s3::storage() else {
         eprintln!("skipping PostgreSQL S3 Space import: NEHA_TEST_S3 is not set");
         return;
     };
@@ -1164,12 +1164,12 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     let admin = crate::postgres::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
     let source = source_archive_with_blobs().await;
     assert_eq!(
-        neha_space::blobs::test_s3::objects(&s3).await,
+        neha_blob::blobs::test_s3::objects(&s3).await,
         Vec::new(),
         "the test S3 prefix starts empty"
     );
@@ -1291,7 +1291,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
         source.file_digest
     );
     let plugin_path = format!("spaces/{new_id}/plugins/{}.tar.gz", source.plugin_digest);
-    let objects = neha_space::blobs::test_s3::objects(&s3).await;
+    let objects = neha_blob::blobs::test_s3::objects(&s3).await;
     assert!(
         objects.iter().any(|(path, size)| {
             path == &content_path && *size == source.file_bytes.len() as u64
@@ -1399,7 +1399,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
             .await
             .unwrap()
     );
-    let objects = neha_space::blobs::test_s3::objects(&s3).await;
+    let objects = neha_blob::blobs::test_s3::objects(&s3).await;
     assert!(
         objects.iter().any(|(path, size)| {
             path == &format!(
@@ -1417,7 +1417,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
         "missing round-trip plugin object: {objects:?}"
     );
 
-    let objects_before = neha_space::blobs::test_s3::objects(&s3).await;
+    let objects_before = neha_blob::blobs::test_s3::objects(&s3).await;
     let rows_before = hosting.cp.store.all_space_rows().await.unwrap().len();
     let members_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_members")
         .fetch_one(&*pool)
@@ -1477,7 +1477,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     );
     assert_eq!(pg_space_row_total(&admin).await, pg_rows_before);
     assert_eq!(
-        neha_space::blobs::test_s3::objects(&s3).await,
+        neha_blob::blobs::test_s3::objects(&s3).await,
         objects_before,
         "a failed import leaves no S3 objects for its new Space prefix"
     );
@@ -1487,7 +1487,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     drop(control);
     drop(pool);
     admin.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }

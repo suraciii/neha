@@ -654,7 +654,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
             .unwrap()
             .expect("quiet run exists in projection")
             .status,
-        neha_space::state::RunStatus::Cancelled,
+        neha_record::state::RunStatus::Cancelled,
         "password reset stops work even without a derived Space credential"
     );
     assert!(

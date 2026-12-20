@@ -4,10 +4,10 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
 use serde_json::json;
 
-use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{QuestionRefusal, RunStatus};
+use neha_record::conversation::drafts::MessageDraft;
+use neha_record::state::{QuestionRefusal, RunStatus};
 
 use crate::commands::{
     CommandContext, Outcome, append, can_use_bot_or_not_found, recorded_outcome, replay_owned,
@@ -49,7 +49,8 @@ pub(crate) async fn question_decide(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
-                || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
+                || neha_record::state::StateAccess::container_kind(&*state, projected.chat)
+                    .is_none()
             {
                 return Err(ApiError::not_found("no such Question"));
             }
@@ -63,7 +64,7 @@ pub(crate) async fn question_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.question_refusal(&view, account.id) {
             // Board answers are Thread-scoped as well.
-            None => crate::state::StateAccess::is_threaded_container(&*state, view.chat),
+            None => neha_record::state::StateAccess::is_threaded_container(&*state, view.chat),
             Some(QuestionRefusal::Writer) => {
                 return Err(ApiError::forbidden(
                     "only a Group writer answers a Question",
@@ -127,7 +128,7 @@ pub(crate) async fn question_decide(
             neha_bot::expiry::due_request_with(
                 &state,
                 &context.expiry,
-                crate::state::waits::ExpirableWait::Question(question),
+                neha_record::state::waits::ExpirableWait::Question(question),
                 None,
                 None,
             ),

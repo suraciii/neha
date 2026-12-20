@@ -17,8 +17,8 @@ use neha::record::OAuthTokenAuthMethod;
 use serde::Deserialize;
 
 use crate::home::Home;
-use crate::kek;
 use crate::net::OutboundAllowEntry;
+use neha_crypto::kek;
 
 pub use neha::config::ConfigError;
 pub use neha::config::DatabasePlan;
@@ -498,7 +498,7 @@ pub struct DeploymentPlan {
     /// The resolved deployment policy (UX mode, addressing, security, space cap).
     pub policy: DeploymentPolicy,
     /// The trusted-proxy and Gateway authentication policy.
-    pub proxy: crate::proxy::ProxyConfig,
+    pub proxy: neha_net::proxy::ProxyConfig,
     /// The deployment-wide File store.
     pub storage: Storage,
     /// The database backend and PostgreSQL pool parameters.
@@ -577,7 +577,7 @@ impl DeploymentPlan {
             space_resources,
             &mut lookup,
         )?;
-        let proxy = crate::proxy::ProxyConfig::from_env_lookup(deployment, &mut lookup)
+        let proxy = neha_net::proxy::ProxyConfig::from_env_lookup(deployment, &mut lookup)
             .map_err(ConfigError::Invalid)?;
         let max_spaces = max_spaces_from_lookup(&mut lookup)?;
         let private_endpoints_override = private_endpoints_override_from_lookup(&mut lookup)?;

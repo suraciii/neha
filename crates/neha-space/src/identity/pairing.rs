@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use neha::id::Id;
 use subtle::ConstantTimeEq;
 
-use crate::db::{LockKey, is_unique_violation};
 use crate::identity::{
     DEVICE_BYTES, Identity, IdentityError, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE,
     PAIRING_TTL_SECS, digest, normalize_code, now, random_base64, random_code,
 };
+use neha_sql::db::{LockKey, is_unique_violation};
 
 /// How many tries a pairing code allows before it is void.
 pub const MAX_CODE_TRIES: i64 = 5;

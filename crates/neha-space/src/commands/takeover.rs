@@ -9,11 +9,11 @@ use crate::commands::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{pause_release_before_resume, pause_withdraw_before_answer};
-use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::server::{control_change_draft, notify_control_change};
-use crate::state::{StateAccess, TakeoverRefusal};
+use neha_record::conversation::drafts::MessageDraft;
+use neha_record::state::{StateAccess, TakeoverRefusal};
 
 /// Answers one run's takeover request.
 ///
@@ -258,12 +258,12 @@ pub(crate) async fn takeover_decide(
         drafts.push(crate::screens::run_resumed_draft(
             &view,
             neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
+            neha_record::state::TAKEOVER_DECLINED_NOTE,
         ));
         result["status"] = json!("declined");
         result["message"] = json!(message);
         result["text"] = json!(text);
-        result["run_status"] = json!(crate::state::RunStatus::Running);
+        result["run_status"] = json!(neha_record::state::RunStatus::Running);
         result["waiting"] = Value::Null;
     }
     let queued = if take_control {
@@ -305,7 +305,7 @@ async fn current_takeover(
     command_id: Id,
     fingerprint: String,
     account: &Account,
-    view: &crate::state::RunView,
+    view: &neha_record::state::RunView,
     status: &str,
 ) -> Result<Outcome, ApiError> {
     let mut result = json!({
@@ -544,7 +544,7 @@ async fn release_unclaimed_takeover(
         crate::screens::run_resumed_draft(
             &run,
             neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
+            neha_record::state::TAKEOVER_DECLINED_NOTE,
         ),
     ];
     let appended = append(
@@ -590,7 +590,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "takeover-board-setup".to_owned(),
                 vec![
@@ -716,7 +716,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "takeover-board-finish".to_owned(),
                 vec![

@@ -6,7 +6,7 @@
 use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "postgres")]
-use neha_space::postgres::cluster::ClusterNode;
+use neha_record_sql::postgres::cluster::ClusterNode;
 #[cfg(feature = "postgres")]
 use sqlx::postgres::PgPool;
 

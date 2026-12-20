@@ -465,7 +465,7 @@ impl Hosting {
         let appended = runtime
             .server
             .store
-            .append(neha_space::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 command.to_owned(),
                 vec![EventDraft::new(
@@ -504,7 +504,7 @@ impl Hosting {
         };
         let appended = server
             .store
-            .append(neha_space::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 format!("space-invitation-refresh:{}", Id::new()),
                 vec![EventDraft::new(

@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::routing::post;
 use neha::id::Id;
+use neha_record_sql::store::StoreError;
 use neha_space::identity::Identity;
 use neha_space::secrets::SecretsError;
-use neha_space::store::StoreError;
 use serde_json::json;
 
 use super::*;

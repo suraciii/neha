@@ -46,7 +46,7 @@ pub(crate) trait ScreenHost: Send + Sync {
     /// The live screen sessions this Space serves.
     fn screens(&self) -> &Screens;
     /// The shared projection and its runtime.
-    fn state(&self) -> &crate::state::SharedState;
+    fn state(&self) -> &neha_record::state::SharedState;
     /// The live Computer link table.
     fn links(&self) -> &crate::computer_link::ComputerLinks;
     /// Wakes one Bot's waiting Runs after a screen change resumes them.
@@ -54,7 +54,7 @@ pub(crate) trait ScreenHost: Send + Sync {
     /// The Worker runtime when this Space hosts Worker-backed Computers.
     fn worker_runtime(&self) -> Option<&Arc<crate::workers::WorkerRuntime>>;
     /// The projected Record store.
-    fn store(&self) -> &crate::store::ProjectedStore;
+    fn store(&self) -> &neha_record_sql::store::ProjectedStore;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -432,7 +432,7 @@ struct Inner {
 
 /// The screens this Space relays, by session.
 pub struct Screens {
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     inner: Mutex<Inner>,
     /// How long control survives its viewer's disconnect, in milliseconds.
     grace: AtomicU64,
@@ -448,9 +448,9 @@ impl Default for Screens {
             // it with the one its record projects in `Screens::with_state`.
             // The screen key still comes from a real state, so a poisoned
             // projection can never be mistaken for a fresh one.
-            state: crate::state::SharedState::new(
-                crate::state::HotControlState::default(),
-                Arc::new(crate::state::FatalHandlers::default()),
+            state: neha_record::state::SharedState::new(
+                neha_record::state::HotControlState::default(),
+                Arc::new(neha_record::state::FatalHandlers::default()),
             ),
             inner: Mutex::new(Inner::default()),
             grace: AtomicU64::new(CONTROL_GRACE.as_millis() as u64),
@@ -509,7 +509,7 @@ pub struct Closed {
 }
 
 impl Screens {
-    pub(crate) fn with_state(state: crate::state::SharedState) -> Self {
+    pub(crate) fn with_state(state: neha_record::state::SharedState) -> Self {
         Self {
             state,
             ..Self::default()
@@ -630,7 +630,7 @@ impl Screens {
         &self,
         server: &Arc<S>,
         account: Id,
-    ) -> Result<usize, crate::store::StoreError> {
+    ) -> Result<usize, neha_record_sql::store::StoreError> {
         let (sessions, mut controls) = {
             let Ok(inner) = self.inner.lock() else {
                 return Ok(0);
@@ -767,10 +767,10 @@ mod departure_tests {
     use super::*;
     use crate::home::Home;
     use crate::server::SpaceServer;
-    use crate::store::AppendRequest;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
     use neha::surface::ServerFrame;
+    use neha_record_sql::store::AppendRequest;
     use serde_json::json;
 
     type TestSocket = tokio_tungstenite::WebSocketStream<
@@ -892,7 +892,7 @@ mod departure_tests {
         assert!(server.screens.controlled(computer, bot));
         assert_eq!(
             server.state.read().unwrap().runs[&run].status,
-            crate::state::RunStatus::Waiting
+            neha_record::state::RunStatus::Waiting
         );
 
         server.end_delegated_sessions(owner.id).await.unwrap();

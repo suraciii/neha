@@ -5,7 +5,7 @@ use neha::time::Timestamp;
 use super::*;
 use crate::home::Home;
 use crate::secrets::Secrets;
-use crate::state::{
+use neha_record::state::{
     BoardView, BotView, ChatView, ColdAccess as _, ColdStore, GroupMemberView, GroupView,
     MessageLog, MessageView, ReadSet, ReplayState, RunView, TaskView, UserView,
 };
@@ -107,7 +107,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             id: chat,
             owner: user,
             bot,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_run: None,
             plan: None,
             waiting: None,
@@ -119,31 +119,33 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
         (message, Author::User(user), "hello"),
         (reply, Author::Bot(bot), "done"),
     ] {
-        state.cold_mut().push_message(crate::state::MessageView {
-            id,
-            chat,
-            author,
-            acting: None,
-            text: text.to_owned(),
-            file: None,
-            files: Vec::new(),
-            card: None,
-            at: Timestamp::UNIX_EPOCH,
-            seq: Seq::ZERO,
-            run: None,
-            runs: Vec::new(),
-            mentions: Vec::new(),
-            all_bots: false,
-            thread_id: None,
-            reply_to: None,
-            handoff: None,
-            compacted: Some(false),
-            compacted_summary: None,
-            run_summary: None,
+        state
+            .cold_mut()
+            .push_message(neha_record::state::MessageView {
+                id,
+                chat,
+                author,
+                acting: None,
+                text: text.to_owned(),
+                file: None,
+                files: Vec::new(),
+                card: None,
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::ZERO,
+                run: None,
+                runs: Vec::new(),
+                mentions: Vec::new(),
+                all_bots: false,
+                thread_id: None,
+                reply_to: None,
+                handoff: None,
+                compacted: Some(false),
+                compacted_summary: None,
+                run_summary: None,
 
-            automation: None,
-            app_context: Vec::new(),
-        });
+                automation: None,
+                app_context: Vec::new(),
+            });
     }
     state.runs.insert(
         run,
@@ -1129,7 +1131,7 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
     state.runs.get_mut(&run).unwrap().standing_work = Some(work);
     state.standing_work.insert(
         work,
-        crate::state::StandingWorkView {
+        neha_record::state::StandingWorkView {
             work,
             bot,
             conversation: chat,
@@ -1445,20 +1447,20 @@ async fn a_group_question_notices_its_acting_member() {
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         chat,
-        crate::state::GroupView {
+        neha_record::state::GroupView {
             description: None,
             id: chat,
             owner: user,
             name: "Team".to_owned(),
             created: Timestamp::UNIX_EPOCH,
-            members: vec![crate::state::GroupMemberView {
+            members: vec![neha_record::state::GroupMemberView {
                 member: neha::record::GroupMemberRef::User { id: user },
                 added_by: None,
                 role: neha::record::GroupRole::Post,
                 subscription: None,
             }],
             everyone: None,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
@@ -1650,26 +1652,26 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         group,
-        crate::state::GroupView {
+        neha_record::state::GroupView {
             description: None,
             id: group,
             owner,
             name: "Team".to_owned(),
             created: Timestamp::UNIX_EPOCH,
             members: vec![
-                crate::state::GroupMemberView {
+                neha_record::state::GroupMemberView {
                     member: neha::record::GroupMemberRef::User { id: owner },
                     added_by: None,
                     role: neha::record::GroupRole::Post,
                     subscription: None,
                 },
-                crate::state::GroupMemberView {
+                neha_record::state::GroupMemberView {
                     member: neha::record::GroupMemberRef::User { id: other },
                     added_by: None,
                     role: neha::record::GroupRole::Post,
                     subscription: None,
                 },
-                crate::state::GroupMemberView {
+                neha_record::state::GroupMemberView {
                     member: neha::record::GroupMemberRef::Bot { id: bot },
                     added_by: Some(owner),
                     role: neha::record::GroupRole::Post,
@@ -1677,7 +1679,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
                 },
             ],
             everyone: None,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
@@ -1689,31 +1691,33 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     );
     let source = Id::new();
     state.runs.get_mut(&run).unwrap().message = source;
-    state.cold_mut().push_message(crate::state::MessageView {
-        id: source,
-        chat: group,
-        author: Author::User(owner),
-        acting: None,
-        text: "work".to_owned(),
-        file: None,
-        files: Vec::new(),
-        card: None,
-        at: Timestamp::UNIX_EPOCH,
-        seq: Seq::ZERO,
-        run: None,
-        runs: Vec::new(),
-        mentions: vec![bot],
-        all_bots: false,
-        thread_id: Some(source),
-        reply_to: None,
-        handoff: None,
-        compacted: Some(false),
-        compacted_summary: None,
-        run_summary: None,
+    state
+        .cold_mut()
+        .push_message(neha_record::state::MessageView {
+            id: source,
+            chat: group,
+            author: Author::User(owner),
+            acting: None,
+            text: "work".to_owned(),
+            file: None,
+            files: Vec::new(),
+            card: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+            run: None,
+            runs: Vec::new(),
+            mentions: vec![bot],
+            all_bots: false,
+            thread_id: Some(source),
+            reply_to: None,
+            handoff: None,
+            compacted: Some(false),
+            compacted_summary: None,
+            run_summary: None,
 
-        automation: None,
-        app_context: Vec::new(),
-    });
+            automation: None,
+            app_context: Vec::new(),
+        });
     let (_directory, push) = push().await;
     for user in [owner, other] {
         push.subscribe(
@@ -1974,20 +1978,20 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     state.runs.get_mut(&run).unwrap().chat = group;
     state.groups.insert(
         group,
-        crate::state::GroupView {
+        neha_record::state::GroupView {
             description: None,
             id: group,
             owner,
             name: "Team".to_owned(),
             created: Timestamp::UNIX_EPOCH,
-            members: vec![crate::state::GroupMemberView {
+            members: vec![neha_record::state::GroupMemberView {
                 member: neha::record::GroupMemberRef::User { id: owner },
                 added_by: None,
                 role: neha::record::GroupRole::Post,
                 subscription: None,
             }],
             everyone: None,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,
@@ -2179,12 +2183,16 @@ fn a_push_request_has_a_vapid_and_encrypted_body() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
-    let Some(url) = crate::postgres::test_database_url() else {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL push test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let space = Id::new();
     let server = Arc::new(
@@ -2300,7 +2308,7 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
     }
     server
         .store
-        .append(crate::store::AppendRequest::new(
+        .append(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             "postgres-push-seed",
             drafts,
@@ -2337,7 +2345,7 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
     }
     let appended = server
         .store
-        .append(crate::store::AppendRequest::new(
+        .append(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             "postgres-push-finish",
             drafts,
@@ -2482,7 +2490,7 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
                 },
             ],
             everyone: None,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
             deleted_bots: Vec::new(),
             board_id: None,

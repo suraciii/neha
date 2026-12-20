@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{ModelView, ProviderView};
+use neha_record::state::{ModelView, ProviderView};
 
 use super::authority::require_still_administers;
 use super::{
