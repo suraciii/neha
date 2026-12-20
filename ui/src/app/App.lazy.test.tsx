@@ -20,7 +20,7 @@ import {
 import { chooseWorkspace } from "@/test/workspace";
 
 // Each factory runs the first time the page's lazy import is executed. The
-// spaces module is imported only through the page barrel, so a false flag
+// page modules are imported only through each page barrel, so a false flag
 // after the workspace paints proves the route's gate kept the chunk unloaded.
 const loaded = vi.hoisted(() => ({
   settings: false,
@@ -95,7 +95,7 @@ describe("cold pages", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await waitFor(() => expect(element(view, ".chat__run-action")).toBeTruthy());
-    expect(loaded).toEqual({
+    const none = {
       settings: false,
       vault: false,
       library: false,
@@ -104,48 +104,89 @@ describe("cold pages", () => {
       automations: false,
       botPanel: false,
       runDetails: false,
-    });
+    };
+    expect(loaded).toEqual(none);
 
     // The Run reader opens from the reply's entry and closes back to the Chat.
     flush(() => fireEvent.click(element(view, ".chat__run-action")));
     await waitFor(() => expect(element(view, ".run-details")).toBeTruthy());
-    expect(loaded.runDetails).toBe(true);
+    expect(loaded).toEqual({ ...none, runDetails: true });
     flush(() => fireEvent.click(element(view, ".run-details__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
 
     // Settings loads on open; the Vault section keeps its own separate chunk.
     await openSettingsSurface(view);
-    expect(loaded.settings).toBe(true);
-    expect(loaded.vault).toBe(false);
+    expect(loaded).toEqual({ ...none, runDetails: true, settings: true });
     flush(() => fireEvent.click(settingsSection(view, "Vault")));
     await waitFor(() => expect(element(view, "[data-settings-vault]")).toBeTruthy());
-    expect(loaded.vault).toBe(true);
+    expect(loaded).toEqual({ ...none, runDetails: true, settings: true, vault: true });
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
 
-    // Plugins loads on open and unmounts its frame when left.
+    // Plugins loads on open and hides its frame when left; the mounted page
+    // stays for a return.
     await openPlugins(view);
-    expect(loaded.library).toBe(true);
+    expect(loaded).toEqual({
+      ...none,
+      runDetails: true,
+      settings: true,
+      vault: true,
+      library: true,
+    });
     flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
     await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
 
     // Boards loads on open; its form chunk belongs to the same page.
     await chooseWorkspace(view, "Boards");
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
-    expect(loaded.boards).toBe(true);
+    expect(loaded).toEqual({
+      ...none,
+      runDetails: true,
+      settings: true,
+      vault: true,
+      library: true,
+      boards: true,
+      boardForm: true,
+    });
     flush(() => fireEvent.click(button(view, "New Board")));
     await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeTruthy());
-    expect(loaded.boardForm).toBe(true);
+    expect(loaded).toEqual({
+      ...none,
+      runDetails: true,
+      settings: true,
+      vault: true,
+      library: true,
+      boards: true,
+      boardForm: true,
+    });
     flush(() => fireEvent.click(element(view, ".board-form .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
 
     await chooseWorkspace(view, "Automations");
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
-    expect(loaded.automations).toBe(true);
+    expect(loaded).toEqual({
+      ...none,
+      runDetails: true,
+      settings: true,
+      vault: true,
+      library: true,
+      boards: true,
+      boardForm: true,
+      automations: true,
+    });
 
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     await openBotPanel(view);
-    expect(loaded.botPanel).toBe(true);
+    expect(loaded).toEqual({
+      settings: true,
+      vault: true,
+      library: true,
+      boards: true,
+      boardForm: true,
+      automations: true,
+      botPanel: true,
+      runDetails: true,
+    });
   });
 });
