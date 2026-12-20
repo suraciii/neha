@@ -130,7 +130,6 @@ ctx.errorView = undefined;
 ctx.rootOrigin = null;
 ctx.rootActive = false;
 ctx.rootReturnKey = null;
-ctx.launcherReturnKey = null;
 ctx.errorTarget = null;
 ctx.rootLoadError = null;
 ctx.localOrigin = undefined;

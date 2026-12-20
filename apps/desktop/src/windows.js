@@ -952,7 +952,6 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     }
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
-    ctx.launcherReturnKey = null;
     clearLoadError();
     ctx.log("loading the Space chooser");
     ctx.attach(launcher);
@@ -985,7 +984,6 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         : null;
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
-    ctx.launcherReturnKey = returnKey;
     clearLoadError();
     ctx.log("loading the Space chooser at Remote Access settings");
     ctx.attach(launcher);
@@ -1028,7 +1026,6 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.rootOrigin = root;
     }
     ctx.rootReturnKey = returnKey;
-    ctx.launcherReturnKey = null;
     ctx.rootActive = true;
     ctx.activeKey = null;
     clearLoadError();
@@ -1282,7 +1279,6 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     entry.lastUsed = Date.now();
     ctx.rootActive = false;
     ctx.activeKey = key;
-    ctx.launcherReturnKey = null;
     const view = entry.view;
     if (!view) throw new Error("the Space view is unavailable");
     clearLoadError();
