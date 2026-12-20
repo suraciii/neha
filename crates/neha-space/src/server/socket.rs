@@ -24,8 +24,8 @@ use tracing::Instrument as _;
 use crate::commands;
 use crate::identity::Account;
 
-use super::fanout::ConnectionId;
 use super::{AcceptedSocket, Authed, SpaceServer, request_origin};
+use crate::fanout::ConnectionId;
 
 mod subscription;
 

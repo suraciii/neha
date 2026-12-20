@@ -45,6 +45,7 @@ pub use neha_net::authority::{canonical_authority, same_authority};
 /// The default Computer tool timeout.
 #[doc(hidden)]
 pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
+pub use crate::identity::PairingAttempts;
 use crate::identity::ticket::{PairLimiter, TicketError};
 use crate::secrets::SecretsError;
 use crate::space::Running;
@@ -70,7 +71,6 @@ pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
     SpaceDirectoryMember,
 };
-pub(crate) use fanout::FanoutRouter;
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
     bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,
@@ -92,7 +92,6 @@ pub(crate) use origin::{OriginKind, ResolvedOrigin};
 pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
-pub use pairing::PairingAttempts;
 #[cfg(test)]
 use pairing::is_absolute_path;
 use pairing::{
@@ -127,11 +126,7 @@ pub use startup::{
     start_with_clock, start_with_external_origin, start_with_options_for_test,
     start_with_worker_config,
 };
-pub(crate) use viewer::{
-    control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
-    notify_control_moved,
-};
-use viewer::{screen, screen_generation};
+use viewer::screen;
 
 mod auth;
 mod card_sandbox;
@@ -140,7 +135,6 @@ mod computer_socket;
 mod delegated;
 mod directory;
 mod export;
-pub(crate) mod fanout;
 mod files;
 mod guard;
 mod models;
@@ -832,7 +826,7 @@ pub mod test_support {
     /// `nextest` gives each test its own process, so a wait helper can wake on
     /// the event that settles its view instead of polling with sleeps.
     pub fn subscribe_test_events() -> tokio::sync::broadcast::Receiver<neha::record::Event> {
-        super::fanout::test_bus::subscribe()
+        crate::fanout::test_bus::subscribe()
     }
 
     /// Subscribes to Computer channel connect and disconnect changes.
@@ -2007,7 +2001,7 @@ pub mod test_support {
 
     /// Returns the Supervisor Workspace path for one Computer.
     pub fn workspace_path_for_test(space_id: Option<&str>, computer: neha::id::Id) -> String {
-        crate::space::workers::workspace_path(space_id, computer)
+        crate::workers::workspace_path(space_id, computer)
     }
 
     /// Adds one active queued Run to Hot state without waking a pump.

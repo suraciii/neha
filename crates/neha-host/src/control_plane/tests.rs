@@ -30,7 +30,22 @@ const CONTROL_PLANE: &[(&str, &str)] = &[
     ("store/schema.rs", include_str!("../store/schema.rs")),
     ("store/accounts.rs", include_str!("../store/accounts.rs")),
     ("store/sessions.rs", include_str!("../store/sessions.rs")),
-    ("store/spaces.rs", include_str!("../store/spaces.rs")),
+    (
+        "store/spaces/mod.rs",
+        include_str!("../store/spaces/mod.rs"),
+    ),
+    (
+        "store/spaces/members.rs",
+        include_str!("../store/spaces/members.rs"),
+    ),
+    (
+        "store/spaces/invitations.rs",
+        include_str!("../store/spaces/invitations.rs"),
+    ),
+    (
+        "store/spaces/locks.rs",
+        include_str!("../store/spaces/locks.rs"),
+    ),
     (
         "store/identities.rs",
         include_str!("../store/identities.rs"),

@@ -318,7 +318,7 @@ fn record_tool_failure(tool: &str, server: bool, status: BotToolFailureStatus) {
 
 impl BotHost for CommandPlane {
     fn publish(&self, events: &[Event]) {
-        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+        crate::fanout::publish(&self.events, &self.state, &self.fanout, events);
     }
 
     fn store_error(&self, operation: &str) {
