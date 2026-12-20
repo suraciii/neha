@@ -5375,7 +5375,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     );
 }
 
-/// Unified JSON-extracting projection reads (`Runs`, `Subagents`, `CompletionTasks`,
+/// Unified JSON-extracting projection reads (`Runs`, `Subagents`,
 /// `PushNotifications`, `StandingBaseline`, and `standing_prompt_source`) behave
 /// identically across SQLite (`json_*`) and PostgreSQL (`jsonb*` / `json_array_elements_text`).
 async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture>() {
@@ -6037,15 +6037,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         vec![child_active]
     );
 
-    // 3. ReadRequest::CompletionTasks (`json_each` vs `json_array_elements_text`).
-    let completion = reader.completion_task_ids(active_main_run).await.unwrap();
-    assert_eq!(completion.active, Some(task_active));
-    assert_eq!(completion.dependents, vec![task_ready_dep]);
-    let no_completion = reader.completion_task_ids(parent_run).await.unwrap();
-    assert_eq!(no_completion.active, None);
-    assert!(no_completion.dependents.is_empty());
-
-    // 4. ReadRequest::PushNotifications (`json_extract`/`json_type` vs `jsonb`).
+    // 3. ReadRequest::PushNotifications (`json_extract`/`json_type` vs `jsonb`).
     let push = reader
         .push_notifications(PushNotificationRequest {
             runs: vec![parent_run],
@@ -6063,7 +6055,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     assert_eq!(push.messages[&reply_msg].mentions, vec![owner]);
     assert_eq!(push.bot_names.get(&bot).map(String::as_str), Some("Scout"));
 
-    // 5. ReadRequest::StandingBaseline.
+    // 4. ReadRequest::StandingBaseline.
     let baseline = reader
         .standing_baseline(StandingBaselineRequest {
             work,
@@ -6097,7 +6089,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
             .is_none()
     );
 
-    // 6. standing_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
+    // 5. standing_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
     assert_eq!(
         reader.standing_prompt_source(work).await.unwrap(),
         Some(("updated prompt".to_owned(), editor))
@@ -6107,7 +6099,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         None
     );
 
-    // 7. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
+    // 6. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
     // non-string command, MCP-owned shell, run_skill_script) on SQLite & PG.
     let summary_run = Id::new();
     let summary_cmd = Id::new();

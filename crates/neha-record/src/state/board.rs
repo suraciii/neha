@@ -11,11 +11,16 @@ use std::collections::HashSet;
 
 use super::{
     BoardView, CanvasView, ColdAccess, GroupMemberView, HasGrants, Lookup, StateAccess, TaskView,
-    required,
+    optional, present, required,
 };
 
 /// Whether every dependency of one Task is complete.
 fn ready<C: ColdAccess>(cold: &C, task: &TaskView) -> bool {
+    // `unlock()` scans every loaded Waiting Task, including ones this batch did
+    // not chase dependencies for; an unloaded dependency must read as "not
+    // ready" rather than abort a valid commit for an unrelated Task. Keep
+    // `.loaded()` here; only the event's own Task and dependency closure use
+    // the fail-closed `optional`/`required` helpers below.
     task.needs.iter().all(|need| {
         cold.task(need)
             .loaded()
@@ -28,21 +33,26 @@ fn depends_on<C: ColdAccess>(
     from: Id,
     target: Id,
     seen: &mut std::collections::HashSet<Id>,
-) -> bool {
+) -> Result<bool, String> {
     if !seen.insert(from) {
-        return false;
+        return Ok(false);
     }
-    let Lookup::Loaded(task) = cold.task(&from) else {
-        return false;
+    let Some(task) = optional(cold.task(&from))? else {
+        return Ok(false);
     };
-    task.needs
-        .iter()
-        .any(|need| *need == target || depends_on(cold, *need, target, seen))
+    for need in &task.needs {
+        if *need == target || depends_on(cold, *need, target, seen)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether replacing one Task's needs would make a cycle.
 pub fn forms_cycle<C: ColdAccess>(cold: &C, task: Id, needs: &[Id]) -> bool {
-    forms_cycle_access(cold, task, needs)
+    // Preserve the historical boolean surface: an unloaded dependency cannot
+    // be proven acyclic, so it fails closed as a cycle.
+    forms_cycle_access(cold, task, needs).unwrap_or(true)
 }
 
 /// Whether replacing one Task's needs would make a cycle within a SQL-fetched
@@ -73,10 +83,12 @@ pub fn forms_cycle_in_map(
         .any(|need| depends_on_map(tasks, *need, task, &mut std::collections::HashSet::new()))
 }
 
-fn forms_cycle_access<C: ColdAccess>(cold: &C, task: Id, needs: &[Id]) -> bool {
-    needs
-        .iter()
-        .any(|need| depends_on(cold, *need, task, &mut std::collections::HashSet::new()))
+fn forms_cycle_access<C: ColdAccess>(cold: &C, task: Id, needs: &[Id]) -> Result<bool, String> {
+    let mut cycle = false;
+    for need in needs {
+        cycle |= depends_on(cold, *need, task, &mut std::collections::HashSet::new())?;
+    }
+    Ok(cycle)
 }
 
 /// Recomputes the waiting/ready state of downstream Tasks.
@@ -112,7 +124,7 @@ where
     if !state.is_threaded_container(data.group) {
         return Err("a Task belongs to a known Group".to_owned());
     }
-    if matches!(cold.task(&data.task), Lookup::Loaded(_)) {
+    if present(cold.task(&data.task))? {
         return Err("a Task is created once".to_owned());
     }
     let message = required(
@@ -161,22 +173,24 @@ where
         }
         for need in needs {
             if !matches!(
-                cold.task(need),
-                Lookup::Loaded(need) if need.group == view.group
+                optional(cold.task(need))?,
+                Some(need) if need.group == view.group
             ) {
                 return Err("a Task depends on a Task in its Group".to_owned());
             }
         }
-        if forms_cycle_access(cold, data.task, needs) {
+        if forms_cycle_access(cold, data.task, needs)? {
             return Err("a Task's dependencies cannot form a cycle".to_owned());
         }
     }
     let needs_now = data.needs.clone().unwrap_or_else(|| view.needs.clone());
-    let needs_complete = needs_now.iter().all(|need| {
-        cold.task(need)
-            .loaded()
-            .is_some_and(|need| need.state == TaskState::Completed)
-    });
+    // Evaluate every dependency: short-circuiting on an incomplete need would
+    // hide a later unloaded read from a historical Task in the same list.
+    let mut needs_complete = true;
+    for need in &needs_now {
+        needs_complete &=
+            optional(cold.task(need))?.is_some_and(|need| need.state == TaskState::Completed);
+    }
     let task = required(cold.task_mut(&data.task), "an updated Task must exist")?;
     if data.clear_assignee.unwrap_or(false) {
         task.assignee = None;
@@ -212,14 +226,14 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let needs_complete = matches!(cold.task(&data.task), Lookup::Loaded(task) if {
-        task.needs.iter().all(|need| {
-            cold
-                .task(need)
-                .loaded()
-                .is_some_and(|need| need.state == TaskState::Completed)
-        })
-    });
+    let current = required(cold.task(&data.task), "a changed Task must exist")?;
+    // Evaluate every dependency: short-circuiting on an incomplete need would
+    // hide a later unloaded read from a historical Task in the same list.
+    let mut needs_complete = true;
+    for need in &current.needs {
+        needs_complete &=
+            optional(cold.task(need))?.is_some_and(|need| need.state == TaskState::Completed);
+    }
     let task = required(cold.task_mut(&data.task), "a changed Task must exist")?;
     if task.state == data.state {
         // A Task keeps one binding at a time, and a new binding is a state
@@ -736,6 +750,7 @@ mod tests {
     use super::*;
     use crate::state::ReplayState;
     use crate::state::tests::{a_bot, a_user, event};
+    use crate::state::{ColdSnapshot, ColdStore, ReadSet, State, apply_event};
     use neha::record::{EventKind, RunStatus};
     use serde_json::json;
 
@@ -1298,6 +1313,187 @@ mod tests {
             state.container_role(board, owner),
             Some(GroupRole::Manage),
             "the Board stays manageable by its Owner"
+        );
+    }
+
+    fn task_fixture(task: Id, group: Id, needs: Vec<Id>, state: TaskState) -> TaskView {
+        TaskView {
+            task,
+            group,
+            root_message: Id::new(),
+            thread: Id::new(),
+            owner: Id::new(),
+            assignee: None,
+            tags: Vec::new(),
+            needs,
+            state,
+            active_run: None,
+            claimed_by: None,
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            changed_seq: neha::seq::Seq::ZERO,
+        }
+    }
+
+    #[test]
+    fn unloaded_task_dependencies_fail_closed_in_task_reducers() {
+        let group = Id::new();
+        let task = Id::new();
+        let absent = Id::new();
+        let unloaded = Id::new();
+        let snapshot = ColdSnapshot {
+            tasks: std::collections::BTreeMap::from([(
+                task,
+                task_fixture(task, group, vec![absent, unloaded], TaskState::Waiting),
+            )]),
+            ..ColdSnapshot::default()
+        };
+        let mut read_set = ReadSet::default();
+        read_set.insert_task(task);
+        read_set.insert_task(absent);
+        let mut state = State::default();
+        let mut cold = ColdStore::from_snapshot(snapshot, read_set);
+
+        // A Task update without a new dependency list still evaluates every
+        // existing dependency: the loaded-but-absent first need must not hide
+        // the later unloaded need from the fail-closed read.
+        let updated = event(
+            EventKind::TaskUpdated,
+            Author::User(Id::new()),
+            json!({"task": task, "tags": ["ops"]}),
+            2,
+        );
+        let error = apply_event(&mut state, &mut cold, &updated).unwrap_err();
+        assert!(
+            error.contains("reducer read set omitted Tasks"),
+            "the updated Task rejects an unloaded dependency: {error}"
+        );
+
+        // The same non-short-circuit rule holds for a state change.
+        let changed = event(
+            EventKind::TaskStateChanged,
+            Author::User(Id::new()),
+            json!({"task": task, "state": "canceled", "by": Id::new()}),
+            3,
+        );
+        let error = apply_event(&mut state, &mut cold, &changed).unwrap_err();
+        assert!(
+            error.contains("reducer read set omitted Tasks"),
+            "the changed Task rejects an unloaded dependency: {error}"
+        );
+
+        // The public boolean wrapper fails closed on an unloaded dependency.
+        assert!(
+            forms_cycle(&cold, task, &[unloaded]),
+            "an unloaded dependency cannot be proven acyclic"
+        );
+        assert!(
+            !forms_cycle(&cold, task, &[absent]),
+            "a loaded absence proves no cycle"
+        );
+    }
+
+    #[test]
+    fn a_task_creation_rejects_an_unloaded_task_identity() {
+        let mut replay = ReplayState::default();
+        let owner = Id::new();
+        a_user(&mut replay, owner, 1);
+        let group = Id::new();
+        replay
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Ops"}),
+                2,
+            ))
+            .unwrap();
+        let root = Id::new();
+        replay
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": root,
+                    "chat": group,
+                    "text": "task root",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+                3,
+            ))
+            .unwrap();
+        let snapshot = replay.cold_snapshot();
+        let mut state = replay.hot().clone();
+        let mut cold =
+            ColdStore::from_snapshot(snapshot, ReadSet::default().with_message(root, group));
+        let created = event(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": Id::new(),
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": "ready",
+            }),
+            4,
+        );
+        let error = apply_event(&mut state, &mut cold, &created).unwrap_err();
+        assert!(
+            error.contains("reducer read set omitted Tasks"),
+            "an unloaded Task identity must not be created over: {error}"
+        );
+    }
+
+    #[test]
+    fn unlock_tolerates_waiting_tasks_whose_needs_are_not_loaded() {
+        let group = Id::new();
+        let waiting = Id::new();
+        let changed = Id::new();
+        let unloaded_need = Id::new();
+        let snapshot = ColdSnapshot {
+            tasks: std::collections::BTreeMap::from([
+                (
+                    waiting,
+                    task_fixture(waiting, group, vec![unloaded_need], TaskState::Waiting),
+                ),
+                (
+                    changed,
+                    task_fixture(changed, group, Vec::new(), TaskState::Ready),
+                ),
+            ]),
+            ..ColdSnapshot::default()
+        };
+        // The batch loads only the Task it changes; the unrelated Waiting Task
+        // and its dependency are outside the read set, as they are when the
+        // unlock scan walks a shared Group.
+        let mut read_set = ReadSet::default();
+        read_set.insert_task(changed);
+        let mut state = State::default();
+        let mut cold = ColdStore::from_snapshot(snapshot, read_set);
+        let canceled = event(
+            EventKind::TaskStateChanged,
+            Author::User(Id::new()),
+            json!({"task": changed, "state": "canceled", "by": Id::new()}),
+            2,
+        );
+        apply_event(&mut state, &mut cold, &canceled)
+            .expect("unrelated Waiting Tasks with unloaded needs do not abort the commit");
+        let values = cold.task_values();
+        assert_eq!(
+            values
+                .iter()
+                .find(|task| task.task == waiting)
+                .expect("the waiting Task")
+                .state,
+            TaskState::Waiting
+        );
+        assert_eq!(
+            values
+                .iter()
+                .find(|task| task.task == changed)
+                .expect("the changed Task")
+                .state,
+            TaskState::Canceled
         );
     }
 }

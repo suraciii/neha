@@ -1,5 +1,7 @@
 //! Trusted disposal of the local resources a delegated Member leaves behind.
 
+use std::collections::HashSet;
+
 use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, UserRemoved,
@@ -465,6 +467,44 @@ async fn remove_account_inner(
         );
     }
 
+    // Rules the departing Member made, and rules naming their Local Computer,
+    // can never match once `UserRemoved` clears both the User and the Computer
+    // roster. Take the approvals lock before the group locks: it ranks above
+    // them, and the removals must travel in the UserRemoved append.
+    let _decisions = context.locks.approvals().await;
+    let rule_drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let local_computers: HashSet<Id> = state
+            .computers
+            .values()
+            .filter(|computer| computer.owner == account.id && computer.kind == "local")
+            .map(|computer| computer.id)
+            .collect();
+        state
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.user == account.id
+                    || rule
+                        .computer
+                        .is_some_and(|computer| local_computers.contains(&computer))
+                    || rule
+                        .app_computer
+                        .is_some_and(|computer| local_computers.contains(&computer))
+            })
+            .map(|rule| {
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(account.id),
+                    json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
+                )
+                .acting(account.id)
+            })
+            .collect::<Vec<_>>()
+    };
     let draft = EventDraft::new(
         EventKind::UserRemoved,
         Author::User(account.id),
@@ -502,11 +542,14 @@ async fn remove_account_inner(
     containers.dedup();
     let _groups = context.locks.groups().lock_many(&containers).await;
     let had_secret_writes = !secret_writes.is_empty();
+    let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
+    drafts.extend(rule_drafts);
+    drafts.push(draft);
     let appended = append_with_secrets(
         context.store,
         command("membership", account.id, account.id, generation),
         fingerprint("membership", account.id, account.id, generation),
-        vec![draft],
+        drafts,
         Some(json!({"user": account.id, "left": true})),
         secret_writes,
     )

@@ -712,58 +712,6 @@ pub(super) async fn read_pending_deliveries(
     Ok(runs)
 }
 
-pub(super) async fn read_completion_tasks(
-    exec: &mut DbExec<'_>,
-    run: Id,
-) -> Result<CompletionTaskIds, StoreError> {
-    let mut tasks = CompletionTaskIds::default();
-    let mut active_q = exec.sql();
-    active_q
-        .push("SELECT task_id, group_id FROM tasks WHERE ")
-        .where_space()
-        .push("active_run_id = ")
-        .bind(run)
-        .push(" LIMIT 1");
-    if let Some(row) = exec.fetch_optional(active_q).await? {
-        let task = row.col_str(0)?;
-        let group = row.col_str(1)?;
-        let need_source = match exec.dialect() {
-            Dialect::Sqlite => "json_each(d.needs_json) AS need",
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => "json_array_elements_text(d.needs_json::json) AS need(value)",
-        };
-        let mut dep_q = exec.sql();
-        dep_q
-            .push("SELECT d.task_id FROM tasks AS d WHERE ")
-            .where_space_of("d")
-            .push("d.group_id = ")
-            .bind(&group)
-            .push(" AND d.state = 'waiting' AND EXISTS (SELECT 1 FROM ")
-            .push(need_source)
-            .push(" WHERE need.value = ")
-            .bind(&task)
-            .push(") AND NOT EXISTS (SELECT 1 FROM ")
-            .push(need_source)
-            .push(" LEFT JOIN tasks AS completed ON ")
-            .join_space("completed", "d")
-            .push("completed.task_id = need.value WHERE need.value <> ")
-            .bind(&task)
-            .push(
-                " AND (completed.task_id IS NULL OR completed.state <> 'completed')) \
-                 ORDER BY d.task_id",
-            );
-        let dependents = exec
-            .fetch_all(dep_q)
-            .await?
-            .into_iter()
-            .map(|row| required_id(row.col_str(0)?))
-            .collect::<Result<Vec<_>, _>>()?;
-        tasks.active = Some(required_id(task)?);
-        tasks.dependents = dependents;
-    }
-    Ok(tasks)
-}
-
 pub(super) async fn read_run_status_counts(
     exec: &mut DbExec<'_>,
 ) -> Result<RunStatusCounts, StoreError> {

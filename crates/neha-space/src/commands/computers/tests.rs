@@ -480,6 +480,134 @@ async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_of
 }
 
 #[tokio::test]
+async fn deleting_a_computer_removes_its_rules_before_the_deletion() {
+    let (space, account) = computer_space().await;
+    let created = computer_create(
+        &space.context(),
+        &account,
+        Id::new(),
+        "create-delete-rules".to_owned(),
+        create("Ruled"),
+    )
+    .await
+    .unwrap();
+    let computer: Id = serde_json::from_value(created.result["id"].clone()).unwrap();
+    let (bot_computer, bot) = (Id::new(), Id::new());
+    let (rule_computer, rule_app, other_rule) = (Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "rule-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": bot_computer,
+                        "owner": account.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(account.id),
+                    json!({
+                        "bot": bot,
+                        "owner": account.id,
+                        "name": "Scout",
+                        "computer": bot_computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(account.id),
+                    json!({
+                        "rule": rule_computer,
+                        "bot": bot,
+                        "user": account.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                        "computer": computer,
+                    }),
+                )
+                .acting(account.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(account.id),
+                    json!({
+                        "rule": rule_app,
+                        "bot": bot,
+                        "user": account.id,
+                        "effect": "allow",
+                        "tool": "computer_click",
+                        "app_computer": computer,
+                    }),
+                )
+                .acting(account.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(account.id),
+                    json!({
+                        "rule": other_rule,
+                        "bot": bot,
+                        "user": account.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                    }),
+                )
+                .acting(account.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let outcome = computer_delete(
+        &space.context(),
+        &account,
+        Id::new(),
+        "delete-rules".to_owned(),
+        computer,
+    )
+    .await
+    .unwrap();
+    let kinds: Vec<EventKind> = outcome.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::RuleRemoved,
+            EventKind::RuleRemoved,
+            EventKind::ComputerDeleted,
+        ],
+        "both rules leave ahead of the Computer they name"
+    );
+    let removed: Vec<Id> = outcome
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RuleRemoved)
+        .map(|event| serde_json::from_value(event.data["rule"].clone()).unwrap())
+        .collect();
+    assert_eq!(removed, [rule_computer, rule_app]);
+    for event in outcome
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RuleRemoved)
+    {
+        assert_eq!(event.data["user"], json!(account.id));
+        assert_eq!(event.acting, Some(account.id));
+        assert!(matches!(event.author, Author::User(user) if user == account.id));
+        assert_eq!(event.data["bot"], json!(bot));
+    }
+    let state = space.plane.state.read().unwrap();
+    assert_eq!(
+        state.rules.iter().map(|rule| rule.rule).collect::<Vec<_>>(),
+        [other_rule],
+        "a rule that does not name the Computer stays"
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_size_change_closes_its_link_without_recording() {
     let (space, account) = computer_space().await;
     let computer = Id::new();

@@ -801,6 +801,10 @@ async fn computer_delete_with_space(
     {
         return Ok(outcome);
     }
+    // Rule removals land in the same append as the deletion, so serialize
+    // with the rule writers before taking the Computer-assignment lock
+    // (`approvals` ranks above `computer_assignments`).
+    let _decisions = context.locks.approvals().await;
     // A Bot create or move takes this lock too, so a Bot cannot join the
     // Desktop between the emptiness check and the deletion.
     let _assignment = context.locks.computer_assignments().await;
@@ -1017,17 +1021,43 @@ async fn computer_delete_with_space(
     if kind == "ssh" {
         context.ssh.evict(computer);
     }
+    // A rule that names this Computer or its app-control consent can never
+    // match again once the Computer is gone. Remove it in the same append,
+    // ahead of the deletion: the reducer requires the rule's remover as both
+    // author and acting User.
+    let rule_drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .rules
+            .iter()
+            .filter(|rule| rule.computer == Some(computer) || rule.app_computer == Some(computer))
+            .map(|rule| {
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(account.id),
+                    json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
+                )
+                .acting(account.id)
+            })
+            .collect::<Vec<_>>()
+    };
     let draft = EventDraft::new(
         EventKind::ComputerDeleted,
         Author::User(account.id),
         json!({"computer": computer}),
     );
     let result = json!({"computer": computer, "owner": account.id});
+    let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
+    drafts.extend(rule_drafts);
+    drafts.push(draft);
     let appended = append_with_secrets(
         context.store,
         command_id,
         fingerprint,
-        vec![draft],
+        drafts,
         Some(result.clone()),
         vec![secret_write],
     )

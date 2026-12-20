@@ -10,7 +10,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use neha::cluster::{ResetState, valid_identifier};
@@ -149,10 +149,16 @@ pub struct Settings {
 
 type ComputerKey = (Option<String>, String);
 
+/// The per-Space and per-Computer lifecycle lock tables.
+///
+/// Entries hold only a weak reference, so a Space or Computer that is not
+/// currently being operated on leaves nothing behind; the next acquisition
+/// prunes the entries whose guard was released. The Supervisor's `epochs`
+/// high-water marks stay strongly held and are never pruned this way.
 #[derive(Default)]
 struct Locks {
-    spaces: Mutex<HashMap<String, Arc<AsyncRwLock<()>>>>,
-    computers: Mutex<HashMap<ComputerKey, Arc<AsyncMutex<()>>>>,
+    spaces: Mutex<HashMap<String, Weak<AsyncRwLock<()>>>>,
+    computers: Mutex<HashMap<ComputerKey, Weak<AsyncMutex<()>>>>,
 }
 
 /// The locks one lifecycle operation holds until it answers.
@@ -278,11 +284,15 @@ impl Locks {
                     let mut spaces = self.spaces.lock().map_err(|_| {
                         Error::Internal("the Space lock table is poisoned".to_owned())
                     })?;
-                    Arc::clone(
-                        spaces
-                            .entry(space_id.to_owned())
-                            .or_insert_with(|| Arc::new(AsyncRwLock::new(()))),
-                    )
+                    spaces.retain(|_, lock| lock.strong_count() > 0);
+                    match spaces.get(space_id).and_then(Weak::upgrade) {
+                        Some(lock) => lock,
+                        None => {
+                            let lock = Arc::new(AsyncRwLock::new(()));
+                            spaces.insert(space_id.to_owned(), Arc::downgrade(&lock));
+                            lock
+                        }
+                    }
                 };
                 Some(gate.try_read_owned().map_err(|_| {
                     Error::Conflict("a Space lifecycle cleanup is in progress".to_owned())
@@ -296,11 +306,15 @@ impl Locks {
                 .computers
                 .lock()
                 .map_err(|_| Error::Internal("the Computer lock table is poisoned".to_owned()))?;
-            Arc::clone(
-                computers
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-            )
+            computers.retain(|_, lock| lock.strong_count() > 0);
+            match computers.get(&key).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(AsyncMutex::new(()));
+                    computers.insert(key, Arc::downgrade(&lock));
+                    lock
+                }
+            }
         };
         let computer = lock.try_lock_owned().map_err(|_| {
             Error::Conflict("another Worker lifecycle operation is in progress".to_owned())
@@ -317,11 +331,15 @@ impl Locks {
                 .spaces
                 .lock()
                 .map_err(|_| Error::Internal("the Space lock table is poisoned".to_owned()))?;
-            Arc::clone(
-                spaces
-                    .entry(space_id.to_owned())
-                    .or_insert_with(|| Arc::new(AsyncRwLock::new(()))),
-            )
+            spaces.retain(|_, lock| lock.strong_count() > 0);
+            match spaces.get(space_id).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(AsyncRwLock::new(()));
+                    spaces.insert(space_id.to_owned(), Arc::downgrade(&lock));
+                    lock
+                }
+            }
         };
         gate.try_write_owned().map_err(|_| {
             Error::Conflict("another Space lifecycle operation is in progress".to_owned())
@@ -340,14 +358,18 @@ pub struct Supervisor {
     /// One serialization gate per image reference: an inspect and the registry
     /// decision it drives are one step, so a create can never read a stale
     /// absence after the pull published Ready, and the pull task publishes
-    /// under the same gate.
-    image_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// under the same gate. Entries are weak: an image no operation or pull
+    /// currently holds leaves nothing behind.
+    image_locks: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     /// The pull tasks a graceful shutdown cancels.
     image_pull_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Tells in-flight pulls to stop before the process exits.
     image_pull_shutdown: watch::Sender<bool>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
     /// Per-Space monotonic epoch high-water marks (`None` is the unscoped Local / single-Space key).
+    ///
+    /// Strongly held for the Supervisor's lifetime: dropping a mark would
+    /// re-admit an older zombie leader at a stale epoch.
     epochs: Mutex<HashMap<Option<String>, u64>>,
     last_epoch: AtomicU64,
     #[cfg(all(test, unix))]
@@ -1672,7 +1694,15 @@ impl Supervisor {
             .image_locks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(locks.entry(key.to_owned()).or_default())
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        match locks.get(key).and_then(Weak::upgrade) {
+            Some(lock) => lock,
+            None => {
+                let lock = Arc::new(AsyncMutex::new(()));
+                locks.insert(key.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        }
     }
 
     /// Starts one background pull and records its completion in the registry.
@@ -5055,6 +5085,55 @@ mod tests {
             Some(&json!({"/tmp": "rw,noexec,nosuid,size=256m"})),
             &wanted_tmpfs,
         ));
+    }
+
+    #[tokio::test]
+    async fn released_lifecycle_and_image_locks_are_pruned_and_conflicts_stay_fast() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let held = supervisor.locks.computer(Some(SPACE), COMPUTER).unwrap();
+        assert!(
+            matches!(
+                supervisor.locks.computer(Some(SPACE), COMPUTER),
+                Err(Error::Conflict(_))
+            ),
+            "a second operation on the held Computer conflicts instead of waiting"
+        );
+        assert!(
+            matches!(
+                supervisor.locks.space_exclusive(SPACE),
+                Err(Error::Conflict(_))
+            ),
+            "exclusive Space cleanup conflicts while a Computer holds the shared gate"
+        );
+        drop(held);
+
+        let _other = supervisor.locks.computer(Some(OTHER), OTHER).unwrap();
+        {
+            let spaces = supervisor.locks.spaces.lock().unwrap();
+            assert_eq!(spaces.len(), 1, "released Space gates are pruned");
+            assert!(!spaces.contains_key(SPACE));
+        }
+        {
+            let computers = supervisor.locks.computers.lock().unwrap();
+            assert_eq!(computers.len(), 1, "released Computer locks are pruned");
+            assert!(!computers.contains_key(&(Some(SPACE.to_owned()), COMPUTER.to_owned())));
+        }
+
+        // A released image gate leaves nothing behind; while held, callers
+        // share the same gate.
+        {
+            let gate = supervisor.image_lock("example/one:latest");
+            assert!(Arc::ptr_eq(
+                &gate,
+                &supervisor.image_lock("example/one:latest")
+            ));
+            assert_eq!(supervisor.image_locks.lock().unwrap().len(), 1);
+        }
+        let _two = supervisor.image_lock("example/two:latest");
+        let locks = supervisor.image_locks.lock().unwrap();
+        assert_eq!(locks.len(), 1, "released image gates are pruned");
+        assert!(!locks.contains_key("example/one:latest"));
     }
 
     #[cfg(unix)]

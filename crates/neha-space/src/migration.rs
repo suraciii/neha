@@ -830,26 +830,26 @@ async fn projection_oracle(
     Ok(oracle)
 }
 
-fn primary_key(table: &str) -> &'static [&'static str] {
+fn primary_key(table: &str) -> Result<&'static [&'static str], MigrationError> {
     if let Some(projection) = ProjectionTable::from_name(table) {
-        return projection.primary_key();
+        return Ok(projection.primary_key());
     }
     match table {
-        "events" => &["seq"],
-        "run_reasoning" => &["run", "step"],
-        "run_metadata" => &["run"],
-        "usage_records" => &["id"],
-        "compute_usage_records" => &["id"],
-        "space_quota_policy" => &["policy_key"],
-        "space_member_quotas" => &["user_id"],
-        "channel_approval_tags" => &["connection_id", "approval_id"],
-        "channel_connections" => &["id"],
-        "channel_inbound_messages" => &["connection_id", "message_id"],
-        "channel_run_origins" => &["run_id"],
-        "background_processes" => &["computer_id", "session_id"],
-        "computer_workspace_archives" => &["computer_id"],
-        "library_pins" => &["user_id", "scope_id", "item_kind", "item_id"],
-        other => panic!("no primary key for {other}"),
+        "events" => Ok(&["seq"]),
+        "run_reasoning" => Ok(&["run", "step"]),
+        "run_metadata" => Ok(&["run"]),
+        "usage_records" => Ok(&["id"]),
+        "compute_usage_records" => Ok(&["id"]),
+        "space_quota_policy" => Ok(&["policy_key"]),
+        "space_member_quotas" => Ok(&["user_id"]),
+        "channel_approval_tags" => Ok(&["connection_id", "approval_id"]),
+        "channel_connections" => Ok(&["id"]),
+        "channel_inbound_messages" => Ok(&["connection_id", "message_id"]),
+        "channel_run_origins" => Ok(&["run_id"]),
+        "background_processes" => Ok(&["computer_id", "session_id"]),
+        "computer_workspace_archives" => Ok(&["computer_id"]),
+        "library_pins" => Ok(&["user_id", "scope_id", "item_kind", "item_id"]),
+        other => Err(invalid(format!("no primary key for {other}"))),
     }
 }
 
@@ -951,17 +951,17 @@ impl KeyValue {
     }
 }
 
-fn key_column<'a>(plan: &'a TablePlan, name: &str) -> &'a TargetColumn {
+fn key_column<'a>(plan: &'a TablePlan, name: &str) -> Result<&'a TargetColumn, MigrationError> {
     plan.columns
         .iter()
         .find(|column| column.name == name)
-        .unwrap_or_else(|| panic!("missing key column {name} in {}", plan.target))
+        .ok_or_else(|| invalid(format!("missing key column {name} in {}", plan.target)))
 }
 
-fn key_expression(plan: &TablePlan, name: &str, postgres: bool) -> String {
-    let column = key_column(plan, name);
+fn key_expression(plan: &TablePlan, name: &str, postgres: bool) -> Result<String, MigrationError> {
+    let column = key_column(plan, name)?;
     let quoted = quote_ident(&column.name);
-    if column.data_type == "text" {
+    Ok(if column.data_type == "text" {
         if postgres {
             format!("{quoted} COLLATE \"C\"")
         } else {
@@ -969,71 +969,77 @@ fn key_expression(plan: &TablePlan, name: &str, postgres: bool) -> String {
         }
     } else {
         quoted
-    }
+    })
 }
 
-fn key_order(plan: &TablePlan, postgres: bool) -> String {
-    primary_key(&plan.target)
-        .iter()
-        .map(|name| key_expression(plan, name, postgres))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn key_order(plan: &TablePlan, postgres: bool) -> Result<String, MigrationError> {
+    let mut parts = Vec::new();
+    for name in primary_key(&plan.target)? {
+        parts.push(key_expression(plan, name, postgres)?);
+    }
+    Ok(parts.join(", "))
 }
 
 fn sqlite_row_key(
     row: &sqlx::sqlite::SqliteRow,
     plan: &TablePlan,
 ) -> Result<Vec<KeyValue>, MigrationError> {
-    primary_key(&plan.target)
-        .iter()
-        .map(|name| {
-            let column = key_column(plan, name);
-            match column.data_type.as_str() {
-                "text" => row
-                    .try_get::<String, _>(column.name.as_str())
-                    .map_err(MigrationError::from)
-                    .map(KeyValue::Text),
-                "bigint" | "integer" => row
-                    .try_get::<i64, _>(column.name.as_str())
-                    .map_err(MigrationError::from)
-                    .map(KeyValue::Integer),
-                other => Err(invalid(format!(
+    let key_names = primary_key(&plan.target)?;
+    let mut key = Vec::with_capacity(key_names.len());
+    for name in key_names {
+        let column = key_column(plan, name)?;
+        let value = match column.data_type.as_str() {
+            "text" => KeyValue::Text(
+                row.try_get::<String, _>(column.name.as_str())
+                    .map_err(MigrationError::from)?,
+            ),
+            "bigint" | "integer" => KeyValue::Integer(
+                row.try_get::<i64, _>(column.name.as_str())
+                    .map_err(MigrationError::from)?,
+            ),
+            other => {
+                return Err(invalid(format!(
                     "unsupported SQLite checksum key type {other} for {}",
                     column.name
-                ))),
+                )));
             }
-        })
-        .collect()
+        };
+        key.push(value);
+    }
+    Ok(key)
 }
 
 fn postgres_row_key(
     row: &sqlx::postgres::PgRow,
     plan: &TablePlan,
 ) -> Result<Vec<KeyValue>, MigrationError> {
-    primary_key(&plan.target)
-        .iter()
-        .map(|name| {
-            let column = key_column(plan, name);
-            match column.data_type.as_str() {
-                "text" => row
-                    .try_get::<String, _>(column.name.as_str())
-                    .map_err(MigrationError::from)
-                    .map(KeyValue::Text),
-                "bigint" => row
-                    .try_get::<i64, _>(column.name.as_str())
-                    .map_err(MigrationError::from)
-                    .map(KeyValue::Integer),
-                "integer" => row
-                    .try_get::<i32, _>(column.name.as_str())
-                    .map_err(MigrationError::from)
-                    .map(|value| KeyValue::Integer(i64::from(value))),
-                other => Err(invalid(format!(
+    let key_names = primary_key(&plan.target)?;
+    let mut key = Vec::with_capacity(key_names.len());
+    for name in key_names {
+        let column = key_column(plan, name)?;
+        let value = match column.data_type.as_str() {
+            "text" => KeyValue::Text(
+                row.try_get::<String, _>(column.name.as_str())
+                    .map_err(MigrationError::from)?,
+            ),
+            "bigint" => KeyValue::Integer(
+                row.try_get::<i64, _>(column.name.as_str())
+                    .map_err(MigrationError::from)?,
+            ),
+            "integer" => KeyValue::Integer(i64::from(
+                row.try_get::<i32, _>(column.name.as_str())
+                    .map_err(MigrationError::from)?,
+            )),
+            other => {
+                return Err(invalid(format!(
                     "unsupported PostgreSQL checksum key type {other} for {}",
                     column.name
-                ))),
+                )));
             }
-        })
-        .collect()
+        };
+        key.push(value);
+    }
+    Ok(key)
 }
 
 fn hash_sqlite_row(
@@ -1104,11 +1110,11 @@ async fn sqlite_v37_checksum(
     batch_rows: usize,
 ) -> Result<String, MigrationError> {
     let selected = selected_columns(plan);
-    let order = key_order(plan, false);
-    let key_names = primary_key(&plan.target)
+    let order = key_order(plan, false)?;
+    let key_names = primary_key(&plan.target)?
         .iter()
         .map(|name| key_expression(plan, name, false))
-        .collect::<Vec<_>>()
+        .collect::<Result<Vec<_>, _>>()?
         .join(", ");
     // Hash under the canonical target table name so a schema 53 source table
     // (`proj_*`) produces the exact same SHA-256 digest as the schema 54
@@ -1164,11 +1170,11 @@ async fn postgres_v37_checksum(
     batch_rows: usize,
 ) -> Result<String, MigrationError> {
     let selected = selected_columns(plan);
-    let order = key_order(plan, true);
-    let key_names = primary_key(&plan.target)
+    let order = key_order(plan, true)?;
+    let key_names = primary_key(&plan.target)?
         .iter()
         .map(|name| key_expression(plan, name, true))
-        .collect::<Vec<_>>()
+        .collect::<Result<Vec<_>, _>>()?
         .join(", ");
     let mut hasher = table_hasher(&plan.target, &plan.columns);
     let mut last_key = None;

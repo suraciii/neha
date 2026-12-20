@@ -37,8 +37,8 @@ use neha_record::state::{
 use super::read::FromDbRow;
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
-    CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
-    FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
+    DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch,
+    HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
     HistoryWindowRequest, LaneRunQuery, LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows,
     MessageSearch, PAGE_COLUMNS, PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageCursor,
     PageLibraryRows, PagePublicLinkRow, PageVersionReadRow, PageWindow, PendingDeliveryQuery,
@@ -91,7 +91,7 @@ use self::history::{
 };
 use self::runs::{
     read_active_subagent_runs, read_active_task_for_run, read_bot_replied_since,
-    read_completion_tasks, read_delivery_context, read_handoff_count, read_lane_runs, read_metrics,
+    read_delivery_context, read_handoff_count, read_lane_runs, read_metrics,
     read_pending_deliveries, read_push_notifications, read_queue_place, read_run_status_counts,
     read_runs, read_steer_messages, read_subagents,
 };

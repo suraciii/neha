@@ -6366,47 +6366,6 @@ mod runtime_read_tests {
             );
         }
 
-        let (task, group) = (Id::new(), Id::new());
-        let (completed, waiting) = (Id::new(), Id::new());
-        insert_task(&pool, space, task, group, "running", Some(run), &[]).await;
-        insert_task(&pool, space, completed, group, "completed", None, &[]).await;
-        insert_task(
-            &pool,
-            space,
-            waiting,
-            group,
-            "waiting",
-            None,
-            &[task, completed],
-        )
-        .await;
-        // A dependent whose other need is still waiting is not readied.
-        insert_task(
-            &pool,
-            space,
-            Id::new(),
-            group,
-            "waiting",
-            None,
-            &[task, Id::new()],
-        )
-        .await;
-        let ids = read_projection_snapshot(&pool, space, ReadRequest::CompletionTasks { run })
-            .await
-            .unwrap()
-            .completion_tasks()
-            .unwrap();
-        assert_eq!(ids.active, Some(task));
-        assert_eq!(ids.dependents, [waiting]);
-        // The same Run identifier is not visible from the other Space.
-        let foreign =
-            read_projection_snapshot(&pool, other_space, ReadRequest::CompletionTasks { run })
-                .await
-                .unwrap()
-                .completion_tasks()
-                .unwrap();
-        assert_eq!(foreign.active, None);
-
         let (pending, answered) = (Id::new(), Id::new());
         insert_question(&pool, space, pending, chat, true, 1).await;
         insert_question(&pool, space, answered, chat, false, 2).await;

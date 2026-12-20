@@ -2064,6 +2064,7 @@ impl StoreReader {
     /// `chat` narrows the read to one Conversation and `bot` narrows the read
     /// to one authoring Bot. The caller applies the search fold and the Page
     /// ACL to every row before showing it.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn search_pages(
         &self,
         needle_folded: &str,

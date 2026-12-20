@@ -713,15 +713,6 @@ impl StoreReader {
             .bot_affected_groups()
     }
 
-    /// Reads the Task identifiers a finishing Run owns and readies.
-    #[allow(dead_code)]
-    pub async fn completion_task_ids(&self, run: Id) -> Result<CompletionTaskIds, StoreError> {
-        self.backend
-            .projection_read(ReadRequest::CompletionTasks { run })
-            .await?
-            .completion_tasks()
-    }
-
     /// Reads the pending Question identifiers of one Conversation.
     pub async fn pending_question_ids(&self, chat: Id) -> Result<Vec<Id>, StoreError> {
         self.backend
@@ -1301,19 +1292,6 @@ pub struct PendingDeliveryQuery {
     pub cancelled: bool,
 }
 
-/// The Board Tasks one finishing Run owns and readies.
-///
-/// The caller point-reads each identifier from Hot, which stays the authority
-/// for the row's fields and rechecks its state before writing a transition.
-#[derive(Clone, Debug, Default)]
-#[allow(dead_code)]
-pub struct CompletionTaskIds {
-    /// The Task whose `active_run_id` names the finishing Run.
-    pub active: Option<Id>,
-    /// The waiting Tasks the finishing Task readies.
-    pub dependents: Vec<Id>,
-}
-
 /// The lane one pump pass reads.
 ///
 /// A Main lane holds the Bot's own Runs; a Subagent lane holds the Runs of one
@@ -1655,9 +1633,6 @@ pub enum ReadRequest {
     BotAffectedGroups {
         bot: Id,
     },
-    CompletionTasks {
-        run: Id,
-    },
     PendingQuestionIds {
         chat: Id,
     },
@@ -1823,7 +1798,6 @@ pub enum ReadResponse {
     Question(Box<Option<crate::state::QuestionView>>),
     Approval(Box<Option<crate::state::ApprovalView>>),
     BotAffectedGroups(Vec<Id>),
-    CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
     TaskStateCounts(HashMap<Id, HashMap<neha::record::TaskState, usize>>),
@@ -2208,13 +2182,6 @@ impl ReadResponse {
         match self {
             Self::BotAffectedGroups(groups) => Ok(groups),
             _ => Err(Self::wrong_response("Bot affected Groups")),
-        }
-    }
-
-    pub fn completion_tasks(self) -> Result<CompletionTaskIds, StoreError> {
-        match self {
-            Self::CompletionTasks(tasks) => Ok(tasks),
-            _ => Err(Self::wrong_response("completion Tasks")),
         }
     }
 

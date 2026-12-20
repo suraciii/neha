@@ -1054,8 +1054,13 @@ impl State {
             .https_or_http()
             .enable_http1()
             .wrap_connector(connector);
+        // Bound idle HTTP pool entries per upstream host and retire them
+        // quickly; upgraded WebSocket tunnels are detached from the pool, so
+        // this only trims reusable request connections.
         let client = Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
+            .pool_max_idle_per_host(64)
+            .pool_idle_timeout(Duration::from_secs(30))
             .build(connector);
         Ok(Self {
             config,
