@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { createMemo, Show } from "solid-js";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 
 // The invitation, Authenticator, and connection dialogs show a one-time value a
@@ -10,6 +11,17 @@ export interface QrCodeSave {
   label: string;
   // The PNG the browser writes into the download folder.
   fileName: string;
+}
+
+// The link lives only for the click: a download that stays in the document
+// would be a second control on the page.
+function clickSaveLink(url: string, fileName: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 
 export default function QrCode(props: { value: string; label: string; save?: QrCodeSave }) {
@@ -55,15 +67,17 @@ export default function QrCode(props: { value: string; label: string; save?: QrC
         }
       }
     }
+    // Android's WebView hands downloads to the native shell, which cannot read
+    // a blob: URL from this page; a data: URL carries the PNG itself. Desktop
+    // and ordinary browsers keep the Blob URL path.
+    if (isAndroidWebView(navigator.userAgent) && !isDesktopShell()) {
+      clickSaveLink(canvas.toDataURL("image/png"), save.fileName);
+      return;
+    }
     canvas.toBlob((blob) => {
       if (!blob) return;
       const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = save.fileName;
-      document.body.append(link);
-      link.click();
-      link.remove();
+      clickSaveLink(url, save.fileName);
       // Give the browser a turn to start the download before its blob URL
       // disappears; an immediate revoke can cancel it in some browsers.
       setTimeout(() => URL.revokeObjectURL(url), 0);

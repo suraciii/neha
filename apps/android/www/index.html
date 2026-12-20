@@ -19,7 +19,7 @@
       <header class="chooser-head">
         <img class="mark" src="neha-mark.png" alt="" width="64" height="64" />
         <h1 class="wordmark">Neha</h1>
-        <p class="lede">Choose a Space.</p>
+        <p class="lede" id="lede">Choose a Space.</p>
       </header>
       <p class="error" id="error" role="alert" hidden></p>
       <section class="spaces" id="spaces-section" aria-labelledby="spaces-title" hidden>
@@ -29,7 +29,7 @@
       <p class="empty" id="empty" hidden>No saved Spaces yet.</p>
       <button class="quiet add-space" id="add" type="button" hidden>Add another</button>
       <form class="form" id="form" novalidate hidden>
-        <label class="label" for="address">Space address</label>
+        <label class="label" for="address" id="address-label">Space address</label>
         <div class="address-row">
           <input
             class="input"

@@ -229,6 +229,55 @@ describe("the WeChat channel section", () => {
     }
   });
 
+  it("hands the Android WebView a PNG data URL the native shell can save", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/140 Mobile Safari/537.36",
+    );
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+      auth_id: "a1",
+      qrcode_content: "weixin://qr/a1",
+      expires_in: 300,
+    });
+    vi.spyOn(api, "pollChannelAuth").mockResolvedValue({ status: "wait", connection: null });
+    const context = { fillStyle: "", fillRect: vi.fn() };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    );
+    const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(dataUrl);
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, "toBlob");
+    const createObjectURL = vi.fn(() => "blob:wechat-qr");
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    let saved: HTMLAnchorElement | undefined;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved = this;
+    });
+    try {
+      const view = renderSection();
+      fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+
+      const save = await waitFor(() =>
+        within(document.body).getByRole("button", { name: "Save QR code image" }),
+      );
+      fireEvent.click(save);
+
+      expect(toDataURL).toHaveBeenCalledWith("image/png");
+      expect(toBlob).not.toHaveBeenCalled();
+      expect(createObjectURL).not.toHaveBeenCalled();
+      expect(saved?.href).toBe(dataUrl);
+      expect(saved?.download).toBe("wechat-clawbot-qr.png");
+    } finally {
+      delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+    }
+  });
+
   it("keeps the dialog open and replaces an expired code after a refresh", async () => {
     vi.useFakeTimers();
     try {
