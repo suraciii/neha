@@ -737,7 +737,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
         />
       </Show>
       {/* The pill stays mounted while a wide terminal dialog is open, even
-          after the last process ends, so the reader can finish reading it. */}
+          after the last process ends, so the reader can finish reading it.
+          On a phone it stays mounted too: the pill hides its own trigger and
+          popover when no process is running, while the menu item is gated by
+          the running list above. */}
       <Show when={!phone()}>
         <BackgroundProcessPill
           items={runningProcessesHere()}
@@ -748,7 +751,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           onChanged={processList.refresh}
         />
       </Show>
-      <Show when={phone() && runningProcessesHere().length > 0}>
+      <Show when={phone()}>
         <BackgroundProcessPill
           hideTrigger
           anchor={moreMenuTrigger()}
