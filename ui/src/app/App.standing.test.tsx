@@ -732,7 +732,7 @@ describe("Standing work", () => {
     space.refuse.standing_work_list = new Error("the Space failed");
     const view = await openChat();
     await chooseWorkspace(view, "Automations");
-    const page = element<HTMLElement>(view, ".automations-page");
+    const page = await waitFor(() => element<HTMLElement>(view, ".automations-page"));
 
     await waitFor(() => expect(page.querySelector(".banner--error")).toBeTruthy());
     expect(page.textContent).toContain("Could not read Automations.");
@@ -750,7 +750,7 @@ describe("Standing work", () => {
     space.standingWork = [standingWorkOf({ can_manage: true })];
     const view = await openChat();
     await chooseWorkspace(view, "Automations");
-    const page = element<HTMLElement>(view, ".automations-page");
+    const page = await waitFor(() => element<HTMLElement>(view, ".automations-page"));
     await waitFor(() => expect(page.textContent).toContain("Weekly report"));
 
     // A change the Space accepts re-reads the list, and this read is refused.

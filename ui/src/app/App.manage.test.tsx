@@ -2700,6 +2700,30 @@ describe("App management", () => {
     expect(space.updates).toHaveLength(0);
   });
 
+  it("updates an open Bot's Model list when a Provider changes with Settings closed", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [thinker];
+    const view = await openBots();
+    const picker = openModelPicker(view);
+    expect(pickerRows(picker).map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Atlas"),
+    ]);
+
+    // Another client adds a Model; the closed Settings page never mounts, and
+    // the shell's Provider sync still updates the open chooser.
+    space.models = [
+      thinker,
+      { ...quiet, tools: true, thinking: sends("low"), thinking_levels: ["low"] },
+    ];
+    record("neha.provider.models_updated", { provider: "v1" });
+
+    await waitFor(() =>
+      expect(pickerRows(picker).some((row) => row.textContent?.includes("Atlas mini"))).toBe(true),
+    );
+  });
+
   it("shows the default Model another client chose", async () => {
     space.models = [
       thinker,

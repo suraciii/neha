@@ -20,7 +20,7 @@ import {
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
-import type { SettingsSection } from "../model/settings";
+import type { SettingsSection } from "../model/route";
 import type { AdminComputer } from "../model/store";
 import SettingsDialog, {
   type SettingsDialogActions,

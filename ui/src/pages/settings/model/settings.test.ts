@@ -16,12 +16,8 @@ import {
   type SpaceMember,
   type UsageSummaryResult,
 } from "@/shared/api";
-import {
-  createSettings,
-  effectiveSettingsSection,
-  type SettingsDeps,
-  type SettingsSection,
-} from "./settings";
+import { effectiveSettingsSection, type SettingsSection } from "./route";
+import { createSettings, type SettingsDeps } from "./settings";
 import { emptySettingsState } from "./store";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -158,8 +154,6 @@ function harness(
       onComputerUpdated,
       setProvidersModels: vi.fn(),
       refreshVault: vi.fn(async () => "ready" as const),
-      peopleEvents: () => 0,
-      providerEvents: () => 0,
       computerEvents: () => 0,
       ruleEvents: ruleEventsSignal,
       loadMutes: vi.fn(async () => {}),

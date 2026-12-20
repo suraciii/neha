@@ -1,4 +1,5 @@
 // The settings page's public API: what the shell and the other surfaces read.
+import { lazy } from "solid-js";
 
 export {
   clearComputerAddRequest,
@@ -6,8 +7,9 @@ export {
   normalizeSettingsSection,
   requestComputerAdd,
   type SettingsSection,
-} from "./model/settings";
+} from "./model/route";
 export type { SettingsState } from "./model/store";
 export { emptySettingsState } from "./model/store";
 export { mergeEntries } from "./model/vault";
-export { default as SettingsPage } from "./ui/SettingsPage";
+// The Settings dialog is a cold path: its model, views, and styles load on first open.
+export const SettingsPage = lazy(() => import("./ui/SettingsPage"));

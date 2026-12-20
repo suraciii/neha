@@ -30,6 +30,7 @@ import {
   settingsSection,
   useView,
 } from "@/test/view";
+import { chooseWorkspace } from "@/test/workspace";
 
 const fault = vi.hoisted(() => ({ boards: false, runReader: false }));
 
@@ -1131,6 +1132,10 @@ describe("App fault isolation", () => {
     fault.boards = true;
     const view = renderApp();
     try {
+      // The Boards surface is a cold path: it first mounts when the reader
+      // opens it, so the failure comes from choosing it in the Workspace menu.
+      await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+      await chooseWorkspace(view, "Boards");
       await waitFor(() => expect(element(view, ".select-chat")).toBeTruthy());
 
       expect(view.container.querySelector(".roster")).toBeTruthy();
@@ -1142,7 +1147,7 @@ describe("App fault isolation", () => {
 
       fault.boards = false;
       flush(() => fireEvent.click(button(view, "Retry")));
-      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      await waitFor(() => expect(view.container.querySelector(".boards-page")).toBeTruthy());
       expect(view.container.querySelector(".select-chat")).toBeNull();
       expect(view.container.querySelector(".roster")).toBeTruthy();
       await drain();

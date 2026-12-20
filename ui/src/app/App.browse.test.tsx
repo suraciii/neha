@@ -1388,3 +1388,43 @@ describe("Plugins Discover", () => {
     });
   });
 });
+
+describe("Plugins cold mount", () => {
+  useView();
+
+  it("keeps the page mounted after leaving so a return reuses its lists", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__apps")).toBeTruthy());
+    const count = (name: string) => space.asked.filter((asked) => asked === name).length;
+    // The Plugins page is a cold path: nothing from its lists loads with the Space.
+    expect(view.baseElement.querySelector(".library")).toBeNull();
+    expect(count("plugin_browse")).toBe(0);
+
+    await openPlugins(view);
+    await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
+    await waitFor(() => expect(count("plugin_browse")).toBeGreaterThan(0));
+    await waitFor(() => expect(count("plugin_list")).toBeGreaterThan(0));
+    await drain();
+    const before = {
+      mcp: count("mcp_list"),
+      plugins: count("plugin_list"),
+      skills: count("skill_list"),
+      bots: count("bot_list"),
+      browse: count("plugin_browse"),
+    };
+
+    // Leaving Plugins returns to the Chat the roster opens and hides its frame.
+    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
+    await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
+
+    // Reopening reuses the mounted page: no list read or directory fetch repeats.
+    await openPlugins(view);
+    await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
+    await drain();
+    expect(count("mcp_list")).toBe(before.mcp);
+    expect(count("plugin_list")).toBe(before.plugins);
+    expect(count("skill_list")).toBe(before.skills);
+    expect(count("bot_list")).toBe(before.bots);
+    expect(count("plugin_browse")).toBe(before.browse);
+  });
+});

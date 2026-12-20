@@ -20,7 +20,8 @@ import type {
 } from "@/shared/api";
 import { watchProcessChanges } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
-import { createSettings, type SettingsSection } from "../model/settings";
+import type { SettingsSection } from "../model/route";
+import { createSettings } from "../model/settings";
 import type { SettingsState } from "../model/store";
 import SettingsDialog, {
   type SettingsDialogActions,
@@ -42,8 +43,6 @@ export interface SettingsPageProps {
   readComputers: () => Promise<Computer[] | null>;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
   refreshVault: () => Promise<"ready" | "error" | "superseded">;
-  peopleEvents: Accessor<number>;
-  providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
   ruleEvents: Accessor<number>;
   // The route the shell owns: the dialog is open, the section it shows, and
@@ -125,8 +124,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     readComputers: props.readComputers,
     setProvidersModels: props.setProvidersModels,
     refreshVault: props.refreshVault,
-    peopleEvents: props.peopleEvents,
-    providerEvents: props.providerEvents,
     computerEvents: props.computerEvents,
     ruleEvents: props.ruleEvents,
     loadMutes: props.loadMutes,

@@ -270,6 +270,9 @@ describe("a personal Local Deployment", () => {
     // Another client adds a second Member: the People read refreshes on the
     // record event, and the Bot panel regains the collaboration surface without
     // a workspace reload.
+    // Settings has never been opened: the People sync belongs to the shell,
+    // not to the lazily loaded dialog.
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
     space.users = [
       ...space.users,
       { id: "u-grace", display_name: "Grace", role: "member", authenticator: false },

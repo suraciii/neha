@@ -14,7 +14,7 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
-import { requestComputerAdd } from "../../model/settings";
+import { requestComputerAdd } from "../../model/route";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";

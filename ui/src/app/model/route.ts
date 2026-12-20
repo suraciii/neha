@@ -238,11 +238,9 @@ export function createRoute(deps: RouteDeps) {
     null,
   );
   let groupMembersRequests = 0;
-  // The shell raises these when the record says the Space's people, a
-  // provider's Models, or a Computer changed, so the settings page reads what
-  // it shows.
-  const [peopleEvents, setPeopleEvents] = createSignal(0);
-  const [providerEvents, setProviderEvents] = createSignal(0);
+  // The shell raises these when the record says a Computer's settings, a
+  // rule, or another client's settings change, so the open Settings page reads
+  // what it shows.
   const [computerEvents, setComputerEvents] = createSignal(0);
   const [ruleEvents, setRuleEvents] = createSignal(0);
   let mediaQuery: MediaQueryList | null = null;
@@ -1270,10 +1268,6 @@ export function createRoute(deps: RouteDeps) {
     setGroupMembersRequest,
     openGroupMembersRequest,
     clearGroupMembersRequest,
-    peopleEvents,
-    setPeopleEvents,
-    providerEvents,
-    setProviderEvents,
     computerEvents,
     setComputerEvents,
     ruleEvents,

@@ -20,7 +20,8 @@ import {
 } from "@/shared/api";
 import { createChatRuntime, type VaultRefreshResult } from "../../chat/model/runtime";
 import { emptyChatState } from "../../chat/model/store";
-import { createSettings, type SettingsDeps, type SettingsSection } from "./settings";
+import type { SettingsSection } from "./route";
+import { createSettings, type SettingsDeps } from "./settings";
 import { type AdminComputer, emptySettingsState } from "./store";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -309,8 +310,6 @@ function harness(
       readComputers: options.readComputers,
       setProvidersModels,
       refreshVault: runtime?.refreshVault ?? refreshVault,
-      peopleEvents: () => 0,
-      providerEvents: () => 0,
       computerEvents,
       ruleEvents: () => 0,
       loadMutes: vi.fn(async () => {}),

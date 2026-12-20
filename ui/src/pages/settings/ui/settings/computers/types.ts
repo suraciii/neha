@@ -16,6 +16,9 @@ import type { DesktopCapability, SettingsReadStatus } from "../../../model/store
 import type { SettingsSectionHead } from "../../SettingsDialog";
 import type { SectionProps } from "../SectionProps";
 import type { createComputersSectionState } from "../sectionState";
+import type { createComputersModel } from "./model";
+import type { ThisComputer } from "./pairing";
+import type { AddStage } from "./presentation";
 
 export type ComputersSectionState = ReturnType<typeof createComputersSectionState>;
 
@@ -127,4 +130,41 @@ export interface ComputersSectionProps extends SectionProps {
   onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
   onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
   onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
+}
+
+// What the extracted Computer views share: the section's props and state, the
+// derived model and pairing state, and the page navigation, focus, and ref
+// registrations the section shell owns. Views keep their own drafts and pickers
+// so the shell stays a small composition root.
+export interface ComputersViewContext {
+  props: ComputersSectionProps;
+  state: ComputersSectionState;
+  model: ReturnType<typeof createComputersModel>;
+  pairing: ThisComputer;
+  savingRename: Accessor<boolean>;
+  setSavingRename: Setter<boolean>;
+  setSshBusy: Setter<boolean>;
+  setAddTrigger: (element: HTMLButtonElement | undefined) => void;
+  setAddBack: (element: HTMLButtonElement | undefined) => void;
+  setAddBody: (element: HTMLDivElement | undefined) => void;
+  setDetailName: (element: HTMLHeadingElement | undefined) => void;
+  addTrigger: () => HTMLButtonElement | undefined;
+  menuTriggers: Map<string, HTMLButtonElement>;
+  rowButtons: Map<string, HTMLButtonElement>;
+  optionTriggers: Map<AddStage, HTMLButtonElement>;
+  openAdd: () => void;
+  openDetail: (computer: Computer) => void;
+  closeDetail: () => void;
+  leaveAdd: () => void;
+  revealComputer: (id: string) => boolean;
+  setPendingDetail: Setter<string | null>;
+  chooseAddStage: (stage: AddStage) => void;
+  backFromAdd: () => void;
+  closeSshStage: () => void;
+  editSsh: (computer: Computer) => void;
+  addStageTitle: () => string;
+  focusDialogClose: () => void;
+  focusMenuTrigger: (computer: string) => void;
+  armDesktopStop: (computer: string) => void;
+  armReset: (computer: string) => void;
 }

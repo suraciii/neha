@@ -58,7 +58,7 @@ import type {
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
-import { effectiveSettingsSection, type SettingsSection } from "../model/settings";
+import { effectiveSettingsSection, type SettingsSection } from "../model/route";
 import type {
   AdminComputer,
   DesktopCapability,

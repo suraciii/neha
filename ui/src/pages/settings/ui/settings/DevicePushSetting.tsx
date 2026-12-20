@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import {
   currentPushEnvironment,
   pushCapability,
+  repostBrowserPushSubscription,
   serviceWorkerReady,
   subscriptionBody,
   urlBase64ToUint8Array,
@@ -88,13 +89,9 @@ export function createDevicePushSetting(): DevicePushSettingController {
         return;
       }
       if (Notification.permission === "granted") {
-        const registration = await serviceWorkerReady();
-        const subscription = await registration.pushManager.getSubscription();
-        if (subscription) {
-          const body = subscriptionBody(subscription);
-          // A server restart keeps its state file, but re-posting makes the
-          // device and the Space agree after either one lost the other.
-          if (body) await api.subscribePush(body);
+        // A server restart keeps its state file, but re-posting makes the
+        // device and the Space agree after either one lost the other.
+        if (await repostBrowserPushSubscription()) {
           setState("on");
           return;
         }
