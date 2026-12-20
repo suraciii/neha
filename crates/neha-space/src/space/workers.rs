@@ -20,7 +20,8 @@ use neha_record::state::RunStatus;
 
 use crate::workers::{
     CreateOutcome, DrainCode, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF, StartError,
-    WARN_REPEAT_INTERVAL, WorkerConfig, WorkerPhase, WorkerRuntime,
+    WARN_REPEAT_INTERVAL, WorkerConfig, WorkerPhase, WorkerRuntime, compute_drain_reason,
+    computer_active, workspace_path,
 };
 
 pub(crate) mod archive;
@@ -851,15 +852,6 @@ async fn compute_admission(
         .map(neha_record::billing::ComputeRefusal::privacy_safe)
 }
 
-/// The privacy-safe reason one manager-initiated drain records and relays.
-///
-/// A drain reason is not answered to the acting User: it reaches Computer
-/// tool refusals and `ComputerView`s that any Member sharing the Bot can
-/// read, so an owner's exact monthly amounts must never travel with it.
-pub(crate) fn compute_drain_reason(refusal: &neha_record::billing::ComputeRefusal) -> String {
-    refusal.clone().privacy_safe().message()
-}
-
 /// Places one Computer in draining after a refused create or start.
 ///
 /// It does not end the Runs: a textual turn keeps working, and the next
@@ -1604,33 +1596,6 @@ pub(crate) fn snapshot(server: &SpaceServer) -> Vec<(Id, String)> {
             )
         })
         .collect()
-}
-
-/// Returns the Workspace path the Supervisor mounts for one Computer.
-pub(crate) fn workspace_path(space_id: Option<&str>, computer: Id) -> String {
-    match space_id {
-        Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
-        None => format!("workspaces/{computer}"),
-    }
-}
-
-/// Whether this Computer has live Run demand or a User's screen.
-///
-/// A queued, waiting, or purely textual Run holds no demand. So does a screen
-/// a client watches, and a screen a User still holds inside the reconnect
-/// grace: stopping the container would take the desktop away from a User who
-/// is still using it.
-pub(crate) fn computer_active(
-    screens: &crate::screens::Screens,
-    demand: bool,
-    computer: Id,
-) -> bool {
-    demand
-        || screens
-            .watched_bots()
-            .iter()
-            .any(|(known, _)| *known == computer)
-        || screens.held().iter().any(|(known, _)| *known == computer)
 }
 
 /// Whether this Computer has work or a User's screen right now.

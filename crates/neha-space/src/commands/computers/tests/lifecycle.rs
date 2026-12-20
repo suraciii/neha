@@ -245,7 +245,7 @@ async fn a_forced_stop_ends_the_runs_and_screens_that_would_wake_the_computer() 
         "no viewer keeps watching a stopped Computer"
     );
     assert!(
-        !crate::space::workers::computer_active(screens, worker.has_run_demand(computer), computer,),
+        !crate::workers::computer_active(screens, worker.has_run_demand(computer), computer,),
         "the manager reads no demand, so the stopped Computer cannot wake itself"
     );
 }
@@ -337,7 +337,7 @@ async fn a_forced_stop_ends_a_run_that_only_holds_the_demand() {
     drop(demand);
     assert!(!worker.has_run_demand(target));
     assert!(
-        !crate::space::workers::computer_active(
+        !crate::workers::computer_active(
             &space.plane.screens,
             worker.has_run_demand(target),
             target,

@@ -15,10 +15,10 @@ use crate::config::{
     CatalogConfig, DeploymentMode, LimitsConfig, SecurityPolicy, SpaceConfig, Storage,
 };
 use crate::home::{Home, HomeLock};
+use crate::identity::PairingAttempts;
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::secrets::Secrets;
-use crate::server::PairingAttempts;
 use crate::state::SharedRuntime;
 use neha_blob::blobs::Blobs;
 use neha_bot::automation::StandingControl;
@@ -229,7 +229,7 @@ impl TestSpace {
             ),
             standing: Arc::new(StandingControl::new(LimitsConfig::default())),
             events,
-            fanout: Arc::new(crate::server::FanoutRouter::default()),
+            fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             revocations,
             catalog: Arc::new(catalog),
             package_indexes: crate::package_index::PackageIndexCache::default(),

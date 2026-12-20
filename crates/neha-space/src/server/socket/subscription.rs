@@ -22,8 +22,8 @@ use neha_record::audience::{
 use neha_record::state::SharedState;
 use neha_record_sql::store::StoreReader;
 
-use super::super::fanout::{LiveEvent, SubscriptionQueue};
 use super::{SpaceServer, send};
+use crate::fanout::{LiveEvent, SubscriptionQueue};
 
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
 /// Upper bound of random jitter before a lagged connection hits the Record.
@@ -1146,7 +1146,7 @@ mod tests {
 
     use super::*;
     use crate::commit::CommitRoutingMeta;
-    use crate::server::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
+    use crate::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
     use neha_record::audience::{AudienceContext, Visibility, project_for_viewer};
     use neha_record::state::{
         ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, FatalHandlers,
@@ -2932,7 +2932,7 @@ mod tests {
             },
         );
 
-        let connection = super::super::super::fanout::ConnectionId::new();
+        let connection = crate::fanout::ConnectionId::new();
         running.server.fanout.register(
             connection,
             account.id,

@@ -1224,7 +1224,7 @@ mod tests {
             ),
             screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::default(),
-            pairings: tokio::sync::Mutex::new(crate::server::PairingAttempts::default()),
+            pairings: tokio::sync::Mutex::new(crate::identity::PairingAttempts::default()),
             locks: Arc::new(crate::commands::Locks::default()),
             deployment: crate::config::DeploymentMode::Local,
             worker_runtime: None,
@@ -1240,7 +1240,7 @@ mod tests {
                 crate::config::LimitsConfig::default(),
             )),
             events,
-            fanout: Arc::new(crate::server::FanoutRouter::default()),
+            fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             revocations,
             catalog: Arc::new(crate::catalog::CatalogStore::open(
                 home.root(),

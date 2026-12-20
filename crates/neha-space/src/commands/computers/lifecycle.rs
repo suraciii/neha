@@ -310,8 +310,7 @@ pub(crate) async fn computer_wake(
         .wake(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
-    crate::space::workers::archive::record_workspace_awake(context.store, Some(worker), computer)
-        .await;
+    crate::workers::archive::record_workspace_awake(context.store, Some(worker), computer).await;
     // The drain may just have lifted: subscribed clients refresh now instead
     // of waiting for the manager's next recorded change.
     context.links.notify_change(computer);
@@ -380,8 +379,7 @@ pub(crate) async fn computer_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::space::workers::archive::record_workspace_stop(context.store, Some(worker), computer)
-        .await;
+    crate::workers::archive::record_workspace_stop(context.store, Some(worker), computer).await;
     context.links.notify_change(computer);
 
     Ok(Outcome {
@@ -722,8 +720,7 @@ pub(crate) async fn computer_admin_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::space::workers::archive::record_workspace_stop(context.store, Some(worker), computer)
-        .await;
+    crate::workers::archive::record_workspace_stop(context.store, Some(worker), computer).await;
     context.links.notify_change(computer);
 
     Ok(Outcome {
