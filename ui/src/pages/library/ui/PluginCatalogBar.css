@@ -1,0 +1,103 @@
+@layer pages {
+  /* The shared Plugins list toolbar: the search field spans the surface, and
+     the view tabs share one line with the current filter. */
+  .catalog__bar {
+    display: grid;
+    gap: 0;
+    min-width: 0;
+  }
+
+  .catalog__search {
+    width: 100%;
+  }
+
+  .catalog__tabs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: 60px;
+    min-width: 0;
+  }
+
+  .catalog__tab-bar {
+    flex: 0 1 auto;
+    gap: 0;
+    overflow: visible;
+  }
+
+  .catalog__tab-bar .tab-pill {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    justify-content: center;
+    padding: 0 12px;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink-4);
+    font-size: var(--text-md);
+  }
+
+  .catalog__tab-bar .tab-pill::before {
+    content: "";
+    position: absolute;
+    inset: 4px 0;
+    z-index: -1;
+    border-radius: var(--r-sm);
+    background: transparent;
+  }
+
+  .catalog__tab-bar .tab-pill:hover {
+    background: none;
+    color: var(--ink);
+  }
+
+  .catalog__tab-bar .tab-pill[aria-selected="true"] {
+    background: none;
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .catalog__tab-bar .tab-pill[aria-selected="true"]::before {
+    background: var(--accent-wash);
+  }
+
+  .browse__filter {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    gap: 5px;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .browse__filter > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .browse__filter:hover {
+    color: var(--ink);
+  }
+
+  .browse__filter.has-filter {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .browse__filter .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .catalog__tabs {
+      min-height: 52px;
+    }
+  }
+}

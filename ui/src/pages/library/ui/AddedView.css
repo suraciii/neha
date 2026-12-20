@@ -44,7 +44,7 @@
   .added__row {
     position: relative;
     display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
+    grid-template-columns: 44px minmax(0, 1fr) auto auto auto;
     align-items: center;
     column-gap: var(--sp-3);
     min-height: 64px;
@@ -57,9 +57,9 @@
 
   .added__row > .added__icon,
   .added__row > .added__glyph {
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-md);
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-lg);
   }
 
   /* Built-in icons arrive as the approved brand tile, corners and hairline
@@ -279,7 +279,7 @@
     }
 
     .added__row {
-      grid-template-columns: 40px minmax(0, 1fr) auto auto;
+      grid-template-columns: 44px minmax(0, 1fr) auto auto;
       grid-template-areas:
         "icon copy use chevron"
         "icon status use chevron";

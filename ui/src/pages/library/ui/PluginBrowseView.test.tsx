@@ -48,13 +48,7 @@ function installedPackage(
 function browse(packages: IndexEntryView[]): PackageBrowseView {
   return {
     indexes: [
-      {
-        url: "builtin://official",
-        state: "ready",
-        error: null,
-        fetched_at: null,
-        trusted: false,
-      },
+      { url: "builtin://official", state: "ready", error: null, fetched_at: null, trusted: false },
       {
         url: "https://index.example.com",
         state: "ready",
@@ -90,12 +84,18 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
   const [filter, setFilter] = createSignal<BrowseFilter>(
     initialFilter === undefined ? { ...browseFilterStart } : { ...initialFilter },
   );
-  const onManualAdd = vi.fn();
+  const onDetails = vi.fn(async () => {});
   const onInstall = vi.fn(async () => {});
   const onUpdate = vi.fn(async () => {});
   const onDirectorySearch = vi.fn(async () => {});
   const onDirectoryOpen = vi.fn(async () => {});
-  const props: PluginBrowseViewProps = {
+  const onSource = vi.fn((source: BrowseFilter["source"]) => {
+    setFilter({ ...filter(), source });
+  });
+  const onClearFilters = vi.fn(() => {
+    setFilter({ ...browseFilterStart });
+  });
+  const base: PluginBrowseViewProps = {
     data: browse([entry({ name: "notion" }), entry({ name: "reports" })]),
     loading: false,
     busy: false,
@@ -104,9 +104,7 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
     packagesLoaded: true,
     installed: [],
     hasAddedResults: false,
-    onRefresh: vi.fn(async () => {}),
-    onManualAdd,
-    onDetails: vi.fn(async () => {}),
+    onDetails,
     onInstall,
     onUpdate,
     directory: null,
@@ -115,23 +113,30 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
     onDirectorySearch,
     onDirectoryOpen,
     filter: filter(),
-    onFilter: (next) => setFilter(next),
+    onSource,
+    onClearFilters,
     ...rest,
   };
   const view = render(() => (
-    <PluginBrowseView {...props} filter={filter()} onFilter={(next) => setFilter(next)} />
+    <PluginBrowseView
+      {...base}
+      filter={filter()}
+      onSource={onSource}
+      onClearFilters={onClearFilters}
+    />
   ));
   flush();
-  return { view, filter, onManualAdd, onInstall, onUpdate, onDirectorySearch, onDirectoryOpen };
-}
-
-function categorizedPackages(): IndexEntryView[] {
-  return [
-    entry({ name: "notion", category: "Tools" }),
-    entry({ name: "github", category: "Developer tools" }),
-    entry({ name: "reports", category: "Writing" }),
-    entry({ name: "linear", category: "Design" }),
-  ];
+  return {
+    view,
+    filter,
+    onDetails,
+    onInstall,
+    onUpdate,
+    onDirectorySearch,
+    onDirectoryOpen,
+    onSource,
+    onClearFilters,
+  };
 }
 
 function button(within: HTMLElement, label: string): HTMLButtonElement {
@@ -144,7 +149,6 @@ function button(within: HTMLElement, label: string): HTMLButtonElement {
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
   flush(() => setLocale("en-US"));
 });
 
@@ -157,7 +161,7 @@ describe("PluginBrowseView", () => {
       version: "1.1.0",
       update_available: true,
     });
-    const { view, onManualAdd, onInstall, onUpdate } = renderView({
+    const { view, onInstall, onUpdate, onDetails } = renderView({
       data: browse([entry({ name: "notion" }), reports, entry({ name: "search" })]),
       installed: [installedPackage("search"), installedPackage("reports")],
     });
@@ -169,87 +173,73 @@ describe("PluginBrowseView", () => {
     expect(view.container.querySelector('[data-browse-name="search"]')).toBeNull();
     expect(view.container.querySelector(".browse__section-head h2")?.textContent).toBe("Discover");
 
-    flush(() => fireEvent.click(button(view.container, "Add")));
+    const notion = view.container.querySelector<HTMLElement>('[data-browse-name="notion"]');
+    if (!notion) throw new Error("no notion row");
+    flush(() => fireEvent.click(button(notion, "Install")));
     expect(onInstall).toHaveBeenCalledWith(expect.objectContaining({ name: "notion" }));
-    flush(() => fireEvent.click(button(view.container, "Update")));
+    flush(() => fireEvent.click(button(reportsRow as HTMLElement, "Update")));
     expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ name: "reports" }));
-    const manual = button(view.container, "Manual add");
-    expect(manual.hasAttribute("data-plugins-manual-add")).toBe(true);
-    flush(() => fireEvent.click(manual));
-    expect(onManualAdd).toHaveBeenCalledOnce();
+    flush(() => fireEvent.click(reportsRow?.querySelector("[data-browse-open]") as HTMLElement));
+    expect(onDetails).toHaveBeenCalledWith(expect.objectContaining({ name: "reports" }));
   });
 
-  it("folds extra categories behind an accessible More on a phone", () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 900px)" || query === "(max-width: 560px)",
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(() => true),
-    }));
-    const { view, filter } = renderView({ data: browse(categorizedPackages()) });
-
-    const more = view.container.querySelector<HTMLSelectElement>(
-      'select[aria-label="More categories"]',
-    );
-    if (!more) throw new Error("no More categories select");
-    expect([...more.options].map((option) => option.value)).toContain("Design");
-    expect(view.container.querySelector(".browse__more")?.textContent).toContain("More");
-
-    flush(() => fireEvent.change(more, { target: { value: "Design" } }));
-    expect(filter().category).toBe("Design");
-    expect(view.container.querySelector('[data-browse-name="linear"]')).toBeTruthy();
+  it("lists search-hit installed rows under Installed without a second Install button", () => {
+    const search = entry({ name: "search", description: "Searches the web.", installed: true });
+    const { view, onDetails } = renderView({
+      data: browse([entry({ name: "notion" }), search]),
+      installed: [installedPackage("search")],
+      filter: { ...browseFilterStart, query: "web" },
+    });
+    const row = view.container.querySelector<HTMLElement>('[data-browse-name="search"]');
+    if (!row) throw new Error("no installed match row");
+    const installedHead = view.container.querySelector(".browse__installed-head");
+    expect(installedHead?.querySelector("h2")?.textContent).toBe("Installed");
+    expect(installedHead?.nextElementSibling?.contains(row)).toBe(true);
+    expect(row.querySelector('[data-browse-action="install"]')).toBeNull();
+    flush(() => fireEvent.click(row.querySelector("[data-browse-open]") as HTMLElement));
+    expect(onDetails).toHaveBeenCalledWith(expect.objectContaining({ name: "search" }));
     expect(view.container.querySelector('[data-browse-name="notion"]')).toBeNull();
-    expect(view.container.querySelector(".browse__more")?.textContent).toContain("Design");
   });
 
-  it("keeps More outside the chip scroller at 320 and shortens the search hint", () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches:
-        query === "(max-width: 900px)" ||
-        query === "(max-width: 560px)" ||
-        query === "(max-width: 360px)",
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(() => true),
-    }));
-    const { view } = renderView({ data: browse(categorizedPackages()) });
-
-    expect(view.container.querySelector(".browse__category-wrap > .browse__more")).toBeTruthy();
-    expect(view.container.querySelectorAll(".browse__categories .chip--button")).toHaveLength(1);
-    expect(
-      view.container.querySelector<HTMLInputElement>('input[name="browse_search"]')?.placeholder,
-    ).toBe("Search plugins");
+  it("keeps a Member's update state read-only", () => {
+    const reports = entry({
+      name: "reports",
+      installed: true,
+      installed_version: "1.0.0",
+      version: "1.1.0",
+      update_available: true,
+    });
+    const { view } = renderView({
+      data: browse([reports]),
+      installed: [installedPackage("reports")],
+      isAdmin: false,
+    });
+    const row = view.container.querySelector<HTMLElement>('[data-browse-name="reports"]');
+    expect(row?.textContent).toContain("Update available");
+    expect(row?.querySelector("button")).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-action="update"]')).toBeNull();
+    expect(view.container.textContent).toContain("An Admin adds packages to this Space");
   });
 
-  it("focuses the search with /, clears the query, and clears an empty filter", () => {
-    const { view, filter } = renderView();
-    const search = view.container.querySelector<HTMLInputElement>('input[name="browse_search"]');
-    if (!search) throw new Error("no search input");
+  it("filters by source and shows the empty state with Clear filters", () => {
+    const remote = entry({ index: 1, name: "reports", description: "Writes the weekly report." });
+    const builtin = entry({ name: "context7" });
+    const { view, filter, onSource } = renderView({
+      data: browse([builtin, remote]),
+    });
+    flush(() => fireEvent.click(button(view.container, "Remote indexes")));
+    expect(onSource).toHaveBeenCalledWith("remote");
+    expect(filter().source).toBe("remote");
+    expect(view.container.querySelector('[data-browse-name="reports"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
 
-    flush(() => fireEvent.keyDown(document.body, { key: "/" }));
-    expect(document.activeElement).toBe(search);
-
-    flush(() => fireEvent.input(search, { target: { value: "notion" } }));
-    const clear = view.container.querySelector<HTMLButtonElement>(".search-input__clear");
-    if (!clear) throw new Error("no clear-search button");
-    flush(() => fireEvent.click(clear));
-    expect(filter().query).toBe("");
-    expect(search.value).toBe("");
-
-    flush(() => fireEvent.input(search, { target: { value: "nothing-here" } }));
-    expect(view.container.querySelector(".browse__no-match")?.textContent).toContain(
+    const search = { ...browseFilterStart, query: "nothing-here" };
+    const empty = renderView({ data: browse([builtin, remote]), filter: search });
+    expect(empty.view.container.querySelector(".browse__no-match")?.textContent).toContain(
       "No plugin matches “nothing-here”.",
     );
-    flush(() => fireEvent.click(button(view.container, "Clear filters")));
-    expect(filter()).toEqual(browseFilterStart);
+    flush(() => fireEvent.click(button(empty.view.container, "Clear filters")));
+    expect(empty.onClearFilters).toHaveBeenCalled();
   });
 
   it("does not claim an empty directory when Added holds the matches", () => {
@@ -257,7 +247,6 @@ describe("PluginBrowseView", () => {
       hasAddedResults: true,
       filter: { ...browseFilterStart, query: "nothing-here" },
     });
-
     expect(view.container.querySelector(".browse__no-match")).toBeNull();
     expect(view.container.querySelector(".browse__section-head")).toBeNull();
   });
@@ -265,13 +254,7 @@ describe("PluginBrowseView", () => {
   it("keeps another index's same-name package in its own words", () => {
     flush(() => setLocale("zh-CN"));
     const { view } = renderView({
-      data: browse([
-        entry({
-          index: 1,
-          name: "gmail",
-          description: "A private mail bridge.",
-        }),
-      ]),
+      data: browse([entry({ index: 1, name: "gmail", description: "A private mail bridge." })]),
     });
     const row = view.container.querySelector('[data-browse-name="gmail"]');
     if (row === null) throw new Error("no gmail row");
@@ -289,7 +272,6 @@ describe("PluginBrowseView", () => {
     });
     const toggle = button(view.container, "Search public MCP directory");
     expect(toggle.hasAttribute("data-directory-search-toggle")).toBe(true);
-    // Opening the search reveals the field; nothing has been sent yet.
     expect(view.container.querySelector('input[name="directory_search"]')).toBeNull();
     flush(() => fireEvent.click(toggle));
     const input = view.container.querySelector<HTMLInputElement>('input[name="directory_search"]');
@@ -304,14 +286,18 @@ describe("PluginBrowseView", () => {
     expect(view.container.querySelector("[data-directory-hint]")?.textContent).toContain(
       "Enter at least 3 characters",
     );
-    flush(() =>
-      fireEvent.submit(view.container.querySelector('form[data-form="directory-search"]')!),
+    const form = view.container.querySelector<HTMLFormElement>(
+      'form[data-form="directory-search"]',
     );
+    if (!form) throw new Error("no directory search form");
+    flush(() => fireEvent.submit(form));
     expect(onDirectorySearch).not.toHaveBeenCalled();
 
     flush(() => fireEvent.input(input, { target: { value: "  draw  " } }));
     expect(submit()?.disabled).toBe(false);
-    flush(() => fireEvent.click(submit()!));
+    const ready = submit();
+    if (!ready) throw new Error("no directory submit");
+    flush(() => fireEvent.click(ready));
     expect(onDirectorySearch).toHaveBeenCalledWith("draw");
   });
 

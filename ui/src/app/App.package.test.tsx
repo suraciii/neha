@@ -61,7 +61,7 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
 
-    expect(element(view, ".library__head h1").textContent).toBe("reports");
+    expect(element(view, "[data-package-name]").textContent).toBe("reports");
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Disable")).toBeNull();
     expect(view.baseElement.textContent).toContain("Sign-in required");
@@ -240,37 +240,68 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
 
-    click(button(view, "Remove"));
-    expect(view.baseElement.textContent).toContain("Bots that use it");
-    expect(view.baseElement.textContent).toContain("credentials are cleared");
+    click(element(view, "[data-plugins-more]"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
+    click(button(view, "Remove from Space"));
+    const dialog = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(dialog.textContent).toContain("Remove “reports” from this Space?");
+    expect(dialog.textContent).toContain(
+      "Every Bot using it loses this plugin, and its saved credentials are cleared.",
+    );
     expect(space.asked).not.toContain("plugin_remove");
 
-    click(button(view, "Remove reports"));
+    click(button(view, "Remove plugin"));
     await waitFor(() => expect(space.asked).toContain("plugin_remove"));
     await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull());
     expect(space.packages.some((pkg) => pkg.plugin === "g1")).toBe(false);
     expect(view.baseElement.textContent).toContain("Some files could not be cleaned up");
   });
 
-  it("enables and disables the package from its own page", async () => {
+  it("enables and disables the package from its own more menu", async () => {
     const view = renderApp();
     await openDetails(view);
 
+    click(element(view, "[data-plugins-more]"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
     click(button(view, "Disable"));
-    await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
-    expect(space.packages.find((pkg) => pkg.plugin === "g1")?.enabled).toBe(false);
-    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
-      "Disabled",
+    await waitFor(() =>
+      expect(space.packages.find((pkg) => pkg.plugin === "g1")?.enabled).toBe(false),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+        "Disabled",
+      ),
     );
 
+    click(element(view, "[data-plugins-more]"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
     click(button(view, "Enable"));
-    await waitFor(() => expect(button(view, "Disable")).toBeTruthy());
+    await waitFor(() =>
+      expect(space.packages.find((pkg) => pkg.plugin === "g1")?.enabled).toBe(true),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).not.toContain(
+        "Disabled",
+      ),
+    );
   });
 
   it("turns every server and Skill on for a Bot with one package-level switch", async () => {
     space.chats = [space.chat, space.otherChat];
+    space.servers = space.servers.map((server) =>
+      server.server === "s2"
+        ? { ...server, connected: true, credential: "space", reason: undefined }
+        : server,
+    );
     const view = renderApp();
     await openDetails(view);
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy());
+    click(element(view, "[data-bots-summary]"));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-access]")).toBeTruthy());
     await waitFor(() => expect(botSwitch(view, "b1").disabled).toBe(false));
 
     // The package-level control is the client's shared monochrome switch.
@@ -287,6 +318,7 @@ describe("installed package details", () => {
     click(botSwitch(view, "b2"));
     await waitFor(() => expect(space.otherBot.mcps).toEqual(expect.arrayContaining(["s2", "s3"])));
     expect(space.otherBot.skills).toContain("k1");
+    expect(element(view, '[data-plugin-bot="b1"]').textContent).not.toContain("Enabled");
   });
 
   it("keeps machine facts in collapsed technical details", async () => {
@@ -295,9 +327,8 @@ describe("installed package details", () => {
 
     const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
     expect(details.open).toBe(false);
-    expect(view.baseElement.querySelector(".package-detail__facts")?.textContent).not.toContain(
-      "Content digest",
-    );
+    expect(details.textContent).toContain("Content digest");
+    expect(view.baseElement.querySelector("[data-preview-safety]")).toBeNull();
     click(element(view, "[data-technical-details] summary"));
     expect(details.open).toBe(true);
     expect(details.textContent).toContain("Content digest");
@@ -374,7 +405,8 @@ describe("installed package details", () => {
     );
     click(element(view, "[data-plugins-back]"));
     await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull());
-    expect(element(view, ".library__head h1").textContent).toBe("Added");
+    expect(element(view, ".library__head h1").textContent).toBe("Plugins");
+    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
     const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
     await waitFor(() => expect(document.activeElement).toBe(manage));
     click(manage);
@@ -781,10 +813,11 @@ describe("OAuth client settings", () => {
       }),
     );
     await waitFor(() =>
-      expect(element(view, '[data-oauth-toggle="s2"]').getAttribute("aria-expanded")).toBe("false"),
+      expect(
+        view.baseElement.querySelector(".plugin-connections__oauth-facts")?.textContent,
+      ).toContain("client-123"),
     );
-    const saved = await openOAuth(view);
-    expect(saved.textContent).toContain("client-123");
+    const saved = element(view, '[data-oauth-settings="s2"]');
     expect(saved.textContent).toContain("This Space");
     expect(saved.textContent).toContain("Saved");
     expect(saved.textContent).not.toContain("Signing in needs an OAuth client");
@@ -804,10 +837,11 @@ describe("OAuth client settings", () => {
       expect(space.servers.find((server) => server.server === "s2")?.oauth_client).toBeUndefined(),
     );
     await waitFor(() =>
-      expect(element(view, '[data-oauth-toggle="s2"]').getAttribute("aria-expanded")).toBe("false"),
+      expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain(
+        "No OAuth client is configured yet.",
+      ),
     );
-    const cleared = await openOAuth(view);
-    expect(cleared.textContent).toContain("No OAuth client is configured yet.");
+    const cleared = element(view, '[data-oauth-settings="s2"]');
     expect(cleared.textContent).toContain("Signing in needs an OAuth client");
     expect(button(view, "Sign in")).toBeTruthy();
   });

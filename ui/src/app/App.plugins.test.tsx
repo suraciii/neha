@@ -51,14 +51,16 @@ async function openAdded(view: View) {
 
 async function openManual(view: View) {
   await openPlugins(view);
+  click(element(view, "[data-plugins-more]"));
+  await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
   click(button(view, "Manual add"));
   await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
   // Manual add is one scrollable page body, and the head names the surface.
   expect(element(view, "[data-manual-add]").closest(".library-scroll")).toBeTruthy();
   expect(element(view, ".library__head h1").textContent).toBe("Manual add");
-  // A nested surface owns the page: the list's tabs and Manual add step away.
+  // A nested surface owns the page: the list's tabs and More menu step away.
   expect(view.baseElement.querySelector("[data-plugins-tab-button]")).toBeNull();
-  expect(view.baseElement.querySelector("[data-plugins-manual-add]")).toBeNull();
+  expect(view.baseElement.querySelector("[data-plugins-more]")).toBeNull();
 }
 
 describe("Plugins Added and Manual add", () => {
@@ -156,7 +158,8 @@ describe("Plugins Added and Manual add", () => {
     expect(added.document).toContain("Write one note.");
     expect(added.scripts).toEqual([{ name: "daily.py", content: 'print("daily")' }]);
     await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeNull());
-    expect(element(view, ".library__head h1").textContent).toBe("Added");
+    expect(element(view, ".library__head h1").textContent).toBe("Plugins");
+    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
   });
 
   it("edits a custom Skill while keeping its Bot switches and script modes", async () => {
@@ -437,18 +440,23 @@ describe("Plugins Added and Manual add", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
-    expect(element(view, ".library__head h1").textContent).toBe("custom");
+    expect(element(view, "[data-package-name]").textContent).toBe("custom");
     expect(space.asked).toContain("plugin_preview");
     click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeTruthy(),
+    );
+    click(button(view, "Confirm install"));
     await waitFor(() => expect(space.asked).toContain("plugin_install_pinned"));
     expect(space.frames.find((frame) => frame.name === "plugin_install_pinned")?.args).toEqual({
       source,
       digest: space.sourcePreviews[source]?.digest,
     });
-    await waitFor(() => expect(view.baseElement.querySelector("[data-add-flow]")).toBeTruthy());
-    expect(element(view, "[data-add-flow]").closest(".library-scroll")).toBeTruthy();
-    expect(element(view, ".library__head h1").textContent).toBe("custom");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
+    expect(element(view, "[data-package-detail]").closest(".library-scroll")).toBeTruthy();
+    expect(element(view, "[data-package-name]").textContent).toBe("custom");
   });
 
   it("keeps the source choice and address after returning from its preview", async () => {
@@ -623,8 +631,9 @@ describe("Plugins Added and Manual add", () => {
   it("keeps the Added summary and offers a retry when a detail read fails", async () => {
     const view = renderApp();
     await openPlugins(view);
-    await waitFor(() => expect(view.baseElement.querySelector('[data-package="g1"]')).toBeTruthy());
     await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
+    click(element(view, '[data-plugins-tab-button="added"]'));
+    await waitFor(() => expect(view.baseElement.querySelector('[data-package="g1"]')).toBeTruthy());
 
     space.refuse.plugin_detail = new Error("detail unavailable");
     click(element(view, '[data-package="g1"] .plugin-row__action'));
@@ -672,12 +681,12 @@ describe("Plugins Added and Manual add", () => {
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
     const detail = view.baseElement.querySelector("[data-package-detail]");
-    expect(element(view, ".library__head h1").textContent).toBe("drawio");
+    expect(element(view, "[data-package-name]").textContent).toBe("drawio");
     expect(detail?.textContent).toContain("Create and edit diagrams.");
     expect(detail?.textContent).toContain("Sign-in required");
     expect(detail?.textContent).toContain("create_diagram");
     expect(detail?.textContent).toContain("Showing 1 of 3 tools.");
-    expect(detail?.querySelector("[data-package-server]")?.textContent).toContain(url);
+    expect(detail?.querySelector("[data-preview-safety]")?.textContent).toContain(url);
     // A manual URL preview carries no directory verification.
     expect(detail?.querySelector("[data-directory-badge]")).toBeNull();
     expect(detail?.querySelector("[data-url-preview-documentation]")).toBeNull();
@@ -685,18 +694,20 @@ describe("Plugins Added and Manual add", () => {
 
     // Confirming installs the exact inputs and digest the preview stated.
     click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeTruthy(),
+    );
+    click(button(view, "Confirm install"));
     await waitFor(() => expect(space.asked).toContain("plugin_install_url"));
     expect(space.frames.find((frame) => frame.name === "plugin_install_url")?.args).toEqual({
       plugin: preview.plugin,
       expected_digest: preview.package.digest,
     });
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "connect",
-      ),
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
     );
-    expect(view.baseElement.textContent).toContain("Connect drawio");
+    expect(view.baseElement.querySelector('[data-group="connections"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain("drawio-mcp");
   });
 
   it("sends the optional name with a URL preview and keeps the URL response on failure", async () => {

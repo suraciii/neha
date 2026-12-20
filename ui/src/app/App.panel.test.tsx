@@ -405,7 +405,7 @@ describe("the Bot details panel", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
-    expect(element(view, ".library__head h1").textContent).toBe("Added");
+    expect(element(view, ".library__head h1").textContent).toBe("Plugins");
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
   });
 

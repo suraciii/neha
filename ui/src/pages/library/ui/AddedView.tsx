@@ -10,25 +10,16 @@ import type {
   SkillUpdateInput,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
-import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
-import {
-  addedMatches,
-  browseEntryFor,
-  matchesAdded,
-  matchesAddedPackage,
-} from "../model/addedFilter";
-import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
+import { browseEntryFor, matchesAdded, matchesAddedPackage } from "../model/addedFilter";
+import type { BrowseFilter } from "../model/browseFilter";
 import type { SkillDetailRead, SkillUpdateRead } from "../model/capabilities";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import {
@@ -84,10 +75,12 @@ export interface AddedViewProps {
   onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
   onLoadScript: (skill: string, script: string) => Promise<string>;
   onUpdateSkill: (input: SkillUpdateInput) => Promise<boolean>;
-  // Present on Discover: Added becomes the compact overview of the same filter.
-  // Absent on the Added screen, which keeps the full management surface.
-  overview?: BrowseFilter;
-  onManage?: () => void;
+  // The shared list toolbar owns the search and the Bot filter; this view
+  // only applies them, so the two tabs narrow through the same controls.
+  query: string;
+  botFilter: string;
+  onClearFilters: () => void;
+  onDiscover: () => void;
 }
 
 interface CustomSkillRow {
@@ -192,26 +185,24 @@ function rowContent(props: {
 }
 
 // Added is the installed list: packages, plus the custom MCP servers and Skills
-// that exist. On Discover it is one compact overview section narrowed by the
-// directory filter; on its own screen it keeps search, the Bot filter, and every
-// custom edit, connection, and removal control in place.
+// that exist. The shared toolbar above it owns search and the Bot filter; the
+// view applies them and keeps every custom edit, connection, and removal
+// control in place.
 export default function AddedView(props: AddedViewProps) {
   const [managing, setManaging] = createSignal<{ kind: "server" | "skill"; id: string } | null>(
     null,
   );
   const [removeArmed, setRemoveArmed] = createSignal(false);
   const [editing, setEditing] = createSignal<string | null>(null);
-  const [query, setQuery] = createSignal("");
-  const [botFilter, setBotFilter] = createSignal("all");
   let editTrigger: HTMLElement | null = null;
-  let searchInput: HTMLInputElement | undefined;
+  const query = () => props.query;
+  const botFilter = () => props.botFilter;
   // Solid's For keys by object identity. A stable wrapper per Skill id keeps the
   // row and its editor mounted while the accessor publishes each fresh summary.
   const customSkillRows = new Map<string, CustomSkillRow>();
   const bots = () => ownedBots(props.bots, props.accountId);
   const directServers = () => props.servers.filter((server) => server.plugin == null);
   const customSkills = () => props.skills.filter((skill) => skill.plugin == null);
-  const overview = () => props.overview !== undefined;
   const totalAdded = () => props.packages.length + directServers().length + customSkills().length;
   const loading = () =>
     props.busy &&
@@ -300,26 +291,8 @@ export default function AddedView(props: AddedViewProps) {
   const anyShown = () =>
     shownPackages().length > 0 || shownServers().length > 0 || shownSkillRows().length > 0;
 
-  const overviewMatch = createMemo(() =>
-    addedMatches(
-      props.packages,
-      props.servers,
-      props.skills,
-      props.browse,
-      props.overview ?? browseFilterStart,
-    ),
-  );
-  const overviewSkillRows = createMemo(() => rowsFor(overviewMatch().skills));
-  const overviewCount = () => {
-    const matched = overviewMatch();
-    return matched.packages.length + matched.servers.length + matched.skills.length;
-  };
-  const overviewVisible = () => !loading() && (overviewCount() > 0 || totalAdded() === 0);
-
   function clearFilters() {
-    setQuery("");
-    setBotFilter("all");
-    queueMicrotask(() => searchInput?.focus());
+    props.onClearFilters();
   }
 
   function toggle(kind: "server" | "skill", id: string) {
@@ -347,7 +320,7 @@ export default function AddedView(props: AddedViewProps) {
     return props.servers.filter((server) => ids.has(server.server));
   }
 
-  function packageRow(pkg: InstalledPackage, compact: boolean) {
+  function packageRow(pkg: InstalledPackage) {
     const entry = () => browseEntryFor(pkg, props.browse);
     const connection = () => packageConnection(packageServers(pkg));
     const status = () => {
@@ -357,7 +330,7 @@ export default function AddedView(props: AddedViewProps) {
       }
       return <ConnectionMark state={connection} />;
     };
-    const signIn = () => compact && pkg.enabled && connection() === "auth_required";
+    const signIn = () => pkg.enabled && connection() === "auth_required";
     return (
       <div class="added__row" data-package={pkg.plugin}>
         {rowContent({
@@ -394,7 +367,7 @@ export default function AddedView(props: AddedViewProps) {
     );
   }
 
-  function serverRow(server: McpServer, compact: boolean) {
+  function serverRow(server: McpServer) {
     const open = () => managing()?.kind === "server" && managing()?.id === server.server;
     return (
       <>
@@ -412,18 +385,12 @@ export default function AddedView(props: AddedViewProps) {
             variant="ghost"
             class="plugin-row__action"
             ariaLabel={t("plugins.added.manageNamed", { name: server.name })}
-            ariaExpanded={compact ? undefined : open()}
-            disabled={compact ? props.busy || props.onManage === undefined : props.busy}
-            onClick={() => {
-              if (compact) {
-                props.onManage?.();
-                return;
-              }
-              toggle("server", server.server);
-            }}
+            ariaExpanded={open()}
+            disabled={props.busy}
+            onClick={() => toggle("server", server.server)}
           />
         </div>
-        <Show when={!compact && open()}>
+        <Show when={open()}>
           <div class="added__manage" data-manage-server={server.server}>
             <PluginConnection
               servers={[server]}
@@ -474,7 +441,7 @@ export default function AddedView(props: AddedViewProps) {
     );
   }
 
-  function skillRow(row: CustomSkillRow, compact: boolean) {
+  function skillRow(row: CustomSkillRow) {
     const skill = row.skill;
     const open = () => managing()?.kind === "skill" && managing()?.id === skill().id;
     const switchBots = () =>
@@ -495,18 +462,12 @@ export default function AddedView(props: AddedViewProps) {
             variant="ghost"
             class="plugin-row__action"
             ariaLabel={t("plugins.added.manageNamed", { name: skill().name })}
-            ariaExpanded={compact ? undefined : open()}
-            disabled={compact ? props.busy || props.onManage === undefined : props.busy}
-            onClick={() => {
-              if (compact) {
-                props.onManage?.();
-                return;
-              }
-              toggle("skill", skill().id);
-            }}
+            ariaExpanded={open()}
+            disabled={props.busy}
+            onClick={() => toggle("skill", skill().id)}
           />
         </div>
-        <Show when={!compact && open()}>
+        <Show when={open()}>
           <div class="added__manage" data-manage-skill={skill().id}>
             <Show when={removableSkill(skill())}>
               <Button
@@ -573,50 +534,9 @@ export default function AddedView(props: AddedViewProps) {
     );
   }
 
-  function overviewSection() {
-    return (
-      <Show when={overviewVisible()}>
-        <section
-          class="added added--overview"
-          data-added-overview
-          aria-label={t("plugins.tab.added")}
-        >
-          <div class="added__head">
-            <h2>
-              {t("plugins.tab.added")}
-              <Badge class="added__count" tone="subtle" count={overviewCount()} />
-            </h2>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="added__manage-button"
-              data-plugins-tab-button="added"
-              ariaLabel={t("plugins.managePlugins")}
-              iconEnd="chevron-right"
-              disabled={props.onManage === undefined}
-              onClick={() => props.onManage?.()}
-            >
-              {t("plugins.manage")}
-            </Button>
-          </div>
-          <div class="added__list">
-            <For each={overviewMatch().packages}>{(pkg) => packageRow(pkg, true)}</For>
-            <For each={overviewMatch().servers}>{(server) => serverRow(server, true)}</For>
-            <For each={overviewSkillRows()}>{(row) => skillRow(row, true)}</For>
-          </div>
-        </section>
-      </Show>
-    );
-  }
-
   function dedicatedSection() {
     return (
       <div class="library added added--dedicated" data-plugins-tab="added">
-        <Show when={props.error}>
-          <Banner tone="error" role="alert">
-            {props.error}
-          </Banner>
-        </Show>
         <Show
           when={!loading()}
           fallback={<LoadingState class="library__loading" label={t("library.loading")} />}
@@ -630,39 +550,15 @@ export default function AddedView(props: AddedViewProps) {
                   size="sm"
                   align="start"
                   title={t("plugins.added.empty")}
+                  action={
+                    <Button variant="quiet" size="sm" onClick={props.onDiscover}>
+                      {t("plugins.added.discover")}
+                    </Button>
+                  }
                 />
               </Show>
             }
           >
-            <div class="added__toolbar">
-              <SearchInput
-                ref={(element) => {
-                  searchInput = element;
-                }}
-                class="added__search"
-                name="added_search"
-                spellcheck={false}
-                ariaLabel={t("plugins.added.search")}
-                placeholder={t("plugins.added.search")}
-                clearLabel={t("browse.search.clear")}
-                value={query()}
-                onInput={setQuery}
-              />
-              <Select
-                class="added__select"
-                name="added_bot"
-                ariaLabel={t("plugins.added.filterBot")}
-                value={botFilter()}
-                onChange={(event) => setBotFilter(event.currentTarget.value)}
-              >
-                <option value="all">{t("plugins.added.filter.all")}</option>
-                <For each={props.bots}>
-                  {(bot) => <option value={bot.id}>{botDisplayName(bot, props.bots, [])}</option>}
-                </For>
-                <option value="none">{t("plugins.added.filter.none")}</option>
-              </Select>
-            </div>
-
             <Show when={!anyShown() && filtered()}>
               <EmptyState
                 class="added__no-match"
@@ -689,7 +585,7 @@ export default function AddedView(props: AddedViewProps) {
                     <Badge class="added__count" tone="subtle" count={shownPackages().length} />
                   </h2>
                 </div>
-                <For each={shownPackages()}>{(pkg) => packageRow(pkg, false)}</For>
+                <For each={shownPackages()}>{(pkg) => packageRow(pkg)}</For>
               </section>
             </Show>
             <Show when={shownServers().length > 0}>
@@ -704,7 +600,7 @@ export default function AddedView(props: AddedViewProps) {
                     <Badge class="added__count" tone="subtle" count={shownServers().length} />
                   </h2>
                 </div>
-                <For each={shownServers()}>{(server) => serverRow(server, false)}</For>
+                <For each={shownServers()}>{(server) => serverRow(server)}</For>
               </section>
             </Show>
             <Show when={shownSkillRows().length > 0}>
@@ -719,7 +615,7 @@ export default function AddedView(props: AddedViewProps) {
                     <Badge class="added__count" tone="subtle" count={shownSkillRows().length} />
                   </h2>
                 </div>
-                <For each={shownSkillRows()}>{(row) => skillRow(row, false)}</For>
+                <For each={shownSkillRows()}>{(row) => skillRow(row)}</For>
               </section>
             </Show>
           </Show>
@@ -728,10 +624,5 @@ export default function AddedView(props: AddedViewProps) {
     );
   }
 
-  return (
-    <>
-      <Show when={overview()}>{overviewSection()}</Show>
-      <Show when={!overview()}>{dedicatedSection()}</Show>
-    </>
-  );
+  return dedicatedSection();
 }

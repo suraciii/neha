@@ -963,7 +963,7 @@ describe("App with an app Card", () => {
 
     // The control lands on Added, where the server's connection is managed.
     fireEvent.click(element(view, ".app-card__auth-action"));
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
     expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
   });
 

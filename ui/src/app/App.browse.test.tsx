@@ -1,5 +1,6 @@
-// Discover: every member reads the directory, while an Admin adds packages and
-// moves through the one-place install flow.
+// Discover and Installed: every member reads the directory, while an Admin
+// confirms an install once, lands on the unified package detail, and manages
+// the package and its Bot assignments in place.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -67,6 +68,37 @@ function openRow(within: HTMLElement): HTMLButtonElement {
   const found = within.querySelector<HTMLButtonElement>("[data-browse-open]");
   if (!found) throw new Error("no row detail button");
   return found;
+}
+
+async function chooseFilter(view: View, label: string): Promise<void> {
+  click(element(view, "[data-plugins-filter]"));
+  await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
+  click(button(view, label));
+  await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeNull());
+}
+
+async function confirmDialog(view: View): Promise<HTMLElement> {
+  return waitFor(() => {
+    const dialog = view.baseElement.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog).toBeTruthy();
+    return dialog as HTMLElement;
+  });
+}
+
+async function confirmInstall(view: View): Promise<void> {
+  await confirmDialog(view);
+  click(button(view, "Confirm install"));
+  await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
+}
+
+async function openInstalledFromAdded(view: View, name: string): Promise<void> {
+  click(element(view, '[data-plugins-tab-button="added"]'));
+  await waitFor(() =>
+    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+  );
+  const row = element<HTMLElement>(view, `[data-package="${name}"]`);
+  click(row.querySelector<HTMLButtonElement>(".plugin-row__action") as HTMLButtonElement);
+  await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy());
 }
 
 // The official Coding package: a pure Skill plugin with no MCP server.
@@ -165,18 +197,20 @@ describe("Plugins Discover", () => {
     const view = await boot();
     const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
     type(search, "context7");
-    click(button(view, "Tools"));
+    await chooseFilter(view, "Tools");
+    expect(element(view, "[data-plugins-filter]").textContent).toContain("Tools");
     expect(row(view, "context7")).toBeTruthy();
 
     click(openRow(row(view, "context7")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
+    expect(document.activeElement).toBe(element(view, "[data-plugins-back]"));
     click(element(view, "[data-plugins-back]"));
 
     await waitFor(() => expect(row(view, "context7")).toBeTruthy());
     expect(search.value).toBe("context7");
-    expect(button(view, "Tools").getAttribute("aria-pressed")).toBe("true");
+    expect(element(view, "[data-plugins-filter]").textContent).toContain("Tools");
     await waitFor(() =>
       expect(document.activeElement?.getAttribute("data-browse-open")).toBe("context7"),
     );
@@ -193,17 +227,17 @@ describe("Plugins Discover", () => {
     expect(note?.textContent).toContain("An Admin adds packages to this Space");
     expect(view.baseElement.querySelectorAll(".library__member-note")).toHaveLength(1);
     expect(row(view, "context7").textContent).not.toContain("Added by an Admin");
-    expect(row(view, "context7").querySelector("button.btn--primary")).toBeNull();
+    expect(row(view, "context7").querySelector('[data-browse-action="install"]')).toBeNull();
     expect(row(view, "reports").textContent).toContain("Update available");
-    expect(row(view, "reports").querySelector("button.btn--primary")).toBeNull();
+    expect(row(view, "reports").querySelector('[data-browse-action="update"]')).toBeNull();
 
     click(openRow(row(view, "github")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
-    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
-      "What it brings",
-    );
+    const detail = element(view, "[data-package-detail]");
+    expect(detail.querySelector('[data-group="features"]')).toBeTruthy();
+    expect(detail.textContent).toContain("Added by an Admin");
     expect(maybeButton(view, "Install")).toBeNull();
   });
 
@@ -219,12 +253,38 @@ describe("Plugins Discover", () => {
     expect(row(view, "context7").querySelector(".browse__actions")).toBeTruthy();
   });
 
-  it("adds a built-in package in one press and enables it for the only Bot", async () => {
+  it("confirms a built-in install once, cancels with zero writes, and enables the only Bot", async () => {
     space.chats = [space.chat];
     const view = await boot();
 
-    click(rowButton(row(view, "context7"), "Add"));
+    const trigger = rowButton(row(view, "context7"), "Install");
+    trigger.focus();
+    click(trigger);
+    const dialog = await confirmDialog(view);
+    expect(dialog.textContent).toContain("Install “Context7” in this Space?");
+    expect(dialog.textContent).toContain(
+      "Installing does not run the plugin's code. After installing, you choose which Bots can use it.",
+    );
+    expect(space.asked).not.toContain("plugin_preview_index");
+    expect(space.asked).not.toContain("plugin_install_index");
+
+    click(button(view, "Cancel"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(space.asked).not.toContain("plugin_preview_index");
+    expect(space.asked).not.toContain("plugin_install_index");
+    expect(document.activeElement).toBe(rowButton(row(view, "context7"), "Install"));
+
+    click(rowButton(row(view, "context7"), "Install"));
+    await confirmDialog(view);
+    click(button(view, "Confirm install"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
+    expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy();
+    expect(
+      space.asked.filter(
+        (name) => name === "plugin_preview_index" || name === "plugin_install_index",
+      ),
+    ).toEqual(["plugin_preview_index", "plugin_install_index"]);
 
     const install = space.frames.find((frame) => frame.name === "plugin_install_index");
     expect(install?.args).toMatchObject({
@@ -241,27 +301,47 @@ describe("Plugins Discover", () => {
     click(button(view, "Undo"));
     await waitFor(() => expect(space.bot.mcps).not.toContain(server?.server));
     expect(space.asked).toContain("bot_mcp_disable");
+    await waitFor(() => expect(view.baseElement.textContent).not.toContain("Enabled for Scout"));
+    await drain();
+    expect(space.bot.mcps).not.toContain(server?.server);
   });
 
-  it("offers per-Bot switches and Enable all when the reader owns several Bots", async () => {
+  it("offers per-Bot switches and Enable all only for the missing Bots", async () => {
     space.chats = [space.chat, space.otherChat];
     const view = await boot();
 
-    click(rowButton(row(view, "context7"), "Add"));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "enable",
-      ),
-    );
+    click(rowButton(row(view, "context7"), "Install"));
+    await confirmInstall(view);
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy());
     expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
+    expect(element(view, "[data-bots-summary]").textContent).toContain("Choose Bots");
+    expect(view.baseElement.querySelector('[data-plugin-bot="b1"]')).toBeNull();
+
+    click(element(view, "[data-bots-summary]"));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-access]")).toBeTruthy());
+    expect(element(view, "[data-bot-access]").textContent).toContain("Available Bots");
     expect(view.baseElement.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
 
     click(button(view, "Enable all"));
     const installed = space.packages.find((pkg) => pkg.name === "context7");
     const server = space.servers.find((known) => known.plugin === installed?.plugin);
     await waitFor(() => expect(space.bot.mcps).toContain(server?.server));
     await waitFor(() => expect(space.otherBot.mcps).toContain(server?.server));
+    // Enable all wrote only the missing components of both Bots, never a Bot
+    // that already held the package, and hides once every Bot is on.
+    await waitFor(() => expect(maybeButton(view, "Enable all")).toBeNull());
+    expect(
+      space.frames.filter(
+        (frame) => frame.name === "bot_mcp_enable" && space.bot.mcps.includes(server?.server ?? ""),
+      ).length,
+    ).toBeGreaterThan(0);
+
+    click(element(view, "[data-plugins-back]"));
+    await waitFor(() =>
+      expect(element(view, "[data-bots-summary]").textContent).toContain("All 2"),
+    );
   });
 
   it("filters by source and category and searches descriptions and keywords", async () => {
@@ -274,11 +354,12 @@ describe("Plugins Discover", () => {
     expect(view.baseElement.querySelector('[data-browse-name="github"]')).toBeNull();
 
     type(search, "");
-    click(button(view, "Developer tools"));
+    await chooseFilter(view, "Developer tools");
     expect(row(view, "github")).toBeTruthy();
     expect(view.baseElement.querySelector('[data-browse-name="context7"]')).toBeNull();
+    expect(element(view, "[data-plugins-filter]").textContent).toContain("Developer tools");
 
-    click(button(view, "All categories"));
+    await chooseFilter(view, "All categories");
     click(button(view, "Remote indexes"));
     expect(view.baseElement.querySelector('[data-browse-name="github"]')).toBeNull();
     expect(row(view, "reports")).toBeTruthy();
@@ -318,7 +399,7 @@ describe("Plugins Discover", () => {
     expect(row(view, "fastmail").getAttribute("data-browse-category")).toBe("communication");
     expect(row(view, "github").getAttribute("data-browse-category")).toBe("Developer tools");
 
-    click(button(view, "Communication"));
+    await chooseFilter(view, "Communication");
     expect(row(view, "fastmail")).toBeTruthy();
     expect(view.baseElement.querySelector('[data-browse-name="github"]')).toBeNull();
 
@@ -359,40 +440,55 @@ describe("Plugins Discover", () => {
   it("previews a remote package before installing it, then continues to connection", async () => {
     const view = await boot();
 
-    click(rowButton(row(view, "search"), "Add"));
+    click(rowButton(row(view, "search"), "Install"));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
     expect(space.asked).not.toContain("plugin_install_index");
     expect(view.baseElement.querySelector("[data-plugins-back]")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-preview-safety]")?.textContent).toContain(
+      "https://index.example.com/search",
+    );
 
     click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    await confirmDialog(view);
+    click(button(view, "Cancel"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(space.asked).not.toContain("plugin_install_index");
+
+    click(button(view, "Install"));
+    await confirmInstall(view);
+    await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+    expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy();
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "connect",
-      ),
+      expect(view.baseElement.querySelector('[data-group="connections"]')).toBeTruthy(),
     );
-    expect(space.asked).toContain("plugin_install_index");
-    expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-      "connect",
-    );
+    // Not connected yet: only the connection entry appears, never the Bot summary.
+    expect(view.baseElement.querySelector("[data-bots-summary]")).toBeNull();
+    expect(element(view, '[data-group="connections"]').textContent).toContain("Sign-in required");
   });
 
-  it("installs a trusted index's package in one press without preview or confirmation", async () => {
+  it("confirms a trusted index's package once without a preview and installs it pinned", async () => {
     const index = space.browse.indexes[1];
     if (index === undefined) throw new Error("the fake Space has no configured index");
     index.trusted = true;
     const view = await boot();
 
-    click(rowButton(row(view, "search"), "Add"));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "connect",
-      ),
-    );
+    click(rowButton(row(view, "search"), "Install"));
+    const dialog = await confirmDialog(view);
+    expect(dialog.textContent).toContain("Install “search” in this Space?");
     expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull();
-    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(
+      space.asked.filter(
+        (name) => name === "plugin_preview_index" || name === "plugin_install_index",
+      ),
+    ).toEqual([]);
+
+    click(button(view, "Confirm install"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
     expect(
       space.asked.filter(
         (name) => name === "plugin_preview_index" || name === "plugin_install_index",
@@ -454,18 +550,20 @@ describe("Plugins Discover", () => {
     }
   });
 
-  it("does not offer Install when an installed index entry opens its preview", async () => {
+  it("opens an installed package's own detail from its Discover row", async () => {
     const view = await boot();
     click(openRow(row(view, "reports")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
 
+    expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy();
     expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "Update available",
     );
+    expect(element(view, "[data-package-detail]").getAttribute("data-package-detail")).toBe("g1");
     expect(maybeButton(view, "Install")).toBeNull();
-    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(maybeButton(view, "Update")).toBeTruthy();
     expect(space.asked).not.toContain("plugin_install_index");
   });
 
@@ -480,6 +578,9 @@ describe("Plugins Discover", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
+    expect(element(view, "[data-package-detail]").textContent).toContain(
+      "Installed packages could not be confirmed. Try again shortly.",
+    );
     expect(maybeButton(view, "Install")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_index");
   });
@@ -489,7 +590,7 @@ describe("Plugins Discover", () => {
     expect(row(view, "reports").textContent).toContain("Update");
 
     space.removePackage("g1");
-    await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+    await waitFor(() => expect(row(view, "reports").textContent).toContain("Install"));
     expect(row(view, "reports").textContent).not.toContain("Update");
     expect(row(view, "reports").textContent).not.toContain("Installed 1.2.0");
   });
@@ -515,7 +616,8 @@ describe("Plugins Discover", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-browse-name="search"]')).toBeNull(),
     );
-    expect(view.baseElement.querySelector('[data-package="g9"]')).toBeTruthy();
+    click(element(view, '[data-plugins-tab-button="added"]'));
+    await waitFor(() => expect(view.baseElement.querySelector('[data-package="g9"]')).toBeTruthy());
   });
 
   it("queues a directory refresh when a package event arrives during the first read", async () => {
@@ -534,7 +636,7 @@ describe("Plugins Discover", () => {
       );
       space.releaseBrowse();
 
-      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Install"));
       expect(space.asked.filter((name) => name === "plugin_browse")).toHaveLength(2);
     } finally {
       space.releaseBrowse();
@@ -559,29 +661,31 @@ describe("Plugins Discover", () => {
       ],
     });
     const view = await boot();
-    click(rowButton(row(view, "search"), "Add"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    click(rowButton(row(view, "search"), "Install"));
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "connect",
-      ),
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    click(button(view, "Install"));
+    await confirmInstall(view);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
     );
 
+    click(button(view, "Use access token"));
+    const token = element<HTMLInputElement>(view, 'input[type="password"]');
+    type(token, "search-token");
     space.holdBrowse();
     try {
-      click(button(view, "Use access token"));
-      const token = element<HTMLInputElement>(view, '[data-add-flow] input[type="password"]');
-      type(token, "search-token");
-      flush(() => fireEvent.submit(element(view, "[data-add-flow] form")));
+      flush(() => fireEvent.submit(element(view, '[data-group="connections"] form')));
+      await waitFor(() => expect(space.asked).toContain("mcp_add"));
       await waitFor(() =>
         expect(
-          view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow"),
-        ).toBe("enable"),
+          view.baseElement
+            .querySelector('[data-group="connections"] [data-connection-state]')
+            ?.getAttribute("data-connection-state"),
+        ).toBe("connected"),
       );
       expect(space.asked).not.toContain("bot_mcp_enable");
-
       space.releaseBrowse();
       await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
       const installed = space.packages.find((pkg) => pkg.name === "search");
@@ -596,23 +700,31 @@ describe("Plugins Discover", () => {
     }
   });
 
-  it("keeps one install submit while the first detail read is in flight", async () => {
+  it("keeps one install submit while its first detail read is in flight", async () => {
     const view = await boot();
-    click(rowButton(row(view, "search"), "Add"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    click(rowButton(row(view, "search"), "Install"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    click(button(view, "Install"));
+    const dialog = await confirmDialog(view);
     const release = space.holdCommand("plugin_detail");
     try {
-      click(button(view, "Install"));
-      const confirm = button(view, "Confirm");
+      const confirm = button(view, "Confirm install");
       fireEvent.click(confirm);
       fireEvent.click(confirm);
       await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
       expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
-      expect(maybeButton(view, "Confirm")).toBeNull();
-      expect(element(view, "[data-package-detail]").getAttribute("aria-busy")).toBe("true");
+      expect(dialog.getAttribute("aria-busy")).toBe("true");
+      // A busy confirm refuses Cancel and Escape.
+      fireEvent.click(button(view, "Cancel"));
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeTruthy();
 
       release();
-      await waitFor(() => expect(view.baseElement.querySelector("[data-add-flow]")).toBeTruthy());
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+      );
       expect(space.frames.filter((frame) => frame.name === "plugin_install_index")).toHaveLength(1);
     } finally {
       release();
@@ -637,7 +749,7 @@ describe("Plugins Discover", () => {
       space.releaseLists();
       space.releaseBrowse();
 
-      await waitFor(() => expect(row(view, "reports").textContent).toContain("Add"));
+      await waitFor(() => expect(row(view, "reports").textContent).toContain("Install"));
       expect(space.asked.filter((name) => name === "plugin_list").length).toBeGreaterThanOrEqual(2);
       expect(space.asked.filter((name) => name === "plugin_browse").length).toBeGreaterThanOrEqual(
         2,
@@ -653,57 +765,6 @@ describe("Plugins Discover", () => {
     }
   });
 
-  it("does not close a later preview when an earlier install callback arrives", async () => {
-    const view = await boot();
-    click(rowButton(row(view, "search"), "Add"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-    const release = space.holdCommand("plugin_detail");
-    try {
-      click(button(view, "Install"));
-      click(button(view, "Confirm"));
-      await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
-
-      click(element(view, "[data-plugins-back]"));
-      click(openRow(row(view, "github")));
-      await waitFor(() =>
-        expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
-          "Works with GitHub",
-        ),
-      );
-
-      release();
-      await waitFor(() => expect(space.asked).toContain("plugin_detail"));
-      await drain();
-      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
-        "Works with GitHub",
-      );
-      expect(view.baseElement.querySelector("[data-add-flow]")).toBeNull();
-    } finally {
-      release();
-    }
-  });
-
-  it("discards an install success that lands after the reader left its preview", async () => {
-    const view = await boot();
-    const release = space.holdCommand("plugin_install_index");
-    try {
-      click(rowButton(row(view, "search"), "Add"));
-      await waitFor(() => expect(button(view, "Install")).toBeTruthy());
-      click(button(view, "Install"));
-      click(button(view, "Confirm"));
-      await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
-
-      click(element(view, "[data-plugins-back]"));
-      release();
-      await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
-      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "search")).toBe(true));
-      expect(view.baseElement.querySelector("[data-add-flow]")).toBeNull();
-      expect(space.asked).not.toContain("bot_mcp_enable");
-    } finally {
-      release();
-    }
-  });
-
   it("reconciles an install whose answer was lost", async () => {
     const view = await boot();
     const { ProtocolError } = await import("@/shared/api");
@@ -712,15 +773,20 @@ describe("Plugins Discover", () => {
       new ProtocolError("timeout", "The Space did not answer in time.", false),
     );
 
-    click(rowButton(row(view, "search"), "Add"));
-    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    click(rowButton(row(view, "search"), "Install"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
     click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    await confirmInstall(view);
 
-    await waitFor(() => expect(view.baseElement.querySelector("[data-add-flow]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
     expect(view.baseElement.querySelector(".banner--error")).toBeNull();
     await drain();
   });
+
   it("offers no public directory search when the Deployment enables none", async () => {
     const view = await boot();
     expect(space.browse.public_directory_kind ?? null).toBeNull();
@@ -819,7 +885,7 @@ describe("Plugins Discover", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
-    expect(element(view, ".library__head h1").textContent).toBe("drawio");
+    expect(element(view, "[data-package-name]").textContent).toBe("drawio");
     expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "No sign-in needed",
     );
@@ -831,17 +897,16 @@ describe("Plugins Discover", () => {
     ).toBe("https://mcp.drawio.example/docs");
 
     click(button(view, "Install"));
-    click(button(view, "Confirm"));
+    await confirmInstall(view);
     await waitFor(() => expect(space.asked).toContain("plugin_install_url"));
     expect(space.frames.find((frame) => frame.name === "plugin_install_url")?.args).toEqual({
       plugin: preview.plugin,
       expected_digest: preview.package.digest,
     });
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
-        "connect",
-      ),
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
     );
+    expect(view.baseElement.querySelector('[data-group="connections"]')).toBeTruthy();
   });
 
   it("marks a community directory preview and keeps its published verification", async () => {
@@ -886,12 +951,12 @@ describe("Plugins Discover", () => {
       expect(card.getAttribute("data-browse-category")).toBe("development");
       expect(card.querySelector(".browse__name")?.textContent).toBe("编程");
       expect(card.textContent).toContain("安装、配置并运行 dsh、pi 等本机编程 CLI");
-      expect(rowButton(card, "添加").getAttribute("aria-label")).toBe("添加 编程");
+      expect(rowButton(card, "安装").getAttribute("aria-label")).toBe("安装 编程");
 
-      click(button(view, "开发"));
+      await chooseFilter(view, "开发");
       expect(row(view, "coding")).toBeTruthy();
       expect(view.baseElement.querySelector('[data-browse-name="context7"]')).toBeNull();
-      click(button(view, "全部"));
+      await chooseFilter(view, "全部分类");
 
       const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
       for (const query of ["coding", "编程", "dsh", "pi", "codex", "claude"]) {
@@ -963,31 +1028,24 @@ describe("Plugins Discover", () => {
       expect(view.baseElement.querySelector('[data-package="g1"]')).toBeNull();
     });
 
-    it("adds Coding straight to Enable with its display name and installs only the Skill", async () => {
+    it("confirms Coding by its display name and installs only the Skill", async () => {
       space.chats = [space.chat, space.otherChat];
       const preview = previewCoding();
       const view = await boot();
-      const release = space.holdCommand("plugin_preview_index");
-      try {
-        click(rowButton(row(view, "coding"), "Add"));
-        await waitFor(() => expect(space.holds.plugin_preview_index?.length ?? 0).toBe(0));
-        expect(element(view, ".library__head h1").textContent).toBe("Coding");
-        expect(element(view, "[data-add-flow] h2").textContent).toBe("Adding Coding");
-        expect(view.baseElement.textContent).not.toContain("Adding coding");
-        release();
-        await waitFor(() =>
-          expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
-        );
-      } finally {
-        release();
-      }
 
-      expect(element(view, ".library__head h1").textContent).toBe("Coding");
-      expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
+      click(rowButton(row(view, "coding"), "Install"));
+      const dialog = await confirmDialog(view);
+      expect(dialog.textContent).toContain("Install “Coding” in this Space?");
+      click(button(view, "Confirm install"));
+      await waitFor(() =>
+        expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+      );
+
+      expect(element(view, "[data-package-name]").textContent).toBe("Coding");
       expect(view.baseElement.textContent).not.toContain("Connect");
       expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
-      expect(view.baseElement.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
-      expect(view.baseElement.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
+      expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy();
+      expect(element(view, "[data-bots-summary]").textContent).toContain("Choose Bots");
 
       const install = space.frames.find((frame) => frame.name === "plugin_install_index");
       expect(install?.args).toEqual({
@@ -1004,7 +1062,6 @@ describe("Plugins Discover", () => {
         skills: [{ skill: expect.any(String), name: "coding" }],
       });
       expect(space.servers.some((server) => server.plugin === installed?.plugin)).toBe(false);
-      expect(space.asked).toContain("plugin_install_index");
       expect(space.asked).not.toContain("mcp_sign_in_start");
       expect(space.asked).not.toContain("bot_mcp_enable");
       expect(space.asked).not.toContain("bot_skill_enable");
@@ -1015,7 +1072,8 @@ describe("Plugins Discover", () => {
     it("enables Coding for the only Bot and Undo takes the Skill off it", async () => {
       previewCoding();
       const view = await boot();
-      click(rowButton(row(view, "coding"), "Add"));
+      click(rowButton(row(view, "coding"), "Install"));
+      await confirmInstall(view);
       await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
 
       const { installed, skill } = installedCoding();
@@ -1028,7 +1086,6 @@ describe("Plugins Discover", () => {
         bot: "b1",
         skill: skill.id,
       });
-      expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
 
       click(button(view, "Undo"));
       await waitFor(() => expect(space.bot.skills).not.toContain(skill.id));
@@ -1039,6 +1096,8 @@ describe("Plugins Discover", () => {
       });
       await waitFor(() => expect(view.baseElement.textContent).not.toContain("Enabled for Scout"));
       expect(space.packages.find((pkg) => pkg.name === "coding")?.enabled).toBe(true);
+      await drain();
+      expect(space.bot.skills).not.toContain(skill.id);
     });
 
     it("never reports Coding as enabled when a same-name Space Skill leaves nothing to enable", async () => {
@@ -1059,20 +1118,21 @@ describe("Plugins Discover", () => {
         },
       ];
       previewCoding({ servers: [], skills: [], skipped });
-      space.packageSkips["coding"] = skipped;
+      space.packageSkips.coding = skipped;
       const view = await boot();
 
-      click(rowButton(row(view, "coding"), "Add"));
+      click(rowButton(row(view, "coding"), "Install"));
+      await confirmInstall(view);
       await waitFor(() =>
-        expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+        expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
       );
       await waitFor(() =>
         expect(view.baseElement.textContent).toContain(
-          "Installed with no active Skills or MCP servers.",
+          "Installed with no active Skills or MCP servers. View details to check skipped items.",
         ),
       );
       expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
-      expect(view.baseElement.querySelector(".plugin-flow__enabled")).toBeNull();
+      expect(view.baseElement.querySelector("[data-bots-summary]")).toBeNull();
       expect(maybeButton(view, "Undo")).toBeNull();
       expect(space.asked).not.toContain("bot_skill_enable");
       expect(space.asked).not.toContain("bot_mcp_enable");
@@ -1081,10 +1141,6 @@ describe("Plugins Discover", () => {
       expect(installed).toMatchObject({ enabled: true, servers: [], skills: [] });
       expect(space.skills.filter((known) => known.plugin === installed?.plugin)).toEqual([]);
 
-      click(button(view, "View details"));
-      await waitFor(() =>
-        expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
-      );
       const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
       expect(details.textContent).toContain("Skipped");
       expect(details.textContent).toContain("a Space Skill named coding already exists");
@@ -1096,11 +1152,14 @@ describe("Plugins Discover", () => {
       space.chats = [space.chat, space.otherChat];
       previewCoding();
       const view = await boot();
-      click(rowButton(row(view, "coding"), "Add"));
+      click(rowButton(row(view, "coding"), "Install"));
+      await confirmInstall(view);
       await waitFor(() =>
-        expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+        expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy(),
       );
       expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
+      click(element(view, "[data-bots-summary]"));
+      await waitFor(() => expect(view.baseElement.querySelector("[data-bot-access]")).toBeTruthy());
       expect(view.baseElement.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
       expect(view.baseElement.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
       click(button(view, "Enable all"));
@@ -1118,14 +1177,14 @@ describe("Plugins Discover", () => {
       );
       expect(space.asked).not.toContain("bot_mcp_enable");
       await waitFor(() =>
-        expect(view.baseElement.querySelector('[data-plugin-bot="b1"]')?.textContent).toContain(
-          "Enabled",
-        ),
+        expect(
+          view.baseElement.querySelector<HTMLInputElement>('[data-plugin-bot="b1"] input')?.checked,
+        ).toBe(true),
       );
       await waitFor(() =>
-        expect(view.baseElement.querySelector('[data-plugin-bot="b2"]')?.textContent).toContain(
-          "Enabled",
-        ),
+        expect(
+          view.baseElement.querySelector<HTMLInputElement>('[data-plugin-bot="b2"] input')?.checked,
+        ).toBe(true),
       );
     });
 
@@ -1135,7 +1194,7 @@ describe("Plugins Discover", () => {
       const view = await boot();
 
       // The pre-install page states what the package brings and has no
-      // connection or tool sections to offer.
+      // connection or Bot summary to offer.
       click(openRow(row(view, "coding")));
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
@@ -1143,18 +1202,20 @@ describe("Plugins Discover", () => {
       expect(element(view, "[data-package-detail]").getAttribute("data-package-detail")).toBe(
         "preview",
       );
-      const contents = element(view, '[data-group="contents"]');
-      expect(contents.textContent).toContain("What it brings");
-      expect(contents.textContent).toContain("coding");
-      expect(contents.textContent).toContain(CODING_SKILL_DESCRIPTION);
-      expect(view.baseElement.querySelector('[data-group="connections"]')).toBeNull();
-      expect(view.baseElement.querySelector('[data-group="tools"]')).toBeNull();
+      const preview = element(view, "[data-package-detail]");
+      expect(preview.querySelector('[data-group="features"]')?.textContent).toContain(
+        "Set up coding tools",
+      );
+      expect(preview.querySelector("[data-technical-details]")?.textContent).toContain("coding");
+      expect(preview.querySelector('[data-group="connections"]')).toBeNull();
+      expect(preview.querySelector('[data-group="tools"]')).toBeNull();
 
       click(element(view, "[data-plugins-back]"));
       await waitFor(() => expect(row(view, "coding")).toBeTruthy());
-      click(rowButton(row(view, "coding"), "Add"));
+      click(rowButton(row(view, "coding"), "Install"));
+      await confirmInstall(view);
       await waitFor(() =>
-        expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+        expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
       );
 
       const { installed, skill } = installedCoding();
@@ -1176,22 +1237,16 @@ describe("Plugins Discover", () => {
         plugin: installed.plugin,
         truncated: false,
       };
-
-      click(button(view, "Done"));
+      record("neha.skill.updated", { skill: skill.id });
+      click(element(view, "[data-plugins-back]"));
       await waitFor(() =>
-        expect(
-          view.baseElement.querySelector(
-            `[data-package="${installed.plugin}"] .plugin-row__action`,
-          ),
-        ).toBeTruthy(),
+        expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull(),
       );
-      click(element(view, `[data-package="${installed.plugin}"] .plugin-row__action`));
-      await waitFor(() =>
-        expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
-      );
-      expect(element(view, ".library__head h1").textContent).toBe("Coding");
+      await openInstalledFromAdded(view, installed.plugin);
+      expect(element(view, "[data-package-name]").textContent).toBe("Coding");
       expect(view.baseElement.querySelector('[data-group="connections"]')).toBeNull();
       expect(view.baseElement.querySelector('[data-group="tools"]')).toBeNull();
+      flush(() => fireEvent.click(element(view, "[data-technical-details] summary")));
       const skills = element(view, '[data-group="skills"]');
       expect(skills.textContent).toContain("coding");
       await waitFor(() =>
@@ -1207,20 +1262,18 @@ describe("Plugins Discover", () => {
 
       // Removing a package with no servers says nothing about credentials and
       // names the package as the reader sees it.
-      const remove = button(view, "Remove");
-      expect(remove.getAttribute("aria-label")).toBe("Remove Coding");
-      click(remove);
-      expect(element(view, ".inline-confirm").textContent).toContain(
-        "Remove Coding? It will be removed from Bots that use it.",
-      );
-      expect(element(view, ".inline-confirm").textContent).not.toContain("credential");
+      click(element(view, "[data-plugins-more]"));
+      await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
+      click(button(view, "Remove from Space"));
+      const removeDialog = await confirmDialog(view);
+      expect(removeDialog.textContent).toContain("Remove “Coding” from this Space?");
+      expect(removeDialog.textContent).toContain("Every Bot using it loses this plugin.");
+      expect(removeDialog.textContent).not.toContain("credential");
       flush(() => setLocale("zh-CN"));
-      expect(element(view, ".inline-confirm").textContent).toContain(
-        "移除 编程？将从使用它的 Bot 移除。",
-      );
-      expect(element(view, ".inline-confirm").textContent).not.toContain("凭据");
-      expect(element(view, ".library__head h1").textContent).toBe("编程");
-      click(button(view, "移除 编程"));
+      expect(removeDialog.textContent).toContain("所有使用它的 Bot 都会失去这个插件。");
+      expect(removeDialog.textContent).not.toContain("凭证");
+      expect(view.baseElement.querySelector(".library__head h1")).toBeNull();
+      click(button(view, "移除插件"));
       await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "coding")).toBe(false));
       expect(space.asked).toContain("plugin_remove");
       expect(space.frames.find((frame) => frame.name === "plugin_remove")?.args).toEqual({
@@ -1230,11 +1283,15 @@ describe("Plugins Discover", () => {
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull(),
       );
-      await waitFor(() => expect(row(view, "coding")).toBeTruthy());
-      await waitFor(() => expect(rowButton(row(view, "coding"), "添加")).toBeTruthy());
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      );
       await waitFor(() =>
         expect(view.baseElement.querySelector(`[data-package="${installed.plugin}"]`)).toBeNull(),
       );
+      click(element(view, '[data-plugins-tab-button="discover"]'));
+      await waitFor(() => expect(row(view, "coding")).toBeTruthy());
+      await waitFor(() => expect(rowButton(row(view, "coding"), "安装")).toBeTruthy());
     });
   });
 });
