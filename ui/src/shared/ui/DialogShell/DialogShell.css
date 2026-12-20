@@ -48,6 +48,7 @@
     line-height: 1.2;
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
+    overflow-wrap: anywhere;
   }
 
   .dialog__close {
@@ -152,9 +153,9 @@
 
   @media (max-width: 900px) {
     /* The Settings and Search dialogs are the phone's sheets: they rise over a
-       scrim with rounded top corners. A titled header floats as a title pill
-       beside the close circle; a caller that owns its whole head (Search's
-       field and Cancel) draws it in its own page sheet. */
+       scrim with rounded top corners. A titled header keeps the shared inline
+       title and bottom rule beside the close circle; a caller that owns its
+       whole head (Search's field and Cancel) draws it in its own page sheet. */
     .dialog-layer {
       padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
       background: var(--scrim);
@@ -170,24 +171,7 @@
 
     .dialog__head {
       gap: var(--gap-cluster);
-      padding: 8px var(--inset-dialog-inline) 4px;
-      border-bottom: 0;
-      background: transparent;
-    }
-
-    .dialog__title {
-      display: inline-flex;
-      align-items: center;
-      height: 44px;
-      min-width: 0;
-      padding: 0 16px;
-      overflow: hidden;
-      border: 1px solid var(--line);
-      border-radius: var(--r-pill);
-      background: var(--raised);
-      font-size: var(--text-title);
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      padding: 8px var(--inset-dialog-inline);
     }
 
     .dialog__close {

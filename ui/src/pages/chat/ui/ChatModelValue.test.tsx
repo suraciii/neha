@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { forgetShortcutLayers } from "@/shared/lib/interaction";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import ChatModelValue from "./ChatModelValue";
 
 const vendors: CatalogVendor[] = [];
@@ -415,6 +415,8 @@ describe("the Chat's Model value", () => {
       />
     ));
     const value = view.container.querySelector(".chat-model__value--readonly");
+    expect(value?.tagName).toBe("BUTTON");
+    expect(value?.getAttribute("aria-haspopup")).toBe("dialog");
     expect(value?.classList.contains("chat-model__value--compact")).toBe(true);
     expect(value?.textContent).toBe("Follow default · GPT-4o · Low");
     expect(value?.getAttribute("title")).toBe(
@@ -422,7 +424,8 @@ describe("the Chat's Model value", () => {
     );
   });
 
-  it("shows a shared Bot's value without a control that would refuse the write", () => {
+  it("opens a shared Bot's value in a read-only dialog and never offers a write", async () => {
+    const onModel = vi.fn(async () => false);
     const view = render(() => (
       <ChatModelValue
         account={account("u2")}
@@ -431,15 +434,33 @@ describe("the Chat's Model value", () => {
         providers={providers}
         vendors={vendors}
         busy={false}
-        onModel={async () => false}
+        onModel={onModel}
       />
     ));
-    const value = view.container.querySelector(".chat-model__value--readonly");
-    if (!value) throw new Error("no read-only value");
+    const value = view.getByRole("button", { name: "GPT-5 · Medium" });
     expect(value.classList.contains("chat-model__value--compact")).toBe(false);
-    expect(value.textContent).toContain("GPT-5 · Medium");
+    expect(value.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(value.getAttribute("aria-expanded")).toBe("false");
     expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
-    expect(view.queryByRole("button")).toBeNull();
+
+    flush(() => fireEvent.click(value));
+    const dialog = document.querySelector<HTMLElement>(".chat-model__readonly-panel");
+    if (!dialog) throw new Error("read-only dialog did not open");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-label")).toBe("Model and thinking level");
+    expect(dialog.textContent).toContain("GPT-5 · Medium");
+    expect(dialog.textContent).toContain("Only the Bot owner can change its Model.");
+    expect(
+      dialog.querySelector("button, input, label, [role='radio'], [role='switch']"),
+    ).toBeNull();
+    expect(onModel).not.toHaveBeenCalled();
+
+    // Escape closes the popover and hands the keyboard back to the value.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(document.querySelector(".chat-model__readonly-panel")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(value));
+    expect(onModel).not.toHaveBeenCalled();
   });
 
   it("shows only Choose model when the current Model is unavailable and another one can run", () => {

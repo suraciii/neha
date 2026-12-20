@@ -7,6 +7,7 @@ import {
   createMemo,
   createSignal,
   createTrackedEffect,
+  createUniqueId,
   onCleanup,
   Show,
 } from "solid-js";
@@ -14,6 +15,7 @@ import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from
 import { t } from "@/shared/i18n";
 import { modelSourceLabel } from "@/shared/lib/models";
 import Icon from "@/shared/ui/Icon";
+import Popover from "@/shared/ui/Popover";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
@@ -51,6 +53,10 @@ export default function ChatModelValue(props: {
 }) {
   const owner = () => props.bot.owner === props.account.id;
   const [saving, setSaving] = createSignal(false);
+  const [readOnlyOpen, setReadOnlyOpen] = createSignal(false);
+  const readOnlyPanelId = createUniqueId();
+  let readOnlyTrigger: HTMLButtonElement | undefined;
+  let readOnlyContent: HTMLDivElement | undefined;
   // The record confirms a pending pair only after the Space accepted the
   // write; before that, the live value can still be the value we started from.
   const [acknowledged, setAcknowledged] = createSignal(false);
@@ -84,6 +90,21 @@ export default function ChatModelValue(props: {
     () => (refused() ? t("bot.model.saveFailed") : null),
     (message) => {
       props.onError?.(message);
+    },
+  );
+  createEffect(
+    () => readOnlyOpen(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => {
+        if (readOnlyOpen()) readOnlyContent?.focus();
+      });
+    },
+  );
+  createEffect(
+    () => owner(),
+    (isOwner) => {
+      if (isOwner) setReadOnlyOpen(false);
     },
   );
   onCleanup(() => props.onError?.(null));
@@ -235,28 +256,66 @@ export default function ChatModelValue(props: {
     void save(current().model, thinking);
   }
 
+  // Closing returns the keyboard to the value only while the popover still
+  // holds it; an outside press has already moved focus where the reader chose.
+  function closeReadOnly(reason?: "escape" | "outside") {
+    const panel = document.getElementById(readOnlyPanelId);
+    const restore = reason === "escape" || panel?.contains(document.activeElement) === true;
+    setReadOnlyOpen(false);
+    if (restore) queueMicrotask(() => readOnlyTrigger?.focus());
+  }
+
   return (
     <div class="chat-model">
       <Show
         when={owner()}
         fallback={
-          <span
-            class={`chat-model__value chat-model__value--readonly${compactReadOnly() ? " chat-model__value--compact" : ""}`}
-            title={compactReadOnly() ? `${value()} — ${readOnlyHint()}` : readOnlyHint()}
-          >
-            <Show when={compactReadOnly()} fallback={value()}>
-              <Icon name="cpu" size="sm" />
-              <span class="sr-only">{value()}</span>
-            </Show>
-            <Show when={currentAvailability()}>
-              {(mark) => (
-                <span class="chat-model__mark">
-                  {" · "}
-                  {mark() === "paused" ? t("settings.providers.paused") : t("model.disabled")}
-                </span>
-              )}
-            </Show>
-          </span>
+          <>
+            <button
+              ref={readOnlyTrigger}
+              class={`chat-model__value chat-model__value--readonly${compactReadOnly() ? " chat-model__value--compact" : ""}`}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={readOnlyOpen() ? "true" : "false"}
+              aria-controls={readOnlyOpen() ? readOnlyPanelId : undefined}
+              title={compactReadOnly() ? `${value()} — ${readOnlyHint()}` : readOnlyHint()}
+              onClick={() => setReadOnlyOpen((open) => !open)}
+            >
+              <Show
+                when={compactReadOnly()}
+                fallback={<span class="chat-model__value-text">{value()}</span>}
+              >
+                <Icon name="cpu" size="sm" />
+                <span class="sr-only">{value()}</span>
+              </Show>
+              <Show when={currentAvailability()}>
+                {(mark) => (
+                  <span class="chat-model__mark">
+                    {" · "}
+                    {mark() === "paused" ? t("settings.providers.paused") : t("model.disabled")}
+                  </span>
+                )}
+              </Show>
+            </button>
+            <Popover
+              anchor={readOnlyTrigger}
+              open={readOnlyOpen()}
+              onClose={closeReadOnly}
+              align="start"
+              placement="above"
+              gap={8}
+              maxWidth={320}
+              role="dialog"
+              label={t("bot.model.picker")}
+              id={readOnlyPanelId}
+              class="chat-model__readonly-panel"
+            >
+              <div class="chat-model__readonly" ref={readOnlyContent} tabindex="-1">
+                <p class="chat-model__readonly-value">{value()}</p>
+                <p class="chat-model__readonly-hint">{readOnlyHint()}</p>
+              </div>
+            </Popover>
+          </>
         }
       >
         <BotModelPicker

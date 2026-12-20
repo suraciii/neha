@@ -40,4 +40,21 @@ describe("BotPanel stylesheet", () => {
   it("leaves the hidden native radio's shape to the shared .sr-only class", () => {
     expect(rulesFor(".bot-model__radio")).toEqual([]);
   });
+
+  it("keeps a chosen Model's phone capsule worded while only compact triggers collapse", () => {
+    const selectors: string[] = [];
+    sheet.root.walkAtRules("media", (media) => {
+      if (!/max-width:\s*560px/.test(media.params)) return;
+      media.walkRules((rule) => {
+        for (const selector of rule.selectors) {
+          if (selector.includes(".bot-model__trigger--capsule")) selectors.push(selector);
+        }
+      });
+    });
+    expect(selectors).toContain(".bot-model__trigger--capsule.bot-model__trigger--compact");
+    expect(selectors).toContain(".bot-model__trigger--capsule.bot-model__trigger--choose");
+    for (const selector of selectors) {
+      expect(selector, selector).toMatch(/--compact|--choose/);
+    }
+  });
 });

@@ -681,27 +681,24 @@
       --settings-inset: var(--sp-4);
     }
 
+    /* Collapse Settings' desktop split head onto the shared phone dialog head:
+       one inline inset, cluster gap, and a natural wrapping borderless title. */
     .settings > .dialog__head {
-      min-height: var(--h-head-page);
-      padding: var(--sp-2);
-      border-bottom: 1px solid var(--line);
-      gap: var(--sp-1);
+      gap: var(--gap-cluster);
+      padding: var(--sp-2) var(--inset-dialog-inline);
     }
 
     .settings > .dialog__head > .dialog__title {
+      display: block;
       flex: 1;
-      height: auto;
+      align-self: center;
       padding: 0;
-      border: 0;
-      border-radius: 0;
+      border-right: 0;
+      background: transparent;
+      font-size: var(--text-lg);
+      line-height: 1.2;
       overflow-wrap: anywhere;
       white-space: normal;
-      line-height: 1.25;
-      background: transparent;
-    }
-
-    .settings > .dialog__head > .dialog__title:first-child {
-      padding-inline-start: var(--sp-4);
     }
 
     /* Back stays the borderless square the nested surfaces share; Close keeps

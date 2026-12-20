@@ -61,6 +61,22 @@ describe("ChatView stylesheet", () => {
     expect(identity.get("height")).toBe("40px");
   });
 
+  it("keeps the phone header on one row and sizes the single Chat More control", () => {
+    const phoneRules = rulesWhere(
+      (rule) =>
+        rule.parent?.type === "atrule" &&
+        /max-width:\s*560px/.test(rule.parent.params) &&
+        rule.selectors.some((selector) => selector === ".chat__head" || selector === ".chat__more"),
+    );
+    const head = phoneRules.find((rule) => rule.selectors.includes(".chat__head"));
+    if (!head) throw new Error("missing phone header rule");
+    expect(declarationsOf(head).get("flex-wrap")).toBe("nowrap");
+    const more = phoneRules.find((rule) => rule.selectors.includes(".chat__more"));
+    if (!more) throw new Error("missing phone More rule");
+    expect(declarationsOf(more).get("width")).toBe("var(--h-ctl-md)");
+    expect(declarationsOf(more).get("height")).toBe("var(--h-ctl-md)");
+  });
+
   it("lets the composer pill own the focus ring instead of stacking a second one", () => {
     const input = declarationsOf(
       ruleFor((rule) => rule.selectors.includes(".composer:focus-within .composer__input")),
