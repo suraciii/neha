@@ -637,9 +637,15 @@ test("the window open handler allows only HTTPS, loopback HTTP, and safe mailto 
     "mailto:user name@example.com",
     "mailto://evil.com",
     "mailto://evil.com?subject=x",
+    "mailto:///evil.com",
     "mailto:/foo",
     "mailto:\\foo",
     "mailto:-foo",
+    "mailto:a@b,-x@y",
+    "mailto:%2Dx@y?subject=1",
+    "mailto:-x@y?subject=1",
+    "mailto:a@b,//x@y",
+    "mailto:a@b,",
     "mailto:user@example.com%0aBcc:x@y.com",
     "mailto:user@example.com%0DBcc:x@y.com",
     "mailto:user@example.com%00",
@@ -650,6 +656,8 @@ test("the window open handler allows only HTTPS, loopback HTTP, and safe mailto 
     "a".repeat(4097),
     "",
     "not a url",
+    "//example.com/a",
+    "///example.com",
     null,
     7,
   ];
@@ -727,4 +735,175 @@ test("a root load failure leaves the trusted error page in place after openRoot"
   assert.deepEqual(ctx.errorTarget, { kind: "root" });
   assert.deepEqual(ctx.rootLoadError, { failedUrl: "https://root.example/login" });
   assert.equal(windows.activeView(), ctx.errorView);
+});
+
+test("a Space commit while the error page is showing restores the real page", () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow();
+  const entry = spaceEntry("https://recovered.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  const other = spaceEntry("https://other.example");
+  other.view = windows.createView(other.url, other, "space", null);
+  ctx.spaces.set(entry.key, entry);
+  ctx.spaces.set(other.key, other);
+  ctx.activeKey = entry.key;
+  ctx.attach(entry.view);
+  failSpace(entry);
+  assert.equal(windows.activeView(), ctx.errorView);
+  assert.deepEqual(ctx.errorTarget, { kind: "space", key: entry.key });
+
+  // A background Space fails and recovers without disturbing the shown error.
+  failSpace(other);
+  assert.deepEqual(other.loadError, { failedUrl: other.url });
+  assert.equal(windows.activeView(), ctx.errorView);
+  other.view.webContents.emit("did-navigate", {}, other.url);
+  assert.equal(other.loadError, undefined);
+  assert.deepEqual(ctx.errorTarget, { kind: "space", key: entry.key });
+  assert.equal(windows.activeView(), ctx.errorView);
+
+  // The failed Space's own page committed again, so the error page yields.
+  entry.view.webContents.emit("did-navigate", {}, entry.url);
+  assert.equal(entry.loadError, undefined);
+  assert.equal(ctx.errorTarget, null);
+  assert.equal(windows.activeView(), entry.view);
+  assert.equal(ctx.mainWindow.children.includes(entry.view), true);
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), false);
+});
+
+test("a root commit while the error page is showing restores the root view", () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow();
+  ctx.rootOrigin = "https://root.example";
+  ctx.rootView = windows.createView("https://root.example/", null, "root");
+  ctx.rootActive = true;
+  ctx.activeKey = null;
+  ctx.attach(ctx.rootView);
+  ctx.rootView.webContents.emit(
+    "did-fail-load",
+    {},
+    -105,
+    "ERR_NAME_NOT_RESOLVED",
+    "https://root.example/login",
+    true,
+  );
+  assert.equal(windows.activeView(), ctx.errorView);
+  assert.deepEqual(ctx.errorTarget, { kind: "root" });
+
+  ctx.rootView.webContents.emit("did-navigate", {}, "https://root.example/account");
+
+  assert.equal(ctx.rootLoadError, null);
+  assert.equal(ctx.errorTarget, null);
+  assert.equal(windows.activeView(), ctx.rootView);
+  assert.equal(ctx.mainWindow.children.includes(ctx.rootView), true);
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), false);
+});
+
+test("retrying a failed Space keeps the error page until the page commits", async () => {
+  const { windows, ctx } = makeWindows();
+  ctx.model = {
+    remotes: [{ url: "https://down.example/", addressMode: "subdomain" }],
+    keepRunningNoticeSeen: false,
+  };
+  windows.createWindow();
+  const entry = spaceEntry("https://down.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  ctx.spaces.set(entry.key, entry);
+  ctx.activeKey = entry.key;
+  ctx.attach(entry.view);
+  failSpace(entry);
+  assert.equal(windows.activeView(), ctx.errorView);
+
+  let finish;
+  entry.view.webContents.loadURL = (url) => {
+    entry.view.webContents.loads.push(url);
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  const retrying = windows.showSpace(entry.key);
+  assert.deepEqual(entry.view.webContents.loads, [entry.url]);
+  assert.equal(windows.activeView(), ctx.errorView, "the error page stays while retrying");
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), true);
+  assert.equal(ctx.mainWindow.children.includes(entry.view), false);
+  assert.deepEqual(ctx.errorTarget, { kind: "space", key: entry.key });
+
+  finish();
+  await retrying;
+
+  assert.equal(ctx.errorTarget, null);
+  assert.equal(windows.activeView(), entry.view);
+  assert.equal(ctx.mainWindow.children.includes(entry.view), true);
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), false);
+});
+
+test("a failed retry keeps the error page in place", async () => {
+  const { windows, ctx } = makeWindows();
+  ctx.model = {
+    remotes: [{ url: "https://down.example/", addressMode: "subdomain" }],
+    keepRunningNoticeSeen: false,
+  };
+  windows.createWindow();
+  const entry = spaceEntry("https://down.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  ctx.spaces.set(entry.key, entry);
+  ctx.activeKey = entry.key;
+  ctx.attach(entry.view);
+  failSpace(entry);
+  const errorLoads = ctx.errorView.webContents.loads.length;
+  entry.view.webContents.loadURL = async (url) => {
+    entry.view.webContents.loads.push(url);
+    entry.view.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", url, true);
+    throw new Error("ERR_CONNECTION_REFUSED");
+  };
+
+  await windows.showSpace(entry.key);
+
+  assert.deepEqual(entry.loadError, { failedUrl: entry.url });
+  assert.deepEqual(ctx.errorTarget, { kind: "space", key: entry.key });
+  assert.equal(windows.activeView(), ctx.errorView);
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), true);
+  assert.equal(ctx.mainWindow.children.includes(entry.view), false);
+  assert.equal(ctx.errorView.webContents.loads.length, errorLoads);
+});
+
+test("retrying a failed root keeps the error page until the page commits", async () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow();
+  ctx.rootOrigin = "https://root.example";
+  ctx.rootView = windows.createView("https://root.example/", null, "root");
+  ctx.rootActive = true;
+  ctx.activeKey = null;
+  ctx.attach(ctx.rootView);
+  ctx.rootView.webContents.emit(
+    "did-fail-load",
+    {},
+    -105,
+    "ERR_NAME_NOT_RESOLVED",
+    "https://root.example/login",
+    true,
+  );
+  assert.equal(windows.activeView(), ctx.errorView);
+
+  let finish;
+  ctx.rootView.webContents.loadURL = (url) => {
+    ctx.rootView.webContents.loads.push(url);
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  const retrying = windows.openRoot("https://root.example", "https://root.example/login", null, {
+    rememberRoot: false,
+  });
+  assert.equal(windows.activeView(), ctx.errorView, "the error page stays while retrying");
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), true);
+  assert.deepEqual(ctx.errorTarget, { kind: "root" });
+
+  finish();
+  await retrying;
+
+  assert.equal(ctx.rootLoadError, null);
+  assert.equal(ctx.errorTarget, null);
+  assert.equal(windows.activeView(), ctx.rootView);
+  assert.equal(ctx.mainWindow.children.includes(ctx.rootView), true);
+  assert.equal(ctx.mainWindow.children.includes(ctx.errorView), false);
 });
