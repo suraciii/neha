@@ -4,18 +4,18 @@
 //! write, and records the approval card the Model waits on.
 
 use neha::id::Id;
-use neha::record::{ApprovalReason, Caution, EventKind};
+use neha::record::ApprovalReason;
 use neha_loop::{LoopError, RecordedCall as LoopCall};
-use serde_json::json;
-
-use crate::run::auto_review::ApprovalGate;
 
 use super::answers::{
     ManagementGate, ManagementReview, created_bots_in_run, management_gate,
     management_review_fallback, space_management_summary,
 };
-use super::call_approval::add_approval_skips;
-use super::recorder::{RunRecorder, record_arguments};
+use super::approval_card::{
+    ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy,
+    record_approval_requested, run_auto_review,
+};
+use super::recorder::RunRecorder;
 
 impl RunRecorder<'_> {
     pub(super) async fn approve_space_management(
@@ -205,127 +205,103 @@ impl RunRecorder<'_> {
         // Auto. Minimal prompts skips routine management itself in the
         // owner's watched solo conversation; a shared or unattended Run keeps
         // its card.
-        let target = if reviewable {
-            match approval_mode {
-                neha::record::ApprovalMode::Auto => {
-                    match crate::run::auto_review::effective_gate(
-                        Some(self.log.deps),
-                        self.log.acting,
-                    )
-                    .await
-                    {
-                        ApprovalGate::Auto(target) => Some(target),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(target) = target {
-            let decision = crate::run::auto_review::review_call(
-                self.log.deps,
+        if reviewable {
+            match run_auto_review(
                 &self.log,
                 self.reasoning_redactor,
-                &target,
                 self.meter.as_deref(),
                 &call.tool,
                 None,
                 &call.arguments,
+                AutoReviewPolicy {
+                    allow_without_target: false,
+                    allow_on_error: false,
+                },
             )
-            .await?;
-            if decision.allows() {
-                let checked = self.log.state().read().map(|state| {
-                    let review = ManagementReview {
-                        state: &state,
-                        acting: self.log.acting,
-                        run: &run,
-                        bot: &bot,
-                        call,
-                        management: &management,
-                        created_bots: &created_bots,
-                        external_taint: self.external_taint,
-                        cwd: self.log.cwd.as_deref(),
-                    };
-                    management_review_fallback(&review, approval_mode, ssh_plan.as_ref())
-                });
-                match checked {
-                    Ok(None) => {
-                        return Ok(neha_loop::Authorization::Allow(
-                            neha_loop::Dispatched::default(),
-                        ));
+            .await?
+            {
+                AutoReviewOutcome::Allow { reviewed } => {
+                    // Only a reviewer Allow reaches an allowed card: the policy
+                    // asks when no reviewer resolves or the review fails.
+                    if reviewed {
+                        let checked = self.log.state().read().map(|state| {
+                            let review = ManagementReview {
+                                state: &state,
+                                acting: self.log.acting,
+                                run: &run,
+                                bot: &bot,
+                                call,
+                                management: &management,
+                                created_bots: &created_bots,
+                                external_taint: self.external_taint,
+                                cwd: self.log.cwd.as_deref(),
+                            };
+                            management_review_fallback(&review, approval_mode, ssh_plan.as_ref())
+                        });
+                        match checked {
+                            Ok(None) => {
+                                return Ok(neha_loop::Authorization::Allow(
+                                    neha_loop::Dispatched::default(),
+                                ));
+                            }
+                            Ok(Some(fresh)) => {
+                                summary = fresh.summary;
+                                rule = fresh.rule;
+                                lasting_scope = fresh.lasting_scope;
+                            }
+                            // The State is unreadable, so the review cannot be
+                            // accepted; the card still waits for the User.
+                            Err(_) => {}
+                        }
                     }
-                    Ok(Some(fresh)) => {
-                        summary = fresh.summary;
-                        rule = fresh.rule;
-                        lasting_scope = fresh.lasting_scope;
-                    }
-                    // The State is unreadable, so the review cannot be
-                    // accepted; the card still waits for the User.
-                    Err(_) => {}
                 }
-            } else {
-                review_reason = decision.reason().map(str::to_owned);
+                AutoReviewOutcome::Ask { reason } => review_reason = reason,
             }
         }
         let index = self.call_index(step, call)?;
-        let approval = Id::new();
-        let recorded_arguments = record_arguments(
-            self.reasoning_redactor,
-            call.server,
-            &call.tool,
-            &call.arguments,
-        )
-        .await;
-        let mut data = json!({
-            "approval": approval,
-            "run": self.log.run,
-            "bot": bot.id,
-            "computer": run.computer.unwrap_or(bot.computer),
-            "chat": run.chat,
-            "acting": self.log.acting,
-            "action": action,
-            "index": index,
-            "step": step,
-            "call": call.call,
-            "tool": call.tool,
-            "arguments": recorded_arguments.as_ref(),
-            "summary": summary,
+        let computer = run.computer.unwrap_or(bot.computer);
+        // An SSH Computer card pins the host key the preflight probe observed
+        // and the exact credential entry and settings it planned for. Execution
+        // compares both before it dials or records anything.
+        let draft = ApprovalCardDraft {
+            rule,
+            lasting_scope: lasting_scope.clone(),
+            lasting_scope_display: lasting_scope,
+            cwd: self.log.cwd.clone(),
+            path_style: Some(self.log.links().path_style(computer)),
+            ssh_host_key_fingerprint: ssh_plan
+                .as_ref()
+                .map(|plan| plan.host_key_fingerprint.clone()),
+            ssh_settings: ssh_plan.as_ref().map(|plan| plan.settings_digest.clone()),
+            review_reason,
             // Every Space management write keeps this reason: the answerability
             // rule and the push audience identify a management card by it. A
             // "Review" card is the user-facing meaning of asking, not a reason
             // value; the taint is what forced the card, not what kind it is.
-            "reason": ApprovalReason::SpaceManagement,
-            "ambiguous": false,
-            "skill": null,
-            "script": null,
-            "script_sha256": null,
-            "rule": rule,
-            "lasting_scope": lasting_scope,
-            "lasting_scope_display": lasting_scope,
-            "grant_folder": null,
-            "cwd": self.log.cwd,
-            "path_style": self
-                .log.links()
-                .path_style(run.computer.unwrap_or(bot.computer)),
-            "cautions": Vec::<Caution>::new(),
-            "decision": self.log.decision(),
-            "expires_at": self.log.expires_at().await?,
-        });
-        if let Some(reason) = review_reason {
-            data["review_reason"] = json!(reason);
-        }
-        // An SSH Computer card pins the host key the preflight probe observed
-        // and the exact credential entry and settings it planned for. Execution
-        // compares both before it dials or records anything.
-        if let Some(plan) = &ssh_plan {
-            data["ssh_host_key_fingerprint"] = json!(plan.host_key_fingerprint);
-            data["ssh_settings"] = json!(plan.settings_digest);
-        }
-        add_approval_skips(&mut data, skipped, handoff);
-        let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
-        self.log.append(drafts).await?;
+            ..ApprovalCardDraft::new(
+                bot.id,
+                computer,
+                run.chat,
+                call.tool.clone(),
+                summary,
+                ApprovalReason::SpaceManagement,
+                Vec::new(),
+            )
+        };
+        record_approval_requested(
+            &self.log,
+            self.reasoning_redactor,
+            ApprovalCardCall {
+                call,
+                step,
+                action,
+                index,
+                skipped,
+                handoff,
+            },
+            draft,
+        )
+        .await?;
         Ok(neha_loop::Authorization::Wait(
             neha_loop::Dispatched::default(),
         ))

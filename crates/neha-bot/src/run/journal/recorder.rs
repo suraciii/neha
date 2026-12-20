@@ -13,7 +13,7 @@ use neha::record::{
     EventDraft, EventKind, QUESTION_CARD_KIND, QuestionRequested, RunPlanned,
 };
 use neha::surface::ThinkingLevel;
-use neha_loop::model::{Message as LoopMessage, ReasoningCapture, Role as LoopRole};
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{LoadToolsCall, MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
     BudgetExceeded, LoadedTools, LoopError, QuestionAnswer, RecordedCall as LoopCall, Recorder,
@@ -21,21 +21,19 @@ use neha_loop::{
 };
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{RunView, State};
-use neha_record::store::ReasoningRow;
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
 use crate::approval::cautions_for_call;
 use crate::memory::{MemoryWrite, plan_memory_with_entries};
 use crate::ports::BotToolFailureStatus;
-use crate::run::auto_review::ApprovalGate;
-use crate::run::redaction::{Scrubbed, sanitize_summary};
 
 use super::RunLog;
 use super::answers::{approval_summary, created_bot_from_output};
 use super::approval::{self, ApprovalPlan};
-use super::call_approval::{
-    add_approval_skips, allow_for_approval, approve_computer_mcp, approve_mcp,
+use super::approval_card::{
+    ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
+    allow_for_approval, record_approval_requested, record_arguments, run_auto_review,
 };
 use super::compaction::{Compactor, mid_run_cut, summary_message};
 use super::mcp::{ToolCatalog, mcp_call_identity_matches};
@@ -101,104 +99,6 @@ pub struct RunRecorder<'a> {
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
     pub instruction: InstructionState,
-}
-
-/// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
-pub trait ReasoningRedactor: Send + Sync {
-    /// Returns the bounded storage row with every applicable secret removed.
-    fn row(
-        &self,
-        capture: ReasoningCapture,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<ReasoningRow, LoopError>> + Send + '_>,
-    >;
-
-    /// Returns `texts` with every Vault value the Run may reach removed.
-    ///
-    /// `None` means the Space cannot name every value the Run's Computer holds,
-    /// so the caller must not send the texts anywhere and asks the User instead.
-    fn review_texts<'a>(
-        &'a self,
-        texts: Vec<String>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
-
-    /// Returns the cleaned display summary, or `None` when it must be
-    /// dropped.
-    ///
-    /// `None` means the text matched a secret the Run must not record, or
-    /// nothing displayable remained, so the caller falls back to its
-    /// deterministic rule summary.
-    fn scrub_summary<'a>(
-        &'a self,
-        text: &'a str,
-        limit: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
-}
-
-/// Sanitizes one free-text display field for the event copy of a call.
-///
-/// Only a built-in call's `summary` (on the tools that accept it) and
-/// `process_start.label` are touched. An MCP server owns its arguments, so
-/// they are returned unchanged. A value that cannot be kept is dropped from
-/// the copy so readers fall back to the deterministic rule summary; the
-/// loop's own call arguments keep their original semantics.
-pub(super) async fn record_arguments<'a>(
-    redactor: Option<&dyn ReasoningRedactor>,
-    server: Option<Id>,
-    tool: &str,
-    arguments: &'a Value,
-) -> std::borrow::Cow<'a, Value> {
-    if server.is_some() {
-        return std::borrow::Cow::Borrowed(arguments);
-    }
-    let summary = neha_loop::tools::takes_summary(tool);
-    let label = tool == neha_loop::tools::PROCESS_START;
-    if !summary && !label {
-        return std::borrow::Cow::Borrowed(arguments);
-    }
-    let Value::Object(entries) = arguments else {
-        return std::borrow::Cow::Borrowed(arguments);
-    };
-    let mut cleaned = Vec::new();
-    if summary && let Some(text) = entries.get("summary").and_then(Value::as_str) {
-        cleaned.push((
-            "summary",
-            scrub_display_text(redactor, text, neha_loop::tools::MAX_SUMMARY_CHARS).await,
-        ));
-    }
-    if label && let Some(text) = entries.get("label").and_then(Value::as_str) {
-        cleaned.push((
-            "label",
-            scrub_display_text(redactor, text, neha_loop::tools::MAX_PROCESS_LABEL_CHARS).await,
-        ));
-    }
-    if cleaned.is_empty() {
-        return std::borrow::Cow::Borrowed(arguments);
-    }
-    let mut entries = entries.clone();
-    for (key, value) in cleaned {
-        match value {
-            Some(value) => {
-                entries.insert(key.to_owned(), Value::String(value));
-            }
-            None => {
-                entries.remove(key);
-            }
-        }
-    }
-    std::borrow::Cow::Owned(Value::Object(entries))
-}
-
-/// Cleans one display string through the Run's Vault redactor, if any.
-async fn scrub_display_text(
-    redactor: Option<&dyn ReasoningRedactor>,
-    text: &str,
-    limit: usize,
-) -> Option<String> {
-    match redactor {
-        Some(redactor) => redactor.scrub_summary(text, limit).await,
-        None => sanitize_summary(text, &Scrubbed::empty(), limit),
-    }
 }
 
 impl RunRecorder<'_> {
@@ -800,10 +700,13 @@ impl Recorder for RunRecorder<'_> {
                 )));
             }
             if tool.computer.is_some() {
-                return approve_computer_mcp(self, step, call, action, &tool, skipped, handoff)
+                return self
+                    .approve_computer_mcp(step, call, action, &tool, skipped, handoff)
                     .await;
             }
-            return approve_mcp(self, step, call, action, &tool, skipped, handoff).await;
+            return self
+                .approve_mcp(step, call, action, &tool, skipped, handoff)
+                .await;
         }
         // One Local Computer shows one first-use card. The other Lanes claim
         // behind it and re-read the first-use state after the answer lands.
@@ -912,76 +815,59 @@ impl Recorder for RunRecorder<'_> {
                 .read()
                 .ok()
                 .map(|state| state.approval_mode(self.log.acting));
-            let target = match mode {
-                Some(neha::record::ApprovalMode::Auto) => {
-                    match crate::run::auto_review::effective_gate(
-                        Some(self.log.deps),
-                        self.log.acting,
-                    )
-                    .await
-                    {
-                        crate::run::auto_review::ApprovalGate::Auto(target) => Some(target),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
             let review_only = card.review_only;
-            if let Some(target) = target {
-                let decision = crate::run::auto_review::review_call(
-                    self.log.deps,
-                    &self.log,
-                    self.reasoning_redactor,
-                    &target,
-                    self.meter.as_deref(),
-                    &call.tool,
-                    None,
-                    &call.arguments,
-                )
-                .await?;
-                match decision {
-                    crate::run::auto_review::ReviewDecision::Allow => {
-                        // The model judged the state the call was planned in. A
-                        // changed approval mode, a newly added explicit Ask rule,
-                        // or a conversation that stopped being an attended solo
-                        // one while it thought wins over that answer: fall through
-                        // and ask the User.
-                        let still_allowed = self.log.state().read().is_ok_and(|state| {
-                            let computer = state.computers.get(&card.computer);
-                            // Another User's Local Computer action is the owner's
-                            // answer alone: a reviewer Model never allows it.
-                            let local_owner_holds = !computer.is_some_and(|view| {
-                                view.kind == "local" && view.owner != self.log.acting
-                            });
-                            let mode_holds = mode == Some(state.approval_mode(self.log.acting));
-                            let ask_rule_holds = state
-                                .runs
-                                .get(&self.log.run)
-                                .zip(state.bots.get(&self.log.bot))
-                                .is_some_and(|(run, bot)| {
-                                    !approval::explicit_ask_rule_matches(
-                                        &state, &self.log, run, bot, call,
-                                    )
-                                });
-                            local_owner_holds && mode_holds && ask_rule_holds
+            match run_auto_review(
+                &self.log,
+                self.reasoning_redactor,
+                self.meter.as_deref(),
+                &call.tool,
+                None,
+                &call.arguments,
+                AutoReviewPolicy {
+                    allow_without_target: review_only,
+                    allow_on_error: review_only,
+                },
+            )
+            .await?
+            {
+                AutoReviewOutcome::Allow { reviewed } => {
+                    if !reviewed {
+                        // No usable reviewer falls back to Standard, which
+                        // allows the action this review-only card was raised to
+                        // double-check.
+                        return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                    }
+                    // The model judged the state the call was planned in. A
+                    // changed approval mode, a newly added explicit Ask rule,
+                    // or a conversation that stopped being an attended solo
+                    // one while it thought wins over that answer: fall through
+                    // and ask the User.
+                    let still_allowed = self.log.state().read().is_ok_and(|state| {
+                        let computer = state.computers.get(&card.computer);
+                        // Another User's Local Computer action is the owner's
+                        // answer alone: a reviewer Model never allows it.
+                        let local_owner_holds = !computer.is_some_and(|view| {
+                            view.kind == "local" && view.owner != self.log.acting
                         });
-                        if still_allowed {
-                            return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
-                        }
-                    }
-                    crate::run::auto_review::ReviewDecision::Ask { reason } => {
-                        review_reason = reason;
-                    }
-                    crate::run::auto_review::ReviewDecision::Error => {
-                        if review_only {
-                            return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
-                        }
+                        let mode_holds = mode == Some(state.approval_mode(self.log.acting));
+                        let ask_rule_holds = state
+                            .runs
+                            .get(&self.log.run)
+                            .zip(state.bots.get(&self.log.bot))
+                            .is_some_and(|(run, bot)| {
+                                !approval::explicit_ask_rule_matches(
+                                    &state, &self.log, run, bot, call,
+                                )
+                            });
+                        local_owner_holds && mode_holds && ask_rule_holds
+                    });
+                    if still_allowed {
+                        return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
                     }
                 }
-            } else if review_only {
-                // No usable reviewer falls back to Standard, which allows the
-                // action this review-only card was raised to double-check.
-                return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                AutoReviewOutcome::Ask { reason } => {
+                    review_reason = reason;
+                }
             }
         }
         match plan {
@@ -992,7 +878,6 @@ impl Recorder for RunRecorder<'_> {
                     Ok(index) => index,
                     Err(error) => return Err(error),
                 };
-                let approval = Id::new();
                 let (skill_id, script_name, script_sha256) = card
                     .dispatched
                     .script
@@ -1008,70 +893,51 @@ impl Recorder for RunRecorder<'_> {
                 // precheck resolved the source when it planned the card, and
                 // dispatch copies from that identifier. A Computer renamed
                 // while the card waits therefore cannot move the bytes to
-                // another host.
-                let transfer_from = card.transfer_from;
-                let recorded_arguments = record_arguments(
+                // another host. A card about an SSH Computer records the
+                // settings it was made for, and a copy's card records the
+                // source end's settings as well, so dispatch compares both
+                // ends before moving bytes.
+                let draft = ApprovalCardDraft {
+                    ambiguous: card.ambiguous,
+                    rule: card.rule,
+                    lasting_scope: card.lasting_scope,
+                    lasting_scope_display: card.lasting_scope_display,
+                    grant_folder: card.grant_folder,
+                    read_grant_folder: card.read_grant_folder,
+                    transfer_from: card.transfer_from,
+                    cwd: card.cwd.clone(),
+                    path_style: Some(card.path_style),
+                    ssh_settings: card.ssh_settings,
+                    transfer_from_settings: card.transfer_from_settings,
+                    skill: skill_id,
+                    script: script_name,
+                    script_sha256,
+                    review_reason: review_reason.clone(),
+                    outgoing_draft: card.outgoing_draft.clone(),
+                    ..ApprovalCardDraft::new(
+                        card.bot,
+                        card.computer,
+                        card.chat,
+                        call.tool.clone(),
+                        approval_summary(call, card.cwd.as_deref(), card.path_style),
+                        card.reason,
+                        cautions_for_call(&call.tool, &call.arguments),
+                    )
+                };
+                record_approval_requested(
+                    &self.log,
                     self.reasoning_redactor,
-                    call.server,
-                    &call.tool,
-                    &call.arguments,
+                    ApprovalCardCall {
+                        call,
+                        step,
+                        action,
+                        index,
+                        skipped,
+                        handoff,
+                    },
+                    draft,
                 )
-                .await;
-                let mut data = json!({
-                    "approval": approval,
-                    "run": self.log.run,
-                    "bot": card.bot,
-                    "computer": card.computer,
-                    "chat": card.chat,
-                    "acting": self.log.acting,
-                    "action": action,
-                    "index": index,
-                    "step": step,
-                    "call": call.call,
-                    "tool": call.tool,
-                    "arguments": recorded_arguments.as_ref(),
-                    "summary": approval_summary(call, card.cwd.as_deref(), card.path_style),
-                    "reason": card.reason,
-                    "ambiguous": card.ambiguous,
-                    "skill": skill_id,
-                    "script": script_name,
-                    "script_sha256": script_sha256,
-                    "rule": card.rule,
-                    "lasting_scope": card.lasting_scope,
-                    "lasting_scope_display": card.lasting_scope_display,
-                    "grant_folder": card.grant_folder,
-                    "read_grant_folder": card.read_grant_folder,
-                    "cwd": card.cwd,
-                    "path_style": card.path_style,
-                    "cautions": cautions_for_call(&call.tool, &call.arguments),
-                    "decision": self.log.decision(),
-                    "expires_at": self.log.expires_at().await?,
-                });
-                if let Some(reason) = &review_reason {
-                    data["review_reason"] = json!(reason);
-                }
-                if let Some(source) = transfer_from {
-                    data["transfer_from"] = json!(source);
-                }
-                // A card about an SSH Computer records the settings it was
-                // made for. Dispatch compares the digest with the target as
-                // it is then, so a change while the card waited refuses the
-                // action instead of reaching another directory or host.
-                if let Some(settings) = card.ssh_settings {
-                    data["ssh_settings"] = json!(settings);
-                }
-                // A copy's card records the source end's settings as well:
-                // dispatch reads through the source runtime it binds, so the
-                // other end must be sealed for the same moment.
-                if let Some(settings) = card.transfer_from_settings {
-                    data["transfer_from_settings"] = json!(settings);
-                }
-                if let Some(draft) = &card.outgoing_draft {
-                    data["outgoing_draft"] = json!(draft);
-                }
-                add_approval_skips(&mut data, skipped, handoff);
-                let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
-                self.log.append(drafts).await?;
+                .await?;
                 if let Some(claim) = claim {
                     claim.keep();
                 }
@@ -1733,36 +1599,30 @@ impl Recorder for RunRecorder<'_> {
                 "The user denied this action. Do not retry it; continue without it.".to_owned(),
             ));
         }
-        let ApprovalGate::Auto(target) =
-            crate::run::auto_review::effective_gate(Some(self.log.deps), self.log.acting).await
-        else {
-            return Ok(neha_loop::Authorization::Allow(
-                neha_loop::Dispatched::default(),
-            ));
-        };
-        let decision = crate::run::auto_review::review_call(
-            self.log.deps,
+        match run_auto_review(
             &self.log,
             self.reasoning_redactor,
-            &target,
             self.meter.as_deref(),
             &call.tool,
             None,
             &call.arguments,
+            AutoReviewPolicy {
+                allow_without_target: true,
+                allow_on_error: true,
+            },
         )
-        .await?;
-        match decision {
-            crate::run::auto_review::ReviewDecision::Ask { reason } => {
+        .await?
+        {
+            AutoReviewOutcome::Ask { reason } => {
                 self.write_review_card(step, call, action, skipped, handoff, reason.as_deref())
                     .await?;
                 Ok(neha_loop::Authorization::Wait(
                     neha_loop::Dispatched::default(),
                 ))
             }
-            crate::run::auto_review::ReviewDecision::Allow
-            | crate::run::auto_review::ReviewDecision::Error => Ok(
-                neha_loop::Authorization::Allow(neha_loop::Dispatched::default()),
-            ),
+            AutoReviewOutcome::Allow { .. } => Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            )),
         }
     }
 

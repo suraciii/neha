@@ -4,15 +4,14 @@
 //! Memory or Standing Work call waits on.
 
 use neha::id::Id;
-use neha::record::EventKind;
 use neha_loop::{LoopError, RecordedCall as LoopCall};
-use serde_json::json;
-
-use crate::run::auto_review::ApprovalGate;
 
 use super::approval;
-use super::call_approval::add_approval_skips;
-use super::recorder::{RunRecorder, record_arguments};
+use super::approval_card::{
+    ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy,
+    record_approval_requested, run_auto_review,
+};
+use super::recorder::RunRecorder;
 
 impl RunRecorder<'_> {
     /// Reviews a tainted Standing Work write and waits when review asks.
@@ -62,47 +61,33 @@ impl RunRecorder<'_> {
         // reviewer and fails closed to the card on error. Minimal prompts
         // skips only where `minimal_prompts_may_skip` admits the Run above.
         let ask_tainted_write = create_or_update;
-        let deps = self.log.deps;
-        let target = match mode {
-            Some(neha::record::ApprovalMode::Auto) => {
-                match crate::run::auto_review::effective_gate(Some(deps), self.log.acting).await {
-                    ApprovalGate::Auto(target) => Some(target),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let Some(target) = target else {
-            if ask_tainted_write {
-                // No reviewer: the User answers the tainted write directly.
-                self.write_review_card(step, call, action, skipped, handoff, None)
-                    .await?;
-                return Ok(Some(neha_loop::Authorization::Wait(
-                    neha_loop::Dispatched::default(),
-                )));
-            }
-            return Ok(None);
-        };
-        let decision = crate::run::auto_review::review_call(
-            self.log.deps,
+        match run_auto_review(
             &self.log,
             self.reasoning_redactor,
-            &target,
             self.meter.as_deref(),
             &call.tool,
             None,
             &call.arguments,
+            AutoReviewPolicy {
+                // No reviewer falls back to Standard: a create or update
+                // still asks the User, while a routine Standing Work call
+                // keeps running. A reviewer that asked or could not answer
+                // always leaves the card.
+                allow_without_target: !ask_tainted_write,
+                allow_on_error: false,
+            },
         )
-        .await?;
-        if decision.allows() {
-            return Ok(None);
+        .await?
+        {
+            AutoReviewOutcome::Allow { .. } => Ok(None),
+            AutoReviewOutcome::Ask { reason } => {
+                self.write_review_card(step, call, action, skipped, handoff, reason.as_deref())
+                    .await?;
+                Ok(Some(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                )))
+            }
         }
-
-        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
-            .await?;
-        Ok(Some(neha_loop::Authorization::Wait(
-            neha_loop::Dispatched::default(),
-        )))
     }
 
     /// Writes one Auto review card for a call the reviewer wants the User to
@@ -134,47 +119,34 @@ impl RunRecorder<'_> {
             (bot.id, computer, self.log.links().path_style(computer))
         };
         let index = self.call_index(step, call)?;
-        let approval = Id::new();
-        let recorded_arguments = record_arguments(
+        let draft = ApprovalCardDraft {
+            cwd: self.log.cwd.clone(),
+            path_style: Some(path_style),
+            review_reason: reason.map(str::to_owned),
+            ..ApprovalCardDraft::new(
+                bot,
+                computer,
+                self.log.chat,
+                call.tool.clone(),
+                call.tool.clone(),
+                neha::record::ApprovalReason::Review,
+                Vec::new(),
+            )
+        };
+        record_approval_requested(
+            &self.log,
             self.reasoning_redactor,
-            call.server,
-            &call.tool,
-            &call.arguments,
+            ApprovalCardCall {
+                call,
+                step,
+                action,
+                index,
+                skipped,
+                handoff,
+            },
+            draft,
         )
-        .await;
-        let mut data = json!({
-            "approval": approval,
-            "run": self.log.run,
-            "bot": bot,
-            "computer": computer,
-            "chat": self.log.chat,
-            "acting": self.log.acting,
-            "action": action,
-            "index": index,
-            "step": step,
-            "call": call.call,
-            "tool": call.tool,
-            "arguments": recorded_arguments.as_ref(),
-            "summary": call.tool,
-            "reason": neha::record::ApprovalReason::Review,
-            "ambiguous": false,
-            "rule": null,
-            "lasting_scope": null,
-            "lasting_scope_display": null,
-            "grant_folder": null,
-            "cwd": self.log.cwd,
-            "path_style": path_style,
-            "cautions": Vec::<neha::record::Caution>::new(),
-            "decision": self.log.decision(),
-            "expires_at": self.log.expires_at().await?,
-        });
-        if let Some(reason) = reason {
-            data["review_reason"] = json!(reason);
-        }
-        add_approval_skips(&mut data, skipped, handoff);
-        self.log
-            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
-            .await?;
+        .await?;
 
         Ok(())
     }
