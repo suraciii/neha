@@ -169,6 +169,24 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   }
 
   /**
+   * Clears a matching trusted error state after its target commits a page, and
+   * puts the real view back when the error page was covering it.
+   * @param {{ kind: "space", key: string } | { kind: "root" }} target
+   */
+  function clearLoadErrorFor(target) {
+    const current = ctx.errorTarget;
+    if (!current || current.kind !== target.kind) return;
+    if (target.kind === "space" && (current.kind !== "space" || current.key !== target.key)) {
+      return;
+    }
+    ctx.errorTarget = null;
+    if (target.kind === "root") ctx.rootLoadError = null;
+    if (!ctx.mainWindow) return;
+    const active = activeView();
+    if (active && active !== ctx.errorView && ctx.liveView(active)) ctx.attach(active);
+  }
+
+  /**
    * Whether a Space's failure already left a readable error on screen.
    * @param {SpaceEntry} entry
    */
@@ -640,6 +658,11 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         },
       );
     }
+    if (kind === "root") {
+      contents.on("did-navigate", (/** @type {any} */ _event, /** @type {unknown} */ next) =>
+        noteRootPage(next),
+      );
+    }
     contents.on(
       "did-fail-load",
       (
@@ -667,8 +690,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // neither settles the address nor marks the Space online.
     if (typeof url === "string" && url.startsWith("data:")) return;
     const shownOrigin = selection.originKey(url);
-    if (shownOrigin === null) return;
+    if (shownOrigin === null || shownOrigin === "null") return;
     delete entry.loadError;
+    clearLoadErrorFor({ kind: "space", key: entry.key });
     // The root sign-in page is a page for this Space, but it is not the Space's
     // origin. Keep the saved address, its cookies, and its saved row bound to the
     // Space; a root page must never settle into another entry.
@@ -685,6 +709,18 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     entry.origin = shownOrigin;
     const settled = selection.settledRemoteUrl(ctx.model, url);
     if (settled && selection.originKey(settled) === shownOrigin) ctx.settleEntry(entry, settled);
+  }
+
+  /**
+   * Clears the deployment root's failure once its page commits.
+   * @param {unknown} url
+   */
+  function noteRootPage(url) {
+    if (typeof url === "string" && url.startsWith("data:")) return;
+    const origin = selection.originKey(url);
+    if (origin === null || origin === "null") return;
+    ctx.rootLoadError = null;
+    clearLoadErrorFor({ kind: "root" });
   }
 
   /**
@@ -753,22 +789,30 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     if (/%0a|%0d|%00/i.test(raw)) return false;
     if (url.hostname !== "" || url.port !== "") return false;
     const path = url.pathname;
-    if (path.startsWith("/") || path.startsWith("\\") || path.startsWith("-")) return false;
-    if (url.search.length > 1) return true;
-    if (path === "") return false;
-    return path.split(",").every((recipient) => {
+    if (path.startsWith("/") || path.startsWith("\\")) return false;
+    if (path === "") return url.search.length > 1;
+    const recipients = [];
+    for (const recipient of path.split(",")) {
       let decoded;
       try {
         decoded = decodeURIComponent(recipient);
       } catch {
         return false;
       }
-      return (
-        decoded.includes("@") &&
-        !/\s/.test(decoded) &&
-        !EXTERNAL_LINK_CONTROL_CHARACTERS.test(decoded)
-      );
-    });
+      if (
+        decoded === "" ||
+        decoded.startsWith("-") ||
+        decoded.startsWith("/") ||
+        decoded.startsWith("\\") ||
+        /\s/.test(decoded) ||
+        EXTERNAL_LINK_CONTROL_CHARACTERS.test(decoded)
+      ) {
+        return false;
+      }
+      recipients.push(decoded);
+    }
+    if (url.search.length > 1) return true;
+    return recipients.every((decoded) => decoded.includes("@"));
   }
 
   /**
@@ -1027,16 +1071,22 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.rootView = ctx.createView(`${root}/`, null, "root");
       ctx.rootOrigin = root;
     }
+    const retryingError =
+      ctx.errorTarget?.kind === "root" && Boolean(ctx.errorView && ctx.liveView(ctx.errorView));
     ctx.rootReturnKey = returnKey;
     ctx.launcherReturnKey = null;
     ctx.rootActive = true;
     ctx.activeKey = null;
-    clearLoadError();
-    ctx.attach(ctx.rootView);
+    if (!retryingError) {
+      clearLoadError();
+      ctx.attach(ctx.rootView);
+    }
     ctx.applyWindowTitle();
     ctx.installMenu();
     try {
       await ctx.rootView.webContents.loadURL(target.href);
+      ctx.rootLoadError = null;
+      clearLoadErrorFor({ kind: "root" });
     } catch (error) {
       // The root client canonicalizes its login URL with history.replaceState
       // while the first document is still loading. Electron reports that
@@ -1279,14 +1329,20 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       entry.url = handoff;
       entry.origin = key;
     }
+    const view = entry.view;
+    if (!view) throw new Error("the Space view is unavailable");
+    const retryingError =
+      ctx.errorTarget?.kind === "space" &&
+      ctx.errorTarget.key === entry.key &&
+      Boolean(ctx.errorView && ctx.liveView(ctx.errorView));
     entry.lastUsed = Date.now();
     ctx.rootActive = false;
     ctx.activeKey = key;
     ctx.launcherReturnKey = null;
-    const view = entry.view;
-    if (!view) throw new Error("the Space view is unavailable");
-    clearLoadError();
-    ctx.attach(view);
+    if (!retryingError) {
+      clearLoadError();
+      ctx.attach(view);
+    }
     // A hidden Space may have reached the root sign-in while another Space was
     // on screen. Returning to it moves that sign-in into the independent root
     // view before the root can hand a code back.
@@ -1312,6 +1368,8 @@ module.exports = function createWindows({ ctx, electron, lib }) {
           fragment === null ? target : initialLoadUrl(target, fragment),
           handoffUrl === null ? undefined : { httpReferrer: `${handoffRoot}/` },
         );
+        delete entry.loadError;
+        clearLoadErrorFor({ kind: "space", key: entry.key });
       } catch (error) {
         // The root redirect was prevented before the Space loaded it. The root
         // view owns the rest of that navigation now. A Console handoff may still

@@ -19,18 +19,30 @@ function isSafeMailto(parsed: URL, raw: string): boolean {
   if (/%0a|%0d|%00/i.test(raw)) return false;
   if (parsed.hostname !== "" || parsed.port !== "") return false;
   const path = parsed.pathname;
-  if (path.startsWith("/") || path.startsWith("\\") || path.startsWith("-")) return false;
-  if (parsed.search.length > 1) return true;
-  if (path === "") return false;
-  return path.split(",").every((recipient) => {
+  if (path.startsWith("/") || path.startsWith("\\")) return false;
+  if (path === "") return parsed.search.length > 1;
+  const recipients: string[] = [];
+  for (const recipient of path.split(",")) {
     let decoded: string;
     try {
       decoded = decodeURIComponent(recipient);
     } catch {
       return false;
     }
-    return decoded.includes("@") && !/\s/.test(decoded) && !CONTROL_CHARACTERS.test(decoded);
-  });
+    if (
+      decoded === "" ||
+      decoded.startsWith("-") ||
+      decoded.startsWith("/") ||
+      decoded.startsWith("\\") ||
+      /\s/.test(decoded) ||
+      CONTROL_CHARACTERS.test(decoded)
+    ) {
+      return false;
+    }
+    recipients.push(decoded);
+  }
+  if (parsed.search.length > 1) return true;
+  return recipients.every((decoded) => decoded.includes("@"));
 }
 
 export function externalLink(url: unknown): string | null {
