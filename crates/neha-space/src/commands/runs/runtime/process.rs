@@ -161,6 +161,7 @@ pub(crate) fn background_start_refusal(
     match run.origin {
         neha::record::RunOrigin::User
         | neha::record::RunOrigin::BoardTask
+        | neha::record::RunOrigin::SubagentDelivery
         | neha::record::RunOrigin::ProcessEvent => {}
         neha::record::RunOrigin::StandingWork => {
             return Some(
@@ -168,7 +169,7 @@ pub(crate) fn background_start_refusal(
                     .to_owned(),
             );
         }
-        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+        neha::record::RunOrigin::Subagent => {
             return Some(
                 "this Run was started by a Subagent, so it cannot own a background process that outlives it"
                     .to_owned(),
@@ -176,18 +177,44 @@ pub(crate) fn background_start_refusal(
         }
     }
     let bot = state.bots.get(&bot_id)?;
-    if target != bot.computer {
-        return Some(
-            "a background process can start only on the Bot's own Home Computer, not on a Granted Computer"
-                .to_owned(),
-        );
-    }
-    let kind = state.computers.get(&target)?.kind.clone();
+    let computer = state.computers.get(&target)?;
+    let kind = computer.kind.clone();
     if kind == "ssh" {
         return Some(
             "an SSH Computer cannot keep a background process; run it on a Local or Hosted Computer this Space hosts"
                 .to_owned(),
         );
+    }
+    if target != bot.computer {
+        // A Granted Computer hosts a lasting process only when the owner
+        // permanently allowed this Bot there and the Conversation is still the
+        // owner's alone: a Grant has no standing in a shared container, and a
+        // Group's run-scoped first-use answer cannot outlive its Run.
+        if kind != "local" || !state.has_computer_grant(target, bot_id) {
+            return Some(
+                "a background process can start only on the Bot's own Home Computer, or on a Local Computer granted to it"
+                    .to_owned(),
+            );
+        }
+        if acting != bot.owner || computer.owner != acting {
+            return Some(
+                "a background process on a granted Computer can start only for the Computer's owner"
+                    .to_owned(),
+            );
+        }
+        if !neha_record::state::is_solo_owner_container(state, run.chat, acting) {
+            return Some(
+                "a background process on a granted Computer can start only in the owner's private conversation"
+                    .to_owned(),
+            );
+        }
+        if !state.first_use_allowed(bot_id, acting, target) {
+            return Some(
+                "this Bot has not been allowed on this granted Local Computer for good; a background process outlives the Run, so allow the Bot on this Computer for good first"
+                    .to_owned(),
+            );
+        }
+        return None;
     }
     if kind == "local"
         && state.local_run_allowed(run_id)
@@ -263,8 +290,9 @@ impl RedactingRuntime<'_> {
             return ActionResult::failed(reason);
         }
         let starting = matches!(call, neha_computer::ProcessCall::Start { .. });
-        // Whether this call starts a background process. Only a main Run on
-        // the Bot's own Home Computer may do so; the eligibility branch below
+        // Whether this call starts a background process. The eligibility
+        // branch below allows a main Run on the Bot's Home Computer or, with
+        // the owner's permanent consent, on a granted Local Computer, and
         // answers with the exact reason when it may not.
         let starting_background = matches!(
             &call,

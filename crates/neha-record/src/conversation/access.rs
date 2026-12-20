@@ -11,7 +11,16 @@ use crate::state::State;
 use super::Error;
 
 /// Checks that the User may use the Bot a Group member names.
-pub fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Result<(), Error> {
+///
+/// A Personal Model may join a solo Group, which keeps the Owner's private
+/// trust, but not a shared Group: sharing the container refuses the Model at
+/// the Run boundary too, so adding one there would only strand the Bot.
+pub fn require_group_bot_access(
+    state: &State,
+    bot: Id,
+    user: Id,
+    shared: bool,
+) -> Result<(), Error> {
     let bot_view = state
         .bots
         .get(&bot)
@@ -26,9 +35,9 @@ pub fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Result<(), 
             bot_view.name
         )));
     }
-    if state.bot_uses_personal_model(bot_view) {
+    if shared && state.bot_uses_personal_model(bot_view) {
         return Err(Error::invalid_argument(format!(
-            "{} uses a Personal Model and cannot join a Group; switch it to a Space or Deployment Model first",
+            "{} uses a Personal Model and cannot join a shared Group; switch it to a Space or Deployment Model first",
             bot_view.name
         )));
     }

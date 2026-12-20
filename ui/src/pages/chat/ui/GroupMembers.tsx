@@ -29,6 +29,10 @@ interface GroupMembersProps {
     subscription: "mentions" | "new_threads",
   ) => Promise<string | null>;
   onOpenThreads: () => void;
+  // Optional navigation to a Bot's memory or model settings. Callers without
+  // the route see the same notice pointing to those settings.
+  onOpenBotMemory?: (botId: string) => void;
+  onOpenBotModel?: (botId: string) => void;
   onClose: () => void;
 }
 
@@ -89,6 +93,34 @@ export default function GroupMembers(props: GroupMembersProps) {
     props.group.members.some(
       (known) => known.member.kind === "user" && known.member.id !== props.account.id,
     );
+  // The Bots this add already affects or is about to affect: current Bot
+  // members and the Bot chosen in the picker.
+  const involvedBots = () => {
+    const ids = [
+      ...props.group.members.flatMap((known) =>
+        known.member.kind === "bot" ? [known.member.id] : [],
+      ),
+      ...(bot() === "" ? [] : [bot()]),
+    ];
+    return [...new Set(ids)]
+      .map((id) => botOf(id))
+      .filter((known): known is Bot => known !== undefined);
+  };
+  const sharedMemoryBots = () => {
+    if (!groupShared()) return [];
+    return involvedBots().filter(
+      (known) =>
+        known.owner === props.account.id &&
+        known.primary !== true &&
+        (known.owner_memory_count ?? 0) > 0,
+    );
+  };
+  const sharedPersonalModelBots = () => {
+    if (!groupShared()) return [];
+    return involvedBots().filter(
+      (known) => known.owner === props.account.id && known.uses_personal_model === true,
+    );
+  };
   const canManage = () => canManageGroup(props.group, props.account);
   // Outside-Space invitations need a Space Owner or Admin who also manages the
   // Group, matching the Host's invitation write authority.
@@ -401,6 +433,46 @@ export default function GroupMembers(props: GroupMembersProps) {
           <p class="field__hint" data-local-bot-note>
             {t("collaboration.localBotNote")}
           </p>
+        </Show>
+        <Show when={!props.soloLocal}>
+          <For each={sharedMemoryBots()}>
+            {(known) => (
+              <p class="field__hint" data-shared-memory-note data-bot-id={known.id}>
+                <Show when={sharedMemoryBots().length > 1}>
+                  <strong>{botName(known.id)}: </strong>
+                </Show>
+                {props.onOpenBotMemory
+                  ? t("bot.share.memoryNote", { count: known.owner_memory_count ?? 0 })
+                  : t("bot.share.memoryNoteWhere", {
+                      count: known.owner_memory_count ?? 0,
+                    })}
+                <Show when={props.onOpenBotMemory}>
+                  {" "}
+                  <Button variant="link" onClick={() => props.onOpenBotMemory?.(known.id)}>
+                    {t("bot.share.memoryAction")}
+                  </Button>
+                </Show>
+              </p>
+            )}
+          </For>
+          <For each={sharedPersonalModelBots()}>
+            {(known) => (
+              <p class="field__hint" data-shared-personal-model-note data-bot-id={known.id}>
+                <Show when={sharedPersonalModelBots().length > 1}>
+                  <strong>{botName(known.id)}: </strong>
+                </Show>
+                {props.onOpenBotModel
+                  ? t("bot.share.personalModelNote")
+                  : t("bot.share.personalModelNoteWhere")}
+                <Show when={props.onOpenBotModel}>
+                  {" "}
+                  <Button variant="link" onClick={() => props.onOpenBotModel?.(known.id)}>
+                    {t("bot.share.switchModel")}
+                  </Button>
+                </Show>
+              </p>
+            )}
+          </For>
         </Show>
         <Show when={!props.soloLocal}>
           <Show when={props.group.everyone}>

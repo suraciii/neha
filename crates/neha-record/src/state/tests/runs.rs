@@ -5478,3 +5478,216 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
         assert_eq!(legacy_error_code(text), None, "{text}");
     }
 }
+
+#[test]
+fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_steer() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let view = || {
+        let mut view: crate::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.allow_silent = true;
+        view
+    };
+    let action: crate::state::ActionView = serde_json::from_value(serde_json::json!({
+        "id": Id::new(),
+        "step": 1,
+        "tool": "shell",
+        "arguments": {"command": "true"},
+        "status": "succeeded",
+        "output": "ok",
+        "truncated": false,
+        "omitted_bytes": 0,
+    }))
+    .unwrap();
+    for (origin, expected) in [
+        (neha::record::RunOrigin::StandingWork, true),
+        (neha::record::RunOrigin::User, false),
+    ] {
+        let mut run_view = view();
+        run_view.origin = origin;
+        run_view.actions.push(action.clone());
+        state.runs.insert(run, run_view);
+        assert!(
+            state.run_has_visible_side_effect(run),
+            "the shell action is a visible side effect"
+        );
+        assert_eq!(
+            state.run_may_end_silently(run),
+            expected,
+            "only a StandingWork check ignores the tool side effect"
+        );
+    }
+    // An explicit steer still makes a StandingWork check audible.
+    let mut run_view = view();
+    run_view.origin = neha::record::RunOrigin::StandingWork;
+    run_view.actions.push(action);
+    state.runs.insert(run, run_view);
+    state.addressed_by_steer_runs.insert(run);
+    assert!(!state.run_may_end_silently(run));
+}
+
+#[test]
+fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
+    use neha::record::{RunOrigin, StandingTrigger};
+
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let message = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": message,
+                "chat": chat,
+                "text": "look at this",
+                "run": Id::new(),
+            }),
+            10,
+        ))
+        .unwrap();
+    let parent = Id::new();
+    let mut data = run_data(chat, bot, parent);
+    data["message"] = serde_json::json!(message);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            11,
+        ))
+        .unwrap();
+    assert!(state.hot.runs[&parent].origin_attended);
+    assert!(state.hot.attended_runs.contains(&parent));
+
+    let child = Id::new();
+    let mut child_data = run_data(chat, bot, child);
+    child_data["origin"] = serde_json::json!("subagent");
+    child_data["subagent"] = serde_json::json!(Id::new());
+    child_data["subagent_parent"] = serde_json::json!(parent);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            child_data,
+            12,
+        ))
+        .unwrap();
+    assert!(state.hot.runs[&child].origin_attended);
+
+    // A Schedule owner's Standing Work is captured at enqueue and inherited
+    // through the Subagent chain.
+    let work = Id::new();
+    state.hot.standing_work.insert(
+        work,
+        crate::state::StandingWorkView {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Daily".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+            prompt: "check".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::from_i64(13).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let schedule_run = Id::new();
+    let mut schedule_data = run_data(chat, bot, schedule_run);
+    schedule_data["origin"] = serde_json::json!("standing_work");
+    schedule_data["standing_work"] = serde_json::json!(work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            schedule_data,
+            13,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.hot.runs[&schedule_run].origin_standing_work,
+        Some(work)
+    );
+    assert!(!state.hot.runs[&schedule_run].origin_attended);
+
+    let schedule_child = Id::new();
+    let mut schedule_child_data = run_data(chat, bot, schedule_child);
+    schedule_child_data["origin"] = serde_json::json!("subagent");
+    schedule_child_data["subagent"] = serde_json::json!(Id::new());
+    schedule_child_data["subagent_parent"] = serde_json::json!(schedule_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            schedule_child_data,
+            14,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.hot.runs[&schedule_child].origin_standing_work,
+        Some(work)
+    );
+
+    // A Board Task created in a tainted Run starts its claiming Run external
+    // and tainted from enqueue on.
+    let tainted_run = Id::new();
+    let mut tainted_data = run_data(chat, bot, tainted_run);
+    tainted_data["origin"] = serde_json::json!("board_task");
+    tainted_data["external_taint"] = serde_json::json!(true);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            tainted_data,
+            15,
+        ))
+        .unwrap();
+    let queued = &state.hot.runs[&tainted_run];
+    assert_eq!(queued.origin, RunOrigin::BoardTask);
+    assert_eq!(queued.tainted, Some(true));
+    assert_eq!(queued.external_taint, Some(true));
+    assert!(queued.origin_attended);
+}

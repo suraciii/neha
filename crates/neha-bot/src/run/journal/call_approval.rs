@@ -146,7 +146,8 @@ impl RunRecorder<'_> {
             let read_only =
                 mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
             let approval_mode = state.approval_mode(self.log.acting);
-            let may_skip = approval::minimal_prompts_may_skip(&state, run);
+            let may_skip =
+                approval::minimal_prompts_may_skip_with_taint(&state, run, self.external_taint);
             let plugin_meta = server.plugin.map(|plugin| {
                 state
                     .plugins
@@ -225,6 +226,7 @@ impl RunRecorder<'_> {
             allowed = false;
         }
         let mut review_reason = None;
+        let mut review_unavailable = false;
         let mut review_card = false;
         let would_ask = !allowed;
         // A tainted Run's first read from a new Server is review-only under Auto:
@@ -280,12 +282,16 @@ impl RunRecorder<'_> {
                         }
                     }
                 }
-                AutoReviewOutcome::Ask { reason } => {
+                AutoReviewOutcome::Ask {
+                    reason,
+                    review_unavailable: unavailable,
+                } => {
                     if review_only {
                         allowed = false;
                         review_card = true;
                     }
                     review_reason = reason;
+                    review_unavailable = unavailable;
                 }
             }
         }
@@ -313,6 +319,7 @@ impl RunRecorder<'_> {
             server: Some(tool.server),
             path_style: Some(neha::folder::PathStyle::Posix),
             review_reason,
+            review_unavailable,
             outgoing_draft,
             ..ApprovalCardDraft::new(
                 bot,
@@ -516,7 +523,6 @@ impl RunRecorder<'_> {
                 self.log.acting,
             );
             let approval_mode = state.approval_mode(self.log.acting);
-            let may_skip = approval::minimal_prompts_may_skip(&state, &run);
             // The external level, not the aggregate one: reading this machine's
             // own shell, files, or screen never makes a later Computer MCP call
             // ask, while content from outside the Space's own Hosted and Local
@@ -527,6 +533,7 @@ impl RunRecorder<'_> {
                     &run,
                     cold_outside.as_ref(),
                 );
+            let may_skip = approval::minimal_prompts_may_skip_with_taint(&state, &run, external);
             (
                 view.clone(),
                 run.chat,
@@ -602,6 +609,7 @@ impl RunRecorder<'_> {
         // attached; a review-only error or unavailable reviewer falls back to
         // Standard and runs the call, while a consequential card fails closed.
         let mut review_reason = None;
+        let mut review_unavailable = false;
         if reviewable {
             match run_auto_review(
                 &self.log,
@@ -687,8 +695,12 @@ impl RunRecorder<'_> {
                         }
                     }
                 }
-                AutoReviewOutcome::Ask { reason } => {
+                AutoReviewOutcome::Ask {
+                    reason,
+                    review_unavailable: unavailable,
+                } => {
                     review_reason = reason;
+                    review_unavailable = unavailable;
                 }
             }
         }
@@ -703,6 +715,7 @@ impl RunRecorder<'_> {
             server: Some(tool.server),
             path_style: Some(neha::folder::PathStyle::Posix),
             review_reason,
+            review_unavailable,
             ..ApprovalCardDraft::new(
                 self.log.bot,
                 computer.id,

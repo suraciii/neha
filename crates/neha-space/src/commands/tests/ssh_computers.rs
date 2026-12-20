@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neha::error::ErrorCode;
-use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
+use neha::record::{ComputerSharing, LocalExecutionPolicy, SshAuthKind, SshComputerConfig};
 use neha::surface::SshAuthInput;
 use neha::surface::{CommandCall, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate};
 use serde_json::json;
@@ -745,6 +745,205 @@ async fn a_re_test_reports_the_recorded_state_and_an_update_forgets_the_connecti
         error.message().contains("already has those settings"),
         "{}",
         error.message()
+    );
+}
+
+#[tokio::test]
+async fn moving_an_ssh_endpoint_resets_an_allowed_policy_to_ask_every() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let other = MockSshServer::start().await;
+
+    let allowed = fixture
+        .command(CommandCall::ComputerExecutionPolicySet {
+            computer: view.id,
+            policy: LocalExecutionPolicy::Allow,
+        })
+        .await
+        .unwrap();
+    assert_eq!(allowed.result["execution_policy"], "allow");
+
+    // A changed port and host key move the Computer to another host; the
+    // owner's earlier consent does not travel with the settings.
+    let command_id = Id::new();
+    let context = fixture.space.context();
+    let update = || {
+        CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            port: Some(other.port()),
+            host_key_fingerprint: Some(other.fingerprint().to_owned()),
+            ..Fixture::update(view.id)
+        })
+    };
+    let outcome = execute(&context, &fixture.owner, &session(), command_id, update())
+        .await
+        .unwrap();
+    let updated: ComputerView = serde_json::from_value(outcome.result.clone()).unwrap();
+    assert_eq!(
+        updated.execution_policy,
+        Some(LocalExecutionPolicy::AskEvery),
+        "the answer names the policy the next action will obey"
+    );
+    let kinds: Vec<EventKind> = outcome.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::ComputerUpdated,
+            EventKind::LocalExecutionPolicySet
+        ]
+    );
+    let reset = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::LocalExecutionPolicySet)
+        .unwrap();
+    assert_eq!(reset.author, Author::User(fixture.owner.id));
+    assert_eq!(reset.data["policy"], json!("ask_every"));
+    assert_eq!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&view.id)
+            .unwrap()
+            .execution_policy,
+        Some(LocalExecutionPolicy::AskEvery)
+    );
+    let listed = fixture.list().await;
+    assert_eq!(
+        listed
+            .iter()
+            .find(|known| known.id == view.id)
+            .unwrap()
+            .execution_policy,
+        Some(LocalExecutionPolicy::AskEvery)
+    );
+
+    // Replaying the same command appends no second reset.
+    let replay = execute(&context, &fixture.owner, &session(), command_id, update())
+        .await
+        .unwrap();
+    assert_eq!(replay.result, outcome.result);
+    assert!(replay.events.is_empty());
+    let events = fixture
+        .space
+        .plane
+        .store
+        .record()
+        .events_from(neha::seq::Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::LocalExecutionPolicySet)
+            .count(),
+        2,
+        "only the owner's Allow and the single automatic reset are recorded"
+    );
+}
+
+#[tokio::test]
+async fn ssh_updates_reset_only_for_endpoint_changes_and_skip_a_redundant_reset() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let other = MockSshServer::start().await;
+
+    // A fresh SSH Computer already asks every time, so moving it writes only
+    // the settings change.
+    let moved = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            port: Some(other.port()),
+            host_key_fingerprint: Some(other.fingerprint().to_owned()),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    assert!(
+        moved
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::LocalExecutionPolicySet),
+        "an SSH Computer that already asks every time records no reset"
+    );
+    assert_eq!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&view.id)
+            .unwrap()
+            .execution_policy,
+        None,
+        "the default policy stays unrecorded"
+    );
+
+    // Changing the sign-in account also resets the trust, up to a new Allow.
+    fixture
+        .command(CommandCall::ComputerExecutionPolicySet {
+            computer: view.id,
+            policy: LocalExecutionPolicy::Allow,
+        })
+        .await
+        .unwrap();
+    let renamed_user = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            username: Some("deploy".to_owned()),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    assert_eq!(renamed_user.result["execution_policy"], "ask_every");
+    let kinds: Vec<EventKind> = renamed_user.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::ComputerUpdated,
+            EventKind::LocalExecutionPolicySet
+        ]
+    );
+
+    // A setting outside host, port, account, and host key keeps the policy.
+    fixture
+        .command(CommandCall::ComputerExecutionPolicySet {
+            computer: view.id,
+            policy: LocalExecutionPolicy::Allow,
+        })
+        .await
+        .unwrap();
+    let read_only = fixture
+        .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
+            read_only: Some(true),
+            ..Fixture::update(view.id)
+        }))
+        .await
+        .unwrap();
+    assert_eq!(read_only.result["execution_policy"], "allow");
+    assert!(
+        read_only
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::LocalExecutionPolicySet),
+        "a non-endpoint setting keeps the owner's policy"
+    );
+    assert_eq!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&view.id)
+            .unwrap()
+            .execution_policy,
+        Some(LocalExecutionPolicy::Allow)
     );
 }
 

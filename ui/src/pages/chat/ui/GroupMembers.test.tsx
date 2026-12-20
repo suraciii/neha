@@ -395,6 +395,69 @@ describe("GroupMembers", () => {
     view.unmount();
   });
 
+  it("warns about shared memory and a Personal Model only once the Group is shared", () => {
+    const saved: Bot = {
+      ...botOf("bot-1", "Scout"),
+      owner_memory_count: 2,
+      uses_personal_model: true,
+    };
+    const onOpenBotMemory = vi.fn();
+    const onOpenBotModel = vi.fn();
+    const view = render(() => (
+      <GroupMembers
+        account={account}
+        group={group}
+        users={[...users, { id: "u2", display_name: "Grace" } as User]}
+        bots={[saved]}
+        computers={[]}
+        onChange={async () => null}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onOpenBotMemory={onOpenBotMemory}
+        onOpenBotModel={onOpenBotModel}
+        onClose={() => {}}
+      />
+    ));
+
+    const botPicker = {
+      select: document.querySelector<HTMLSelectElement>(
+        `select[aria-label="${t("group.members.chooseBot")}"]`,
+      ),
+    };
+    if (!botPicker.select) throw new Error("no Bot add picker");
+    flush(() => fireEvent.change(botPicker.select!, { target: { value: "bot-1" } }));
+    // Adding a Bot to the owner's solo Group shares nothing yet.
+    expect(document.querySelector("[data-shared-memory-note]")).toBeNull();
+    expect(document.querySelector("[data-shared-personal-model-note]")).toBeNull();
+
+    const userPicker = document.querySelector<HTMLSelectElement>(
+      `select[aria-label="${t("group.members.chooseUser")}"]`,
+    );
+    if (!userPicker) throw new Error("no User add picker");
+    flush(() => fireEvent.change(userPicker, { target: { value: "u2" } }));
+
+    const note = document.querySelector("[data-shared-memory-note]");
+    expect(note?.textContent).toContain(t("bot.share.memoryNote", { count: 2 }));
+    const personal = document.querySelector("[data-shared-personal-model-note]");
+    expect(personal?.textContent).toContain(t("bot.share.personalModelNote"));
+
+    const memoryAction = [...(note?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.memoryAction"),
+    );
+    if (!memoryAction) throw new Error("no memory action");
+    flush(() => fireEvent.click(memoryAction));
+    expect(onOpenBotMemory).toHaveBeenCalledWith("bot-1");
+
+    const switchModel = [...(personal?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+    );
+    if (!switchModel) throw new Error("no switch model action");
+    flush(() => fireEvent.click(switchModel));
+    expect(onOpenBotModel).toHaveBeenCalledWith("bot-1");
+    view.unmount();
+  });
+
   it("keeps the Local Bot note off a private solo Group and off a Hosted Bot", () => {
     const solo: Group = {
       ...group,

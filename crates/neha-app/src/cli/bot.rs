@@ -1261,6 +1261,8 @@ mod tests {
             workspace_dir: None,
             id: bot,
             owner: Id::new(),
+            owner_memory_count: None,
+            uses_personal_model: None,
             access: neha::record::BotAccess::OwnerOnly,
             manage_bots: false,
             name: "Scout".to_owned(),

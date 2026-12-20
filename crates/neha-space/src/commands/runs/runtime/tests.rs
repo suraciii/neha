@@ -74,19 +74,64 @@ struct BackgroundEligibility<'a> {
     origin: neha::record::RunOrigin,
     subagent: Option<Id>,
     target_home: bool,
+    target_kind: &'a str,
+    grant: bool,
+    grant_owner_acting: bool,
+    bot_owned_by_acting: bool,
+    solo: bool,
     local_run: bool,
     first_use: bool,
 }
 
+impl<'a> BackgroundEligibility<'a> {
+    /// A main User Run on the Bot's Home Local Computer.
+    fn home_local(origin: neha::record::RunOrigin) -> Self {
+        Self {
+            kind: "local",
+            origin,
+            subagent: None,
+            target_home: true,
+            target_kind: "local",
+            grant: false,
+            grant_owner_acting: true,
+            bot_owned_by_acting: true,
+            solo: false,
+            local_run: false,
+            first_use: false,
+        }
+    }
+
+    /// A main User Run on a Local Computer granted to the Bot in the owner's
+    /// private Chat with a lasting first-use answer.
+    fn granted_local() -> Self {
+        Self {
+            kind: "local",
+            origin: neha::record::RunOrigin::User,
+            subagent: None,
+            target_home: false,
+            target_kind: "local",
+            grant: true,
+            grant_owner_acting: true,
+            bot_owned_by_acting: true,
+            solo: true,
+            local_run: false,
+            first_use: true,
+        }
+    }
+}
+
 /// Builds one Run/Bot/Computer context and asks the eligibility rule.
-async fn background_eligibility(
-    request: BackgroundEligibility<'_>,
-) -> (Option<String>, Option<String>) {
+async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<String> {
     let BackgroundEligibility {
         kind,
         origin,
         subagent,
         target_home,
+        target_kind,
+        grant,
+        grant_owner_acting,
+        bot_owned_by_acting,
+        solo,
         local_run,
         first_use,
     } = request;
@@ -96,9 +141,11 @@ async fn background_eligibility(
     let granted = Id::new();
     let chat = Id::new();
     let acting = Id::new();
+    let owner = Id::new();
+    let bot_owner = if bot_owned_by_acting { acting } else { owner };
     let mut bot = bot_view();
     bot.id = bot_id;
-    bot.owner = acting;
+    bot.owner = bot_owner;
     bot.computer = home;
     let mut run = run_view(None);
     run.id = Id::new();
@@ -108,31 +155,49 @@ async fn background_eligibility(
     run.computer = Some(home);
     run.origin = origin;
     run.subagent = subagent;
+    let target = if target_home { home } else { granted };
     {
         let mut state = space.state.write().unwrap();
         state.bots.insert(bot_id, bot.clone());
-        state.computers.insert(home, computer_view(home, kind));
-        state
-            .computers
-            .insert(granted, computer_view(granted, "local"));
+        let mut home_view = computer_view(home, kind);
+        home_view.owner = acting;
+        state.computers.insert(home, home_view);
+        let mut granted_view = computer_view(granted, target_kind);
+        granted_view.owner = if grant_owner_acting {
+            acting
+        } else {
+            Id::new()
+        };
+        state.computers.insert(granted, granted_view);
+        if grant {
+            state.insert_computer_grant((granted, bot_id));
+        }
+        if solo {
+            state.chats.insert(
+                chat,
+                neha_record::state::ChatView {
+                    id: chat,
+                    owner: acting,
+                    bot: bot_id,
+                    status: neha_record::state::ChatStatus::Idle,
+                    active_run: None,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                    last_message_preview: None,
+                },
+            );
+        }
         state.runs.insert(run.id, run.clone());
         if local_run {
             state.insert_local_run(run.id);
         }
         if first_use {
-            state.insert_first_use_allowed((bot_id, acting, home));
+            state.insert_first_use_allowed((bot_id, acting, target));
         }
     }
     let state = space.state.read().unwrap();
-    let home_answer = background_start_refusal(
-        &state,
-        run.id,
-        bot_id,
-        acting,
-        if target_home { home } else { granted },
-    );
-    let ssh_answer = background_start_refusal(&state, run.id, bot_id, acting, home);
-    (home_answer, ssh_answer)
+    background_start_refusal(&state, run.id, bot_id, acting, target)
 }
 
 /// Every context the plan forbids is refused with a reason the Model can
@@ -141,57 +206,28 @@ async fn background_eligibility(
 async fn background_start_eligibility_closes_each_forbidden_context() {
     let user = neha::record::RunOrigin::User;
     // The main Run on the Bot's Home Local Computer may start one.
-    let (home, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: user,
-        subagent: None,
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
-    .await;
+    let home = background_eligibility(BackgroundEligibility::home_local(user)).await;
     assert_eq!(home, None, "a main Home Local Run is allowed");
-    // A Granted Computer is never a lasting process host.
-    let (granted, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: user,
-        subagent: None,
-        target_home: false,
-        local_run: false,
-        first_use: false,
-    })
-    .await;
+    // A Subagent ends with its Run, including its delivery's own turn.
+    let mut subagent = BackgroundEligibility::home_local(user);
+    subagent.subagent = Some(Id::new());
+    let answer = background_eligibility(subagent).await;
     assert!(
-        granted
-            .as_deref()
-            .is_some_and(|reason| reason.contains("Home Computer")),
-        "{granted:?}"
-    );
-    // A Subagent ends with its Run.
-    let (subagent, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: user,
-        subagent: Some(Id::new()),
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
-    .await;
-    assert!(
-        subagent
+        answer
             .as_deref()
             .is_some_and(|reason| reason.contains("Subagent")),
-        "{subagent:?}"
+        "{answer:?}"
     );
+    // A delivery to the main Bot is a real Conversation anchor.
+    let delivery = background_eligibility(BackgroundEligibility::home_local(
+        neha::record::RunOrigin::SubagentDelivery,
+    ))
+    .await;
+    assert_eq!(delivery, None, "a SubagentDelivery turn may start one");
     // Standing Work has no real Message anchor.
-    let (standing, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: neha::record::RunOrigin::StandingWork,
-        subagent: None,
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
+    let standing = background_eligibility(BackgroundEligibility::home_local(
+        neha::record::RunOrigin::StandingWork,
+    ))
     .await;
     assert!(
         standing
@@ -200,72 +236,125 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
         "{standing:?}"
     );
     // An SSH Home has no managed session host.
-    let (_, ssh) = background_eligibility(BackgroundEligibility {
-        kind: "ssh",
-        origin: user,
-        subagent: None,
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
-    .await;
+    let mut ssh = BackgroundEligibility::home_local(user);
+    ssh.kind = "ssh";
+    let ssh = background_eligibility(ssh).await;
     assert!(
         ssh.as_deref().is_some_and(|reason| reason.contains("SSH")),
         "{ssh:?}"
     );
     // A Group's run-level FirstUseLocal answer covers one Run only.
-    let (group_only, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: user,
-        subagent: None,
-        target_home: true,
-        local_run: true,
-        first_use: false,
-    })
-    .await;
+    let mut group_only = BackgroundEligibility::home_local(user);
+    group_only.local_run = true;
+    let group_only = background_eligibility(group_only).await;
     assert!(
         group_only
             .as_deref()
             .is_some_and(|reason| reason.contains("current Run only")),
         "{group_only:?}"
     );
-    let (group_lasted, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: user,
-        subagent: None,
-        target_home: true,
-        local_run: true,
-        first_use: true,
-    })
-    .await;
+    let mut group_lasted = BackgroundEligibility::home_local(user);
+    group_lasted.local_run = true;
+    group_lasted.first_use = true;
     assert_eq!(
-        group_lasted, None,
+        background_eligibility(group_lasted).await,
+        None,
         "a lasting first-use answer covers a background start"
     );
     // A wake Run may start its own follow-up process on the same machine.
-    let (wake, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: neha::record::RunOrigin::ProcessEvent,
-        subagent: None,
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
+    let wake = background_eligibility(BackgroundEligibility::home_local(
+        neha::record::RunOrigin::ProcessEvent,
+    ))
     .await;
     assert_eq!(wake, None, "a ProcessEvent Run acts on its Home Computer");
     // A Board Task Run is a real Conversation anchor.
-    let (board, _) = background_eligibility(BackgroundEligibility {
-        kind: "local",
-        origin: neha::record::RunOrigin::BoardTask,
-        subagent: None,
-        target_home: true,
-        local_run: false,
-        first_use: false,
-    })
+    let board = background_eligibility(BackgroundEligibility::home_local(
+        neha::record::RunOrigin::BoardTask,
+    ))
     .await;
     assert_eq!(
         board, None,
         "a Board Task Run may start a background process"
+    );
+
+    // A Granted Local Computer hosts a lasting process only for its owner, in
+    // the owner's solo container, with a Grant and a lasting first-use answer.
+    assert_eq!(
+        background_eligibility(BackgroundEligibility::granted_local()).await,
+        None,
+        "a fully granted Local Computer may host a background process"
+    );
+    let mut granted_delivery = BackgroundEligibility::granted_local();
+    granted_delivery.origin = neha::record::RunOrigin::SubagentDelivery;
+    assert_eq!(
+        background_eligibility(granted_delivery).await,
+        None,
+        "a SubagentDelivery turn may start on a granted Local Computer"
+    );
+    let mut granted_standing = BackgroundEligibility::granted_local();
+    granted_standing.origin = neha::record::RunOrigin::StandingWork;
+    let answer = background_eligibility(granted_standing).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Standing Work")),
+        "{answer:?}"
+    );
+    let mut ungranted = BackgroundEligibility::granted_local();
+    ungranted.grant = false;
+    let answer = background_eligibility(ungranted).await;
+    assert!(answer.is_some(), "a Granted Computer needs its Grant");
+    let mut shared = BackgroundEligibility::granted_local();
+    shared.solo = false;
+    let answer = background_eligibility(shared).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("private conversation")),
+        "{answer:?}"
+    );
+    let mut no_first_use = BackgroundEligibility::granted_local();
+    no_first_use.first_use = false;
+    let answer = background_eligibility(no_first_use).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("for good")),
+        "{answer:?}"
+    );
+    let mut not_owner_computer = BackgroundEligibility::granted_local();
+    not_owner_computer.grant_owner_acting = false;
+    let answer = background_eligibility(not_owner_computer).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Computer's owner")),
+        "{answer:?}"
+    );
+    let mut not_bot_owner = BackgroundEligibility::granted_local();
+    not_bot_owner.bot_owned_by_acting = false;
+    let answer = background_eligibility(not_bot_owner).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Computer's owner")),
+        "{answer:?}"
+    );
+    let mut granted_ssh = BackgroundEligibility::granted_local();
+    granted_ssh.target_kind = "ssh";
+    let answer = background_eligibility(granted_ssh).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|reason| reason.contains("SSH")),
+        "{answer:?}"
+    );
+    let mut granted_hosted = BackgroundEligibility::granted_local();
+    granted_hosted.target_kind = "hosted";
+    let answer = background_eligibility(granted_hosted).await;
+    assert!(
+        answer.is_some(),
+        "a Hosted Computer holds no background Grant"
     );
 }
 

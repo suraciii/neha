@@ -86,7 +86,7 @@ fn memory_row(entry: &MemoryEntry) -> String {
         entry.author,
         entry.source_kind.as_str(),
         entry.source,
-        byte_size(entry.size as u64),
+        char_count(entry.size as u64),
         content,
     )
 }
@@ -106,30 +106,20 @@ fn memory_usage_rows(list: &MemoryListResult) -> Result<Vec<String>> {
             .with_context(|| format!("the answer has no {name} memory limit"))?;
         rows.push(format!(
             "{name}: {} used / {} limit",
-            byte_size(*used as u64),
-            byte_size(*limit as u64)
+            char_count(*used as u64),
+            char_count(*limit as u64)
         ));
     }
 
     Ok(rows)
 }
 
-/// A byte count for a reader: `62 B`, `1.5 KiB`, `4.0 KiB`, `16 KiB`.
-pub(super) fn byte_size(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["KiB", "MiB", "GiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
+/// A character count for a reader: `30 chars`, `4000 chars`, `1 char`.
+pub(super) fn char_count(chars: u64) -> String {
+    if chars == 1 {
+        "1 char".to_owned()
     } else {
-        format!("{value:.0} {}", UNITS[unit])
+        format!("{chars} chars")
     }
 }
 
@@ -142,7 +132,7 @@ mod tests {
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
-    use super::{MemoryCommand, byte_size, memory_rows};
+    use super::{MemoryCommand, char_count, memory_rows};
 
     fn parse(args: &[&str]) -> Top {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
@@ -317,7 +307,7 @@ mod tests {
         MemoryListResult {
             entries,
             used: used.into_iter().collect(),
-            limits: [(MemoryKind::Rule, 4096), (MemoryKind::Note, 16384)]
+            limits: [(MemoryKind::Rule, 4000), (MemoryKind::Note, 16000)]
                 .into_iter()
                 .collect(),
         }
@@ -364,14 +354,14 @@ mod tests {
         assert_eq!(
             rows[0],
             format!(
-                "{memory}  rule  owner  author {user}  source message {source}  30 B  Keep the deploy notes current."
+                "{memory}  rule  owner  author {user}  source message {source}  30 chars  Keep the deploy notes current."
             )
         );
         // The owner sees an entry the owner does not read as metadata only.
         assert!(rows[1].contains("note  user  author "), "{rows:?}");
-        assert!(rows[1].ends_with("1.5 KiB  (metadata only)"), "{rows:?}");
-        assert_eq!(rows[2], "rule: 30 B used / 4.0 KiB limit");
-        assert_eq!(rows[3], "note: 1.5 KiB used / 16 KiB limit");
+        assert!(rows[1].ends_with("1536 chars  (metadata only)"), "{rows:?}");
+        assert_eq!(rows[2], "rule: 30 chars used / 4000 chars limit");
+        assert_eq!(rows[3], "note: 1536 chars used / 16000 chars limit");
     }
 
     #[test]
@@ -417,19 +407,19 @@ mod tests {
             memory_rows(&list).unwrap(),
             vec![
                 "No memory entries. Ask the Bot in a Chat to remember something.".to_owned(),
-                "rule: 0 B used / 4.0 KiB limit".to_owned(),
-                "note: 0 B used / 16 KiB limit".to_owned(),
+                "rule: 0 chars used / 4000 chars limit".to_owned(),
+                "note: 0 chars used / 16000 chars limit".to_owned(),
             ]
         );
     }
 
     #[test]
-    fn a_memory_size_is_human_readable() {
-        assert_eq!(byte_size(0), "0 B");
-        assert_eq!(byte_size(20), "20 B");
-        assert_eq!(byte_size(1536), "1.5 KiB");
-        assert_eq!(byte_size(4096), "4.0 KiB");
-        assert_eq!(byte_size(16384), "16 KiB");
-        assert_eq!(byte_size(32 * 1024 * 1024), "32 MiB");
+    fn a_memory_size_counts_characters() {
+        assert_eq!(char_count(0), "0 chars");
+        assert_eq!(char_count(1), "1 char");
+        assert_eq!(char_count(20), "20 chars");
+        assert_eq!(char_count(1536), "1536 chars");
+        assert_eq!(char_count(4000), "4000 chars");
+        assert_eq!(char_count(16000), "16000 chars");
     }
 }

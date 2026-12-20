@@ -492,6 +492,12 @@ impl ReadBackend for Store {
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         self.backend.standing_prompt_source(work)
     }
+    fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
+        self.backend.task_created_origin(task)
+    }
     fn projection_read(
         &self,
         request: read::ReadRequest,

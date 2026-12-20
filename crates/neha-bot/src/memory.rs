@@ -37,8 +37,8 @@ pub async fn memory_entries_for_call(
     Ok(entries)
 }
 
-/// The bytes each kind of one Bot's memory uses, keyed by kind, computed over
-/// SQL-fetched memory rows instead of resident `State::memories`.
+/// The Unicode characters each kind of one Bot's memory uses, keyed by kind,
+/// computed over SQL-fetched memory rows instead of resident `State::memories`.
 pub fn memory_used_json_for_entries(
     state: &State,
     entries: &[MemoryView],
@@ -57,7 +57,7 @@ pub fn memory_used_json_for_entries(
     Value::Object(used)
 }
 
-/// The bytes each kind of one Bot's memory uses, keyed by kind.
+/// The Unicode characters each kind of one Bot's memory uses, keyed by kind.
 pub fn memory_used_json(
     state: &ReplayState,
     bot: Id,
@@ -68,7 +68,7 @@ pub fn memory_used_json(
     memory_used_json_for_entries(state, &entries, bot, scope, scope_id)
 }
 
-/// The bytes each kind of one Bot's memory may hold, keyed by kind.
+/// The Unicode characters each kind of one Bot's memory may hold, keyed by kind.
 pub fn memory_limits_json() -> Value {
     let mut limits = serde_json::Map::new();
     for kind in MemoryKind::ALL {
@@ -95,7 +95,7 @@ pub fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id, reveal: 
         "author_bot": entry.author_bot,
         "source": entry.source,
         "source_kind": entry.source_kind,
-        "size": entry.text.len(),
+        "size": entry.text.chars().count(),
         "readable": readable,
         "removable": owner.is_some_and(|owner| entry.removable_by(viewer, owner)),
     });
@@ -106,8 +106,9 @@ pub fn memory_entry_json(state: &State, entry: &MemoryView, viewer: Id, reveal: 
     value
 }
 
-/// The bytes each kind of one Bot's memory has left after one write leaves
-/// `used` bytes of each kind, in the order of [`MemoryKind::ALL`].
+/// The Unicode characters each kind of one Bot's memory has left after one
+/// write leaves `used` characters of each kind, in the order of
+/// [`MemoryKind::ALL`].
 pub fn memory_remaining_after_json(used: [usize; 2]) -> Value {
     let mut remaining = serde_json::Map::new();
     for (kind, used) in MemoryKind::ALL.into_iter().zip(used) {
@@ -120,8 +121,8 @@ pub fn memory_remaining_after_json(used: [usize; 2]) -> Value {
     Value::Object(remaining)
 }
 
-/// The bytes each kind of one Bot's memory has left, computed over SQL-fetched
-/// memory rows instead of resident `State::memories`.
+/// The Unicode characters each kind of one Bot's memory has left, computed
+/// over SQL-fetched memory rows instead of resident `State::memories`.
 pub fn memory_remaining_json_for_entries(
     state: &State,
     entries: &[MemoryView],
@@ -146,7 +147,7 @@ pub fn memory_remaining_json_for_entries(
     Value::Object(remaining)
 }
 
-/// The bytes each kind of one Bot's memory has left.
+/// The Unicode characters each kind of one Bot's memory has left.
 pub fn memory_remaining_json(
     state: &ReplayState,
     bot: Id,
@@ -159,12 +160,22 @@ pub fn memory_remaining_json(
 
 /// Returns whether a memory entry applies to one request.
 ///
-/// An owner entry applies only in the owner's own Chat, a private User entry
-/// only in its Chat, and a Group entry only in its Group. The Bot's
-/// instructions apply everywhere and are not a memory entry.
-pub fn memory_applies(entry: &MemoryView, acting: Id, chat: Id, owner: Id, group: bool) -> bool {
+/// A Primary Bot's owner entries are its owner's private context and apply
+/// only while the owner acts in a container that is still the owner's alone.
+/// A dedicated Bot's owner entries are its trained memory and reach every
+/// conversation. A private User entry applies only in its Chat, and a Group or
+/// Board entry only in that container. The Bot's instructions apply everywhere
+/// and are not a memory entry.
+pub fn memory_applies(state: &State, bot: Id, entry: &MemoryView, acting: Id, chat: Id) -> bool {
+    let Some(bot_view) = state.bots.get(&bot) else {
+        return false;
+    };
+    let group = state.is_threaded_container(chat);
     match entry.scope {
-        MemoryScope::Owner => !group && acting == owner,
+        MemoryScope::Owner => {
+            state.primary_bot(bot_view.owner) != Some(bot)
+                || (acting == bot_view.owner && state.is_solo_owner_container(chat, acting))
+        }
         MemoryScope::User => !group && entry.scope_id == Some(chat) && entry.acting == acting,
         MemoryScope::Group | MemoryScope::Board => group && entry.scope_id == Some(chat),
     }
@@ -672,18 +683,18 @@ fn plan_memory_write(
             MemoryKind::Rule => 0,
             MemoryKind::Note => 1,
         };
-        used_after[index] = used_after[index].saturating_sub(target.text.len());
+        used_after[index] = used_after[index].saturating_sub(target.text.chars().count());
     }
     let index = match kind {
         MemoryKind::Rule => 0,
         MemoryKind::Note => 1,
     };
-    used_after[index] = used_after[index].saturating_add(text.len());
+    used_after[index] = used_after[index].saturating_add(text.chars().count());
     let used = state.memory_used_in_entries(entries.iter(), bot, scope, scope_id, kind);
     let used_after_kind = used_after[index];
     if used_after_kind > kind.limit() {
         return Err(MemorySaveRefusal::InvalidArgument(format!(
-            "I cannot remember that: my {} memory uses {used} of {} bytes, and this write would make it {used_after_kind}",
+            "I cannot remember that: my {} memory uses {used} of {} characters, and this write would make it {used_after_kind}",
             kind.as_str(),
             kind.limit()
         )));
@@ -820,14 +831,14 @@ pub fn list_memories_output_with_entries(
     chat: Id,
     owner: Id,
 ) -> String {
-    let group = state.is_threaded_container(chat);
     let active_entries: Vec<Value> = entries
         .iter()
         .filter(|entry| {
             entry.bot == bot
                 && !entry.superseded
                 && !state.memory_orphaned(entry)
-                && memory_applies(entry, acting, chat, owner, group)
+                && state.reads_memory(entry, acting)
+                && memory_applies(state, bot, entry, acting, chat)
         })
         .map(|entry| memory_entry_json(state, entry, acting, false))
         .collect();

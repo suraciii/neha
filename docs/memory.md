@@ -33,11 +33,13 @@ An entry applies only in its scope, and the Chat or Group decides that scope.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
-| `owner` | The owner's own Chat | The owner | The owner |
+| `owner` | The owner's solo containers (1:1 Chat, single-owner Group, or solo Board) for their Primary Bot; every conversation for a dedicated Bot | The owner | The owner |
 | `user` | The Chat between the Bot and that User | That User | That User, and the owner |
 | `group` | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
 
 The Chat or Group decides the scope, so you ask the Bot to remember something without choosing one: the Bot owner's own Chat keeps an `owner` entry, another User's Chat keeps a `user` entry, and a Group keeps a `group` entry.
+
+An `owner` entry of a dedicated Bot is its trained memory: the Bot applies it in every conversation, including shared Groups and other Users' Chats, and current-container memory wins when the two conflict. A Primary Bot's `owner` entries stay private to the owner's solo containers and stop applying once a Group or Board becomes shared.
 
 When you own the Bot and ask it to remember something in your Chat, the entry is in `owner` scope and applies in that Chat. A `user` entry belongs to the Chat between the Bot and one other User, and applies only in that Chat; the Bot has such a Chat with a User its owner allows to use it.
 
@@ -45,7 +47,7 @@ The owner sees every entry's scope, author, and source without reading another U
 
 ## How much a Bot can keep
 
-A Bot's memory holds at most 4 KiB of Guideline (`rule`) text and 16 KiB of Note (`note`) text for each scope, counted in UTF-8 bytes. Each kind has its own limit, and a request injects one scope.
+A Bot's memory holds at most 4,000 characters of Guideline (`rule`) text and 16,000 characters of Note (`note`) text for each scope, counted in Unicode characters. Each kind has its own limit, and the prompt's used count covers only the scope the request can write.
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry on the Bot's **Memory** page or from the CLI to make room.
 
@@ -75,11 +77,11 @@ The Bot compacts when its Chat or Group needs it, and you take no step for it.
 
 Open the Bot's settings and choose **Memory**. [Manage a Bot in the browser](quickstart.md#manage-a-bot-in-the-browser) covers the settings page.
 
-The **Memory** page lists the entries you read, grouped by kind and scope. Each entry names its author, its source, and its size, and shows its content.
+The **Memory** page lists the entries you read, grouped by kind and scope. Each entry names its author and its source, and shows its content when you can read it.
 
-The owner sees every entry. An entry the owner does not read shows only its scope, author, source, and size.
+The owner sees every entry. An entry the owner does not read shows only its scope, author, and source.
 
-Each row offers removal to the User who can clear that entry, so the owner can remove any entry. An entry the User reads also offers edit. The section shows the current scope's used size and each scope group's used size against the kind's limit.
+Each row offers removal to the User who can clear that entry, so the owner can remove any entry. An entry the User reads also offers edit. The section stays quiet until a kind and scope reach four fifths of its limit, then shows one gentle tidy-up reminder instead of a running character count.
 
 The Memory section also has an add form. The owner adds an `owner` entry; another User adds a `user` entry for their Chat with the Bot. Choose Guideline (`rule`) or Note (`note`), write the text, and save. The form offers no Group scope: a Group entry comes from a Message in the Group, the Bot's memory tool, or the CLI.
 

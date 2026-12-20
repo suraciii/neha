@@ -2028,6 +2028,8 @@ mod tests {
             settles_command: true,
             allow_silent: true,
             origin: neha::record::RunOrigin::User,
+            origin_attended: false,
+            origin_standing_work: None,
             standing_work: None,
             quiet: false,
             standing_command: None,

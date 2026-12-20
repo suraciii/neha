@@ -488,6 +488,8 @@ const app = {
   "bot.memory.edit": "Edit this memory entry",
   "bot.memory.empty": "Ask the Bot in a Chat to remember something.",
   "bot.memory.kind": "Kind",
+  "bot.memory.nearFull":
+    "This memory is nearly full. Tidy it up by removing or editing old entries.",
   "bot.memory.notes": "Notes",
   "bot.memory.placeholder": "What should the Bot remember?",
   "bot.memory.remove": "Remove this memory entry",
@@ -581,6 +583,16 @@ const app = {
   "bot.settings.tools.note": "Accounts and tools {name} may use while it works.",
   "bot.settings.usage": "Usage & runs",
   "bot.settings.channel": "Channel settings",
+  "bot.share.memoryNote":
+    "This Bot has saved {count} of your memories. Other people cannot see the memory list, but the Bot will keep following these preferences when it replies to them.",
+  "bot.share.memoryAction": "View or clean up",
+  "bot.share.memoryNoteWhere":
+    "This Bot has saved {count} of your memories. Other people cannot see the memory list, but the Bot will keep following these preferences when it replies to them. You can view or clean them up in the Bot's memory settings.",
+  "bot.share.personalModelNote":
+    "This Bot uses a Personal Model. It cannot run in a shared Group or Board; switch it to a Space or Deployment Model to keep it working here.",
+  "bot.share.personalModelNoteWhere":
+    "This Bot uses a Personal Model. It cannot run in a shared Group or Board; switch it to a Space or Deployment Model in the Bot's model settings to keep it working here.",
+  "bot.share.switchModel": "Switch model",
   "bot.sidebar.memory.add": "Manage memory",
   "bot.sidebar.suggestions": "Suggestions",
   "bot.sidebar.schedule": "Scheduled tasks",
@@ -851,6 +863,7 @@ const app = {
   "chat.approval.reason.readGrant": "This action reads a folder you have not granted.",
   "chat.approval.reason.review": "Auto review asks: {reason}",
   "chat.approval.reason.reviewHeading": "Auto review asks before this call runs.",
+  "chat.approval.reviewUnavailable": "Review model unavailable — switched to human confirmation",
   "chat.approval.reason.reviewBoundary":
     "This run read external content or crossed a shared boundary, so this action needs your confirmation.",
   "chat.approval.reason.rule": "A rule you set asks before this action.",

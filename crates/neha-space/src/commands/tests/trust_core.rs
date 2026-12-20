@@ -1,0 +1,722 @@
+//! Local trust tiers, OwnerSchedule modes, SSH runtime Allow, and Bot-created
+//! Task provenance with taint propagation.
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use neha::id::Id;
+use neha::record::{
+    ApprovalMode, ApprovalReason, ApprovalScope, Author, ComputerSharing, EventDraft, EventKind,
+    LocalExecutionPolicy, RunOrigin, StandingSchedule, StandingTrigger, TaskState,
+};
+use neha_loop::tools::{
+    BoardTaskArguments, CreateBoardArguments, RouteToBoardArguments, SpaceManagementCall,
+};
+use serde_json::json;
+
+use crate::commands::fixtures::{TestSpace, bot_view, call, run_view};
+use crate::commands::tests::test_support::{primary_bot_fixture, run_log_for};
+use neha_bot::run::journal::{ApprovalPlan, PromptParts, RunLog, plan_approval_bound};
+use neha_record::state::{AccessView, BotView, ChatView, RunStatus, RunView, StandingWorkView};
+
+struct Panel {
+    space: TestSpace,
+    bot: BotView,
+    run: RunView,
+    computer: Id,
+    work: Id,
+}
+
+async fn local_panel(policy: LocalExecutionPolicy) -> Panel {
+    panel("local", Some(policy)).await
+}
+
+async fn ssh_panel() -> Panel {
+    panel("ssh", None).await
+}
+
+async fn panel(kind: &str, policy: Option<LocalExecutionPolicy>) -> Panel {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let mut bot = bot_view();
+    bot.owner = owner;
+    bot.computer = computer;
+    bot.chat = Id::new();
+    let mut run = run_view(None);
+    run.bot = bot.id;
+    run.chat = bot.chat;
+    run.acting = owner;
+    run.computer = Some(computer);
+    run.status = RunStatus::Running;
+    run.origin = RunOrigin::User;
+    let view = neha_record::entities::recorded_computer(
+        computer,
+        owner,
+        kind.to_owned(),
+        "/tmp".to_owned(),
+        "Machine".to_owned(),
+        ComputerSharing::Exclusive,
+        false,
+        (kind == "ssh").then(|| neha::record::SshComputerConfig {
+            host: "build.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            auth_kind: neha::record::SshAuthKind::PrivateKey,
+            read_only: false,
+        }),
+        policy,
+        None,
+    )
+    .expect("a Computer view");
+    let work = Id::new();
+    {
+        let mut state = space.state.write().expect("the Space state");
+        state.computers.insert(computer, view);
+        state.computer_order.push(computer);
+        state.chats.insert(
+            bot.chat,
+            serde_json::from_value::<ChatView>(json!({
+                "id": bot.chat,
+                "owner": owner,
+                "bot": bot.id,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(bot.id, bot.clone());
+        state.runs.insert(run.id, run.clone());
+        state.attended_runs.insert(run.id);
+        state.standing_work.insert(
+            work,
+            StandingWorkView {
+                work,
+                bot: bot.id,
+                conversation: bot.chat,
+                creator: owner,
+                name: "Daily".to_owned(),
+                trigger: StandingTrigger::Schedule(StandingSchedule {
+                    at: None,
+                    every_seconds: Some(300),
+                    daily: None,
+                    weekly: None,
+                    monthly: None,
+                    workdays: None,
+                }),
+                prompt: "run the check".to_owned(),
+                prompt_author: Some(owner),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+                trigger_generation: 0,
+                last_failed_run: None,
+                fingerprint: None,
+                can_manage: None,
+                workday_calendar_known: None,
+            },
+        );
+    }
+    if kind == "local" {
+        let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+        space.plane.links.connect(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+    }
+    Panel {
+        space,
+        bot,
+        run,
+        computer,
+        work,
+    }
+}
+
+impl Panel {
+    fn log(&self) -> RunLog<'_> {
+        RunLog {
+            plane: self.space.deps().plane.as_ref(),
+            deps: self.space.deps(),
+            bot: self.bot.id,
+            acting: self.bot.owner,
+            run: self.run.id,
+            chat: self.bot.chat,
+            cwd: None,
+            access: AccessView::default(),
+            cards: Arc::new(Mutex::new(HashMap::new())),
+            attempted: Arc::new(AtomicBool::new(false)),
+            parts: PromptParts {
+                bot_name: "Scout".to_owned(),
+                bot: self.bot.id,
+                chat: self.bot.chat,
+                run: self.run.id,
+                acting: self.bot.owner,
+                skills: String::new(),
+                unavailable_mcps: Vec::new(),
+                prerequisite_evidence: HashMap::new(),
+                runtime: self.space.plane.bot_runtime.clone(),
+            },
+            history_cursors: Vec::new(),
+        }
+    }
+
+    fn plan(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+        let log = self.log();
+        let state = self.space.state.read().expect("the Space state");
+        plan_approval_bound(&state, &log, &call(tool, arguments), None).expect("the plan resolves")
+    }
+
+    fn make_owner_schedule(&self, policy: LocalExecutionPolicy) {
+        let mut state = self.space.state.write().expect("the Space state");
+        state
+            .computers
+            .get_mut(&self.computer)
+            .expect("the Computer")
+            .execution_policy = Some(policy);
+        let run = state.runs.get_mut(&self.run.id).expect("the Run");
+        run.origin = RunOrigin::StandingWork;
+        run.origin_attended = false;
+        run.origin_standing_work = Some(self.work);
+        run.standing_work = Some(self.work);
+        run.computer = Some(self.computer);
+        state.attended_runs.remove(&self.run.id);
+    }
+
+    fn set_mode(&self, mode: ApprovalMode) {
+        self.space
+            .state
+            .write()
+            .expect("the Space state")
+            .approval_modes
+            .insert(self.bot.owner, mode);
+    }
+}
+
+fn shell(command: &str) -> serde_json::Value {
+    json!({"command": command})
+}
+
+#[test]
+fn owner_schedule_modes_follow_the_tier() {
+    // Run the async fixture setup on a current-thread runtime so the tests stay
+    // synchronous and deterministic.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = local_panel(LocalExecutionPolicy::Allow).await;
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
+
+        // Minimal prompts + machine Allow runs the mutation silently.
+        panel.set_mode(ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+            ApprovalPlan::Allow(_)
+        ));
+        // Minimal prompts stays silent only with the machine's Allow policy.
+        for policy in [
+            LocalExecutionPolicy::AskFirst,
+            LocalExecutionPolicy::AskEvery,
+        ] {
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&panel.computer)
+                    .expect("the Computer")
+                    .execution_policy = Some(policy);
+            }
+            let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+                ApprovalPlan::Wait(card) => card,
+                _ => panic!("Minimal prompts schedule mutation must not skip under {policy:?}"),
+            };
+            assert_eq!(card.reason, ApprovalReason::Rule);
+            assert!(!card.auto_review);
+            assert!(!matches!(
+                card.lasting_scope,
+                Some(ApprovalScope::LocalComputer { .. })
+            ));
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+        }
+
+        // Standard reuses Allow rules and asks with a narrowed Rule card.
+        panel.set_mode(ApprovalMode::Standard);
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("Standard schedule mutation must ask"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::Shell {
+                prefix: "mkdir".to_owned()
+            }),
+            "the schedule card offers a narrowed scope, never the whole machine"
+        );
+        assert!(!card.auto_review);
+
+        // An existing Allow rule answers the next scheduled occurrence.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.rules.push(
+                serde_json::from_value(json!({
+                    "rule": Id::new(),
+                    "bot": panel.bot.id,
+                    "user": panel.bot.owner,
+                    "effect": "allow",
+                    "tool": "shell",
+                    "command_prefix": "mkdir",
+                    "path_prefix": null,
+                    "server": null,
+                    "skill": null,
+                    "script": null,
+                    "screen": false,
+                    "app_computer": null,
+                    "computer": panel.computer,
+                    "seq": "1",
+                }))
+                .unwrap(),
+            );
+        }
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Auto review hands every mutation to the reviewer, while reads and
+        // read-only commands stay card-free.
+        panel.set_mode(ApprovalMode::Auto);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.rules.clear();
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("Auto review schedule mutation must be reviewable"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("ls")),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(neha_loop::tools::READ_FILE, json!({"path": "a.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Minimal prompts still raises an explicit Ask rule.
+        panel.set_mode(ApprovalMode::NeverAsk);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.rules.push(
+                serde_json::from_value(json!({
+                    "rule": Id::new(),
+                    "bot": panel.bot.id,
+                    "user": panel.bot.owner,
+                    "effect": "ask",
+                    "tool": "shell",
+                    "command_prefix": "mkdir",
+                    "path_prefix": null,
+                    "server": null,
+                    "skill": null,
+                    "script": null,
+                    "screen": false,
+                    "app_computer": null,
+                    "computer": panel.computer,
+                    "seq": "1",
+                }))
+                .unwrap(),
+            );
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("an explicit Ask rule must ask"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!card.auto_review);
+    });
+}
+
+#[test]
+fn process_write_branch_matches_the_owner_schedule_rules() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = local_panel(LocalExecutionPolicy::Allow).await;
+        let write = json!({"session": "s1", "input": "y\n"});
+
+        // The watched owner Run takes the local Allow policy.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .first_use_allowed
+                .insert((panel.bot.id, panel.bot.owner, panel.computer));
+        }
+        assert!(matches!(
+            panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // The scheduled Run follows the same three modes as the main branch.
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
+        let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("Standard schedule process_write must ask"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!matches!(
+            card.lasting_scope,
+            Some(ApprovalScope::LocalComputer { .. })
+        ));
+        panel.set_mode(ApprovalMode::Auto);
+        let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("Auto schedule process_write must be reviewable"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        panel.set_mode(ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel.plan(neha_loop::tools::PROCESS_WRITE, write),
+            ApprovalPlan::Allow(_)
+        ));
+    });
+}
+
+#[test]
+fn ssh_runtime_allow_covers_only_the_trusted_owner_solo_work() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = ssh_panel().await;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+        }
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("echo hi")),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Without the derived attended mark the SSH guard keeps asking.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("echo hi")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("an unattended SSH write keeps its card"),
+        };
+        assert_eq!(card.reason, ApprovalReason::SshAction);
+
+        // After an SSH read taints the Run, Auto review judges the write.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.insert(panel.run.id);
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = Some(true);
+            run.tainted = Some(true);
+            state
+                .approval_modes
+                .insert(panel.bot.owner, ApprovalMode::Auto);
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("echo hi")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("a tainted SSH write under Auto review must be reviewable"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert!(card.review_only);
+
+        // Ask every time ignores the machine policy and keeps the SSH guard.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::AskEvery);
+            state
+                .approval_modes
+                .insert(panel.bot.owner, ApprovalMode::Standard);
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = None;
+            run.tainted = None;
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("echo hi")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("Ask every time must keep the SSH card"),
+        };
+        assert_eq!(card.reason, ApprovalReason::SshAction);
+    });
+}
+
+async fn set_run_taint_and_source(space: &TestSpace, run: Id, message: Option<Id>, tainted: bool) {
+    let mut state = space.state.write().expect("the Space state");
+    let run_view = state.runs.get_mut(&run).expect("the Run");
+    if let Some(message) = message {
+        run_view.message = message;
+    }
+    run_view.tainted = tainted.then_some(true);
+    run_view.external_taint = tainted.then_some(true);
+}
+
+async fn finish_run_and_schedule(space: &TestSpace, owner: Id, bot: Id, run: Id, board: Id) {
+    space
+        .record(
+            Id::new(),
+            "finish-creating-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    crate::commands::schedule_container(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        space.plane.locks.groups(),
+        &space.plane.runs,
+        board,
+    )
+    .await
+    .expect("the claim schedules");
+}
+
+#[tokio::test]
+async fn route_to_board_records_the_bot_origin_and_passes_taint_to_the_claiming_run() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "owner-message",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "read this page", "run": run}),
+            )],
+            json!({}),
+        )
+        .await;
+    set_run_taint_and_source(&space, run, Some(message), true).await;
+    let board = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-board",
+            vec![
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "owner": owner,
+                        "name": "Follow up",
+                        "standalone": true,
+                        "claimants": [bot],
+                        "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let log = run_log_for(&space, (owner, bot, chat, run));
+    let answer = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        SpaceManagementCall::RouteToBoard(RouteToBoardArguments {
+            board,
+            canvas: None,
+            task: Some(BoardTaskArguments {
+                text: "verify the page".to_owned(),
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            }),
+        }),
+    )
+    .await
+    .expect("the route writes a Task");
+    let task: Id = serde_json::from_value(answer["task"].clone()).unwrap();
+
+    let origin = space
+        .plane
+        .store
+        .reader()
+        .task_created_origin(task)
+        .await
+        .unwrap()
+        .expect("the TaskCreated event");
+    assert_eq!(origin.origin_message, Some(message));
+    assert!(origin.external_taint);
+    let events = space
+        .plane
+        .store
+        .reader()
+        .events_from(neha::seq::Seq::ZERO, 500)
+        .await
+        .unwrap()
+        .events;
+    let created = events
+        .iter()
+        .find(|event| event.kind == EventKind::TaskCreated && event.data["task"] == json!(task))
+        .expect("the TaskCreated event");
+    assert_eq!(
+        created.author,
+        Author::Bot(bot),
+        "a Bot-created Task never forges Author::User"
+    );
+    assert_eq!(created.acting, Some(owner));
+
+    finish_run_and_schedule(&space, owner, bot, run, board).await;
+    let (claimed_tainted, claimed_external_taint, claimed_origin_attended) = {
+        let state = space.state.read().expect("the Space state");
+        let claimed = state
+            .runs
+            .values()
+            .find(|view| view.origin == RunOrigin::BoardTask && view.chat == board)
+            .expect("the claiming BoardTask Run");
+        (
+            claimed.tainted,
+            claimed.external_taint,
+            claimed.origin_attended,
+        )
+    };
+    assert_eq!(claimed_tainted, Some(true));
+    assert_eq!(claimed_external_taint, Some(true));
+    assert!(claimed_origin_attended);
+    let task_view: TaskState = space
+        .plane
+        .store
+        .reader()
+        .task_by_id(task)
+        .await
+        .unwrap()
+        .expect("the Task")
+        .state;
+    assert_eq!(task_view, TaskState::Claimed);
+}
+
+#[tokio::test]
+async fn create_board_tasks_records_bot_author_and_does_not_taint_a_clean_run() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
+    // The Run's source Message is Bot-authored: it is never a trusted origin.
+    let bot_message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-message",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": bot_message, "chat": chat, "text": "started"}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let log = run_log_for(&space, (owner, bot, chat, run));
+    let answer = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        SpaceManagementCall::CreateBoard(CreateBoardArguments {
+            name: "Plan".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: vec![bot],
+            claimants: vec![bot],
+            tags: Vec::new(),
+            public: false,
+            canvas: None,
+            tasks: vec![BoardTaskArguments {
+                text: "draft the outline".to_owned(),
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            }],
+        }),
+    )
+    .await
+    .expect("the Board and Task are created");
+    let board: Id = serde_json::from_value(answer["board"].clone()).unwrap();
+    let task: Id = serde_json::from_value(answer["tasks"][0]["task"].clone()).unwrap();
+    let origin = space
+        .plane
+        .store
+        .reader()
+        .task_created_origin(task)
+        .await
+        .unwrap()
+        .expect("the TaskCreated event");
+    assert_eq!(origin.origin_message, None);
+    assert!(!origin.external_taint);
+    let events = space
+        .plane
+        .store
+        .reader()
+        .events_from(neha::seq::Seq::ZERO, 500)
+        .await
+        .unwrap()
+        .events;
+    let created = events
+        .iter()
+        .find(|event| event.kind == EventKind::TaskCreated && event.data["task"] == json!(task))
+        .expect("the TaskCreated event");
+    assert_eq!(created.author, Author::Bot(bot));
+
+    finish_run_and_schedule(&space, owner, bot, run, board).await;
+    let state = space.state.read().expect("the Space state");
+    let claiming = state
+        .runs
+        .values()
+        .find(|view| view.origin == RunOrigin::BoardTask && view.chat == board)
+        .expect("the claiming BoardTask Run");
+    assert_eq!(claiming.external_taint, None);
+    assert_eq!(claiming.tainted, None);
+}

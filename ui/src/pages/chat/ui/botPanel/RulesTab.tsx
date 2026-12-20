@@ -9,7 +9,6 @@ import type {
   MemoryScope,
   Rule,
 } from "@/shared/api";
-import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
 import {
@@ -281,10 +280,15 @@ export default function RulesTab(props: RulesTabProps) {
     }
     return [...groups.entries()].map(([id, entries]) => ({ id, entries }));
   };
-  const usedOf = (kind: MemoryKind) => props.memories().used[kind] ?? 0;
   const groupUsedOf = (entries: MemoryEntry[]) =>
     entries.reduce((used, entry) => used + entry.size, 0);
   const limitOf = (kind: MemoryKind) => props.memories().limits[kind] ?? 0;
+  // Each scope has its own budget. The panel stays quiet until a scope has
+  // spent four fifths of it, then offers one gentle tidy-up cue.
+  const nearFullOf = (kind: MemoryKind, entries: MemoryEntry[]) => {
+    const limit = limitOf(kind);
+    return limit > 0 && groupUsedOf(entries) * 5 >= limit * 4;
+  };
   const scopeTitle = (kind: MemoryKind, scope: MemoryScope, id: string) => {
     const name = t(`bot.memory.scope.${scope}`);
     if (id === "none") return `${t(`bot.memory.${kind}s`)} · ${name}`;
@@ -465,12 +469,6 @@ export default function RulesTab(props: RulesTabProps) {
                 <div class="memory__group">
                   <div class="memory__head">
                     <h3 class="memory__kind">{t(`bot.memory.${kind}s`)}</h3>
-                    <span class="memory__capacity">
-                      {t("bot.memory.capacity", {
-                        used: formatBytes(usedOf(kind)),
-                        limit: formatBytes(limitOf(kind)),
-                      })}
-                    </span>
                   </div>
                   {/* One group per scope the kind holds entries in;
                     a scope with none stays off the panel. */}
@@ -483,12 +481,6 @@ export default function RulesTab(props: RulesTabProps) {
                               <h4 class="memory__scope-title">
                                 {scopeTitle(kind, scope, group.id)}
                               </h4>
-                              <span class="memory__capacity">
-                                {t("bot.memory.scopeCapacity", {
-                                  used: formatBytes(groupUsedOf(group.entries)),
-                                  limit: formatBytes(limitOf(kind)),
-                                })}
-                              </span>
                             </div>
                             <div class="rows">
                               <For each={group.entries}>
@@ -503,7 +495,7 @@ export default function RulesTab(props: RulesTabProps) {
                                         <span class="row__name memory__text">{entry.text}</span>
                                       </Show>
                                       <span class="row__meta">
-                                        {`${authorOf(entry)} · ${sourceOf(entry)} · ${formatBytes(entry.size)}`}
+                                        {`${authorOf(entry)} · ${sourceOf(entry)}`}
                                       </span>
                                     </span>
                                     <Show when={entry.removable}>
@@ -580,6 +572,11 @@ export default function RulesTab(props: RulesTabProps) {
                                 )}
                               </For>
                             </div>
+                            <Show when={nearFullOf(kind, group.entries)}>
+                              <p class="field__hint memory__near-full" data-memory-near-full>
+                                {t("bot.memory.nearFull")}
+                              </p>
+                            </Show>
                           </div>
                         )}
                       </For>

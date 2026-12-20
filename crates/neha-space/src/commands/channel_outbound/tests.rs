@@ -1,6 +1,7 @@
 use super::delivery::*;
 use super::keepalive::*;
 use super::media::*;
+use super::run_result::finished_run;
 use super::run_result::*;
 use super::terminal::*;
 use super::waiting::*;
@@ -718,6 +719,7 @@ fn approval_view(
         decided: None,
         expires_at: None,
         review_reason: None,
+        review_unavailable: false,
         outgoing_draft: None,
         decided_outgoing_draft: None,
         expired: false,
@@ -1468,6 +1470,8 @@ fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
                 task,
                 group,
                 root_message: Id::new(),
+                origin_message: None,
+                external_taint: None,
                 thread: Id::new(),
                 owner: fixture.owner,
                 assignee: None,
@@ -1537,6 +1541,8 @@ fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_
             task,
             group: fixture.board,
             root_message: Id::new(),
+            origin_message: None,
+            external_taint: None,
             thread: Id::new(),
             owner: fixture.owner,
             assignee: None,
@@ -2156,4 +2162,236 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
         compose_finished_reply_text(Some("Summary:"), &view_cards),
         "Summary:\n\nFirst Card\n- Status: Ready\n\nSecond Card\n- Status: Done"
     );
+}
+
+struct FinishedStandingRun<'a> {
+    run: Id,
+    status: &'a str,
+    error: Option<&'a str>,
+    reply: Option<(Id, &'a str)>,
+}
+
+async fn append_finished_standing_run(
+    server: &crate::server::SpaceServer,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    trigger: Id,
+    finished_run: FinishedStandingRun<'_>,
+) {
+    use neha::record::{Author, EventDraft, EventKind, RunOrigin};
+    use neha_record_sql::store::AppendRequest;
+
+    let FinishedStandingRun {
+        run,
+        status,
+        error,
+        reply,
+    } = finished_run;
+    let command = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": trigger,
+                "origin": RunOrigin::StandingWork,
+                "allow_silent": true,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": trigger,
+            }),
+        )
+        .acting(owner),
+    ];
+    if let Some((reply, text)) = reply {
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "message": reply,
+                    "chat": chat,
+                    "text": text,
+                    "run": run,
+                    "mentions": [],
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    let mut finished = serde_json::json!({"run": run, "status": status});
+    if let Some((reply, _)) = reply {
+        finished["reply"] = serde_json::json!(reply);
+    }
+    if let Some(error) = error {
+        finished["error"] = serde_json::json!(error);
+    }
+    drafts.push(EventDraft::new(EventKind::RunFinished, Author::Bot(bot), finished).acting(owner));
+    server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("channel-run-{run}"),
+            drafts,
+        ))
+        .await
+        .expect("append the finished run");
+}
+
+#[tokio::test]
+async fn a_silent_standing_work_run_sends_no_channel_message() {
+    use neha::record::{Author, EventDraft, EventKind, RunFinished};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = crate::server::start_with_clock(
+        home,
+        0,
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
+    )
+    .await
+    .unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let trigger = Id::new();
+    server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "channel-silent-standing-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Watcher",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({"message": trigger, "chat": chat, "text": "daily check"}),
+                ),
+            ],
+        ))
+        .await
+        .expect("seed the Chat");
+
+    let silent_run = Id::new();
+    append_finished_standing_run(
+        server,
+        owner,
+        bot,
+        chat,
+        trigger,
+        FinishedStandingRun {
+            run: silent_run,
+            status: "succeeded",
+            error: None,
+            reply: None,
+        },
+    )
+    .await;
+    let silent: RunFinished =
+        serde_json::from_value(serde_json::json!({"run": silent_run, "status": "succeeded"}))
+            .unwrap();
+    assert!(
+        finished_run(server, &silent, None).await.is_none(),
+        "a silent Standing Work Run has nothing to send to the phone"
+    );
+
+    let failed_run = Id::new();
+    append_finished_standing_run(
+        server,
+        owner,
+        bot,
+        chat,
+        trigger,
+        FinishedStandingRun {
+            run: failed_run,
+            status: "failed",
+            error: Some("boom"),
+            reply: None,
+        },
+    )
+    .await;
+    let failed: RunFinished = serde_json::from_value(
+        serde_json::json!({"run": failed_run, "status": "failed", "error": "boom"}),
+    )
+    .unwrap();
+    let failed = finished_run(server, &failed, None)
+        .await
+        .expect("a failed Standing Work Run still reaches the phone");
+    assert_eq!((failed.chat, failed.bot), (chat, bot));
+
+    let answered_run = Id::new();
+    let reply = Id::new();
+    append_finished_standing_run(
+        server,
+        owner,
+        bot,
+        chat,
+        trigger,
+        FinishedStandingRun {
+            run: answered_run,
+            status: "succeeded",
+            error: None,
+            reply: Some((reply, "all clear")),
+        },
+    )
+    .await;
+    let answered: RunFinished = serde_json::from_value(
+        serde_json::json!({"run": answered_run, "status": "succeeded", "reply": reply}),
+    )
+    .unwrap();
+    let answered = finished_run(server, &answered, None)
+        .await
+        .expect("an answered Standing Work Run reaches the phone");
+    assert_eq!((answered.chat, answered.bot), (chat, bot));
+
+    running.shutdown().await;
 }

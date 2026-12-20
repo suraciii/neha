@@ -585,6 +585,20 @@ pub struct PruneEventsReport {
     pub deleted_events: u64,
 }
 
+/// The origin facts one `TaskCreated` event recorded for a Task.
+///
+/// The Task projection keeps no column for either field, so the event's JSON
+/// payload stays the durable source across restarts. A record written before
+/// the fields existed has no origin Message and no taint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskCreatedOrigin {
+    /// The verified User Message the Task was created from, when it came from
+    /// one.
+    pub origin_message: Option<Id>,
+    /// Whether the creating Run had read external content.
+    pub external_taint: bool,
+}
+
 /// A backend append that also returns the plan validated before COMMIT.
 pub struct PlannedAppend {
     /// The recorded events for a fresh append, or the recorded receipt
@@ -815,6 +829,14 @@ pub trait ReadBackend: Send + Sync {
         &self,
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Returns the origin facts one `TaskCreated` event recorded for a Task.
+    fn task_created_origin(
+        &self,
+        _task: Id,
+    ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -1648,6 +1670,17 @@ impl StoreReader {
         self.backend.standing_prompt_source(work).await
     }
 
+    /// Returns the origin facts one `TaskCreated` event recorded for a Task.
+    ///
+    /// The projection keeps only the Task row, without an origin Message or a
+    /// taint mark, so this reads the creating event's JSON payload once.
+    pub async fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> Result<Option<TaskCreatedOrigin>, StoreError> {
+        self.backend.task_created_origin(task).await
+    }
+
     /// Reads only the projection rows needed to route one record page.
     pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
         self.backend.routing_for(ids).await
@@ -2220,6 +2253,12 @@ impl ReadBackend for Arc<dyn RecordBackend> {
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         (**self).standing_prompt_source(_work)
+    }
+    fn task_created_origin(
+        &self,
+        _task: Id,
+    ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
+        (**self).task_created_origin(_task)
     }
     fn projection_read(
         &self,

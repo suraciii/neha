@@ -1,6 +1,7 @@
 //! SSH Computer probe, create, and update commands and their test pauses.
 
 use super::*;
+use neha::record::LocalExecutionPolicy;
 
 /// One test's hold on a step of an SSH Computer command.
 #[cfg(test)]
@@ -501,7 +502,7 @@ pub(crate) async fn computer_ssh_update(
     {
         return Ok(outcome);
     }
-    let current = {
+    let (current, current_policy) = {
         let state = context
             .state
             .read()
@@ -519,7 +520,8 @@ pub(crate) async fn computer_ssh_update(
                 "only an SSH Computer changes its SSH settings",
             ));
         }
-        view
+        let policy = state.effective_local_execution_policy(&view);
+        (view, policy)
     };
     let recorded = current
         .ssh
@@ -602,6 +604,14 @@ pub(crate) async fn computer_ssh_update(
     };
     let sharing = arguments.sharing.unwrap_or(current.sharing);
     let settings_changed = config != recorded;
+    // Moving to another endpoint, account, or host key invalidates the trust
+    // the old one held: the owner must confirm the new host again on the next
+    // execution. An SSH Computer without a policy already asks every time.
+    let endpoint_changed = config.host != recorded.host
+        || config.port != recorded.port
+        || config.username != recorded.username
+        || config.host_key_fingerprint != recorded.host_key_fingerprint;
+    let reset_policy = endpoint_changed && current_policy != LocalExecutionPolicy::AskEvery;
     let workspace_changed = workspace != current.workspace;
     let sharing_changed = sharing != current.sharing;
     let renamed = name != current.name;
@@ -646,6 +656,13 @@ pub(crate) async fn computer_ssh_update(
             data,
         ));
     }
+    if reset_policy {
+        drafts.push(EventDraft::new(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(account.id),
+            json!({"computer": current.id, "policy": LocalExecutionPolicy::AskEvery}),
+        ));
+    }
     // The change barrier is held from before the eviction until the append has
     // landed (successfully or not): a probe or runtime snapshot taken meanwhile
     // waits, so it never pairs the evicted settings with the next generation,
@@ -661,6 +678,9 @@ pub(crate) async fn computer_ssh_update(
     answered.sharing = sharing;
     answered.workspace = workspace;
     answered.ssh = Some(config);
+    if reset_policy {
+        answered.execution_policy = Some(LocalExecutionPolicy::AskEvery);
+    }
     let result = json!(viewed_computer(
         &answered,
         context.runtime,

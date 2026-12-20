@@ -252,4 +252,49 @@ describe("Computer detail sections", () => {
     flush();
     expect(pressedScreens()).toEqual(["hd"]);
   });
+
+  it("offers an SSH Computer only Run directly and Ask every time", () => {
+    const [computer, setComputer] = createSignal(
+      makeComputer({ kind: "ssh", execution_policy: "allow" }),
+    );
+    const runtime = createRuntimeState();
+    const view = render(() => (
+      <ComputerRuntimeSection
+        computer={computer()}
+        busy={false}
+        runtime={runtime}
+        onSetScreenGeometry={async () => true}
+        onSetExecutionPolicy={async () => true}
+        onNote={() => {}}
+      />
+    ));
+    const policyInputs = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLInputElement>(
+          'input[name="computer_execution_policy_c1"]',
+        ),
+      );
+    const chosenPolicies = () =>
+      policyInputs()
+        .filter((input) => input.checked)
+        .map((input) => input.value);
+
+    expect(policyInputs().map((input) => input.value)).toEqual(["allow", "ask_every"]);
+    expect(chosenPolicies()).toEqual(["allow"]);
+    expect(view.container.textContent).not.toContain("Ask once");
+
+    // An SSH record without a policy, or one carrying the Local-only Ask once
+    // value, reads as Ask every time and never offers Ask once.
+    setComputer(makeComputer({ kind: "ssh" }));
+    flush();
+    expect(policyInputs().map((input) => input.value)).toEqual(["allow", "ask_every"]);
+    expect(chosenPolicies()).toEqual(["ask_every"]);
+
+    setComputer(makeComputer({ kind: "ssh", execution_policy: "ask_first" }));
+    flush();
+    expect(policyInputs().map((input) => input.value)).toEqual(["allow", "ask_every"]);
+    expect(chosenPolicies()).toEqual(["ask_every"]);
+    expect(view.container.textContent).not.toContain("Ask once");
+    expect(view.container.textContent).toContain("Ask every time");
+  });
 });

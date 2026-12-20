@@ -118,7 +118,7 @@ export function rulesCommand(ctx: FakeContext, name: string, args: unknown): unk
         author_bot: false,
         source: "c1",
         source_kind: "command",
-        size: new TextEncoder().encode(asked.text).length,
+        size: Array.from(asked.text).length,
         readable: true,
         removable: true,
         text: asked.text,

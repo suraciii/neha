@@ -325,6 +325,8 @@ mod tests {
                 command: Id::new(),
                 settles_command: true,
                 origin: neha::record::RunOrigin::User,
+                origin_attended: false,
+                origin_standing_work: None,
                 standing_work: None,
                 quiet: false,
                 standing_command: None,

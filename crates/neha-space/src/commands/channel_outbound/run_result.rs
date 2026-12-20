@@ -436,6 +436,18 @@ pub(super) async fn finished_run(
         invitation,
         view_cards,
     } = finished_run_cards(server, &run, upper).await;
+    // A silent Standing Work Run that chose NO_REPLY has no Message, File, or
+    // Card to send. It must not compose the fallback text for an empty result.
+    if run.origin == RunOrigin::StandingWork
+        && data.status == RunStatus::Succeeded
+        && reply.is_none()
+        && page.is_none()
+        && action.is_none()
+        && invitation.is_none()
+        && view_cards.is_empty()
+    {
+        return None;
+    }
     Some(FinishedRun {
         chat: run.chat,
         bot: run.bot,

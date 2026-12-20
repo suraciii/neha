@@ -430,15 +430,12 @@ fn another_user_cannot_set_a_local_execution_policy() {
             2,
         ))
         .unwrap_err();
-    assert_eq!(
-        error,
-        "a Local Computer's execution policy comes from its owner"
-    );
+    assert_eq!(error, "a Computer's execution policy comes from its owner");
     assert_eq!(state.computers.get(&local).unwrap().execution_policy, None);
 }
 
 #[test]
-fn only_a_local_computer_records_an_execution_policy() {
+fn only_a_local_or_ssh_computer_records_an_execution_policy() {
     let owner = Id::new();
     let hosted = Id::new();
     let mut state = State::default();
@@ -463,7 +460,188 @@ fn only_a_local_computer_records_an_execution_policy() {
             2,
         ))
         .unwrap_err();
-    assert_eq!(error, "only a Local Computer has an execution policy");
+    assert_eq!(
+        error,
+        "only a Local or SSH Computer has an execution policy"
+    );
+}
+
+#[test]
+fn an_ssh_computer_asks_every_time_until_its_owner_allows_it() {
+    let owner = Id::new();
+    let ssh = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv/build",
+                "name": "Build Box",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            1,
+        ))
+        .unwrap();
+    // Unlike a Local Computer, an SSH host has no first-use question: an
+    // unset policy asks every time.
+    let view = state.computers.get(&ssh).unwrap();
+    assert_eq!(view.execution_policy, None);
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::AskEvery
+    );
+
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "allow"}),
+            2,
+        ))
+        .unwrap();
+    let view = state.computers.get(&ssh).unwrap();
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::Allow)
+    );
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::Allow
+    );
+
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "ask_every"}),
+            3,
+        ))
+        .unwrap();
+    let view = state.computers.get(&ssh).unwrap();
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskEvery)
+    );
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::AskEvery
+    );
+}
+
+#[test]
+fn an_ssh_computer_refuses_ask_once_and_the_removed_paused_policy() {
+    let owner = Id::new();
+    let ssh = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv/build",
+                "name": "Build Box",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            1,
+        ))
+        .unwrap();
+
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "ask_first"}),
+            2,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "an SSH Computer cannot use ask_first; use allow or ask_every"
+    );
+    assert_eq!(state.computers.get(&ssh).unwrap().execution_policy, None);
+
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "disabled"}),
+            3,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "an SSH Computer cannot use the removed Paused execution policy; use allow or ask_every"
+    );
+    assert_eq!(state.computers.get(&ssh).unwrap().execution_policy, None);
+
+    // A refused change never disturbs the choice already recorded.
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "allow"}),
+            4,
+        ))
+        .unwrap();
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": ssh, "policy": "ask_first"}),
+            5,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "an SSH Computer cannot use ask_first; use allow or ask_every"
+    );
+    assert_eq!(
+        state.computers.get(&ssh).unwrap().execution_policy,
+        Some(neha::record::LocalExecutionPolicy::Allow)
+    );
+}
+
+#[test]
+fn another_user_cannot_set_an_ssh_execution_policy() {
+    let owner = Id::new();
+    let other = Id::new();
+    let ssh = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv/build",
+                "name": "Build Box",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            1,
+        ))
+        .unwrap();
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(other),
+            serde_json::json!({"computer": ssh, "policy": "allow"}),
+            2,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "a Computer's execution policy comes from its owner");
+    assert_eq!(state.computers.get(&ssh).unwrap().execution_policy, None);
 }
 
 #[test]

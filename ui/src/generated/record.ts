@@ -427,6 +427,13 @@ expires_at: string | null,
  */
 review_reason?: string,
 /**
+ * Whether Auto review was selected but no review Model was available,
+ * so the card fell back to the User's confirmation.
+ *
+ * A record written before the marker existed reads as false.
+ */
+review_unavailable?: boolean,
+/**
  * The editable outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft, };
@@ -3135,6 +3142,15 @@ origin: RunOrigin,
  */
 standing_work?: string | null,
 /**
+ * The Schedule Standing Work a derived Subagent or Delivery came from,
+ * when one did.
+ *
+ * A Subagent inherits it from its parent at queue time; an ordinary
+ * `SubagentDelivery` carries it so the owner's Schedule keeps its trust
+ * after the starting Run leaves Hot state. Older records carry none.
+ */
+origin_standing_work?: string,
+/**
  * Whether this is a quiet Watcher check: no Message, Working state, or push.
  */
 quiet?: boolean,
@@ -3195,7 +3211,16 @@ input?: string | null,
  * Only a supported locale is recorded; the Space normalizes the Client's
  * tag. Older records and Runs without a UI sender have none.
  */
-locale?: string | null, };
+locale?: string | null,
+/**
+ * Whether this Run starts already tainted by external content.
+ *
+ * A Board Task created in a Run that read outside the Space's own
+ * machines passes its taint to the Run claiming it, so review and the
+ * taint scans see it from enqueue on. Older records and ordinary Runs
+ * carry none.
+ */
+external_taint?: boolean, };
 
 /**
  * The data of `neha.run.reply`.
@@ -4108,7 +4133,25 @@ source_group?: string,
 /**
  * The original Root Message when this Task was promoted.
  */
-source_message?: string, };
+source_message?: string,
+/**
+ * The verified User Message the Task was created from, when it came from
+ * one.
+ *
+ * Only a Message authored by the acting User is recorded; a Bot-written
+ * Thread root or Task text is never trusted as the origin. A record
+ * written before the field existed reads as none.
+ */
+origin_message?: string,
+/**
+ * Whether the creating Run had read external content.
+ *
+ * A Bot Run that read outside the Space's own machines passes the taint
+ * to the Task it creates, so a later Run claiming the Task stays external
+ * from enqueue on. A record written before the field existed reads as
+ * false.
+ */
+external_taint?: boolean, };
 
 /**
  * One Task's lifecycle state.

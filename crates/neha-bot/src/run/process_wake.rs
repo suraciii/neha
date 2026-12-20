@@ -237,13 +237,10 @@ pub async fn enqueue(
         let Ok(state) = plane.state.read() else {
             return WakeOutcome::Failed;
         };
-        let Some(bot) = state.bots.get(&row.bot_id) else {
+        if !state.bots.contains_key(&row.bot_id) {
             return WakeOutcome::Refused;
-        };
-        if bot.computer != computer {
-            // The Bot moved to another Computer, and the cascade should have
-            // ended this process already. Never wake a Run that would act on
-            // an unknown machine.
+        }
+        if wake_computer_refusal(&state, &row, computer).is_some() {
             return WakeOutcome::Refused;
         }
         if !state.reads_conversation(row.chat_id, row.acting_user_id)
@@ -337,6 +334,7 @@ pub async fn enqueue(
         allow_silent: true,
         origin: RunOrigin::ProcessEvent,
         standing_work: None,
+        origin_standing_work: None,
         quiet: false,
         standing_command: None,
         standing_interval: None,
@@ -350,6 +348,7 @@ pub async fn enqueue(
         subagent_title: None,
         subagent_parent: None,
         input: Some(wake_text),
+        external_taint: None,
     };
     let Ok(draft) = serde_json::to_value(data) else {
         return WakeOutcome::Failed;
@@ -369,6 +368,44 @@ pub async fn enqueue(
         .bump_background_process_auto_wakes(computer, session.to_owned())
         .await;
     WakeOutcome::Queued(row.bot_id)
+}
+
+/// Returns why one background process may not wake its Bot on `computer`.
+///
+/// The Bot's Home Computer is always valid. A Granted Computer is valid only
+/// while the Grant still names the Bot, the Computer is the owner's Local
+/// machine, and the wake's Conversation is still the owner's alone. A Bot that
+/// moved to another Computer, or whose Grant or solo container was withdrawn,
+/// must not wake a Run that would act on a machine it no longer owns there.
+fn wake_computer_refusal(
+    state: &neha_record::state::State,
+    row: &BackgroundProcessRow,
+    computer: Id,
+) -> Option<&'static str> {
+    let Some(bot) = state.bots.get(&row.bot_id) else {
+        return Some("the background process's Bot is gone");
+    };
+    if bot.computer == computer {
+        return None;
+    }
+    let Some(view) = state.computers.get(&computer) else {
+        return Some("the background process's Computer is gone");
+    };
+    if view.kind != "local" {
+        return Some(
+            "a background process on a non-Home Computer can wake its Bot only on a granted Local Computer",
+        );
+    }
+    if row.acting_user_id != bot.owner || view.owner != row.acting_user_id {
+        return Some("a granted Computer's background process can wake only for its owner");
+    }
+    if !state.has_computer_grant(computer, row.bot_id) {
+        return Some("the Bot no longer holds a grant for the Computer");
+    }
+    if !neha_record::state::is_solo_owner_container(state, row.chat_id, row.acting_user_id) {
+        return Some("the background process's Conversation is no longer the owner's alone");
+    }
+    None
 }
 
 /// Whether the wake's Thread has a Run waiting for a person.
@@ -607,9 +644,15 @@ fn floor_char_boundary(text: &str, limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use neha::record::{Author, Event, EventKind, KIND_VERSION};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_record::state::StateCollections as _;
+    use serde_json::json;
+
     use super::{
         EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
-        floor_char_boundary, wake_text,
+        floor_char_boundary, wake_computer_refusal, wake_text,
     };
     use crate::process_events::USER_STOPPED_REASON;
     use crate::run::redaction::Scrubbed;
@@ -956,5 +999,223 @@ mod tests {
         assert!(!super::has_final_output(Some("")));
         assert!(!super::has_final_output(Some(" \n\t")));
         assert!(super::has_final_output(Some("line\n")));
+    }
+
+    fn apply(
+        state: &mut neha_record::state::ReplayState,
+        kind: EventKind,
+        author: Author,
+        data: serde_json::Value,
+        seq: i64,
+    ) {
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author,
+                acting: None,
+                command: Some(Id::new()),
+                data,
+            })
+            .unwrap();
+    }
+
+    struct WakeComputer {
+        state: neha_record::state::ReplayState,
+        owner: Id,
+        bot: Id,
+        home: Id,
+        granted: Id,
+        chat: Id,
+    }
+
+    fn wake_computer() -> WakeComputer {
+        let owner = Id::new();
+        let bot = Id::new();
+        let home = Id::new();
+        let granted = Id::new();
+        let chat = Id::new();
+        let mut state = neha_record::state::ReplayState::default();
+        apply(
+            &mut state,
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": false}),
+            1,
+        );
+        for (id, seq) in [(home, 2), (granted, 3)] {
+            apply(
+                &mut state,
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": id,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/tmp/workspace",
+                    "sharing": "shared",
+                }),
+                seq,
+            );
+        }
+        apply(
+            &mut state,
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": chat,
+            }),
+            4,
+        );
+        apply(
+            &mut state,
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+            5,
+        );
+        apply(
+            &mut state,
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            json!({"computer": granted, "bot": bot}),
+            6,
+        );
+        WakeComputer {
+            state,
+            owner,
+            bot,
+            home,
+            granted,
+            chat,
+        }
+    }
+
+    fn wake_row(fixture: &WakeComputer, computer: Id) -> BackgroundProcessRow {
+        let mut row = row();
+        row.computer_id = computer;
+        row.bot_id = fixture.bot;
+        row.chat_id = fixture.chat;
+        row.acting_user_id = fixture.owner;
+        row
+    }
+
+    #[test]
+    fn a_wake_admits_a_home_or_an_active_granted_local_computer() {
+        let fixture = wake_computer();
+        // The Bot's Home Computer wakes as before.
+        assert_eq!(
+            wake_computer_refusal(
+                fixture.state.hot(),
+                &wake_row(&fixture, fixture.home),
+                fixture.home,
+            ),
+            None
+        );
+        // A granted Local Computer wakes while the Grant, the owner, and the
+        // owner's solo Chat all still hold.
+        assert_eq!(
+            wake_computer_refusal(
+                fixture.state.hot(),
+                &wake_row(&fixture, fixture.granted),
+                fixture.granted,
+            ),
+            None
+        );
+        // A Bot that later moved elsewhere still wakes for a process whose
+        // Grant, owner, and solo Conversation remain valid.
+        let mut moved = wake_computer();
+        moved.state.bots.get_mut(&moved.bot).unwrap().computer = Id::new();
+        assert_eq!(
+            wake_computer_refusal(
+                moved.state.hot(),
+                &wake_row(&moved, moved.granted),
+                moved.granted,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_wake_refuses_a_revoked_or_shared_granted_computer() {
+        let mut fixture = wake_computer();
+        let granted_row = wake_row(&fixture, fixture.granted);
+
+        // A revoked Grant cannot wake.
+        fixture
+            .state
+            .remove_computer_grant(&(fixture.granted, fixture.bot));
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &granted_row, fixture.granted)
+                .is_some_and(|reason| reason.contains("grant"))
+        );
+
+        // Restore the Grant, then make the Conversation shared.
+        apply(
+            &mut fixture.state,
+            EventKind::ComputerGrantAdded,
+            Author::User(fixture.owner),
+            json!({"computer": fixture.granted, "bot": fixture.bot}),
+            7,
+        );
+        fixture.state.chats.get_mut(&fixture.chat).unwrap().owner = Id::new();
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &granted_row, fixture.granted)
+                .is_some_and(|reason| reason.contains("no longer the owner's alone"))
+        );
+
+        // A solo Chat on someone else's Local Computer is still refused.
+        let mut fixture = wake_computer();
+        fixture
+            .state
+            .computers
+            .get_mut(&fixture.granted)
+            .unwrap()
+            .owner = Id::new();
+        let row = wake_row(&fixture, fixture.granted);
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &row, fixture.granted)
+                .is_some_and(|reason| reason.contains("only for its owner"))
+        );
+
+        // A wake acting for another User is refused even when the Chat is
+        // that User's own solo Chat.
+        let mut fixture = wake_computer();
+        let other = Id::new();
+        fixture.state.chats.get_mut(&fixture.chat).unwrap().owner = other;
+        let mut row = wake_row(&fixture, fixture.granted);
+        row.acting_user_id = other;
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &row, fixture.granted)
+                .is_some_and(|reason| reason.contains("only for its owner"))
+        );
+
+        // SSH and Hosted Computers never host a granted background process.
+        let mut fixture = wake_computer();
+        fixture
+            .state
+            .computers
+            .get_mut(&fixture.granted)
+            .unwrap()
+            .kind = "ssh".to_owned();
+        let row = wake_row(&fixture, fixture.granted);
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &row, fixture.granted)
+                .is_some_and(|reason| reason.contains("Local Computer"))
+        );
+
+        let mut fixture = wake_computer();
+        fixture.state.computers.remove(&fixture.granted);
+        let row = wake_row(&fixture, fixture.granted);
+        assert!(
+            wake_computer_refusal(fixture.state.hot(), &row, fixture.granted)
+                .is_some_and(|reason| reason.contains("Computer is gone"))
+        );
     }
 }

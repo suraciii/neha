@@ -238,6 +238,61 @@ describe("the Bot settings home", () => {
     expect(picker.textContent).toContain("Personal One");
   });
 
+  it("shows saved memory and Personal Model notes only when access shares", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personal: Model = {
+      ...base,
+      id: "personal-1",
+      name: "personal-1",
+      display_name: "Personal One",
+      scope: "personal",
+      is_default: false,
+    };
+    space.bot.owner_memory_count = 2;
+    space.bot.uses_personal_model = true;
+    const view = renderPanel({ initialTab: "share", models: [personal] });
+
+    // A private Bot stays quiet.
+    expect(view.container.querySelector("[data-shared-memory-note]")).toBeNull();
+    expect(view.container.querySelector("[data-personal-model-note]")).toBeNull();
+
+    const everyone = view.getByRole("radio", {
+      name: t("bot.access.everyone"),
+    }) as HTMLInputElement;
+    flush(() => fireEvent.click(everyone));
+
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-shared-memory-note]")?.textContent).toContain(
+        t("bot.share.memoryNote", { count: 2 }),
+      ),
+    );
+    expect(view.container.querySelector("[data-personal-model-note]")?.textContent).toContain(
+      t("bot.share.switchModel"),
+    );
+
+    // The Model switch opens the settings home where the Model lives.
+    const switchModel = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+    );
+    if (!switchModel) throw new Error("no switch-model control");
+    flush(() => fireEvent.click(switchModel));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+    expect(view.container.querySelector(".bot-model__trigger")).toBeTruthy();
+
+    // The memory action opens the Memory page.
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="share"]') as HTMLButtonElement),
+    );
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("share"));
+    const memoryAction = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("bot.share.memoryAction"),
+    );
+    if (!memoryAction) throw new Error("no memory action control");
+    flush(() => fireEvent.click(memoryAction));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("memory"));
+  });
+
   it("omits Personal Models from the chooser when the Space policy disables them", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");

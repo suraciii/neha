@@ -929,7 +929,7 @@ async fn never_ask_skips_a_tainted_first_mcp_write_in_a_solo_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_skips_a_tainted_standing_work_write_in_a_solo_chat() {
+async fn never_ask_asks_for_a_tainted_automation_write_in_a_solo_chat() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
@@ -957,15 +957,18 @@ async fn never_ask_skips_a_tainted_standing_work_write_in_a_solo_chat() {
     .await;
 
     let run = run_of(&submit(&mut socket, chat, "remember the report", None).await);
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    assert!(
-        requested_approvals(&running, run).await.is_empty(),
-        "Minimal prompts skips a routine Automation write in the watched solo chat"
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "Minimal prompts never skips an Automation write after external content"
     );
     assert!(
         review_requests(&recorded).is_empty(),
-        "Minimal prompts calls no reviewer for what it skips"
+        "Minimal prompts calls no reviewer for the tainted write"
     );
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     socket.close(None).await.unwrap();
     provider_task.abort();

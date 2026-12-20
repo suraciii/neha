@@ -154,6 +154,11 @@ export default function ChatPage(props: ChatPageProps) {
     const answer = pairing();
     return answer && answer.computer === chat.activeComputer?.id ? answer.localId : undefined;
   };
+  // Opens a Bot's Memory or Model settings from a sharing notice.
+  const openBotSettings = (botId: string, tab: "info" | "memory") => {
+    const known = chat.bots.find((entry) => entry.id === botId);
+    if (known) openBotPanel(known, tab);
+  };
   let localComputerRead = 0;
   // Pairing can finish after this page opens. Re-read the shell's narrow answer
   // when the Computer arrives or changes state, and keep a known answer if a
@@ -596,6 +601,8 @@ export default function ChatPage(props: ChatPageProps) {
                 peopleEvents={peopleEvents()}
                 allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
                 onOpenAction={onOpenAction}
+                onOpenBotMemory={(botId) => openBotSettings(botId, "memory")}
+                onOpenBotModel={(botId) => openBotSettings(botId, "info")}
                 groupMembersRequest={groupMembersRequest()}
                 onClearGroupMembersRequest={clearGroupMembersRequest}
                 digest={!group() && pane.id === primaryChat() ? digest.card() : null}

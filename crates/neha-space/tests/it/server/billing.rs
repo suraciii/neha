@@ -195,8 +195,9 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     let personal_bot_id: Id = serde_json::from_value(personal_bot["bot"]["id"].clone()).unwrap();
     let personal_chat_id: Id = serde_json::from_value(personal_bot["chat"]["id"].clone()).unwrap();
 
-    // A claimant can work on a private Board, but must never become a shared
-    // Board's worker through a later Grant, even without a Bot Grant.
+    // A claimant can work on a private Board; creating one that is already
+    // shared with a Personal Model Bot is refused. A later Grant on the solo
+    // Board is allowed and the shared container boundary refuses its Runs.
     let claimant_board = |public| CommandCall::BoardCreate {
         description: None,
         name: "Personal work".to_owned(),
@@ -220,13 +221,8 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         principal: neha::record::GroupPrincipal::Everyone,
         role: neha::record::GroupRole::Read,
     };
-    assert_eq!(
-        try_command(&mut member_ws, Id::new(), share)
-            .await
-            .unwrap_err()
-            .0,
-        ErrorCode::InvalidArgument
-    );
+    let shared = command(&mut member_ws, Id::new(), share).await;
+    assert_eq!(shared["board"], json!(board));
     command(
         &mut member_ws,
         Id::new(),
@@ -234,7 +230,8 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     )
     .await;
 
-    // Sharing that Bot or adding it to a Group is refused while it uses a Personal Model.
+    // Sharing the Bot itself is refused while it uses a Personal Model, but a
+    // solo Group accepts it; the shared container boundary refuses its Runs.
     let (code, _) = try_command(
         &mut member_ws,
         Id::new(),
@@ -247,20 +244,19 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     .unwrap_err();
     assert_eq!(code, ErrorCode::InvalidArgument);
 
-    let (code, _) = try_command(
+    let group = command(
         &mut member_ws,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
             description: None,
-            name: "Blocked Group".to_owned(),
+            name: "Solo Group".to_owned(),
             users: Vec::new(),
             bots: vec![personal_bot_id],
             public: false,
         }),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(code, ErrorCode::InvalidArgument);
+    .await;
+    assert_eq!(group["created"], json!(true));
 
     // Running the Personal Model Bot SUCCEEDS even though Space quota is $0!
     let personal_run = run_of(&submit(&mut member_ws, personal_chat_id, "hi personal", None).await);

@@ -4,7 +4,7 @@
 //! and `list_files`), the screen tools of a Bot that may work its screen, the
 //! tools the Space serves itself (`skill` and `run_skill_script`), its record
 //! tools (`remember`, `forget`, `list_memories`, and `plan`), and its Vault
-//! tools (`request_credential`, `list_credentials`, and `delete_credential`).
+//! tools (`request_credential` and `list_credentials`).
 //! A Computer tool becomes an Action the loop asks the Space about; a Space
 //! tool is a call the Space answers under the approvals the action names; a
 //! record tool is an operation the loop runs directly against the record; a
@@ -193,7 +193,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 80] = [
+pub const NAMES: [&str; 79] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -219,7 +219,6 @@ pub const NAMES: [&str; 80] = [
     ASK_USER,
     REQUEST_CREDENTIAL,
     LIST_CREDENTIALS,
-    DELETE_CREDENTIAL,
     AUTOMATION_CREATE,
     AUTOMATION_LIST,
     AUTOMATION_UPDATE,
@@ -296,7 +295,7 @@ pub const RECORD_NAMES: [&str; 10] = [
 ];
 
 /// The credential tools, which the Space answers from its Vault.
-pub const CREDENTIAL_NAMES: [&str; 3] = [REQUEST_CREDENTIAL, LIST_CREDENTIALS, DELETE_CREDENTIAL];
+pub const CREDENTIAL_NAMES: [&str; 2] = [REQUEST_CREDENTIAL, LIST_CREDENTIALS];
 
 /// The Automation tools, which the Space answers from its record.
 pub const AUTOMATION_NAMES: [&str; 6] = [
@@ -358,7 +357,10 @@ pub fn is_present_card(name: &str) -> bool {
 /// Returns whether a tool is a credential tool, which runs no Computer action.
 #[must_use]
 pub fn is_credential(name: &str) -> bool {
-    CREDENTIAL_NAMES.contains(&name)
+    // `delete_credential` is retired from the offered tools, but a call
+    // already in flight or replayed across the upgrade still reaches the
+    // Vault path, where the Space records a plain refusal.
+    CREDENTIAL_NAMES.contains(&name) || name == DELETE_CREDENTIAL
 }
 
 /// Returns whether a tool asks the User to take control of the Bot's screen.
@@ -710,9 +712,10 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: LIST_MEMORIES.to_owned(),
-            description: "List the memory entries that apply in this conversation, and the bytes \
+            description:
+                "List the memory entries that apply in this conversation, and the characters \
                           each kind uses of its limit. This changes nothing."
-                .to_owned(),
+                    .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {},
@@ -1120,20 +1123,6 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {},
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: DELETE_CREDENTIAL.to_owned(),
-            description: "Delete a Vault entry you may use, by name. Its saved value is removed \
-                          and stops arriving in your actions."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "The entry's name."}
-                },
-                "required": ["name"],
                 "additionalProperties": false
             }),
         },
@@ -4564,7 +4553,7 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         use super::{ShellTarget, specs_for};
 
-        assert_eq!(specs().len(), 38);
+        assert_eq!(specs().len(), 37);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
         let present = present_action_spec();
@@ -4598,7 +4587,7 @@ mod tests {
             ShellTarget::Mixed,
         ] {
             let declared = specs_for(target);
-            assert_eq!(declared.len(), 38);
+            assert_eq!(declared.len(), 37);
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
@@ -5435,8 +5424,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            80,
-            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, and library_search leaves 80 built-in slots"
+            79,
+            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, and library_search leaves 79 built-in slots after delete_credential is retired"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -5507,6 +5496,23 @@ mod tests {
             parse(LIST_CREDENTIALS, "{}").unwrap(),
             Call::Vault(VaultCall::List)
         );
+    }
+
+    #[test]
+    fn the_retired_delete_credential_tool_is_no_longer_offered() {
+        assert!(
+            !NAMES.contains(&DELETE_CREDENTIAL),
+            "delete_credential is not a built-in tool anymore"
+        );
+        assert!(
+            !specs().iter().any(|spec| spec.name == DELETE_CREDENTIAL),
+            "delete_credential has no schema offered to the Model"
+        );
+        assert!(!is_builtin(DELETE_CREDENTIAL));
+        assert!(!is_computer(DELETE_CREDENTIAL));
+        // A Run in flight across the upgrade can still replay the call: the
+        // Vault path recognizes it so the Space records a plain refusal.
+        assert!(is_credential(DELETE_CREDENTIAL));
         assert_eq!(
             parse(DELETE_CREDENTIAL, r#"{"name":"site-api-key"}"#).unwrap(),
             Call::Vault(VaultCall::Delete {

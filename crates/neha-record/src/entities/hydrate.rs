@@ -290,6 +290,8 @@ fn hydrate_hot_projections(
             settles_command: dto.settles_command,
             allow_silent: dto.allow_silent,
             origin: dto.origin,
+            origin_attended: dto.origin_attended,
+            origin_standing_work: dto.origin_standing_work,
             standing_work: dto.standing_work,
             quiet: dto.quiet,
             standing_command: dto.standing_command,
@@ -867,6 +869,8 @@ fn hydrate_hot_projections(
         let view = BotView {
             id,
             owner,
+            owner_memory_count: None,
+            uses_personal_model: None,
             access,
             manage_bots: parse_bool("bots", &row.bot_id, "manage_bots", row.manage_bots)?,
             name: row.name.clone(),

@@ -199,7 +199,7 @@ describe("approvals", () => {
     // The arguments come first; the summary only speaks when they are absent.
     expect(
       localScope({ ...shell, arguments: { command: "git status" }, summary: "shell: rm -rf /" }),
-    ).toEqual(scopeShell("git"));
+    ).toEqual(scopeShell("git status"));
     expect(localScope(file("cache/tmp.txt"))).toEqual(scopeFiles("cache"));
     expect(
       localScope({ ...shell, tool: "write_file", arguments: { path: "out/report.pdf" } }),
@@ -228,6 +228,99 @@ describe("approvals", () => {
     expect(localScope(file(42, "write_file:  "))).toBeNull();
     expect(localScope({ ...shell, tool: "unknown_tool" })).toBeNull();
     expect(localScope({ ...shell, arguments: { command: "   " }, summary: "shell: " })).toBeNull();
+  });
+
+  it("derives no lasting local scope for a dangerous first word or compound command", () => {
+    const command = (value: string, path_style?: Approval["path_style"]) =>
+      localScope({ ...shell, path_style, arguments: { command: value } });
+
+    for (const value of [
+      "rm -rf /",
+      "/bin/sh -c whoami",
+      "/usr/bin/python3.12 -m http.server",
+      "pwsh.exe Get-ChildItem",
+      "node20 script.js",
+      "FOO=bar ls",
+      "sudo ls",
+      "git status; rm -rf /",
+      "git status && rm -rf /",
+      "echo $(rm -rf /)",
+      "cat <(echo hi)",
+      "git status > out.txt",
+      "git status\nrm -rf /",
+      "git -C /repo status",
+      "git --version",
+      "docker compose",
+      "docker compose up; rm -rf /",
+      "neha task",
+    ]) {
+      expect(command(value), value).toBeNull();
+    }
+    // Windows paths are not POSIX escapes: the basename still decides.
+    expect(command("C:\\Windows\\System32\\cmd.exe /c dir", "windows")).toBeNull();
+    expect(command("C:\\Tools\\cargo.exe test", "windows")).toEqual(scopeShell("cargo test"));
+    expect(command("/usr/bin/cargo test")).toEqual(scopeShell("cargo test"));
+    expect(command("docker compose up -d")).toEqual(scopeShell("docker compose up"));
+    expect(command("docker run --rm image")).toEqual(scopeShell("docker run"));
+    expect(command("gh pr list")).toEqual(scopeShell("gh pr"));
+    expect(command("neha task list --json")).toEqual(scopeShell("neha task list"));
+    expect(command("make build")).toEqual(scopeShell("make"));
+    // Quoted operators stay text, so the command still has a usable prefix.
+    expect(command("echo 'a; b'")).toEqual(scopeShell("echo"));
+    expect(command('printf "a; b"')).toEqual(scopeShell("printf"));
+  });
+
+  it("carries review_unavailable from a live event or audience projection", () => {
+    const event = {
+      seq: "11",
+      kind: "neha.approval.requested",
+      version: 2,
+      at: "2026-01-01T00:00:11.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        approval: "a11",
+        run: "r11",
+        bot: "b1",
+        chat: "h1",
+        action: "act11",
+        tool: "shell",
+        summary: "shell: ls",
+        reason: "rule",
+        review_unavailable: true,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalRequested(event)).toMatchObject({ review_unavailable: true });
+    const older = {
+      ...event,
+      data: { ...(event.data as Record<string, unknown>) },
+    } as unknown as RecordEvent;
+    delete (older.data as Record<string, unknown>).review_unavailable;
+    expect(approvalRequested(older)).not.toHaveProperty("review_unavailable");
+
+    const audience = {
+      ...event,
+      data: {
+        approval: "a11",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        summary: "shell: ls",
+        reason: "rule",
+        cautions: [],
+        waiting_on: "u1",
+        decided: null,
+        can_answer: true,
+        review_unavailable: true,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalAudience(audience)).toMatchObject({ review_unavailable: true });
+    const olderAudience = {
+      ...audience,
+      data: { ...(audience.data as Record<string, unknown>) },
+    } as unknown as RecordEvent;
+    delete (olderAudience.data as Record<string, unknown>).review_unavailable;
+    expect(approvalAudience(olderAudience)).not.toHaveProperty("review_unavailable");
   });
 
   it("finds the directory a path sits in", () => {

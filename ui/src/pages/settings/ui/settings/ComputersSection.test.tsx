@@ -3037,13 +3037,55 @@ describe("ComputersSection execution policy", () => {
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.policy.saved");
   });
 
-  it("keeps the control out of Hosted and SSH Computers", () => {
+  it("keeps the control out of Hosted Computers", () => {
     const hosted = renderSection({ computers: [makeComputer()] });
     expect(within(openDetail(hosted, "Work")).queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("offers an SSH Computer Ask every time and Run directly, never Ask once", () => {
+    const recorded = renderSection({
+      computers: [sshComputer({ id: "s1", execution_policy: "allow" })],
+    });
+    const detail = openDetail(recorded, "Build");
+    expect(checkedPolicy(detail)).toBe("allow");
+    const choices = [
+      ...policyGroup(detail).querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    ];
+    expect(choices.map((choice) => choice.value)).toEqual(["allow", "ask_every"]);
+    expect(detail.textContent).toContain("Run directly");
+    expect(detail.textContent).toContain("Ask every time");
+    expect(detail.textContent).not.toContain("Ask once");
     cleanup();
 
-    const ssh = renderSection({ computers: [sshComputer()] });
-    expect(within(openDetail(ssh, "Build")).queryByRole("radiogroup")).toBeNull();
+    const unchosen = renderSection({ computers: [sshComputer({ id: "s2" })] });
+    expect(checkedPolicy(openDetail(unchosen, "Build"))).toBe("ask_every");
+  });
+
+  it("writes an SSH Computer's chosen policy", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([sshComputer({ id: "s1" })]);
+    const onSetExecutionPolicy = vi.fn(async (computer: Computer, policy: LocalExecutionPolicy) => {
+      setComputers((current) =>
+        current.map((known) =>
+          known.id === computer.id ? { ...known, execution_policy: policy } : known,
+        ),
+      );
+      return true;
+    });
+    const onNote = vi.fn();
+    const props = defaults({ onSetExecutionPolicy, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Build");
+    expect(checkedPolicy(detail)).toBe("ask_every");
+
+    press(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ }));
+    await waitFor(() =>
+      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "s1" }),
+        "allow",
+      ),
+    );
+    await waitFor(() => expect(checkedPolicy(detail)).toBe("allow"));
+    expect(onNote).toHaveBeenCalledWith("settings.computers.policy.saved");
   });
 });
 

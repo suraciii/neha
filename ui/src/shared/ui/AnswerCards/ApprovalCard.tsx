@@ -411,10 +411,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // does not say, which leaves this page to name what it can see.
   const scope = () => {
     const approval = props.approval;
+    // An explicit `lasting_scope_display`, including an explicit null, is the
+    // Space's own answer and never falls back to the raw scope or a local
+    // derivation. Only a record that omits the display field falls back to
+    // `lasting_scope`, and only when both are absent does this page derive
+    // what it can see.
     const shownScope =
-      approval.lasting_scope_display === undefined || approval.lasting_scope_display === null
-        ? approval.lasting_scope
-        : approval.lasting_scope_display;
+      approval.lasting_scope_display !== undefined
+        ? approval.lasting_scope_display
+        : approval.lasting_scope;
     if (
       (approval.reason !== "rule" &&
         approval.reason !== "grant" &&
@@ -430,10 +435,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     )
       return null;
     if (shownScope !== undefined) {
-      // null is the Space saying no lasting rule can be made; an empty
-      // sentence is a pre-upgrade record spelling the same thing, and an
-      // empty range would offer an answer that covers nothing.
-      if (shownScope === null) return null;
+      // An empty sentence is a pre-upgrade record spelling "no lasting rule",
+      // and an empty range would offer an answer that covers nothing.
       if (typeof shownScope === "string") {
         return shownScope === "" ? null : t("approval.scope", { scope: scopeText(shownScope) });
       }
@@ -672,6 +675,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
               </p>
             )}
+          </Show>
+
+          {/* The User chose Auto review but no review Model could answer; the
+          card names the switch to human confirmation instead of hiding it. */}
+          <Show when={props.approval.review_unavailable === true}>
+            <p class="approval__reason approval__unavailable" role="status">
+              {t("chat.approval.reviewUnavailable")}
+            </p>
           </Show>
 
           <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>

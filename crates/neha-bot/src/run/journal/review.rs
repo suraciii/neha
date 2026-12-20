@@ -13,6 +13,27 @@ use super::approval_card::{
 };
 use super::recorder::RunRecorder;
 
+/// Returns whether Minimal prompts may skip a tainted Standing Work write.
+///
+/// A tainted `automation_create` or `automation_update` is never skipped, so
+/// outside content can never silently add or rewrite the owner's automations;
+/// the reviewer still fails closed to the User. Routine tainted Standing Work
+/// writes in the owner's watched solo work keep their Minimal prompts skip.
+pub(super) fn minimal_prompts_skips_tainted_write(
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
+    tool: &str,
+    mode: neha::record::ApprovalMode,
+) -> bool {
+    let create_or_update = matches!(
+        tool,
+        neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
+    );
+    !create_or_update
+        && mode == neha::record::ApprovalMode::NeverAsk
+        && approval::minimal_prompts_may_skip_with_taint(state, run, true)
+}
+
 impl RunRecorder<'_> {
     /// Reviews a tainted Standing Work write and waits when review asks.
     pub(super) async fn tainted_standing_wait(
@@ -40,26 +61,33 @@ impl RunRecorder<'_> {
             .read()
             .ok()
             .map(|state| state.approval_mode(self.log.acting));
-        // Minimal prompts skips routine Standing Work in the owner's watched
-        // solo conversation even after external content was read.
-        if mode == Some(neha::record::ApprovalMode::NeverAsk)
-            && self.log.state().read().is_ok_and(|state| {
-                state
-                    .runs
-                    .get(&self.log.run)
-                    .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run))
-            })
-        {
-            return Ok(None);
-        }
         let create_or_update = matches!(
             call.tool.as_str(),
             neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
+        // Minimal prompts skips routine Standing Work in the owner's watched
+        // solo conversation even after external content was read, except a
+        // tainted automation create or update: external content can never
+        // write or rewrite the owner's automations silently.
+        if mode == Some(neha::record::ApprovalMode::NeverAsk)
+            && self.log.state().read().is_ok_and(|state| {
+                state.runs.get(&self.log.run).is_some_and(|run| {
+                    minimal_prompts_skips_tainted_write(
+                        &state,
+                        run,
+                        &call.tool,
+                        neha::record::ApprovalMode::NeverAsk,
+                    )
+                })
+            })
+        {
+            return Ok(None);
+        }
         // A create or update after external content never runs unasked in
         // Standard or Auto: Standard asks the User, Auto hands it to the
         // reviewer and fails closed to the card on error. Minimal prompts
-        // skips only where `minimal_prompts_may_skip` admits the Run above.
+        // skips a routine call only where `minimal_prompts_may_skip` admits
+        // the Run above.
         let ask_tainted_write = create_or_update;
         match run_auto_review(
             &self.log,
@@ -80,9 +108,20 @@ impl RunRecorder<'_> {
         .await?
         {
             AutoReviewOutcome::Allow { .. } => Ok(None),
-            AutoReviewOutcome::Ask { reason } => {
-                self.write_review_card(step, call, action, skipped, handoff, reason.as_deref())
-                    .await?;
+            AutoReviewOutcome::Ask {
+                reason,
+                review_unavailable,
+            } => {
+                self.write_review_card(
+                    step,
+                    call,
+                    action,
+                    skipped,
+                    handoff,
+                    reason.as_deref(),
+                    review_unavailable,
+                )
+                .await?;
                 Ok(Some(neha_loop::Authorization::Wait(
                     neha_loop::Dispatched::default(),
                 )))
@@ -92,6 +131,7 @@ impl RunRecorder<'_> {
 
     /// Writes one Auto review card for a call the reviewer wants the User to
     /// answer, so a durable memory write can still run after an explicit yes.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn write_review_card(
         &mut self,
         step: u32,
@@ -100,6 +140,7 @@ impl RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
         reason: Option<&str>,
+        review_unavailable: bool,
     ) -> Result<(), LoopError> {
         let (bot, computer, path_style) = {
             let state = self
@@ -123,6 +164,7 @@ impl RunRecorder<'_> {
             cwd: self.log.cwd.clone(),
             path_style: Some(path_style),
             review_reason: reason.map(str::to_owned),
+            review_unavailable,
             ..ApprovalCardDraft::new(
                 bot,
                 computer,

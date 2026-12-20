@@ -30,13 +30,11 @@ impl RunRecorder<'_> {
             if crate::computer_access::home_computer(run_view, bot_view) != group.computer {
                 return Err("the Computer MCP server belongs to another Computer".to_owned());
             }
-            if !state.attended_for_management(run_view)
-                || !neha_record::state::StateAccess::is_solo_owner_container(
-                    &*state,
-                    run_view.chat,
-                    self.log.acting,
-                )
-            {
+            if !crate::computer_access::owner_watched_for_computer_mcp(
+                &state,
+                run_view,
+                self.log.acting,
+            ) {
                 return Err("this Run may not start a Computer MCP server".to_owned());
             }
             let Some(view) = state.computers.get(&group.computer) else {

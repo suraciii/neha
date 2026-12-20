@@ -201,6 +201,11 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.seq = event.seq;
   // The sentence Auto review gave for asking; a card it did not judge has none.
   card.review_reason = text("review_reason") ?? undefined;
+  // Auto review was chosen but no review Model was usable, so the card asks
+  // the User directly. Older Spaces omit the field.
+  if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
+    card.review_unavailable = true;
+  }
   // The editable outgoing draft, when this card asks to send externally. An
   // older Space strips the field and the card keeps the ordinary shape.
   const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
@@ -262,6 +267,9 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (subagentTitle) view.subagent_title = subagentTitle;
   const reviewReason = text("review_reason");
   if (reviewReason) view.review_reason = reviewReason;
+  if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
+    (view as unknown as { review_unavailable?: boolean }).review_unavailable = true;
+  }
   const reason = data.reason;
   if (typeof reason === "string" && APPROVAL_REASONS.has(reason as ApprovalReason)) {
     view.reason = reason as ApprovalReason;
@@ -292,6 +300,65 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
 
 // The tools whose Always allow covers a directory.
 const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
+
+// The first words that run arbitrary code, wrap another command, change shell
+// state, or destroy data never become a lasting local scope. The Space uses
+// the same list when it derives a rule, so the local fallback stays aligned.
+const HIGH_RISK_FIRST_WORDS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "cmd",
+  "powershell",
+  "pwsh",
+  "node",
+  "ruby",
+  "perl",
+  "rm",
+  "mv",
+  "dd",
+  "curl",
+  "wget",
+  "sudo",
+  "env",
+  "xargs",
+  "nohup",
+  "timeout",
+  "exec",
+  "eval",
+  "open",
+  "start",
+  "command",
+  "cd",
+  "export",
+  "unset",
+  "set",
+  "source",
+  "alias",
+  "unalias",
+  "trap",
+  "builtin",
+  "kill",
+  "time",
+  "watch",
+  "nice",
+  "stdbuf",
+  "setsid",
+  "npx",
+  "pnpx",
+  "parallel",
+  "ssh",
+]);
+
+// Subcommand-style CLIs whose lasting prefix names the subcommand too.
+const SUBCOMMAND_CLIS = new Set(["git", "cargo", "npm", "pnpm", "yarn", "kubectl", "gh"]);
+
+// One subcommand word: letters, digits, `_`, or `-` (never a leading flag).
+const SUBCOMMAND_WORD = /^[A-Za-z0-9_-]+$/;
+
+// A leading environment assignment changes what the command runs under.
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 // A summary longer than this, or with more lines, starts folded.
 const LONG_SUMMARY = 240;
@@ -423,8 +490,8 @@ export function localScope(approval: Approval): Scope | null {
       typeof approval.arguments?.command === "string"
         ? approval.arguments.command
         : detailOf(approval);
-    const word = raw?.trim().split(/\s+/)[0];
-    return word ? { key: "approval.scope.shell", params: { prefix: word } } : null;
+    const prefix = shellScopePrefix(raw, approval.path_style);
+    return prefix ? { key: "approval.scope.shell", params: { prefix } } : null;
   }
   if (FILE_TOOLS.has(approval.tool)) {
     const raw =
@@ -437,6 +504,198 @@ export function localScope(approval: Approval): Scope | null {
     return parent === "." ? { key: "approval.scope.root", params: {} } : scopeFiles(parent);
   }
   return null;
+}
+
+// The shell prefix a local fallback may show: normalized first word, with the
+// subcommand for the CLIs that need one, and nothing for a dangerous first
+// word, environment assignment, or compound form. It mirrors the Space's
+// derivation for records that predate the recorded scope fields.
+function shellScopePrefix(raw: string | null, pathStyle: Approval["path_style"]): string | null {
+  if (raw === null) return null;
+  const command = raw.trim();
+  if (command === "") return null;
+  if (command.includes("\n") || command.includes("\r")) return null;
+  const windows = pathStyle === "windows";
+  if (hasUnsafeShellSyntax(command, windows)) return null;
+  const words = shellWords(command, windows);
+  if (!words) return null;
+  const [firstWord, secondWord, thirdWord] = words;
+  if (firstWord === undefined) return null;
+  if (ENV_ASSIGNMENT.test(firstWord)) return null;
+  const first = normalizedCommandWord(firstWord, windows);
+  if (!first || isHighRiskFirstWord(first)) return null;
+  if (first === "docker") {
+    const subcommand = secondWord;
+    if (!subcommand || subcommand.startsWith("-") || !SUBCOMMAND_WORD.test(subcommand)) {
+      return null;
+    }
+    if (subcommand === "compose") {
+      const action = thirdWord;
+      if (!action || action.startsWith("-") || !SUBCOMMAND_WORD.test(action)) return null;
+      return `${first} compose ${action}`;
+    }
+    return `${first} ${subcommand}`;
+  }
+  if (first === "neha") {
+    const family = secondWord;
+    const subcommand = thirdWord;
+    if (
+      !family ||
+      family.startsWith("-") ||
+      !SUBCOMMAND_WORD.test(family) ||
+      !subcommand ||
+      subcommand.startsWith("-") ||
+      !SUBCOMMAND_WORD.test(subcommand)
+    ) {
+      return null;
+    }
+    return `${first} ${family} ${subcommand}`;
+  }
+  if (SUBCOMMAND_CLIS.has(first)) {
+    const subcommand = secondWord;
+    if (!subcommand || subcommand.startsWith("-") || !SUBCOMMAND_WORD.test(subcommand)) {
+      return null;
+    }
+    return `${first} ${subcommand}`;
+  }
+  return first;
+}
+
+// Normalizes the first shell word as the Space does: basename, lowercase,
+// trailing `.exe` removed, then a trailing version suffix such as `3.12`.
+function normalizedCommandWord(word: string, windows: boolean): string | null {
+  const base = windows ? (word.split(/[\\/]/).pop() ?? "") : (word.split("/").pop() ?? "");
+  let normalized = base.toLowerCase();
+  if (normalized.endsWith(".exe")) normalized = normalized.slice(0, -4);
+  const version = normalized.match(/^(.*?)([0-9][0-9.]*)$/);
+  if (version?.[1] !== undefined) normalized = version[1];
+  return normalized === "" ? null : normalized;
+}
+
+function isHighRiskFirstWord(word: string): boolean {
+  return (
+    HIGH_RISK_FIRST_WORDS.has(word) ||
+    word.startsWith("python") ||
+    word.startsWith("powershell") ||
+    word.startsWith("start-")
+  );
+}
+
+// Whether one shell text carries an unquoted operator, a command substitution,
+// an unquoted redirection, a newline, or an unbalanced quote. Quoted operators
+// stay text; a backslash escapes the next character outside single quotes on
+// POSIX shells.
+function hasUnsafeShellSyntax(command: string, windows: boolean): boolean {
+  let single = false;
+  let double = false;
+  for (let index = 0; index < command.length; index++) {
+    const character = command.charAt(index);
+    if (single) {
+      if (character === "'") single = false;
+      continue;
+    }
+    if (double) {
+      if (!windows && character === "\\" && index + 1 < command.length) {
+        index++;
+        continue;
+      }
+      if (character === '"') {
+        double = false;
+        continue;
+      }
+      if (character === "`" || (character === "$" && command.charAt(index + 1) === "(")) {
+        return true;
+      }
+      continue;
+    }
+    if (character === "'") {
+      single = true;
+      continue;
+    }
+    if (character === '"') {
+      double = true;
+      continue;
+    }
+    if (!windows && character === "\\" && index + 1 < command.length) {
+      index++;
+      continue;
+    }
+    if (
+      character === ";" ||
+      character === "&" ||
+      character === "|" ||
+      character === ">" ||
+      character === "<" ||
+      character === "(" ||
+      character === ")" ||
+      character === "`" ||
+      character === "\n" ||
+      character === "\r" ||
+      (character === "$" && command.charAt(index + 1) === "(")
+    ) {
+      return true;
+    }
+  }
+  return single || double;
+}
+
+// Splits one shell command into words, keeping quoted text whole.
+function shellWords(command: string, windows: boolean): string[] | null {
+  const words: string[] = [];
+  let current = "";
+  let started = false;
+  let single = false;
+  let double = false;
+  for (let index = 0; index < command.length; index++) {
+    const character = command.charAt(index);
+    if (single) {
+      if (character === "'") single = false;
+      else current += character;
+      started = true;
+      continue;
+    }
+    if (double) {
+      if (!windows && character === "\\" && index + 1 < command.length) {
+        index++;
+        current += command.charAt(index);
+      } else if (character === '"') {
+        double = false;
+      } else {
+        current += character;
+      }
+      started = true;
+      continue;
+    }
+    if (character === "'") {
+      single = true;
+      started = true;
+      continue;
+    }
+    if (character === '"') {
+      double = true;
+      started = true;
+      continue;
+    }
+    if (!windows && character === "\\" && index + 1 < command.length) {
+      index++;
+      current += command.charAt(index);
+      started = true;
+      continue;
+    }
+    if (/\s/.test(character)) {
+      if (started) {
+        words.push(current);
+        current = "";
+        started = false;
+      }
+      continue;
+    }
+    current += character;
+    started = true;
+  }
+  if (single || double) return null;
+  if (started) words.push(current);
+  return words;
 }
 
 function scopeFiles(path: string): Scope {

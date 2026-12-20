@@ -474,6 +474,7 @@ const app: Record<AppKey, string> = {
   "bot.memory.edit": "编辑这条记忆",
   "bot.memory.empty": "在聊天里让 Bot 记住一些事情。",
   "bot.memory.kind": "类型",
+  "bot.memory.nearFull": "这份记忆已接近上限，可以整理或删除一些旧条目。",
   "bot.memory.notes": "笔记",
   "bot.memory.placeholder": "要让 Bot 记住什么？",
   "bot.memory.remove": "删除这条记忆",
@@ -564,6 +565,16 @@ const app: Record<AppKey, string> = {
   "bot.settings.tools.note": "{name} 工作时可以使用的工具和账号。",
   "bot.settings.usage": "用量与运行记录",
   "bot.settings.channel": "消息通道设置",
+  "bot.share.memoryNote":
+    "这个 Bot 保存了 {count} 条你的记忆。其他人看不到记忆列表，但 Bot 回复他们时会继续沿用这些偏好。",
+  "bot.share.memoryAction": "查看或清理",
+  "bot.share.memoryNoteWhere":
+    "这个 Bot 保存了 {count} 条你的记忆。其他人看不到记忆列表，但 Bot 回复他们时会继续沿用这些偏好。可以在 Bot 的记忆设置中查看或清理。",
+  "bot.share.personalModelNote":
+    "这个 Bot 正在使用个人模型。个人模型无法在共享群组或共享看板中运行；切换为 Space 或部署模型后它才能在这里继续工作。",
+  "bot.share.personalModelNoteWhere":
+    "这个 Bot 正在使用个人模型。个人模型无法在共享群组或共享看板中运行；可以在 Bot 的模型设置中切换为 Space 或部署模型，让它继续在这里工作。",
+  "bot.share.switchModel": "切换模型",
   "bot.sidebar.memory.add": "管理记忆",
   "bot.sidebar.suggestions": "建议",
   "bot.sidebar.schedule": "自动化",
@@ -816,6 +827,7 @@ const app: Record<AppKey, string> = {
   "chat.approval.reason.readGrant": "这个动作要读取你尚未授权的文件夹。",
   "chat.approval.reason.review": "自动审批认为需要确认：{reason}",
   "chat.approval.reason.reviewHeading": "自动审批认为这个调用需要你确认。",
+  "chat.approval.reviewUnavailable": "审阅模型不可用，已转为人工确认",
   "chat.approval.reason.reviewBoundary":
     "本次运行读取了外部内容或跨越了共享边界，需要你确认后再执行。",
   "chat.approval.reason.rule": "你设置的规则要求先确认这个动作。",

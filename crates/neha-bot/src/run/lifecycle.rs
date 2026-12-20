@@ -276,7 +276,7 @@ pub async fn resume_pending_with_billing(
     let is_group = chat.is_threaded();
 
     let resolved = model
-        .resolve_run_model(store, state, &bot, run.acting, default_thinking)
+        .resolve_run_model(store, state, &bot, run.chat, run.acting, default_thinking)
         .await?;
     let (model, provider, api_key, thinking) = (
         resolved.model,
@@ -788,12 +788,12 @@ pub fn resumed_access_with(
     }
     let home = run.computer.unwrap_or(bot.computer);
     let mut computers = Vec::new();
-    // Only an attended private Run gets the granted Computers. A Group, a
-    // Board Task, an Automation, or a Subagent never carries them, so its
-    // pinned access stays exactly the Home Computer's.
+    // Only an owner-watched Run in a solo owner container gets the granted
+    // Computers. A shared Group or Board, an Automation, or a Subagent never
+    // carries them, so its pinned access stays exactly the Home Computer's.
     let granted = if run.acting == bot.owner
-        && run.origin == neha::record::RunOrigin::User
-        && state.chats.contains_key(&run.chat)
+        && crate::computer_access::origin_allows_granted_computer(run.origin)
+        && neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
     {
         state.granted_computers(bot.id)
     } else {
@@ -915,6 +915,8 @@ mod tests {
                 thinking: None,
                 model: None,
                 model_name: None,
+                owner_memory_count: None,
+                uses_personal_model: None,
                 skills: Vec::new(),
                 mcps: Vec::new(),
                 picture: None,
@@ -1292,5 +1294,244 @@ mod tests {
         assert_eq!(resolve_run_cwd(&next_view), (None, false));
         let bot_view = state.bots[&bot_id].clone();
         assert_eq!(bot_view.workspace_dir.as_deref(), Some("Scout"));
+    }
+
+    #[test]
+    fn resumed_access_grants_only_owner_watched_runs_in_solo_owner_containers() {
+        use neha::record::{Author, Event, EventKind, KIND_VERSION};
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        use neha_record::state::{ReplayState, State};
+
+        fn apply(
+            state: &mut ReplayState,
+            kind: EventKind,
+            author: Author,
+            acting: Option<Id>,
+            data: serde_json::Value,
+            seq: i64,
+        ) {
+            state
+                .apply(&Event {
+                    seq: Seq::from_i64(seq).unwrap(),
+                    kind,
+                    version: KIND_VERSION,
+                    at: Timestamp::UNIX_EPOCH,
+                    author,
+                    acting,
+                    command: Some(Id::new()),
+                    data,
+                })
+                .unwrap();
+        }
+
+        let (owner, other, home, laptop, bot_id, chat, board, group) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let user = Author::User(owner);
+        let mut state = ReplayState::default();
+        apply(
+            &mut state,
+            EventKind::UserJoined,
+            user,
+            None,
+            json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        );
+        apply(
+            &mut state,
+            EventKind::UserJoined,
+            Author::User(other),
+            None,
+            json!({"display_name": "Bo", "is_admin": false}),
+            1,
+        );
+        for (computer, name, seq) in [(home, "Home", 2), (laptop, "Laptop", 3)] {
+            apply(
+                &mut state,
+                EventKind::ComputerCreated,
+                user,
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            );
+        }
+        apply(
+            &mut state,
+            EventKind::BotCreated,
+            user,
+            None,
+            json!({
+                "bot": bot_id,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": chat,
+            }),
+            4,
+        );
+        apply(
+            &mut state,
+            EventKind::ChatCreated,
+            user,
+            None,
+            json!({"chat": chat, "owner": owner, "bot": bot_id}),
+            5,
+        );
+        apply(
+            &mut state,
+            EventKind::ComputerGrantAdded,
+            user,
+            None,
+            json!({"computer": laptop, "bot": bot_id}),
+            6,
+        );
+        apply(
+            &mut state,
+            EventKind::BoardCreated,
+            user,
+            None,
+            json!({
+                "board": board,
+                "owner": owner,
+                "name": "Ops",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+            7,
+        );
+        apply(
+            &mut state,
+            EventKind::BoardGrantSet,
+            user,
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "bot", "id": bot_id},
+                "role": "post",
+            }),
+            8,
+        );
+        apply(
+            &mut state,
+            EventKind::GroupCreated,
+            user,
+            None,
+            json!({"group": group, "owner": owner, "name": "Solo"}),
+            9,
+        );
+        let bot_view = state.bots[&bot_id].clone();
+        let run = |chat: Id, acting: Id, origin: RunOrigin| {
+            let mut view = run_view();
+            view.bot = bot_id;
+            view.acting = acting;
+            view.chat = chat;
+            view.origin = origin;
+            view.computer = Some(home);
+            view.started = None;
+            view
+        };
+        let granted = |state: &State, run: &RunView| -> Vec<Id> {
+            resumed_access_with(state, run, &bot_view)
+                .unwrap()
+                .computers
+                .into_iter()
+                .map(|entry| entry.computer)
+                .collect()
+        };
+
+        for origin in [
+            RunOrigin::User,
+            RunOrigin::BoardTask,
+            RunOrigin::SubagentDelivery,
+            RunOrigin::ProcessEvent,
+        ] {
+            assert_eq!(
+                granted(&state, &run(chat, owner, origin)),
+                vec![home, laptop],
+                "{origin:?} in the owner's own Chat carries the grant"
+            );
+            assert_eq!(
+                granted(&state, &run(board, owner, origin)),
+                vec![home, laptop],
+                "{origin:?} in a solo Board carries the grant"
+            );
+        }
+        assert_eq!(
+            granted(&state, &run(group, owner, RunOrigin::User)),
+            vec![home, laptop],
+            "a solo Group carries the owner's grant"
+        );
+        for origin in [RunOrigin::StandingWork, RunOrigin::Subagent] {
+            assert_eq!(
+                granted(&state, &run(chat, owner, origin)),
+                vec![home],
+                "{origin:?} never carries a Computer Grant"
+            );
+        }
+        assert_eq!(
+            granted(&state, &run(chat, other, RunOrigin::User)),
+            vec![home],
+            "another acting User never carries the owner's grant"
+        );
+
+        // Adding a second human to the solo Board or Group removes the grant.
+        apply(
+            &mut state,
+            EventKind::BoardGrantSet,
+            user,
+            None,
+            json!({
+                "board": board,
+                "principal": {"kind": "user", "id": other},
+                "role": "post",
+            }),
+            10,
+        );
+        apply(
+            &mut state,
+            EventKind::GroupGrantSet,
+            user,
+            None,
+            json!({
+                "group": group,
+                "principal": {"kind": "user", "id": other},
+                "role": "post",
+            }),
+            11,
+        );
+        for origin in [
+            RunOrigin::User,
+            RunOrigin::BoardTask,
+            RunOrigin::SubagentDelivery,
+            RunOrigin::ProcessEvent,
+        ] {
+            assert_eq!(
+                granted(&state, &run(board, owner, origin)),
+                vec![home],
+                "{origin:?} in a shared Board carries no grant"
+            );
+            assert_eq!(
+                granted(&state, &run(group, owner, origin)),
+                vec![home],
+                "{origin:?} in a shared Group carries no grant"
+            );
+        }
     }
 }

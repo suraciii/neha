@@ -489,6 +489,8 @@ mod tests {
             task: ids.task,
             group: ids.group,
             root_message: ids.thread,
+            origin_message: None,
+            external_taint: None,
             thread: ids.thread,
             owner: ids.acting,
             assignee: Some(ids.bot),

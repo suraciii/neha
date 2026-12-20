@@ -19,6 +19,8 @@ type ChatOverlaysProps = Pick<
   | "onChangeGrant"
   | "onChangeSubscription"
   | "onOpenThreads"
+  | "onOpenBotMemory"
+  | "onOpenBotModel"
   | "onGroupAction"
 > & {
   membersOpen: boolean;
@@ -95,6 +97,8 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
               props.onChangeSubscription?.(bot, subscription) ?? Promise.resolve(null)
             }
             onOpenThreads={props.onOpenThreads ?? (() => {})}
+            onOpenBotMemory={props.onOpenBotMemory}
+            onOpenBotModel={props.onOpenBotModel}
             onClose={props.onCloseMembers}
           />
         )}

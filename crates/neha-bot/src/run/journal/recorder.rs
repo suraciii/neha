@@ -42,6 +42,21 @@ use super::state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 #[cfg(feature = "test-support")]
 use super::{memory_pause, subagent_pause};
 
+/// The recorded refusal for an in-flight call to the retired
+/// `delete_credential` tool.
+///
+/// A Run that planned the call before the upgrade still replays it; the Bot
+/// gets a plain refusal instead of deleting a credential, and the User removes
+/// it in Vault settings.
+const DELETE_CREDENTIAL_REFUSAL: &str =
+    "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings.";
+
+/// Returns the refusal a retired Vault tool call records, when the tool is
+/// retired.
+fn retired_vault_refusal(tool: &str) -> Option<&'static str> {
+    (tool == neha_loop::tools::DELETE_CREDENTIAL).then_some(DELETE_CREDENTIAL_REFUSAL)
+}
+
 /// Records the steps and actions of one run.
 pub struct RunRecorder<'a> {
     pub log: RunLog<'a>,
@@ -804,6 +819,7 @@ impl Recorder for RunRecorder<'_> {
         // review-only card would have run under Standard and falls back to
         // that behavior when the reviewer is unavailable or errors.
         let mut review_reason = None;
+        let mut review_unavailable = false;
         // Another User's Local action is answered by the machine's owner and
         // never handed to a reviewer Model, even if a card claimed otherwise.
         let local_owner_only = matches!(
@@ -875,8 +891,12 @@ impl Recorder for RunRecorder<'_> {
                         return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
                     }
                 }
-                AutoReviewOutcome::Ask { reason } => {
+                AutoReviewOutcome::Ask {
+                    reason,
+                    review_unavailable: unavailable,
+                } => {
                     review_reason = reason;
+                    review_unavailable = unavailable;
                 }
             }
         }
@@ -923,6 +943,7 @@ impl Recorder for RunRecorder<'_> {
                     script: script_name,
                     script_sha256,
                     review_reason: review_reason.clone(),
+                    review_unavailable,
                     outgoing_draft: card.outgoing_draft.clone(),
                     ..ApprovalCardDraft::new(
                         card.bot,
@@ -1625,9 +1646,20 @@ impl Recorder for RunRecorder<'_> {
         )
         .await?
         {
-            AutoReviewOutcome::Ask { reason } => {
-                self.write_review_card(step, call, action, skipped, handoff, reason.as_deref())
-                    .await?;
+            AutoReviewOutcome::Ask {
+                reason,
+                review_unavailable,
+            } => {
+                self.write_review_card(
+                    step,
+                    call,
+                    action,
+                    skipped,
+                    handoff,
+                    reason.as_deref(),
+                    review_unavailable,
+                )
+                .await?;
                 Ok(neha_loop::Authorization::Wait(
                     neha_loop::Dispatched::default(),
                 ))
@@ -1737,6 +1769,15 @@ impl Recorder for RunRecorder<'_> {
         if let Some(answer) = self.recorded_vault_answer(step, call)? {
             return Ok(VaultAnswer::Answered(answer));
         }
+        // `delete_credential` is retired from the built-in tools. A Run in
+        // flight across the upgrade may still replay the call; record a plain
+        // refusal as its tool result instead of removing a credential or
+        // failing the Run.
+        if let Some(refusal) = retired_vault_refusal(&call.tool) {
+            let answer = refusal.to_owned();
+            self.answer_vault_call(step, call, &answer).await?;
+            return Ok(VaultAnswer::Answered(answer));
+        }
         // A request this run made for this call decides the answer: a saved
         // one answers the call, a declined one is refused, and a pending one
         // still waits for the User.
@@ -1759,10 +1800,13 @@ impl Recorder for RunRecorder<'_> {
                 }
             }
             Ok(neha_loop::tools::VaultCall::List) => self.vault_list_answer()?,
-            Ok(neha_loop::tools::VaultCall::Delete { name }) => {
-                let (mut drafts, answer, writes) = self.delete_credential(&name)?;
-                drafts.push(self.vault_answered(step, call, &answer)?);
-                self.log.record_with_vault(drafts, writes).await?;
+            Ok(neha_loop::tools::VaultCall::Delete { .. }) => {
+                // `delete_credential` is retired from the built-in tools. A
+                // Run in flight across the upgrade may still replay the call;
+                // record a plain refusal as its tool result instead of
+                // removing a credential or failing the Run.
+                let answer = DELETE_CREDENTIAL_REFUSAL.to_owned();
+                self.answer_vault_call(step, call, &answer).await?;
                 return Ok(VaultAnswer::Answered(answer));
             }
             Err(refusal) => refusal,
@@ -2182,4 +2226,26 @@ pub fn deliveries_in_thread(
         .collect();
     deliveries.sort_by_key(|child| child.seq);
     deliveries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DELETE_CREDENTIAL_REFUSAL, retired_vault_refusal};
+
+    #[test]
+    fn a_retired_delete_credential_call_is_refused_politely() {
+        assert_eq!(
+            retired_vault_refusal(neha_loop::tools::DELETE_CREDENTIAL),
+            Some(DELETE_CREDENTIAL_REFUSAL)
+        );
+        assert_eq!(
+            DELETE_CREDENTIAL_REFUSAL,
+            "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings."
+        );
+        assert_eq!(
+            retired_vault_refusal(neha_loop::tools::LIST_CREDENTIALS),
+            None
+        );
+        assert_eq!(retired_vault_refusal("shell"), None);
+    }
 }

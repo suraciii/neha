@@ -75,6 +75,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         allow_silent: true,
         origin: neha::record::RunOrigin::Subagent,
         standing_work: None,
+        origin_standing_work: None,
         quiet: false,
         standing_command: None,
         standing_interval: None,
@@ -88,6 +89,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         subagent_title: Some(title),
         subagent_parent: Some(parent),
         input: Some(input),
+        external_taint: None,
     }
 }
 
@@ -598,7 +600,7 @@ pub fn management_gate(review: &ManagementReview<'_>) -> ManagementGate {
     let cwd = review.cwd;
     let attended = state.attended_for_management(run);
     let private_chat = StateAccess::container_kind(state, run.chat) == Some(ContainerKind::Chat);
-    let may_skip = super::approval::minimal_prompts_may_skip(state, run);
+    let may_skip = super::approval::minimal_prompts_may_skip_with_taint(state, run, external_taint);
     let approval = management_approval(review, attended, private_chat);
     let risk = space_management_risk(management, approval);
     let always_asks = space_management_always_asks(management, approval);

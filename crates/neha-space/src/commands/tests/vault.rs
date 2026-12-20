@@ -4533,7 +4533,7 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
 }
 
 #[tokio::test]
-async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
+async fn a_vault_listing_and_retired_delete_see_only_the_bots_entries() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let other = Id::new();
     let usable = Id::new();
@@ -4601,18 +4601,20 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
         "only the entry this Bot may use is listed"
     );
 
-    // A name the Bot may not use is not forgotten.
-    let hidden_forget = LoopCall {
+    // The retired delete tool refuses uniformly, whether or not the Bot may
+    // use the named entry, so an in-flight call can neither probe the Vault
+    // nor remove an entry.
+    let refusal =
+        "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings.";
+    let hidden_delete = LoopCall {
         call: "call-2".to_owned(),
         tool: "delete_credential".to_owned(),
         arguments: json!({"name": "private-key"}),
         ..LoopCall::default()
     };
     assert_eq!(
-        recorder.vault(1, &hidden_forget).await.unwrap(),
-        VaultAnswer::Answered(
-            "The Vault holds no entry named \"private-key\" that you may forget.".to_owned()
-        )
+        recorder.vault(1, &hidden_delete).await.unwrap(),
+        VaultAnswer::Answered(refusal.to_owned())
     );
     assert!(
         space
@@ -4624,26 +4626,23 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
             .is_some()
     );
 
-    // A usable entry is removed and its sealed value discarded.
-    let forget = LoopCall {
+    // A usable entry is not removed either; the refusal is recorded as the
+    // tool's result and the entry stays in the Vault.
+    let usable_delete = LoopCall {
         call: "call-3".to_owned(),
         tool: "delete_credential".to_owned(),
         arguments: json!({"name": "site-api-key"}),
         ..LoopCall::default()
     };
     assert_eq!(
-        recorder.vault(1, &forget).await.unwrap(),
-        VaultAnswer::Answered("Forgot the Vault entry \"site-api-key\".".to_owned())
+        recorder.vault(1, &usable_delete).await.unwrap(),
+        VaultAnswer::Answered(refusal.to_owned())
     );
     {
         let state = space.plane.state.read().unwrap();
-        assert!(state.vault_entry(usable).is_none());
-        assert_eq!(
-            state.vault_answer(run, 1, "call-3"),
-            Some("Forgot the Vault entry \"site-api-key\".")
-        );
+        assert!(state.vault_entry(usable).is_some());
+        assert_eq!(state.vault_answer(run, 1, "call-3"), Some(refusal));
     }
-    assert_eq!(vault_value(&space, usable).await, None);
 }
 
 /// Saves one Vault entry for the fixture's owner, as the record does.
@@ -6769,7 +6768,7 @@ async fn a_replacement_that_would_exceed_the_chosen_bots_is_refused_before_the_a
 }
 
 #[tokio::test]
-async fn a_one_off_grant_does_not_let_the_bot_forget_the_entry() {
+async fn a_one_off_grant_admits_the_entry_only_to_its_run() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let entry = Id::new();
     let request = Id::new();
@@ -6836,28 +6835,29 @@ async fn a_one_off_grant_does_not_let_the_bot_forget_the_entry() {
         neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
-    let forget = LoopCall {
-        call: "call-delete".to_owned(),
-        tool: "delete_credential".to_owned(),
-        arguments: json!({"name": "site-api-key"}),
+    let list = LoopCall {
+        call: "call-list".to_owned(),
+        tool: "list_credentials".to_owned(),
+        arguments: json!({}),
         ..LoopCall::default()
     };
     assert_eq!(
-        recorder.vault(2, &forget).await.unwrap(),
+        recorder.vault(2, &list).await.unwrap(),
         VaultAnswer::Answered(
-            "The Vault holds no entry named \"site-api-key\" that you may forget.".to_owned()
+            "The Vault holds these entries you may use:\n\
+             - site-api-key (secret): Deploy key — Push the release\n  env: SITE_API_KEY"
+                .to_owned()
         ),
-        "a one-off grant admits the entry to the Run, not to the Bot"
+        "a one-off grant admits the entry to this Run"
     );
+    let state = space.plane.state.read().unwrap();
+    assert!(state.vault_entry(entry).is_some(), "the entry survives");
     assert!(
-        space
-            .plane
-            .state
-            .read()
-            .unwrap()
-            .vault_entry(entry)
-            .is_some(),
-        "the entry survives"
+        state
+            .usable_vault_entries(owner, bot, None)
+            .iter()
+            .all(|view| view.entry != entry),
+        "the one-off grant does not admit the entry to the Bot outside its Run"
     );
 }
 

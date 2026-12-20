@@ -201,6 +201,7 @@ impl RunRecorder<'_> {
             created_bots,
         ) = plan;
         let mut review_reason = None;
+        let mut review_unavailable = false;
         // Auto review judges a routine management write when the User chose
         // Auto. Minimal prompts skips routine management itself in the
         // owner's watched solo conversation; a shared or unattended Run keeps
@@ -255,7 +256,13 @@ impl RunRecorder<'_> {
                         }
                     }
                 }
-                AutoReviewOutcome::Ask { reason } => review_reason = reason,
+                AutoReviewOutcome::Ask {
+                    reason,
+                    review_unavailable: unavailable,
+                } => {
+                    review_reason = reason;
+                    review_unavailable = unavailable;
+                }
             }
         }
         let index = self.call_index(step, call)?;
@@ -274,6 +281,7 @@ impl RunRecorder<'_> {
                 .map(|plan| plan.host_key_fingerprint.clone()),
             ssh_settings: ssh_plan.as_ref().map(|plan| plan.settings_digest.clone()),
             review_reason,
+            review_unavailable,
             // Every Space management write keeps this reason: the answerability
             // rule and the push audience identify a management card by it. A
             // "Review" card is the user-facing meaning of asking, not a reason

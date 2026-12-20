@@ -349,14 +349,31 @@ export function viewerBot(space: FakeSpace, known: Bot): BotListEntry {
   const own = space.chats.find(
     (entry) => entry.bot === known.id && entry.owner === space.account.id,
   );
+  const owned = known.owner === space.account.id;
+  const ownerMemories =
+    known.owner_memory_count ??
+    (space.memories[known.id] ?? []).filter((entry) => entry.scope === "owner").length;
+  const model = space.models.find((entry) => entry.id === known.model);
+  const provider = model ? space.providers.find((entry) => entry.id === model.provider) : undefined;
+  const usesPersonalModel =
+    known.uses_personal_model ??
+    (model !== undefined && (model.scope ?? provider?.scope ?? "space") === "personal");
   return {
     ...botView(known),
+    // The owner reads how many owner memories the Bot saved and whether it uses
+    // a Personal Model; another reader learns neither.
+    ...(owned
+      ? {
+          owner_memory_count: ownerMemories,
+          uses_personal_model: usesPersonalModel,
+        }
+      : {}),
     // A Bot's owner sees the folder it locks; anyone else reads no path.
-    ...(known.owner === space.account.id ? {} : { workspace_dir: undefined }),
+    ...(owned ? {} : { workspace_dir: undefined }),
     // A Bot's owner sees its access; anyone else reads the mask BotList applies.
-    ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
-    viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
-    primary: known.owner === space.account.id && known.id === primaryBotId(space),
+    ...(owned ? {} : { grants: [], full_access: false }),
+    viewer_chat: owned ? known.chat : (own?.id ?? null),
+    primary: owned && known.id === primaryBotId(space),
   };
 }
 

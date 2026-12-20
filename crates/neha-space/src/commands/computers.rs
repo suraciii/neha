@@ -40,7 +40,7 @@ pub(crate) use self::hosted::{
 pub(crate) use self::lifecycle::{
     computer_admin_inventory, computer_admin_stop, computer_delete,
     computer_delete_for_member_leave, computer_grant_add, computer_grant_remove, computer_revoke,
-    computer_stop, computer_wake,
+    computer_stop, computer_wake, stop_granted_computer_background_processes,
 };
 pub(crate) use self::pairing::{
     computer_add, computer_users, fill_computer_roster, list_computers, local_computer,

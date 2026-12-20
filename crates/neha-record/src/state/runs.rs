@@ -70,6 +70,87 @@ where
             | neha::record::RunOrigin::ProcessEvent
     ) && source_message
         .is_some_and(|message| matches!(message.author, Author::User(_)));
+    // The parent Run of a Subagent or a Board Task Delivery is still resident
+    // when the child is queued, or was loaded as a terminal Run beside it.
+    let parent_run: Option<RunView> = match data.subagent_parent {
+        Some(parent) => {
+            if let Some(view) = state.run(&parent) {
+                Some(view.clone())
+            } else {
+                match cold.terminal_run(&parent) {
+                    Lookup::Loaded(view) => Some(view.clone()),
+                    _ => None,
+                }
+            }
+        }
+        None => None,
+    };
+    // Watched origins are captured here so a parent that later leaves Hot
+    // state cannot demote its child to unattended work.
+    let origin_attended = match data.origin {
+        neha::record::RunOrigin::User => attended,
+        neha::record::RunOrigin::BoardTask => true,
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+            match &parent_run {
+                Some(parent) => match parent.origin {
+                    neha::record::RunOrigin::User => state.attended_run_contains(&parent.id),
+                    neha::record::RunOrigin::BoardTask => true,
+                    neha::record::RunOrigin::Subagent
+                    | neha::record::RunOrigin::SubagentDelivery => parent.origin_attended,
+                    neha::record::RunOrigin::StandingWork
+                    | neha::record::RunOrigin::ProcessEvent => false,
+                },
+                // An ordinary delivery names no parent Run; its anchor Message
+                // is the one its parent Run started from, so a User-authored
+                // Message still proves the watched conversation.
+                None => {
+                    data.origin == neha::record::RunOrigin::SubagentDelivery
+                        && source_message
+                            .is_some_and(|message| matches!(message.author, Author::User(_)))
+                }
+            }
+        }
+        neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent => false,
+    };
+    // Only a Schedule Standing Work grants scheduled trust: a Watcher, a quiet
+    // check, or a derived child of one never carries it. The value is fixed at
+    // enqueue and inherited by the Subagent chain.
+    let origin_standing_work = match data.origin {
+        neha::record::RunOrigin::StandingWork => data.standing_work.filter(|id| {
+            state.standing_work_item(id).is_some_and(|work| {
+                matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+                    && !data.quiet
+                    && work.bot == data.bot
+                    && work.conversation == data.chat
+            })
+        }),
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+            data.origin_standing_work.or_else(|| {
+                parent_run.as_ref().and_then(|parent| {
+                    parent.origin_standing_work.or_else(|| {
+                        (parent.origin == neha::record::RunOrigin::StandingWork)
+                            .then_some(parent.standing_work)
+                            .flatten()
+                            .filter(|id| {
+                                state.standing_work_item(id).is_some_and(|work| {
+                                    matches!(
+                                        work.trigger,
+                                        neha::record::StandingTrigger::Schedule(_)
+                                    ) && !data.quiet
+                                        && work.bot == data.bot
+                                        && work.conversation == data.chat
+                                })
+                            })
+                    })
+                })
+            })
+        }
+        _ => None,
+    };
+    // A Board Task created in a Run that read outside the Space's own machines
+    // starts its claiming Run tainted, so every review and taint scan sees it
+    // from enqueue on.
+    let pre_tainted = data.external_taint == Some(true);
     let app_context = source_message.and_then(|message| {
         ((message.run == Some(data.run) || message.runs.contains(&data.run))
             && !message.app_context.is_empty())
@@ -86,6 +167,8 @@ where
             settles_command: data.settles_command,
             allow_silent: data.allow_silent,
             origin: data.origin,
+            origin_attended,
+            origin_standing_work,
             standing_work: data.standing_work,
             quiet: data.quiet,
             standing_command: data.standing_command,
@@ -104,8 +187,8 @@ where
             input: data.input,
             result: None,
             delivered: false,
-            tainted: None,
-            external_taint: None,
+            tainted: pre_tainted.then_some(true),
+            external_taint: pre_tainted.then_some(true),
             seq: event.seq,
             started: None,
             started_at: None,
@@ -203,6 +286,8 @@ where
                 settles_command: true,
                 allow_silent: false,
                 origin: neha::record::RunOrigin::User,
+                origin_attended: attended,
+                origin_standing_work: None,
                 standing_work: None,
                 quiet: false,
                 standing_command: None,
@@ -1392,7 +1477,12 @@ impl State {
         }
         view.allow_silent
             && !self.run_addressed_by_steer(view.id)
-            && !self.run_has_visible_side_effect(view.id)
+            // An Automation checks its work with tools (shell, browser, MCP)
+            // that leave no Action the silent rule recognizes, then answers
+            // NO_REPLY when nothing needs the User. Its own `allow_silent`
+            // admission and a newer steer are the whole silence rule.
+            && (view.origin == neha::record::RunOrigin::StandingWork
+                || !self.run_has_visible_side_effect(view.id))
     }
 
     /// Whether one Action leaves nothing for a silent reply to hide.

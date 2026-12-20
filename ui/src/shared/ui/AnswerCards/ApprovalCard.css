@@ -223,6 +223,12 @@
     overflow-wrap: anywhere;
   }
 
+  /* Auto review had no usable model and fell back to human confirmation: a
+     quiet status line, not an error. */
+  .approval__unavailable {
+    font-weight: 500;
+  }
+
   .approval__actions {
     display: flex;
     align-items: center;

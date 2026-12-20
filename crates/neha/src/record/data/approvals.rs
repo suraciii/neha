@@ -1172,6 +1172,12 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// Whether Auto review was selected but no review Model was available,
+    /// so the card fell back to the User's confirmation.
+    ///
+    /// A record written before the marker existed reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_unavailable: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1289,6 +1295,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// The sentence Auto review gave for asking, when it raised the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_reason: Option<String>,
+    /// Whether Auto review was selected but no review Model was available.
+    #[serde(default)]
+    pub review_unavailable: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing_draft: Option<OutgoingDraft>,
@@ -1362,6 +1371,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             expires_at: wire.expires_at,
             cautions,
             review_reason: wire.review_reason,
+            review_unavailable: wire.review_unavailable,
             outgoing_draft: wire.outgoing_draft,
         })
     }

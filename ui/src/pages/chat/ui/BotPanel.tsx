@@ -624,14 +624,46 @@ export default function BotPanel(props: BotPanelProps) {
 
   const personalModelInUse = () => {
     const selectedId = draft().model;
-    if (selectedId === "") return false;
+    if (selectedId === "") {
+      return props.bot?.model === null && props.bot?.uses_personal_model === true;
+    }
     const model = props.models.find((known) => known.id === selectedId);
-    if (model === undefined) return false;
+    if (model === undefined) {
+      return selectedId === props.bot?.model && props.bot?.uses_personal_model === true;
+    }
     const provider = props.providers.find((known) => known.id === model.provider);
     return (model.scope ?? provider?.scope ?? "space") === "personal";
   };
-  const personalModelConflict = () =>
-    isOwner() && draft().access.kind !== "owner_only" && personalModelInUse();
+  // Only an access that actually reaches another person shares the Bot;
+  // choosing "Named Users" alone does not.
+  const willShare = () => {
+    const access = draft().access;
+    return (
+      access.kind === "everyone" ||
+      (access.kind === "named" && access.users.some((id) => id !== props.bot?.owner))
+    );
+  };
+  const personalModelConflict = () => isOwner() && willShare() && personalModelInUse();
+  // A dedicated Bot keeps its owner's saved memories when it replies to other
+  // people. The owner reads the count; other readers learn neither the count
+  // nor the entries.
+  const sharedMemoryCount = () => {
+    if (!isOwner() || props.bot?.primary === true) return 0;
+    return props.bot?.owner_memory_count ?? 0;
+  };
+
+  // Takes the owner from the sharing warning to the Model picker on the
+  // settings home, where the Personal Model can be switched.
+  function switchModel() {
+    openSection("info");
+    queueMicrotask(() => {
+      const trigger = root?.querySelector<HTMLButtonElement>(
+        ".bot-settings__model .bot-model__trigger",
+      );
+      trigger?.scrollIntoView?.({ block: "center" });
+      trigger?.focus();
+    });
+  }
 
   function setAccess(kind: BotAccess["kind"]) {
     if (kind === "named") {
@@ -1644,10 +1676,23 @@ export default function BotPanel(props: BotPanelProps) {
                             </div>
                           </Show>
                           <Show when={personalModelConflict()}>
-                            <div class="bot-settings__risk" role="note">
+                            <div class="bot-settings__risk" role="note" data-personal-model-note>
                               <p class="bot-section__note">
                                 {t("bot.access.personalModelWarning")}
                               </p>
+                              <Button variant="link" onClick={switchModel}>
+                                {t("bot.share.switchModel")}
+                              </Button>
+                            </div>
+                          </Show>
+                          <Show when={willShare() && sharedMemoryCount() > 0}>
+                            <div class="bot-settings__risk" role="note" data-shared-memory-note>
+                              <p class="bot-section__note">
+                                {t("bot.share.memoryNote", { count: sharedMemoryCount() })}
+                              </p>
+                              <Button variant="link" onClick={() => openSection("memory")}>
+                                {t("bot.share.memoryAction")}
+                              </Button>
                             </div>
                           </Show>
                           {/* W96: opening a Bot on a Local Computer to other

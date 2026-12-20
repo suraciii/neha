@@ -580,10 +580,17 @@ fn settle_completion(
         return Ok((String::new(), true));
     }
     let presented_card = state.run_presented_view_card(run);
+    // An Automation checks its condition with shell or browser tools, so a
+    // visible action does not force a reply: the check itself is the work,
+    // and `NO_REPLY` ends it quietly. This matches `view_may_end_silently`.
+    let standing_work = state
+        .runs
+        .get(&run)
+        .is_some_and(|view| view.origin == neha::record::RunOrigin::StandingWork);
     let may_end_silently = presented_card
         || (allow_silent
             && !state.run_addressed_by_steer(run)
-            && !state.run_has_visible_side_effect(run));
+            && (standing_work || !state.run_has_visible_side_effect(run)));
     // An empty reply has nothing to post: it stays silent only while the
     // record still permits silence. The loop already fails an empty reply on a
     // Run that must answer; this is the recovered final's own guard.
@@ -1177,7 +1184,11 @@ pub fn screens_offered(
                 app_tools,
                 takeover: pending.bot.owner == pending.acting
                     && pending.acting == view.owner
-                    && matches!(pending.chat, neha_record::state::ConversationView::Chat(_))
+                    && neha_record::state::StateAccess::is_solo_owner_container(
+                        &*state,
+                        pending.chat.id(),
+                        pending.acting,
+                    )
                     && links.supports_local_control(view.id),
             }
         }
@@ -1984,7 +1995,9 @@ mod tests {
 
     /// A Bot boundary with no live Computers, for environment rules that never
     /// reach a channel.
-    struct NoLinks;
+    struct NoLinks {
+        local_control: bool,
+    }
 
     impl crate::ports::BotLinksPort for NoLinks {
         fn online(&self, _computer: Id) -> bool {
@@ -2045,7 +2058,7 @@ mod tests {
         }
 
         fn supports_local_control(&self, _computer: Id) -> bool {
-            false
+            self.local_control
         }
 
         fn computer_resetting(&self, _computer: Id) -> bool {
@@ -2204,6 +2217,68 @@ mod tests {
         assert_eq!(
             settle_completion(&shared, run, true, String::new(), true).unwrap(),
             (String::new(), true)
+        );
+    }
+
+    #[test]
+    fn a_standing_work_reply_after_a_visible_action_may_still_end_silently() {
+        let run = Id::new();
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.origin = neha::record::RunOrigin::StandingWork;
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "status": "succeeded",
+                "output": "ok",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        state.runs.insert(run, view);
+        let shared = shared_state(state);
+
+        // Automation checks with shell or browser tools; `NO_REPLY` ends the
+        // Run quietly instead of posting the sentinel into the Chat.
+        assert_eq!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            (String::new(), true)
+        );
+        // An addressed Run must still answer.
+        shared.write().unwrap().addressed_by_steer_runs.insert(run);
+        assert_eq!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            ("NO_REPLY".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn a_non_standing_work_reply_after_a_visible_action_keeps_the_sentinel_audible() {
+        let run = Id::new();
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "status": "succeeded",
+                "output": "ok",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        state.runs.insert(run, view);
+        let shared = shared_state(state);
+        assert_eq!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            ("NO_REPLY".to_owned(), false)
         );
     }
 
@@ -2419,7 +2494,9 @@ mod tests {
         let shared = shared_state(state);
         let runtime = crate::runtime::SharedRuntime::default();
         let pending = pending_run(&bot, &run, computer);
-        let links = NoLinks;
+        let links = NoLinks {
+            local_control: false,
+        };
 
         let environment = super::bot_environment(
             &shared,
@@ -2442,6 +2519,116 @@ mod tests {
                 .bot_tokens
                 .is_empty(),
             "no run token is minted for a host that cannot carry one"
+        );
+    }
+
+    #[test]
+    fn a_solo_board_offers_local_screen_takeover_until_shared() {
+        use neha_record::state::{
+            BoardView, BotView, ChatStatus, ChatView, ConversationView, State,
+        };
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let board = Id::new();
+        let bot_view: BotView = serde_json::from_value(json!({
+            "id": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": computer,
+            "chat": chat,
+        }))
+        .unwrap();
+        let mut run = run_view(Id::new());
+        run.bot = bot;
+        run.chat = chat;
+        run.acting = owner;
+        let chat_request = pending_run(&bot_view, &run, computer);
+        let mut state = State::default();
+        state.chats.insert(
+            chat,
+            ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        state.computers.insert(
+            computer,
+            neha_record::entities::recorded_computer(
+                computer,
+                owner,
+                "local".to_owned(),
+                "/tmp/workspace".to_owned(),
+                "Home".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let board_view: BoardView = serde_json::from_value(json!({
+            "board": board,
+            "owner": owner,
+            "name": "Ops",
+            "standalone": true,
+            "claimants": [],
+            "tags": [],
+            "created": neha::time::Timestamp::UNIX_EPOCH,
+            "members": [{"member": {"kind": "bot", "id": bot}, "role": "post"}],
+        }))
+        .unwrap();
+        state.boards.insert(board, board_view.clone());
+        let shared = shared_state(state);
+        let links = NoLinks {
+            local_control: true,
+        };
+        assert!(matches!(
+            super::screens_offered(&shared, &chat_request, &links),
+            super::ScreenOffer::Local { takeover: true, .. }
+        ));
+        let mut board_request = pending_run(&bot_view, &run, computer);
+        board_request.chat = ConversationView::Board(board_view);
+        assert!(
+            matches!(
+                super::screens_offered(&shared, &board_request, &links),
+                super::ScreenOffer::Local { takeover: true, .. }
+            ),
+            "a solo Board offers Local takeover"
+        );
+        shared
+            .write()
+            .unwrap()
+            .boards
+            .get_mut(&board)
+            .unwrap()
+            .members
+            .push(
+                serde_json::from_value(json!({
+                    "member": {"kind": "user", "id": Id::new()},
+                    "role": "post",
+                }))
+                .unwrap(),
+            );
+        assert!(
+            matches!(
+                super::screens_offered(&shared, &board_request, &links),
+                super::ScreenOffer::Local {
+                    takeover: false,
+                    ..
+                }
+            ),
+            "a shared Board keeps Local takeover read-only"
         );
     }
 }

@@ -119,6 +119,39 @@ fn a_memory_entry_removal_leaves_no_entry_behind() {
 }
 
 #[test]
+fn memory_used_counts_unicode_characters_not_utf8_bytes() {
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
+    let text = "记".repeat(4000);
+    assert_eq!(text.len(), 12_000, "the text is 12,000 UTF-8 bytes");
+    let memory = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                memory,
+                bot,
+                "rule",
+                "owner",
+                None,
+                owner,
+                false,
+                owner,
+                &text,
+                &[],
+            ),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.memory_used_in(bot, MemoryScope::Owner, None, MemoryKind::Rule),
+        4000,
+        "the budget counts characters, not their UTF-8 bytes"
+    );
+}
+
+#[test]
 fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
     let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let alice = Id::new();

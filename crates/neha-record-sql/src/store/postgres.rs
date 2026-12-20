@@ -254,6 +254,16 @@ impl ReadBackend for PostgresReader {
                 .map_err(StoreError::from)
         })
     }
+    fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
+        Box::pin(async move {
+            read_task_created_origin(&self.pool, self.space_id, task)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
 
     fn projection_read(
         &self,
@@ -304,6 +314,16 @@ impl ReadBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(async move {
             read_standing_prompt_source(&self.pool, self.space_id, work)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+    fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
+        Box::pin(async move {
+            read_task_created_origin(&self.pool, self.space_id, task)
                 .await
                 .map_err(StoreError::from)
         })
@@ -2599,6 +2619,17 @@ async fn read_standing_prompt_source(
     Ok(prompt)
 }
 
+async fn read_task_created_origin(
+    pool: &PgPool,
+    space_id: Id,
+    task: Id,
+) -> Result<Option<neha_record::store::TaskCreatedOrigin>, SqlError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let origin = reads::read_task_created_origin(&mut tx.exec(), task).await?;
+    tx.commit().await?;
+    Ok(origin)
+}
+
 async fn read_events(
     pool: &PgPool,
     space_id: Id,
@@ -4265,6 +4296,8 @@ mod tests {
                 description: None,
                 id: bot,
                 owner: user,
+                owner_memory_count: None,
+                uses_personal_model: None,
                 access: neha::record::BotAccess::OwnerOnly,
                 manage_bots: false,
                 name: "Scout".to_owned(),
@@ -4357,6 +4390,7 @@ mod tests {
             allow_silent: false,
             origin: neha::record::RunOrigin::StandingWork,
             standing_work: Some(work),
+            origin_standing_work: None,
             quiet: false,
             standing_command: None,
             standing_interval: None,
@@ -4366,6 +4400,7 @@ mod tests {
             standing_instruction: None,
             session_time_zone: None,
             locale: None,
+            external_taint: None,
         };
         store
             .append(AppendRequest::new(

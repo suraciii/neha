@@ -163,6 +163,50 @@ pub async fn read_standing_prompt_source(
     Ok(Some((prompt, author)))
 }
 
+/// Reads the origin facts one `TaskCreated` event recorded for a Task.
+///
+/// The Task projection keeps no column for the origin Message or the creating
+/// Run's external taint, so the event's JSON payload is the durable source.
+/// A record written before those fields existed reads as no origin and no
+/// taint.
+pub async fn read_task_created_origin(
+    exec: &mut DbExec<'_>,
+    task: Id,
+) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT data FROM events WHERE ")
+        .where_space()
+        .push("kind = ")
+        .bind(EventKind::TaskCreated.as_str())
+        .push(" AND ")
+        .json_text_field("data", "task")
+        .push(" = ")
+        .bind(task)
+        .push(" ORDER BY seq LIMIT 1");
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let data = row.get_str("data")?;
+    let value = serde_json::from_str::<serde_json::Value>(&data)
+        .map_err(|_| corrupt("a TaskCreated event is not JSON"))?;
+    let origin_message = value
+        .get("origin_message")
+        .and_then(serde_json::Value::as_str)
+        .map(|text| {
+            text.parse::<Id>()
+                .map_err(|_| corrupt("a Task origin message is not an id"))
+        })
+        .transpose()?;
+    let external_taint = value
+        .get("external_taint")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(Some(neha_record::store::TaskCreatedOrigin {
+        origin_message,
+        external_taint,
+    }))
+}
+
 /// Reads one event page, filtering out unknown presentation-class rows.
 ///
 /// Reads the physical event page BEFORE checking `meta.floor_seq` so that

@@ -87,6 +87,8 @@ function renderSheet(
     soloLocal?: boolean;
     account?: Account;
     initialTab?: "settings" | "share";
+    onOpenBotMemory?: (botId: string) => void;
+    onOpenBotModel?: (botId: string) => void;
   } = {},
 ) {
   const command = vi.fn(async (_name: string, ..._args: unknown[]) => ({}));
@@ -102,6 +104,8 @@ function renderSheet(
       commands={{ command } as unknown as Commands}
       initialTab={options.initialTab}
       onRefresh={onRefresh}
+      onOpenBotMemory={options.onOpenBotMemory}
+      onOpenBotModel={options.onOpenBotModel}
       onClose={() => {}}
     />
   ));
@@ -444,6 +448,45 @@ describe("BoardSettingsSheet", () => {
     expect(document.querySelector("[data-local-bot-note]")?.textContent).toBe(
       t("collaboration.localBotNote"),
     );
+  });
+
+  it("notes shared memory and a Personal Model when a Bot is chosen for a shared Board", () => {
+    const saved: Bot = {
+      ...botOf("bot-1", "Scout"),
+      owner_memory_count: 3,
+      uses_personal_model: true,
+    };
+    const onOpenBotMemory = vi.fn();
+    const onOpenBotModel = vi.fn();
+    renderSheet(boardOf({ everyone: "read" }), {
+      initialTab: "share",
+      bots: [saved],
+      onOpenBotMemory,
+      onOpenBotModel,
+    });
+    expect(document.querySelector("[data-shared-memory-note]")).toBeNull();
+    const add = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addBot"),
+    });
+    flush(() => fireEvent.change(add, { target: { value: "bot-1" } }));
+    const note = document.querySelector("[data-shared-memory-note]");
+    expect(note?.textContent).toContain(t("bot.share.memoryNote", { count: 3 }));
+    const personal = document.querySelector("[data-shared-personal-model-note]");
+    expect(personal?.textContent).toContain(t("bot.share.personalModelNote"));
+
+    const memoryAction = [...(note?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.memoryAction"),
+    );
+    if (!memoryAction) throw new Error("no memory action");
+    flush(() => fireEvent.click(memoryAction));
+    expect(onOpenBotMemory).toHaveBeenCalledWith("bot-1");
+
+    const switchModel = [...(personal?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+    );
+    if (!switchModel) throw new Error("no switch model action");
+    flush(() => fireEvent.click(switchModel));
+    expect(onOpenBotModel).toHaveBeenCalledWith("bot-1");
   });
 
   it("keeps the Local Bot note off a solo private Board and off a Hosted Bot", () => {

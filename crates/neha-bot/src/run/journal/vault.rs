@@ -1,7 +1,7 @@
 //! Vault credential requests and answers of one Run.
 //!
 //! Plans and records one `request_credential` call, answers a User's Vault
-//! decision, lists usable entries, and forgets an entry.
+//! decision, and lists usable entries.
 
 use neha::id::Id;
 use neha::record::{EventDraft, EventKind};
@@ -9,7 +9,6 @@ use neha::vault::VaultTemplate;
 use neha_loop::tools::{ListedCredential, granted_output};
 use neha_loop::{LoopError, RecordedCall as LoopCall, VaultAnswer};
 use neha_record::state::VaultRequestView;
-use neha_record::store::VaultValueWrite;
 use serde_json::json;
 
 use super::answers::{CredentialRequest, plan_credential_request_with_pending};
@@ -238,45 +237,6 @@ impl RunRecorder<'_> {
             .collect();
 
         Ok(neha_loop::tools::list_output(&entries))
-    }
-
-    /// Plans one `delete_credential` call: its removal event and its answer,
-    /// or the refusal when the Bot may not use that entry.
-    pub fn delete_credential(
-        &self,
-        name: &str,
-    ) -> Result<(Vec<EventDraft>, String, Vec<VaultValueWrite>), LoopError> {
-        let entry = {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            state
-                .usable_vault_entries(self.log.acting, self.log.bot, Some(self.log.run))
-                .into_iter()
-                // A one-off grant admits the entry to this Run; it does not
-                // give the Bot the entry, so it may not delete it.
-                .filter(|entry| entry.bots.allows(self.log.bot))
-                .find(|entry| entry.name == name)
-                .map(|entry| entry.entry)
-        };
-        let Some(entry) = entry else {
-            return Ok((
-                Vec::new(),
-                format!("The Vault holds no entry named \"{name}\" that you may forget."),
-                Vec::new(),
-            ));
-        };
-        let draft = self
-            .log
-            .bot_draft(EventKind::VaultRemoved, json!({"entry": entry}));
-
-        Ok((
-            vec![draft],
-            format!("Forgot the Vault entry \"{name}\"."),
-            vec![VaultValueWrite::Delete { entry }],
-        ))
     }
 
     /// Appends the answer one Vault tool call gives its Bot.

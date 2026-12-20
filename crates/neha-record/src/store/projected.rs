@@ -37,7 +37,7 @@ use super::{
     ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
     RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection, StoredMemberQuota,
     StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata, StoredSecret,
-    StoredVaultValue, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
+    StoredVaultValue, TaskCreatedOrigin, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
 };
 
 /// The one seam a committed event crosses to reach live connections.
@@ -1718,6 +1718,12 @@ impl ReadBackend for ProjectedStore {
         _work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         self.inner.record.standing_prompt_source(_work)
+    }
+    fn task_created_origin(
+        &self,
+        _task: Id,
+    ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
+        self.inner.record.task_created_origin(_task)
     }
     fn projection_read(
         &self,

@@ -2,7 +2,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { api, formatBytes, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
+import { api, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {
@@ -62,7 +62,7 @@ function memoryOf(text: string): MemoryEntry {
     author_bot: false,
     source: "m1",
     source_kind: "message",
-    size: new TextEncoder().encode(text).length,
+    size: Array.from(text).length,
     readable: true,
     removable: true,
     text,
@@ -525,9 +525,8 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(panelText(view, "Memory")).toContain("Remember the release train."));
     expect(panelText(view, "Memory")).toContain("Guidelines");
     expect(panelText(view, "Memory")).toContain("Owner");
-    expect(element(view, ".memory__scope .memory__capacity").textContent).toBe(
-      `${formatBytes(memory.size)} / ${formatBytes(space.memoryLimits.rule)}`,
-    );
+    expect(panelText(view, "Memory")).not.toContain(" / 4000");
+    expect(view.container.querySelector(".memory__capacity")).toBeNull();
   });
 });
 

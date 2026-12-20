@@ -222,3 +222,104 @@ fn a_legacy_attached_board_is_never_a_container() {
 
     assert!(!state.is_solo_owner_container(attached, owner));
 }
+
+#[test]
+fn a_personal_model_bot_stays_private_in_solo_containers_until_shared() {
+    let owner = Id::new();
+    let other = Id::new();
+    let provider = Id::new();
+    let model = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let board_bot = Id::new();
+    let mut state = ReplayState::default();
+    a_user(&mut state, owner, 1);
+    a_user(&mut state, other, 2);
+    state
+        .apply(&event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9/v1",
+                "owner": owner,
+                "models": [{
+                    "id": model,
+                    "name": "mine",
+                    "context_limit": 1000,
+                    "max_output": 100,
+                    "reads_images": false,
+                    "thinks": false,
+                    "thinking_levels": [],
+                }],
+                "default_model": null,
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/workspace",
+                "sharing": "shared",
+            }),
+            4,
+        ))
+        .unwrap();
+    for (bot_id, seq) in [(bot, 5), (board_bot, 6)] {
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot_id,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                    "model": model,
+                }),
+                seq,
+            ))
+            .unwrap();
+        assert!(state.bot_uses_personal_model(&state.bots[&bot_id]));
+    }
+
+    let group = group(&mut state, owner, 7);
+    add_group_bot(&mut state, group, owner, bot, 8);
+    assert!(!state.is_shared_container(group));
+    assert!(state.bot_is_private(&state.bots[&bot]));
+    assert!(state.is_solo_owner_container(group, owner));
+
+    let solo_board = board(&mut state, owner, true, 9);
+    set_board_grant(
+        &mut state,
+        solo_board,
+        owner,
+        serde_json::json!({"kind": "bot", "id": board_bot}),
+        10,
+    );
+    assert!(!state.is_shared_container(solo_board));
+    assert!(state.bot_is_private(&state.bots[&board_bot]));
+
+    // A second human makes each container shared at once.
+    add_group_user(&mut state, group, owner, other, 11);
+    assert!(state.is_shared_container(group));
+    assert!(!state.bot_is_private(&state.bots[&bot]));
+    assert!(state.bot_is_private(&state.bots[&board_bot]));
+    set_board_grant(
+        &mut state,
+        solo_board,
+        owner,
+        serde_json::json!({"kind": "user", "id": other}),
+        12,
+    );
+    assert!(state.is_shared_container(solo_board));
+    assert!(!state.bot_is_private(&state.bots[&board_bot]));
+}

@@ -237,6 +237,8 @@ copy_dto!(
 copy_dto!(BotDto, BotView {
     id: Id = "Default::default",
     owner: Id = "Default::default",
+    owner_memory_count: Option<u32> = "Default::default",
+    uses_personal_model: Option<bool> = "Default::default",
     access: BotAccess = "Default::default",
     manage_bots: bool = "Default::default",
     name: String = "String::new",
@@ -598,6 +600,12 @@ pub struct ActiveRunDto {
     pub allow_silent: bool,
     #[serde(default)]
     pub origin: neha::record::RunOrigin,
+    /// Whether the Run was queued from an owner-watched conversation.
+    #[serde(default)]
+    pub origin_attended: bool,
+    /// The Schedule Standing Work a derived Subagent or Delivery came from.
+    #[serde(default)]
+    pub origin_standing_work: Option<Id>,
     #[serde(default)]
     pub standing_work: Option<Id>,
     #[serde(default)]
@@ -731,6 +739,8 @@ impl From<&RunView> for ActiveRunDto {
             settles_command: source.settles_command,
             allow_silent: source.allow_silent,
             origin: source.origin,
+            origin_attended: source.origin_attended,
+            origin_standing_work: source.origin_standing_work,
             standing_work: source.standing_work,
             quiet: source.quiet,
             standing_command: source.standing_command.clone(),
@@ -923,6 +933,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
     review_reason: Option<String> = "Default::default",
+    review_unavailable: bool = "Default::default",
     outgoing_draft: Option<neha::record::OutgoingDraft> = "Default::default",
     decided_outgoing_draft: Option<neha::record::OutgoingDraftValues> = "Default::default",
     expired: bool = "Default::default",

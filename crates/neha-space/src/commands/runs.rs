@@ -1009,6 +1009,8 @@ mod tests {
                     description: None,
                     id: run.bot,
                     owner: run.acting,
+                    owner_memory_count: None,
+                    uses_personal_model: None,
                     ..crate::commands::fixtures::bot_view()
                 },
             );

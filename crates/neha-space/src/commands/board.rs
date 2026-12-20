@@ -10,7 +10,7 @@ use neha::record::{
     BoardGrantSet, BoardUpdated, EventDraft, EventKind, FileDeleted, GroupMemberRef,
     GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 use crate::error::ApiError;
@@ -263,6 +263,17 @@ pub(crate) struct BoardRun {
     pub(crate) acting: Id,
 }
 
+/// The Bot Run creating a Task through a tool, and the provenance it passes.
+#[derive(Clone, Copy)]
+pub(crate) struct BotTaskOrigin {
+    /// The Bot that creates the Task; its event author is `Author::Bot(bot)`.
+    pub(crate) bot: Id,
+    /// The verified User Message the Task came from, when one names it.
+    pub(crate) origin_message: Option<Id>,
+    /// Whether the creating Run had read external content.
+    pub(crate) external_taint: bool,
+}
+
 pub(crate) async fn task_create(
     command: CommandEnvelope<'_>,
     group: Id,
@@ -271,9 +282,34 @@ pub(crate) async fn task_create(
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
-    create_task(command, group, text, assignee, tags, needs, None).await
+    create_task(command, group, text, assignee, tags, needs, None, None).await
 }
 
+/// Creates a Task from a Bot Run, recording the Bot as its author and carrying
+/// the Run's external taint and verified source Message.
+pub(crate) async fn task_create_from_bot(
+    command: CommandEnvelope<'_>,
+    group: Id,
+    text: String,
+    assignee: Option<Id>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+    origin: BotTaskOrigin,
+) -> Result<Outcome, ApiError> {
+    create_task(
+        command,
+        group,
+        text,
+        assignee,
+        tags,
+        needs,
+        None,
+        Some(origin),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn create_task(
     command: CommandEnvelope<'_>,
     group: Id,
@@ -282,6 +318,7 @@ async fn create_task(
     tags: Vec<String>,
     needs: Vec<Id>,
     source: Option<(Id, Id)>,
+    bot_origin: Option<BotTaskOrigin>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
@@ -354,11 +391,57 @@ async fn create_task(
     if let Some((source_group, source_message)) = source {
         seed["card"] = json!({"kind": "promotion", "input": {"group": source_group, "message": source_message}});
     }
+    // Only a Message authored by the acting User is a trusted origin. A
+    // Bot-written Thread root or Task text is never trusted as one. A direct
+    // User creation's root Message is authored by that User by construction.
+    let origin_message = if let Some(origin) = bot_origin {
+        match origin.origin_message {
+            Some(id) => {
+                let message = context
+                    .store
+                    .reader()
+                    .message_by_id(id)
+                    .await
+                    .map_err(store_error)?;
+                message
+                    .filter(|message| message.author == Author::User(account.id))
+                    .map(|_| id)
+            }
+            None => None,
+        }
+    } else if let Some((source_group, source_message)) = source {
+        let message = context
+            .store
+            .reader()
+            .message_by_id(source_message)
+            .await
+            .map_err(store_error)?;
+        message
+            .filter(|message| {
+                message.chat == source_group && message.author == Author::User(account.id)
+            })
+            .map(|_| source_message)
+    } else {
+        Some(message)
+    };
+    let external_taint = bot_origin
+        .is_some_and(|origin| origin.external_taint)
+        .then_some(true);
+    let author = bot_origin
+        .map(|origin| Author::Bot(origin.bot))
+        .unwrap_or(Author::User(account.id));
+    let draft = |kind: EventKind, data: Value| {
+        let draft = EventDraft::new(kind, author, data);
+        if bot_origin.is_some() {
+            draft.acting(account.id)
+        } else {
+            draft
+        }
+    };
     let mut drafts = vec![
-        EventDraft::new(EventKind::MessageAdded, Author::User(account.id), seed),
-        EventDraft::new(
+        draft(EventKind::MessageAdded, seed),
+        draft(
             EventKind::TaskCreated,
-            Author::User(account.id),
             serde_json::to_value(TaskCreated {
                 task,
                 group,
@@ -370,14 +453,15 @@ async fn create_task(
                 state,
                 source_group: source.map(|(group, _)| group),
                 source_message: source.map(|(_, message)| message),
+                origin_message,
+                external_taint,
             })
             .map_err(json_error)?,
         ),
     ];
     if let Some(assignee) = assignee {
-        drafts.push(EventDraft::new(
+        drafts.push(draft(
             EventKind::MessageAdded,
-            Author::User(account.id),
             json!({
                 "message": Id::new(),
                 "chat": group,
@@ -474,6 +558,7 @@ pub(super) async fn task_promote(
             tags,
             needs,
             Some((group, message)),
+            None,
         )
         .await;
     }
@@ -560,6 +645,9 @@ pub(super) async fn task_promote(
             state,
             source_group: None,
             source_message: None,
+            origin_message: (projected_message.author == Author::User(account.id))
+                .then_some(message),
+            external_taint: None,
         };
         (task_id, state, data)
     };
@@ -1195,24 +1283,6 @@ fn check_board_bot(state: &State, bot: Id, user: Id, shared: bool) -> Result<(),
     Ok(())
 }
 
-fn check_board_sharing(state: &State, board: &BoardView) -> Result<(), ApiError> {
-    let bots = board.members.iter().filter_map(|grant| match grant.member {
-        GroupMemberRef::Bot { id } => Some(id),
-        GroupMemberRef::User { .. } => None,
-    });
-    if bots.chain(board.claimants.iter().copied()).any(|id| {
-        state
-            .bots
-            .get(&id)
-            .is_some_and(|bot| crate::model::personal::uses(state, bot))
-    }) {
-        return Err(ApiError::invalid_argument(
-            "remove Bots using a Personal Model before sharing a Board",
-        ));
-    }
-    Ok(())
-}
-
 fn grant_draft(
     board: Id,
     actor: Id,
@@ -1422,12 +1492,14 @@ async fn board_grant_inner(
         .await?;
         return Ok(outcome);
     }
+    let was_shared;
     let draft = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_board(&state, board, actor)?;
+        was_shared = view.grants().is_shared();
         if let Some(invitee) = landing_invitee {
             if view.archived {
                 return Err(ApiError::conflict("the Board is archived"));
@@ -1451,9 +1523,13 @@ async fn board_grant_inner(
                 GroupPrincipal::User { id } if !state.users.contains_key(&id) => {
                     return Err(ApiError::invalid_argument("no such Board User"));
                 }
-                GroupPrincipal::User { .. } | GroupPrincipal::Everyone => {
-                    check_board_sharing(&state, view)?
-                }
+                // A solo Board holding a Personal Model Bot may gain another
+                // human member: the Bot keeps working in the owner's 1:1
+                // Chat, while its Runs in the now shared Board are refused at
+                // the container boundary. Adding a Bot itself to a shared
+                // Board still passes `check_board_bot`, and sharing the Bot
+                // itself stays `bot_set_access`'s refusal.
+                GroupPrincipal::User { .. } | GroupPrincipal::Everyone => {}
             }
             grant_draft(board, actor, principal, role)?
         } else {
@@ -1475,6 +1551,25 @@ async fn board_grant_inner(
     };
     let mut outcome =
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    // A solo Board that just became shared ends the background processes its
+    // Bots kept on Granted Computers; Home Computer processes keep running.
+    if role.is_some()
+        && !was_shared
+        && matches!(
+            principal,
+            GroupPrincipal::User { .. } | GroupPrincipal::Everyone
+        )
+        && context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .boards
+            .get(&board)
+            .is_some_and(|view| view.grants().is_shared())
+    {
+        crate::commands::computers::stop_granted_computer_background_processes(context, board)
+            .await;
+    }
     // A revoked Board Grant must not leave the affected background processes
     // running in a Conversation their User (or Bot) can no longer act in.
     if role.is_none()
@@ -2385,6 +2480,27 @@ async fn schedule_container_locked(
             "bot": bot,
             "position": position,
         });
+        // A Task created in a Run that read external content passes its taint
+        // to the claiming Run, so the Run starts external from enqueue on.
+        let tainted = store
+            .reader()
+            .task_created_origin(task_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|origin| origin.external_taint);
+        let mut queued_event = json!({
+            "run": run,
+            "chat": group,
+            "bot": bot,
+            "message": task.root_message,
+            "command": command,
+            "settles_command": false,
+            "allow_silent": false,
+            "origin": "board_task",
+        });
+        if tainted {
+            queued_event["external_taint"] = json!(true);
+        }
         let appended = append(
             store,
             command,
@@ -2404,21 +2520,8 @@ async fn schedule_container_locked(
                     .map_err(json_error)?,
                 )
                 .acting(task.owner),
-                EventDraft::new(
-                    EventKind::RunQueued,
-                    Author::Bot(bot),
-                    json!({
-                        "run": run,
-                        "chat": group,
-                        "bot": bot,
-                        "message": task.root_message,
-                        "command": command,
-                        "settles_command": false,
-                        "allow_silent": false,
-                        "origin": "board_task",
-                    }),
-                )
-                .acting(task.owner),
+                EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued_event)
+                    .acting(task.owner),
             ],
             Some(result),
             None,
@@ -2468,6 +2571,29 @@ pub(crate) async fn create_from_bot(
         .tasks_by_ids(&needs)
         .await
         .map_err(store_error)?;
+    let (run_message, run_chat, external_taint) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .runs
+            .get(&run)
+            .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        (
+            view.message,
+            view.chat,
+            neha_record::state::taint::run_external_tainted_hot(&state, run),
+        )
+    };
+    let origin_message = match store
+        .reader()
+        .message_by_id(run_message)
+        .await
+        .map_err(store_error)?
+    {
+        Some(message) if message.chat == run_chat && message.author == Author::User(acting) => {
+            Some(run_message)
+        }
+        _ => None,
+    };
     let (message, task, initial) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // A Bot-created Task stays in its Run's threaded container.
@@ -2530,6 +2656,8 @@ pub(crate) async fn create_from_bot(
                     state: initial,
                     source_group: None,
                     source_message: None,
+                    origin_message,
+                    external_taint: external_taint.then_some(true),
                 })
                 .map_err(json_error)?,
             )

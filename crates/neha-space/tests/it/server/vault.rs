@@ -1111,7 +1111,7 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delete_credential_removes_the_entry_and_its_stored_value() {
+async fn a_retired_delete_credential_call_is_refused_and_keeps_the_entry() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
@@ -1119,7 +1119,7 @@ async fn delete_credential_removes_the_entry_and_its_stored_value() {
         text("I forgot it."),
     ])
     .await;
-    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
     let value = "sk-forget-me-value";
     let entry = save_secret(
         &mut socket,
@@ -1145,34 +1145,30 @@ async fn delete_credential_removes_the_entry_and_its_stored_value() {
         CommandCall::VaultList { chat: None },
     )
     .await;
-    assert!(
-        listed["entries"].as_array().unwrap().is_empty(),
-        "the forgotten entry is gone: {listed}"
+    assert_eq!(
+        listed["entries"].as_array().unwrap().len(),
+        1,
+        "the refused delete leaves the entry in the Vault: {listed}"
     );
+    assert_eq!(listed["entries"][0]["name"], json!("site-api-key"));
     assert_eq!(
         vault_row_count(&running, entry).await,
-        0,
-        "the entry's stored value is deleted with it"
+        1,
+        "the entry's stored value is kept"
     );
 
     let events = live_record(&running).await;
-    let removed: Vec<&neha::record::Event> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::VaultRemoved)
-        .collect();
-    assert_eq!(removed.len(), 1);
-    assert_eq!(removed[0].data, json!({"entry": entry}));
-    assert!(matches!(removed[0].author, Author::Bot(id) if id == bot));
-    assert!(removed[0].acting.is_some());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::VaultRemoved),
+        "a retired delete writes no removal"
+    );
     let answers = events_of_run(&events, EventKind::VaultAnswered, run);
     assert_eq!(answers.len(), 1);
     assert_eq!(
         answers[0].data["answer"],
-        "Forgot the Vault entry \"site-api-key\"."
-    );
-    assert!(
-        removed[0].seq < answers[0].seq,
-        "the removal is recorded before its answer"
+        "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings."
     );
     let event_values: Vec<Value> = events
         .iter()
@@ -1186,9 +1182,9 @@ async fn delete_credential_removes_the_entry_and_its_stored_value() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forgotten_credential_stops_reaching_later_actions() {
+async fn a_refused_delete_credential_keeps_reaching_later_actions() {
     let (_dir, running, invite) = running().await;
-    let value = "sk-forgotten-mid-run-123";
+    let value = "sk-kept-mid-run-123";
     let mut local = local_bot(
         &running,
         &invite,
@@ -1237,8 +1233,8 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
     )
     .await;
 
-    // The Bot forgets the entry between the two actions; the next action must
-    // not receive it and its result is no longer scrubbed.
+    // The Bot's retired delete is refused between the two actions; the next
+    // action still receives the entry and its result stays scrubbed.
     let (id, action, env) = match next_host_frame(&mut local.device).await {
         HostFrame::Action {
             id, action, env, ..
@@ -1252,10 +1248,9 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
         }
     );
     assert!(
-        env.iter().all(|(key, _)| key.starts_with("NEHA_")),
-        "a forgotten entry reaches no later action: {env:?}"
+        env.contains(&("SITE_API_KEY".to_owned(), value.to_owned())),
+        "a refused delete leaves the entry reaching later actions: {env:?}"
     );
-    assert!(!env.iter().any(|(key, _)| key == "SITE_API_KEY"));
     reply_action(
         &mut local.device,
         id,
@@ -1279,34 +1274,33 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
         "the attached value is scrubbed from the first result"
     );
     assert_eq!(
-        finished_actions[1].data["output"],
-        format!("SITE_API_KEY={value}"),
-        "an entry the Bot forgot no longer scrubs the record"
+        finished_actions[1].data["output"], "SITE_API_KEY=[redacted]",
+        "the kept entry still scrubs the later result"
     );
-    assert!(
-        !finished_actions[1].data["output"]
-            .as_str()
-            .unwrap()
-            .contains("[redacted]")
-    );
-    // The audit names the entry once, for the action that used it.
+    // The audit names the entry for both actions that used it.
     let used: Vec<&neha::record::Event> = events
         .iter()
         .filter(|event| event.kind == EventKind::VaultUsed)
         .collect();
-    assert_eq!(used.len(), 1, "only the first action used the entry");
-    assert_eq!(used[0].data["entry"], json!(entry));
+    assert_eq!(used.len(), 2, "both actions used the kept entry");
+    assert!(used.iter().all(|event| event.data["entry"] == json!(entry)));
     let started = events_of_run(&events, EventKind::ActionStarted, run);
     assert_eq!(started.len(), 2);
     assert!(used[0].seq > started[0].seq && used[0].seq < finished_actions[0].seq);
-    // The Bot's forget is recorded, and the sealed value is gone.
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::VaultRemoved && event.data["entry"] == json!(entry)
-    }));
+    assert!(used[1].seq > started[1].seq && used[1].seq < finished_actions[1].seq);
+    // The Bot's refused delete is recorded as its refusal answer, with no
+    // removal and no lost value.
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::VaultRemoved),
+        "the refused delete writes no removal"
+    );
+    let answers = events_of_run(&events, EventKind::VaultAnswered, run);
+    assert_eq!(answers.len(), 1, "the Bot's refused delete is answered");
     assert_eq!(
-        events_of_run(&events, EventKind::VaultAnswered, run).len(),
-        1,
-        "the Bot's forget is answered"
+        answers[0].data["answer"],
+        "Bots cannot delete Vault credentials; ask the user to remove it in Vault settings."
     );
     let listed = command(
         &mut local.socket,
@@ -1314,11 +1308,15 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
         CommandCall::VaultList { chat: None },
     )
     .await;
-    assert!(listed["entries"].as_array().unwrap().is_empty());
+    assert_eq!(
+        listed["entries"].as_array().unwrap().len(),
+        1,
+        "the entry stays listed: {listed}"
+    );
     assert_eq!(
         vault_row_count(&running, entry).await,
-        0,
-        "the forgotten entry's value is discarded"
+        1,
+        "the entry's stored value is kept"
     );
 
     local.device.close(None).await.unwrap();

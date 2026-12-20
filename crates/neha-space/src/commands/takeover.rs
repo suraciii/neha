@@ -109,7 +109,7 @@ pub(crate) async fn takeover_decide(
             && machine.kind == "local"
             && (machine.owner != account.id
                 || state.owned_bot(first.bot, account.id).is_none()
-                || state.is_threaded_container(first.chat)
+                || !state.is_solo_owner_container(first.chat, account.id)
                 || !context.links.supports_local_control(computer))
         {
             return Err(ApiError::invalid_argument("this Local screen is read-only"));
@@ -677,8 +677,8 @@ mod tests {
             role: neha::role::Role::Owner,
             is_admin: true,
         };
-        // Even for the Local Computer's owner, a Standalone Board Run's Local
-        // screen is read-only and refuses Take control.
+        // Without a channel that opts into Local control the screen stays
+        // read-only, even for the Computer's owner in a solo Board.
         let Err(refused) = takeover_decide(
             &space.context(),
             &owner_account,
@@ -690,7 +690,7 @@ mod tests {
         )
         .await
         else {
-            panic!("Local screen takeover on a Standalone Board must be refused");
+            panic!("Local screen takeover without a local-control channel must be refused");
         };
         assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
         assert!(
@@ -746,5 +746,189 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stale.result["status"], json!("stale_request"));
+    }
+
+    #[tokio::test]
+    async fn a_solo_standalone_board_accepts_local_takeover_until_shared() {
+        use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+
+        let space = TestSpace::open().await;
+        let (owner, other, computer, bot, board, root, run, request) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "solo-board-takeover-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(other),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer, "owner": owner, "kind": "local",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot, "owner": owner, "name": "Scout",
+                            "computer": computer, "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(owner),
+                        json!({
+                            "board": board, "owner": owner, "name": "Ops",
+                            "standalone": true, "claimants": [], "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "board": board,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": board, "text": "check screen"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run, "chat": board, "bot": bot,
+                            "command": run, "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run, "chat": board, "bot": bot,
+                            "command": run, "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "reason": RunWaitReason::Takeover,
+                            "text": "Please sign in.",
+                            "request": request,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        // A Local daemon that speaks local viewing and control makes the solo
+        // Standalone Board's screen controllable.
+        let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+        let _link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                ..ScreenDeclaration::default()
+            },
+            neha::computer::CHANNEL_VERSION,
+            None,
+        );
+        let owner_account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Owner,
+            is_admin: true,
+        };
+        let accepted = takeover_decide(
+            &space.context(),
+            &owner_account,
+            Id::new(),
+            "solo-board-take-control".to_owned(),
+            run,
+            request,
+            true,
+        )
+        .await
+        .expect("a solo Standalone Board accepts Local screen takeover");
+        assert_eq!(accepted.result["status"], json!("taking_control"));
+        assert_eq!(accepted.result["waiting"]["answer"], json!("take_control"));
+
+        // Adding a second human makes the Board shared; even an already
+        // answerable request can no longer take Local control.
+        space
+            .record(
+                Id::new(),
+                "solo-board-share",
+                vec![EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "user", "id": other},
+                        "role": "post",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let Err(refused) = takeover_decide(
+            &space.context(),
+            &owner_account,
+            Id::new(),
+            "shared-board-take-control".to_owned(),
+            run,
+            request,
+            true,
+        )
+        .await
+        else {
+            panic!("a shared Board must keep its Local screen read-only");
+        };
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            refused.message().contains("read-only"),
+            "unexpected error: {refused:?}"
+        );
     }
 }

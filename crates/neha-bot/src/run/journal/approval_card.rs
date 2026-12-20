@@ -225,6 +225,9 @@ pub(super) struct ApprovalCardDraft {
     pub(super) script_sha256: Option<String>,
     /// The sentence Auto review gave for asking, when it raised the card.
     pub(super) review_reason: Option<String>,
+    /// Whether Auto review was chosen but no review Model was usable, so the
+    /// card asks the User instead of reviewing.
+    pub(super) review_unavailable: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     pub(super) outgoing_draft: Option<OutgoingDraft>,
 }
@@ -265,6 +268,7 @@ impl ApprovalCardDraft {
             script: None,
             script_sha256: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
         }
     }
@@ -370,6 +374,7 @@ pub(super) async fn record_approval_requested(
         decision: log.decision(),
         expires_at: log.expires_at().await?,
         review_reason: draft.review_reason,
+        review_unavailable: draft.review_unavailable,
         outgoing_draft: draft.outgoing_draft,
     };
     let data = approval_requested_value(&requested, card.handoff)?;
@@ -392,7 +397,22 @@ impl AutoReviewPolicy {
         if self.allow_without_target {
             AutoReviewOutcome::Allow { reviewed: false }
         } else {
-            AutoReviewOutcome::Ask { reason: None }
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: false,
+            }
+        }
+    }
+
+    /// The outcome when the User chose Auto review but no reviewer is usable.
+    fn unavailable(self) -> AutoReviewOutcome {
+        if self.allow_without_target {
+            AutoReviewOutcome::Allow { reviewed: false }
+        } else {
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: true,
+            }
         }
     }
 
@@ -401,7 +421,10 @@ impl AutoReviewPolicy {
         if self.allow_on_error {
             AutoReviewOutcome::Allow { reviewed: false }
         } else {
-            AutoReviewOutcome::Ask { reason: None }
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: false,
+            }
         }
     }
 }
@@ -421,6 +444,9 @@ pub(super) enum AutoReviewOutcome {
     Ask {
         /// The reviewer's sentence for asking, when it gave one.
         reason: Option<String>,
+        /// Whether Auto review had no usable Model, so the card explains the
+        /// switch to human confirmation.
+        review_unavailable: bool,
     },
 }
 
@@ -440,11 +466,9 @@ pub(super) async fn run_auto_review(
     policy: AutoReviewPolicy,
 ) -> Result<AutoReviewOutcome, LoopError> {
     let target = match auto_review::effective_gate(Some(log.deps), log.acting).await {
-        ApprovalGate::Auto(target) => Some(target),
-        ApprovalGate::Standard | ApprovalGate::NeverAsk => None,
-    };
-    let Some(target) = target else {
-        return Ok(policy.without_target());
+        ApprovalGate::Auto(target) => target,
+        ApprovalGate::AutoUnavailable => return Ok(policy.unavailable()),
+        ApprovalGate::Standard | ApprovalGate::NeverAsk => return Ok(policy.without_target()),
     };
     let decision = auto_review::review_call(
         log.deps, log, redactor, &target, meter, tool, server, arguments,
@@ -452,7 +476,10 @@ pub(super) async fn run_auto_review(
     .await?;
     Ok(match decision {
         ReviewDecision::Allow => AutoReviewOutcome::Allow { reviewed: true },
-        ReviewDecision::Ask { reason } => AutoReviewOutcome::Ask { reason },
+        ReviewDecision::Ask { reason } => AutoReviewOutcome::Ask {
+            reason,
+            review_unavailable: false,
+        },
         ReviewDecision::Error => policy.after_error(),
     })
 }
@@ -467,7 +494,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApprovalCardDraft, ReasoningRedactor, approval_arguments, approval_requested_value,
+        ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
+        approval_arguments, approval_requested_value,
     };
 
     struct FakeSummaryRedactor {
@@ -565,6 +593,7 @@ mod tests {
             decision: None,
             expires_at: None,
             review_reason: None,
+            review_unavailable: false,
             outgoing_draft: None,
         }
     }
@@ -637,6 +666,16 @@ mod tests {
             "the card value decodes through the shared wire type"
         );
 
+        let mut flagged = requested.clone();
+        flagged.review_unavailable = true;
+        let value = approval_requested_value(&flagged, false).unwrap();
+        assert_eq!(value["review_unavailable"], json!(true));
+        assert!(
+            serde_json::from_value::<ApprovalRequested>(value)
+                .unwrap()
+                .review_unavailable
+        );
+
         plain.handoff = true;
         plain.skipped.push(SkippedCall {
             call: "skipped".to_owned(),
@@ -653,6 +692,50 @@ mod tests {
             serde_json::from_value::<ApprovalRequested>(value).unwrap(),
             plain
         );
+    }
+
+    #[test]
+    fn only_an_unavailable_auto_review_marks_the_card() {
+        let strict = AutoReviewPolicy {
+            allow_without_target: false,
+            allow_on_error: false,
+        };
+        assert!(matches!(
+            strict.unavailable(),
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: true,
+            }
+        ));
+        assert!(matches!(
+            strict.without_target(),
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: false,
+            }
+        ));
+        assert!(matches!(
+            strict.after_error(),
+            AutoReviewOutcome::Ask {
+                reason: None,
+                review_unavailable: false,
+            }
+        ));
+        // A review-only call that Standard would run falls back to Allow
+        // instead of raising a human card, whichever way the reviewer is
+        // unavailable.
+        let review_only = AutoReviewPolicy {
+            allow_without_target: true,
+            allow_on_error: true,
+        };
+        assert!(matches!(
+            review_only.unavailable(),
+            AutoReviewOutcome::Allow { reviewed: false }
+        ));
+        assert!(matches!(
+            review_only.without_target(),
+            AutoReviewOutcome::Allow { reviewed: false }
+        ));
     }
 
     #[tokio::test]

@@ -37,6 +37,8 @@ fn bot_view() -> BotView {
         thinking: None,
         model: None,
         model_name: None,
+        owner_memory_count: None,
+        uses_personal_model: None,
         skills: Vec::new(),
         mcps: Vec::new(),
         picture: None,
@@ -65,6 +67,8 @@ fn run_view(access: Option<AccessView>) -> RunView {
         command: Id::new(),
         settles_command: true,
         origin: RunOrigin::User,
+        origin_attended: false,
+        origin_standing_work: None,
         standing_work: None,
         quiet: false,
         standing_command: None,
@@ -198,6 +202,50 @@ fn group(state: &mut State, owner: Id) -> Id {
     id
 }
 
+fn share_group(state: &mut State, group: Id, member: Id) {
+    state
+        .groups
+        .get_mut(&group)
+        .expect("the group")
+        .members
+        .push(
+            serde_json::from_value(json!({
+                "member": {"kind": "user", "id": member},
+                "role": "post",
+            }))
+            .unwrap(),
+        );
+}
+
+fn solo_board(state: &mut State, owner: Id, bot: &BotView) -> Id {
+    let board = Id::new();
+    state.boards.insert(
+        board,
+        serde_json::from_value(json!({
+            "board": board, "owner": owner, "standalone": true, "name": "Private",
+            "claimants": [bot.id], "tags": [], "created": neha::time::Timestamp::UNIX_EPOCH,
+            "members": [{"member": {"kind": "bot", "id": bot.id}, "role": "post"}],
+        }))
+        .unwrap(),
+    );
+    board
+}
+
+fn share_board(state: &mut State, board: Id, member: Id) {
+    state
+        .boards
+        .get_mut(&board)
+        .expect("the board")
+        .members
+        .push(
+            serde_json::from_value(json!({
+                "member": {"kind": "user", "id": member},
+                "role": "post",
+            }))
+            .unwrap(),
+        );
+}
+
 #[test]
 fn a_home_computer_is_always_allowed() {
     let mut state = State::default();
@@ -245,9 +293,16 @@ fn a_grant_needs_the_five_conditions() {
     );
     state.computers.get_mut(&other).unwrap().owner = owner;
 
-    // A Group never carries a grant.
+    // A solo Group keeps the owner's private trust and carries the grant.
+    let solo_group = self::group(&mut state, owner);
     let mut group = run.clone();
-    group.chat = self::group(&mut state, owner);
+    group.chat = solo_group;
+    assert_eq!(
+        resolve_run_computer_use(&state, &group, &bot, other),
+        Ok(ComputerUseKind::Granted)
+    );
+    // A second human makes the Group shared, so the grant stops applying.
+    share_group(&mut state, solo_group, Id::new());
     assert_eq!(
         resolve_run_computer_use(&state, &group, &bot, other),
         Err(ComputerUseError::RequiresPrivateAttendedChat)
@@ -260,6 +315,28 @@ fn a_grant_needs_the_five_conditions() {
         resolve_run_computer_use(&state, &standing, &bot, other),
         Err(ComputerUseError::RequiresPrivateAttendedChat)
     );
+    for origin in [RunOrigin::Subagent, RunOrigin::StandingWork] {
+        let mut refused = run.clone();
+        refused.origin = origin;
+        assert_eq!(
+            resolve_run_computer_use(&state, &refused, &bot, other),
+            Err(ComputerUseError::RequiresPrivateAttendedChat),
+            "{origin:?} must not carry a Computer Grant"
+        );
+    }
+    for origin in [
+        RunOrigin::BoardTask,
+        RunOrigin::SubagentDelivery,
+        RunOrigin::ProcessEvent,
+    ] {
+        let mut allowed = run.clone();
+        allowed.origin = origin;
+        assert_eq!(
+            resolve_run_computer_use(&state, &allowed, &bot, other),
+            Ok(ComputerUseKind::Granted),
+            "{origin:?} in a solo owner Chat carries the grant"
+        );
+    }
 
     // The grant itself is required.
     state.computer_grants.clear();
@@ -270,7 +347,7 @@ fn a_grant_needs_the_five_conditions() {
 }
 
 #[test]
-fn board_and_unknown_containers_never_inherit_a_private_computer_grant() {
+fn a_solo_board_carries_a_computer_grant_until_shared_or_unknown() {
     let mut state = State::default();
     let owner = Id::new();
     let home = computer(&mut state, owner, "Home");
@@ -278,26 +355,40 @@ fn board_and_unknown_containers_never_inherit_a_private_computer_grant() {
     let bot = bot(&mut state, owner, home);
     let mut run = run(&mut state, &bot, RunOrigin::User);
     state.computer_grants.insert((granted, bot.id));
-    let board = Id::new();
-    state.boards.insert(
-        board,
-        serde_json::from_value(json!({
-            "board": board, "owner": owner, "standalone": true, "name": "Private",
-            "claimants": [bot.id], "tags": [], "created": neha::time::Timestamp::UNIX_EPOCH,
-            "members": [{"member": {"kind": "bot", "id": bot.id}, "role": "post"}],
-        }))
-        .unwrap(),
-    );
+    let board = solo_board(&mut state, owner, &bot);
     assert!(state.can_act_in_conversation(board, bot.id, owner));
-    for id in [board, Id::new()] {
-        run.chat = id;
+    run.chat = board;
+    run.origin = RunOrigin::BoardTask;
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, granted),
+        Ok(ComputerUseKind::Granted)
+    );
+    assert_eq!(
+        eligible_granted_computers(&state, &run, &bot),
+        vec![granted]
+    );
+    share_board(&mut state, board, Id::new());
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat)
+    );
+    assert!(eligible_granted_computers(&state, &run, &bot).is_empty());
+    for origin in [RunOrigin::User, RunOrigin::SubagentDelivery] {
+        run.origin = origin;
         assert_eq!(
             resolve_run_computer_use(&state, &run, &bot, granted),
             Err(ComputerUseError::RequiresPrivateAttendedChat)
         );
         assert!(eligible_granted_computers(&state, &run, &bot).is_empty());
     }
-    run.chat = board;
+    // An unknown container never inherits a grant, even with an allowed
+    // origin; the Home Computer itself stays available.
+    run.chat = Id::new();
+    run.origin = RunOrigin::User;
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat)
+    );
     assert_eq!(
         resolve_run_computer_use(&state, &run, &bot, home),
         Ok(ComputerUseKind::Home)
@@ -318,7 +409,7 @@ fn an_unknown_computer_is_refused() {
 }
 
 #[test]
-fn eligible_computers_are_empty_outside_a_private_attended_run() {
+fn eligible_computers_follow_the_origin_and_solo_container_rules() {
     let mut state = State::default();
     let owner = Id::new();
     let home = computer(&mut state, owner, "Home");
@@ -328,13 +419,113 @@ fn eligible_computers_are_empty_outside_a_private_attended_run() {
     state.computer_grants.insert((other, bot.id));
     assert_eq!(eligible_granted_computers(&state, &run, &bot), vec![other]);
 
-    let mut standing = run.clone();
-    standing.origin = RunOrigin::StandingWork;
-    assert!(eligible_granted_computers(&state, &standing, &bot).is_empty());
+    for origin in [
+        RunOrigin::BoardTask,
+        RunOrigin::SubagentDelivery,
+        RunOrigin::ProcessEvent,
+    ] {
+        let mut allowed = run.clone();
+        allowed.origin = origin;
+        assert_eq!(
+            eligible_granted_computers(&state, &allowed, &bot),
+            vec![other],
+            "{origin:?} in a solo owner container"
+        );
+    }
+    for origin in [RunOrigin::Subagent, RunOrigin::StandingWork] {
+        let mut refused = run.clone();
+        refused.origin = origin;
+        assert!(
+            eligible_granted_computers(&state, &refused, &bot).is_empty(),
+            "{origin:?} never sees granted Computers"
+        );
+    }
+
+    let mut outsider = run.clone();
+    outsider.acting = Id::new();
+    assert!(eligible_granted_computers(&state, &outsider, &bot).is_empty());
 
     let mut group = run.clone();
-    group.chat = self::group(&mut state, owner);
+    let solo_group = self::group(&mut state, owner);
+    group.chat = solo_group;
+    assert_eq!(
+        eligible_granted_computers(&state, &group, &bot),
+        vec![other]
+    );
+    share_group(&mut state, solo_group, Id::new());
     assert!(eligible_granted_computers(&state, &group, &bot).is_empty());
+}
+
+#[test]
+fn computer_mcp_is_owner_watched_then_only_for_user_attended_board_and_delivery() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let bot = bot(&mut state, owner, home);
+    let mut owner_run = run(&mut state, &bot, RunOrigin::User);
+
+    // An attended owner User Run is watched; removing the live attendance
+    // mark refuses it at once.
+    state.attended_runs.insert(owner_run.id);
+    assert!(owner_watched_for_computer_mcp(&state, &owner_run, owner));
+    assert!(!owner_watched_for_computer_mcp(
+        &state,
+        &owner_run,
+        Id::new()
+    ));
+    state.attended_runs.remove(&owner_run.id);
+    assert!(!owner_watched_for_computer_mcp(&state, &owner_run, owner));
+
+    // A solo Board Task is owner-watched without a live attendance mark,
+    // including a Task the Bot split from a Run.
+    let board = solo_board(&mut state, owner, &bot);
+    owner_run.chat = board;
+    owner_run.origin = RunOrigin::BoardTask;
+    assert!(owner_watched_for_computer_mcp(&state, &owner_run, owner));
+    // The Board sharing removes the trust at once.
+    share_board(&mut state, board, Id::new());
+    assert!(!owner_watched_for_computer_mcp(&state, &owner_run, owner));
+
+    // A SubagentRun is always refused, even when its own origin is watched.
+    owner_run.chat = bot.chat;
+    owner_run.origin = RunOrigin::User;
+    state.attended_runs.insert(owner_run.id);
+    owner_run.subagent = Some(Id::new());
+    assert!(!owner_watched_for_computer_mcp(&state, &owner_run, owner));
+    owner_run.subagent = None;
+    state.attended_runs.remove(&owner_run.id);
+
+    // A delivery is watched only when its parent Run was attended.
+    let parent = run(&mut state, &bot, RunOrigin::User);
+    let mut delivery = owner_run.clone();
+    delivery.id = Id::new();
+    delivery.origin = RunOrigin::SubagentDelivery;
+    delivery.subagent_parent = Some(parent.id);
+    assert!(!owner_watched_for_computer_mcp(&state, &delivery, owner));
+    state.attended_runs.insert(parent.id);
+    delivery.origin_attended = true;
+    assert!(owner_watched_for_computer_mcp(&state, &delivery, owner));
+
+    // Other origins and shared containers never reach Computer MCP.
+    for origin in [
+        RunOrigin::StandingWork,
+        RunOrigin::ProcessEvent,
+        RunOrigin::Subagent,
+    ] {
+        let mut other = owner_run.clone();
+        other.origin = origin;
+        state.attended_runs.insert(other.id);
+        assert!(
+            !owner_watched_for_computer_mcp(&state, &other, owner),
+            "{origin:?} must not use Computer MCP"
+        );
+    }
+    let mut in_group = owner_run.clone();
+    in_group.chat = self::group(&mut state, owner);
+    state.attended_runs.insert(in_group.id);
+    assert!(owner_watched_for_computer_mcp(&state, &in_group, owner));
+    share_group(&mut state, in_group.chat, Id::new());
+    assert!(!owner_watched_for_computer_mcp(&state, &in_group, owner));
 }
 
 #[test]

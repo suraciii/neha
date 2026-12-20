@@ -1370,6 +1370,8 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
             description: None,
             id: bot,
             owner: user,
+            owner_memory_count: None,
+            uses_personal_model: None,
             access: neha::record::BotAccess::OwnerOnly,
             manage_bots: false,
             name: "Scout".to_owned(),

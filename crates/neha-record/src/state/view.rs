@@ -286,6 +286,16 @@ pub struct BotView {
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
     pub response_mode: neha::surface::BotResponseMode,
+    /// How many saved Owner Memory entries the Bot holds, filled for its owner
+    /// only so a share prompt can tell the owner what stays with the Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner_memory_count: Option<u32>,
+    /// Whether the Bot answers with its owner's Personal Model, filled for its
+    /// owner only so a share prompt can offer switching its Model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub uses_personal_model: Option<bool>,
     /// Model usage aggregated from the Runs the record still retains.
     #[serde(default)]
     pub usage: BotUsage,
@@ -780,6 +790,18 @@ pub struct TaskView {
     pub group: Id,
     /// The Message that heads its Thread.
     pub root_message: Id,
+    /// The verified User Message the Task came from, when it came from one.
+    ///
+    /// Read from the creating `TaskCreated` event into the projection's
+    /// runtime view; a record written before the field existed has none.
+    #[serde(skip)]
+    pub origin_message: Option<Id>,
+    /// Whether the Task was created by a Run that had read external content.
+    ///
+    /// Read from the creating `TaskCreated` event into the projection's
+    /// runtime view; a record written before the field existed has none.
+    #[serde(skip)]
+    pub external_taint: Option<bool>,
     /// The Thread it belongs to.
     pub thread: Id,
     /// The User it belongs to.
@@ -1248,6 +1270,20 @@ pub struct RunView {
     /// Where the run came from.
     #[serde(default)]
     pub origin: neha::record::RunOrigin,
+    /// Whether this Run continues an owner-watched conversation (a watched
+    /// 1:1 Chat or solo Board Task, or a Subagent/Delivery derived from one).
+    ///
+    /// Captured when the Run is queued so an evicted parent cannot demote its
+    /// child. It is not part of the wire view.
+    #[serde(skip)]
+    pub origin_attended: bool,
+    /// The Schedule Standing Work this Run derives from, when it does.
+    ///
+    /// Captured when the Run is queued and inherited across the Subagent and
+    /// Delivery chain, so the owner's own Schedule keeps its trust after the
+    /// starting Run leaves Hot state. It is not part of the wire view.
+    #[serde(skip)]
+    pub origin_standing_work: Option<Id>,
     /// The Standing Work that owns this run, when it has one.
     #[serde(skip)]
     pub standing_work: Option<Id>,
@@ -1547,6 +1583,10 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// Whether Auto review was selected but no review Model was available, so
+    /// the card fell back to the User's confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_unavailable: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1626,6 +1666,10 @@ pub struct ApprovalAudienceView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// Whether Auto review was selected but no review Model was available, so
+    /// the card fell back to the User's confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_unavailable: bool,
     /// The outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

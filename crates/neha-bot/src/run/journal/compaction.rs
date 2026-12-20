@@ -871,6 +871,7 @@ mod tests {
             _store: Option<&'a dyn neha_record::store::RecordBackend>,
             _state: neha_record::state::StateRef<'a>,
             _bot: &'a neha_record::state::BotView,
+            _chat: Id,
             _acting: Id,
             _default_thinking: Option<neha::surface::ThinkingLevel>,
         ) -> futures_util::future::BoxFuture<
@@ -1181,6 +1182,7 @@ mod tests {
             _store: Option<&'a dyn neha_record::store::RecordBackend>,
             _state: neha_record::state::StateRef<'a>,
             _bot: &'a neha_record::state::BotView,
+            _chat: Id,
             _acting: Id,
             _default_thinking: Option<neha::surface::ThinkingLevel>,
         ) -> futures_util::future::BoxFuture<

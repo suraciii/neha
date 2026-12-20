@@ -1,8 +1,10 @@
-import { cleanup, render } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it } from "vitest";
-import type { Account, Group, Preview } from "@/shared/api";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Account, Bot, Group, Preview, User } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { GroupRow } from "./Groups";
+import { space } from "@/test/fakeSpace";
+import { GroupRow, NewGroupSheet } from "./Groups";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 
@@ -70,5 +72,64 @@ describe("GroupRow", () => {
     expect(quoted.container.querySelector(".roster__preview")?.textContent).toBe(
       'It quoted "has no configured price" in passing.',
     );
+  });
+});
+
+describe("NewGroupSheet", () => {
+  it("notes shared memory and a Personal Model only when the new Group is shared", () => {
+    space.reset();
+    const saved = {
+      ...space.bot,
+      owner_memory_count: 2,
+      uses_personal_model: true,
+    } as Bot;
+    const onOpenBotMemory = vi.fn();
+    const onOpenBotModel = vi.fn();
+    render(() => (
+      <NewGroupSheet
+        account={account}
+        users={[{ id: "u2", display_name: "Grace" } as User]}
+        bots={[saved]}
+        computers={[]}
+        onOpenBotMemory={onOpenBotMemory}
+        onOpenBotModel={onOpenBotModel}
+        onCreate={async () => null}
+        onClose={() => {}}
+      />
+    ));
+
+    const choices = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    const botChoice = choices.find((input) =>
+      input.closest("label")?.textContent?.includes(saved.name),
+    );
+    if (!botChoice) throw new Error("no Bot choice");
+    flush(() => fireEvent.click(botChoice));
+    expect(document.querySelector("[data-shared-memory-note]")).toBeNull();
+    expect(document.querySelector("[data-shared-personal-model-note]")).toBeNull();
+
+    const userChoice = choices.find((input) =>
+      input.closest("label")?.textContent?.includes("Grace"),
+    );
+    if (!userChoice) throw new Error("no User choice");
+    flush(() => fireEvent.click(userChoice));
+
+    const note = document.querySelector("[data-shared-memory-note]");
+    expect(note?.textContent).toContain(t("bot.share.memoryNote", { count: 2 }));
+    const personal = document.querySelector("[data-shared-personal-model-note]");
+    expect(personal?.textContent).toContain(t("bot.share.personalModelNote"));
+
+    const memoryAction = [...(note?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.memoryAction"),
+    );
+    if (!memoryAction) throw new Error("no memory action");
+    flush(() => fireEvent.click(memoryAction));
+    expect(onOpenBotMemory).toHaveBeenCalledWith(saved.id);
+
+    const switchModel = [...(personal?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+    );
+    if (!switchModel) throw new Error("no switch model action");
+    flush(() => fireEvent.click(switchModel));
+    expect(onOpenBotModel).toHaveBeenCalledWith(saved.id);
   });
 });

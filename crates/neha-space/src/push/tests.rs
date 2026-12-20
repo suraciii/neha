@@ -95,6 +95,8 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             picture: None,
             response_mode: neha::surface::BotResponseMode::Mentions,
             usage: Default::default(),
+            owner_memory_count: None,
+            uses_personal_model: None,
 
             instructions: None,
             computer_access: Default::default(),
@@ -167,6 +169,8 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             command: Id::new(),
             settles_command: true,
             origin: neha::record::RunOrigin::User,
+            origin_attended: false,
+            origin_standing_work: None,
             standing_work: None,
             quiet: false,
             standing_command: None,
@@ -1125,8 +1129,7 @@ async fn a_new_subscription_keeps_another_accounts_live_device() {
     );
 }
 
-#[tokio::test]
-async fn a_standing_work_result_is_addressed_only_to_its_creator() {
+fn standing_work_state() -> (ReplayState, Id, Id, Id, Id, Id) {
     let (mut state, user, bot, chat, run) = state();
     let work = Id::new();
     state.runs.get_mut(&run).unwrap().origin = neha::record::RunOrigin::StandingWork;
@@ -1158,6 +1161,12 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
             workday_calendar_known: None,
         },
     );
+    (state, user, bot, chat, run, work)
+}
+
+#[tokio::test]
+async fn a_standing_work_result_is_addressed_only_to_its_creator() {
+    let (mut state, user, _bot, _chat, run, _work) = standing_work_state();
     let (_directory, push) = push().await;
     push.subscribe(
         user,
@@ -1194,6 +1203,76 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
             &state,
         )
         .is_empty()
+    );
+}
+
+#[test]
+fn a_silent_standing_work_notifies_only_when_it_answers_or_fails() {
+    let (mut state, user, _bot, _chat, run, _work) = standing_work_state();
+    let reply = state.runs[&run].reply.expect("the fixture reply");
+    state.runs.get_mut(&run).unwrap().reply = None;
+    let silent = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(
+        super::finished(&silent, &state, &projections_from_state(&state)).is_none(),
+        "a silent Standing Work Run sends no notification"
+    );
+
+    state.runs.get_mut(&run).unwrap().reply = Some(reply);
+    let answered = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+    );
+    let notice = super::finished(&answered, &state, &projections_from_state(&state))
+        .expect("an answered Standing Work Run notifies its creator");
+    assert_eq!(notice.kind, "finished");
+
+    state.runs.get_mut(&run).unwrap().reply = None;
+    let failed = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "failed", "error": "boom"}),
+    );
+    let notice = super::finished(&failed, &state, &projections_from_state(&state))
+        .expect("a failed Standing Work Run still notifies");
+    assert_eq!(notice.kind, "failed");
+
+    state
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .actions
+        .push(neha_record::state::ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: neha::tool::PRESENT_CARD.to_owned(),
+            arguments: serde_json::json!({}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: String::new(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+    let card_only = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(
+        super::finished(&card_only, &state, &projections_from_state(&state)).is_some(),
+        "a Standing Work Run that presented a card still notifies"
     );
 }
 
@@ -2447,6 +2526,8 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
             task,
             group: board,
             root_message: root,
+            origin_message: None,
+            external_taint: None,
             thread: root,
             owner,
             assignee: None,
@@ -2517,6 +2598,8 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
             task,
             group,
             root_message: root,
+            origin_message: None,
+            external_taint: None,
             thread: root,
             owner,
             assignee: None,

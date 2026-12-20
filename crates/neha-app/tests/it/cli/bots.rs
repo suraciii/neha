@@ -303,7 +303,7 @@ async fn bot_memory_commands_send_scope_and_remove_entries() {
                 "text": "Keep the deploy notes current.",
             }],
             "used": {"rule": 30, "note": 0},
-            "limits": {"rule": 4096, "note": 16384},
+            "limits": {"rule": 4000, "note": 16000},
         })),
         CommandCall::MemorySave {
             kind,
@@ -326,7 +326,7 @@ async fn bot_memory_commands_send_scope_and_remove_entries() {
                     "scope": scope,
                     "scope_id": scope_id,
                     "replaced": [entry],
-                    "remaining": {"rule": 4096, "note": 16384},
+                    "remaining": {"rule": 4000, "note": 16000},
                     "user": owner,
                 })),
                 (neha::memory::MemoryKind::Note, neha::memory::MemoryScope::Owner, None, None)
@@ -338,7 +338,7 @@ async fn bot_memory_commands_send_scope_and_remove_entries() {
                         "scope": scope,
                         "scope_id": scope_id,
                         "replaced": [],
-                        "remaining": {"rule": 4096, "note": 16200},
+                        "remaining": {"rule": 4000, "note": 16200},
                         "user": owner,
                     }))
                 }
@@ -385,14 +385,17 @@ async fn bot_memory_commands_send_scope_and_remove_entries() {
     assert!(row.contains(&format!("author {owner}")), "{row}");
     assert!(row.contains(&format!("source message {source}")), "{row}");
     assert!(
-        row.contains("30 B  Keep the deploy notes current."),
+        row.contains("30 chars  Keep the deploy notes current."),
         "{row}"
     );
     assert!(
-        listed.contains("rule: 30 B used / 4.0 KiB limit"),
+        listed.contains("rule: 30 chars used / 4000 chars limit"),
         "{listed}"
     );
-    assert!(listed.contains("note: 0 B used / 16 KiB limit"), "{listed}");
+    assert!(
+        listed.contains("note: 0 chars used / 16000 chars limit"),
+        "{listed}"
+    );
 
     // The add derives the owner scope from `bot show`.
     let added = run(

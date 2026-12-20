@@ -1338,7 +1338,6 @@ pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::DELETE_CREDENTIAL
             | neha_loop::tools::CANVAS_EDIT => false,
             name => {
                 !neha_loop::tools::is_screen(name)

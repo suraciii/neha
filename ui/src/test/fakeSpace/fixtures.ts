@@ -132,7 +132,7 @@ export function defaultSessions(): Session[] {
 
 // The bytes each kind of memory one Bot may hold, as the Space counts them. A
 // test may choose the entries, and the room a kind uses follows from them.
-export const MEMORY_LIMITS: Record<MemoryKind, number> = { rule: 4 * 1024, note: 16 * 1024 };
+export const MEMORY_LIMITS: Record<MemoryKind, number> = { rule: 4_000, note: 16_000 };
 
 export function usageOf(overrides: Partial<Usage> = {}): Usage {
   return {

@@ -3,6 +3,7 @@
 use super::super::fixtures::{TestSpace, account, refused};
 use super::super::*;
 use neha::record::LocalExecutionPolicy;
+use neha::seq::Seq;
 use neha::surface::CommandCall;
 use serde_json::json;
 
@@ -228,7 +229,7 @@ async fn a_member_cannot_change_another_owners_policy() {
 }
 
 #[tokio::test]
-async fn only_a_local_computer_has_an_execution_policy() {
+async fn only_a_local_or_ssh_computer_has_an_execution_policy() {
     let (space, owner, _laptop, hosted) = setup().await;
     let error = refused(
         execute(
@@ -244,6 +245,224 @@ async fn only_a_local_computer_has_an_execution_policy() {
         .await,
     );
     assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(
+        error.message(),
+        "only a Local or SSH Computer has an execution policy"
+    );
+}
+
+async fn ssh_setup() -> (TestSpace, Account, Id) {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let ssh = Id::new();
+    space
+        .record(
+            Id::new(),
+            "ssh-policy-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": ssh,
+                        "owner": owner.id,
+                        "kind": "ssh",
+                        "workspace": "/srv/app",
+                        "name": "Build Box",
+                        "sharing": "shared",
+                        "ssh": {
+                            "host": "build.example.com",
+                            "port": 2222,
+                            "username": "ada",
+                            "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "auth_kind": "private_key",
+                            "read_only": false,
+                        },
+                    }),
+                ),
+            ],
+            json!({"owner": owner.id}),
+        )
+        .await;
+    (space, owner, ssh)
+}
+
+#[tokio::test]
+async fn an_ssh_computer_accepts_only_allow_and_ask_every_from_its_owner() {
+    let (space, owner, ssh) = ssh_setup().await;
+    let session = session();
+
+    for (policy, wire) in [
+        (LocalExecutionPolicy::Allow, "allow"),
+        (LocalExecutionPolicy::AskEvery, "ask_every"),
+    ] {
+        let outcome = execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerExecutionPolicySet {
+                computer: ssh,
+                policy,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result["execution_policy"], wire);
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::LocalExecutionPolicySet),
+            "the recorded choice is an execution policy event"
+        );
+        assert_eq!(
+            space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .get(&ssh)
+                .unwrap()
+                .execution_policy,
+            Some(policy)
+        );
+    }
+
+    for (policy, needles) in [
+        (LocalExecutionPolicy::AskFirst, &["SSH", "ask_first"][..]),
+        (
+            LocalExecutionPolicy::Disabled,
+            &["Paused", "allow or ask_every"][..],
+        ),
+    ] {
+        let error = refused(
+            execute(
+                &space.context(),
+                &owner,
+                &session,
+                Id::new(),
+                CommandCall::ComputerExecutionPolicySet {
+                    computer: ssh,
+                    policy,
+                },
+            )
+            .await,
+        );
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        for &needle in needles {
+            assert!(error.message().contains(needle), "{}", error.message());
+        }
+        assert!(!error.message().contains("ask_first") || policy == LocalExecutionPolicy::AskFirst);
+        assert_eq!(
+            space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .get(&ssh)
+                .unwrap()
+                .execution_policy,
+            Some(LocalExecutionPolicy::AskEvery)
+        );
+    }
+
+    let member = account(false);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.users.insert(
+            member.id,
+            neha_record::state::UserView {
+                id: member.id,
+                display_name: "Bob".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    let error = refused(
+        execute(
+            &space.context(),
+            &member,
+            &session,
+            Id::new(),
+            CommandCall::ComputerExecutionPolicySet {
+                computer: ssh,
+                policy: LocalExecutionPolicy::Allow,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&ssh)
+            .unwrap()
+            .execution_policy,
+        Some(LocalExecutionPolicy::AskEvery)
+    );
+}
+
+#[tokio::test]
+async fn replaying_an_ssh_policy_set_changes_nothing_twice() {
+    let (space, owner, ssh) = ssh_setup().await;
+    let command = Id::new();
+    let first = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        command,
+        CommandCall::ComputerExecutionPolicySet {
+            computer: ssh,
+            policy: LocalExecutionPolicy::Allow,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.events.len(), 1);
+
+    let replay = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        command,
+        CommandCall::ComputerExecutionPolicySet {
+            computer: ssh,
+            policy: LocalExecutionPolicy::Allow,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, first.result);
+    assert!(replay.events.is_empty());
+    let events = space
+        .plane
+        .store
+        .record()
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::LocalExecutionPolicySet)
+            .count(),
+        1,
+        "a replayed command appends no second policy event"
+    );
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import { POLICY_CHOICES, POLICY_ORDER } from "./presentation";
+import { POLICY_CHOICES, policyOrderFor, recordedExecutionPolicy } from "./presentation";
 import type { ComputersSectionProps, RuntimeDetailState } from "./types";
 
 interface ComputerRuntimeSectionProps {
@@ -85,14 +85,20 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
   function executionPolicyOf(computer: Computer): LocalExecutionPolicy {
     const draft = policyDraft();
     if (draft !== null && draft.computer === computer.id) return draft.policy;
-    return computer.execution_policy ?? "ask_first";
+    return recordedExecutionPolicy(computer);
   }
 
   async function chooseExecutionPolicy(
     computer: Computer,
     policy: LocalExecutionPolicy,
   ): Promise<void> {
-    if (props.busy || executionPolicyOf(computer) === policy) return;
+    if (
+      props.busy ||
+      !policyOrderFor(computer).includes(policy) ||
+      executionPolicyOf(computer) === policy
+    ) {
+      return;
+    }
     props.onNote(null);
     setPolicyDraft({ computer: computer.id, policy });
     if (await props.onSetExecutionPolicy(computer, policy)) {
@@ -108,12 +114,12 @@ export default function ComputerRuntimeSection(props: ComputerRuntimeSectionProp
 
   function renderExecutionPolicy() {
     return (
-      <Show when={computer().kind === "local"}>
+      <Show when={computer().kind === "local" || computer().kind === "ssh"}>
         <div class="computer-policy">
           <h3 class="computer-bots__title">{t("settings.computers.policy.title")}</h3>
           <p class="computer-policy__hint">{t("settings.computers.policy.hint")}</p>
           <div class="rows" role="radiogroup" aria-label={t("settings.computers.policy.title")}>
-            <For each={POLICY_ORDER}>
+            <For each={policyOrderFor(computer())}>
               {(policy) => (
                 <Radio
                   class="row settings-choice"
