@@ -160,7 +160,6 @@ export interface ShellContext {
   rootOrigin: string | null;
   rootActive: boolean;
   rootReturnKey: string | null;
-  launcherReturnKey: string | null;
   errorTarget: { kind: "space"; key: string } | { kind: "root" } | null;
   rootLoadError: { failedUrl: string } | null;
   localOrigin: string | null | undefined;

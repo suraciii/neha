@@ -327,18 +327,16 @@ test("Remote Access settings remembers the Space it was opened from", async (t) 
     main.context,
   );
 
-  // Opening from a Space records it and names it in the launcher address.
+  // Opening from a Space names it in the launcher address.
   vm.runInContext(
     `activeKey = "local"; rootActive = false; showRemoteAccessSettings();`,
     main.context,
   );
   assert.deepEqual(loads, ["neha://ui/desktop.html?remote-access=1&return=local"]);
-  assert.equal(vm.runInContext("launcherReturnKey", main.context), "local");
   assert.equal(vm.runInContext("activeKey", main.context), "launcher");
 
-  // Showing a Space clears the return target.
+  // Showing a Space keeps the existing Space-switch behavior.
   await vm.runInContext('showSpace("local")', main.context);
-  assert.equal(vm.runInContext("launcherReturnKey", main.context), null);
   assert.equal(vm.runInContext("activeKey", main.context), "local");
 
   // Opening from the launcher itself carries no return Space.
@@ -346,15 +344,12 @@ test("Remote Access settings remembers the Space it was opened from", async (t) 
   assert.equal(loads.at(-1), "neha://ui/desktop.html");
   vm.runInContext("showRemoteAccessSettings();", main.context);
   assert.equal(loads.at(-1), "neha://ui/desktop.html?remote-access=1");
-  assert.equal(vm.runInContext("launcherReturnKey", main.context), null);
 
-  // A root view is not a Space to return to, and opening one clears a stale key.
-  vm.runInContext(
-    `launcherReturnKey = "local"; rootView = __rootView; rootOrigin = "https://example.com";`,
-    main.context,
-  );
+  // Opening a root view works and is never captured as a return Space.
+  vm.runInContext(`rootView = __rootView; rootOrigin = "https://example.com";`, main.context);
   await vm.runInContext('openRoot("https://example.com/")', main.context);
-  assert.equal(vm.runInContext("launcherReturnKey", main.context), null);
+  assert.equal(vm.runInContext("activeKey", main.context), null);
+  assert.equal(vm.runInContext("rootActive", main.context), true);
 
   // An active root view is never captured as the return Space.
   vm.runInContext(
@@ -362,7 +357,6 @@ test("Remote Access settings remembers the Space it was opened from", async (t) 
     main.context,
   );
   assert.equal(loads.at(-1), "neha://ui/desktop.html?remote-access=1");
-  assert.equal(vm.runInContext("launcherReturnKey", main.context), null);
 });
 
 test("a failed apply keeps the settings and reports a warning with a stopped view", async (t) => {
