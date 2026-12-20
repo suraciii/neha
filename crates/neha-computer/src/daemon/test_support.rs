@@ -232,25 +232,25 @@ pub async fn serve_channel(
         std::path::PathBuf::new(),
         crate::local::mcp::McpConfig::default(),
     ));
-    channel::serve_channel(
+    channel::serve_channel(channel::ChannelDeps {
         config,
         hidden,
         denied,
-        false,
+        worker: false,
         socket,
-        runtimes.0,
+        runtimes: runtimes.0,
         processes,
-        Arc::default(),
-        false,
-        tokio::sync::watch::channel(false).0,
-        None,
-        None,
-        None,
+        local_apps: Arc::default(),
+        local_control: false,
+        stop: tokio::sync::watch::channel(false).0,
+        machine: None,
+        screen_input: None,
+        desktops_override: None,
         mcp,
-        Arc::new(std::sync::RwLock::new(config.workspace.clone())),
-        Arc::new(Mutex::new(std::collections::HashSet::new())),
-        None,
-    )
+        active_workspace: Arc::new(std::sync::RwLock::new(config.workspace.clone())),
+        workspace_history: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        workspace_store: None,
+    })
     .await
 }
 

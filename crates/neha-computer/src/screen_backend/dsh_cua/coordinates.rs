@@ -118,6 +118,12 @@ impl Coordinates {
         ))
     }
 
+    /// Forgets every window the helper handle owned when its application
+    /// exited or restarted.
+    pub(crate) fn forget_app(&mut self, app: &str) {
+        self.apps.remove(app);
+    }
+
     fn frame(&self, app: &str, window: &str) -> Result<&Frame, NativeError> {
         let frame = self
             .apps
