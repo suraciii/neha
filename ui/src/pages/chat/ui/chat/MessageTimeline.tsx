@@ -73,7 +73,7 @@ import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
-import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS } from "./suggestions";
+import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
 import type { MessageTimelineController } from "./useMessageTimeline";
 
 type MessageTimelineProps = Pick<
@@ -128,6 +128,7 @@ type MessageTimelineProps = Pick<
   | "error"
   | "readFailed"
   | "onRetryWorkspace"
+  | "onRecheckWorkspace"
   | "onConnectVendor"
   | "onConnectProvider"
   | "onPreviewCatalog"
@@ -1176,12 +1177,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   <h2>
                     {props.group
                       ? t("group.empty.conversation", { name: props.group.name })
-                      : props.justConnected
-                        ? t("chat.onboarding.ready")
-                        : props.bot
-                          ? props.status.title()
-                          : t("chat.opening")}
+                      : props.conversationLoaded && props.bot
+                        ? t("chat.empty.title", { name: props.status.title() })
+                        : t("chat.opening")}
                   </h2>
+                  <Show when={props.conversationLoaded && props.bot && !props.group}>
+                    <p class="chat__empty-greeting">{t("chat.empty.greeting")}</p>
+                  </Show>
+                  <Show
+                    when={
+                      props.conversationLoaded && props.bot && !props.group && props.justConnected
+                    }
+                  >
+                    <p class="chat__empty-ready" role="status">
+                      {t("chat.onboarding.ready")}
+                    </p>
+                  </Show>
                 </Show>
                 <Show
                   when={
@@ -1189,6 +1200,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     props.bot &&
                     !props.group &&
                     !unavailable() &&
+                    props.conversationLoaded &&
                     props.draft === ""
                   }
                 >
@@ -1199,14 +1211,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     class={`chat__suggestions${liveSuggestions() !== null ? " chat__suggestions--live" : ""}`}
                   >
                     <For each={shownSuggestions()}>
-                      {(text) => (
+                      {(text, index) => (
                         <button
                           class="chat__suggestion"
                           type="button"
                           onClick={() => props.onSuggest?.(text)}
                         >
-                          {text}
-                          <Icon name="arrow-up-right" size="sm" />
+                          <Icon
+                            name={suggestionIcon(index(), liveSuggestions() !== null)}
+                            size="lg"
+                            class="chat__suggestion-icon"
+                          />
+                          <span class="chat__suggestion-text">{text}</span>
+                          <Icon name="arrow-up-right" size="sm" class="chat__suggestion-arrow" />
                         </button>
                       )}
                     </For>
@@ -1229,6 +1246,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 providerError={props.error}
                 readFailed={props.readFailed}
                 onRetryWorkspace={props.onRetryWorkspace}
+                onRecheckWorkspace={props.onRecheckWorkspace}
                 onConnectVendor={props.onConnectVendor}
                 onProvider={props.onConnectProvider}
                 onPreviewCatalog={props.onPreviewCatalog}
@@ -1734,6 +1752,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               providerError={props.error}
               readFailed={props.readFailed}
               onRetryWorkspace={props.onRetryWorkspace}
+              onRecheckWorkspace={props.onRecheckWorkspace}
               onConnectVendor={props.onConnectVendor}
               onProvider={props.onConnectProvider}
               onPreviewCatalog={props.onPreviewCatalog}

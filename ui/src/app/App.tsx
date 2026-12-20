@@ -1100,6 +1100,7 @@ export default function App() {
         readFailed: () => shellState.readFailed,
         error: errorText,
         retry: () => void retryWorkspace(),
+        recheck: () => chatRuntime.recheckWorkspace(),
         models: () => shellState.models,
         providers: () => shellState.providers,
       },

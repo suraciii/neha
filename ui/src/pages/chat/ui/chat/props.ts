@@ -213,6 +213,9 @@ export interface ChatViewProps {
   // banner shows can retry that read.
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  // Re-reads the Space's Models and Providers in place, for the in-chat
+  // onboarding card's Check again. It never leaves the open Conversation.
+  onRecheckWorkspace?: () => Promise<void>;
   // Reads the open Conversation's record again. A Message whose send receipt
   // was lost asks the record through this, so "Check status" is a real read.
   onRefreshConversation?: () => Promise<void>;

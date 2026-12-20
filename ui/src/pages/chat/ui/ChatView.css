@@ -75,6 +75,41 @@
     max-width: 42ch;
   }
 
+  /* The one legal pairing card mirrors the in-chat welcome: a quiet state
+     mark, a display-weight title, and the single action that pairs this
+     computer. The shared EmptyState keeps its own words and roles. */
+  .chat-pairing .empty-state {
+    gap: var(--sp-3);
+    padding: var(--sp-7) var(--sp-4) var(--sp-6);
+  }
+
+  .chat-pairing .empty-state__icon {
+    display: inline-grid;
+    width: 72px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    place-items: center;
+    background: var(--accent-wash);
+    color: var(--ink-2);
+  }
+
+  .chat-pairing .empty-state__icon .icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .chat-pairing .empty-state__title {
+    font-size: var(--text-display);
+    line-height: 1.25;
+    font-weight: 600;
+    text-wrap: balance;
+  }
+
+  .chat-pairing .empty-state__description {
+    font-size: var(--text-md);
+    line-height: 1.65;
+  }
+
   @media (max-width: 900px) {
     .composer__input {
       font-size: 16px;
@@ -1101,21 +1136,42 @@
     text-wrap: balance;
   }
 
+  /* The short question under the identity invites the first Message; the
+     ready confirmation, when a Model just connected, stays a quiet status
+     line instead of replacing the name the reader is talking to. */
+
+  .chat__empty-greeting {
+    max-width: 40ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-lg);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .chat__empty-ready {
+    max-width: 40ch;
+    margin: var(--sp-3) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
   .chat__suggestions {
     display: flex;
     flex-direction: column;
     width: min(100%, 500px);
-    margin-top: var(--sp-5);
+    margin-top: var(--sp-6);
     text-align: start;
   }
 
   .chat__suggestion {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
+    justify-content: flex-start;
+    gap: var(--gap-item);
     width: 100%;
-    min-height: 48px;
+    min-height: 56px;
     padding: var(--sp-2) 0;
     color: var(--ink);
     font-size: var(--text-lg);
@@ -1133,8 +1189,20 @@
 
   .chat__suggestion .icon {
     flex: none;
-    color: var(--ink-4);
     transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__suggestion-icon {
+    color: var(--ink-2);
+  }
+
+  .chat__suggestion-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .chat__suggestion-arrow {
+    color: var(--ink-4);
   }
 
   .chat__suggestion:hover {
@@ -1142,7 +1210,7 @@
     color: var(--ink);
   }
 
-  .chat__suggestion:where(:hover) .icon {
+  .chat__suggestion:hover .icon {
     color: var(--ink);
   }
 
@@ -2515,12 +2583,12 @@
     }
 
     .chat__suggestions {
-      margin-top: var(--sp-4);
+      width: min(100%, 390px);
+      margin-top: var(--sp-5);
     }
 
     .chat__suggestion {
-      min-height: 48px;
-      padding-block: 10px;
+      padding-block: var(--sp-2);
     }
 
     /* Touch targets stay inside the same pill on tablets and phones. */
@@ -2748,9 +2816,9 @@
     flex: none;
   }
 
-  /* In-chat model onboarding turn: calm Bot bubble aligned with the reading
-     column, sitting in the lower half of an empty Chat or inline at the foot
-     of an existing stream. */
+  /* In-chat model onboarding: the first missing Model opens on a centred
+     welcome card, while an unavailable Model keeps the calm Bot bubble inline
+     at the foot of the stream. Both sit in the reading column. */
 
   .chat-onboarding {
     width: min(100%, var(--chat-read));
@@ -2765,9 +2833,110 @@
     padding: var(--sp-6) 0 var(--sp-5);
   }
 
+  .chat-onboarding--welcome.chat-onboarding--empty {
+    justify-content: center;
+    padding: var(--sp-7) 0 var(--sp-6);
+  }
+
   .chat-onboarding--inline {
     margin-top: var(--sp-4);
     padding-bottom: var(--sp-2);
+  }
+
+  /* The welcome card: identity, name, the one sentence that says why the Bot
+     cannot answer yet, and only the step this viewer may take. It is a
+     column on the Chat ground, not a framed card around another card. */
+
+  .chat-welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(100%, 500px);
+    margin-inline: auto;
+    text-align: center;
+  }
+
+  .chat-welcome__avatar .bav {
+    --bav-size: 76px;
+  }
+
+  @media (max-width: 900px) {
+    .chat-welcome {
+      width: min(100%, 390px);
+    }
+
+    .chat-welcome__avatar .bav {
+      --bav-size: 64px;
+    }
+  }
+
+  .chat-welcome__title {
+    margin: var(--sp-4) 0 0;
+    max-width: 100%;
+    font-size: var(--text-display);
+    line-height: 1.2;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  .chat-welcome__copy {
+    max-width: 42ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.65;
+    text-wrap: pretty;
+  }
+
+  .chat-welcome__body {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin-top: var(--sp-6);
+    min-width: 0;
+  }
+
+  .chat-welcome__banner {
+    width: 100%;
+    text-align: start;
+  }
+
+  /* An existing history keeps the recovery prompt at the stream's foot: the
+     same words, left-aligned and without the big avatar a first run owns. */
+
+  .chat-onboarding--inline .chat-welcome {
+    align-items: flex-start;
+    width: 100%;
+    text-align: start;
+  }
+
+  .chat-onboarding--inline .chat-welcome__title {
+    margin-top: 0;
+    font-size: var(--text-title);
+  }
+
+  .chat-onboarding--inline .chat-welcome__copy {
+    max-width: none;
+  }
+
+  .chat-onboarding--inline .chat-welcome__body {
+    justify-items: start;
+    margin-top: var(--sp-3);
+  }
+
+  .chat-onboarding--inline .chat-onboarding__actions,
+  .chat-onboarding--inline .chat-onboarding__personal-hint {
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  @media (max-height: 640px) {
+    .chat-onboarding--welcome.chat-onboarding--empty {
+      justify-content: flex-start;
+      padding-block: var(--sp-5) var(--sp-4);
+    }
   }
 
   .chat-onboarding__turn {
@@ -2808,7 +2977,9 @@
   }
 
   .chat-onboarding__flow {
+    width: 100%;
     min-width: 0;
+    text-align: start;
   }
 
   .chat-onboarding__flow .provider-key-field + .field__hint {
@@ -2816,16 +2987,26 @@
   }
 
   .chat-onboarding__personal-hint {
-    margin: 0 0 var(--sp-2);
+    margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.45;
   }
 
+  .chat-onboarding__flow .chat-onboarding__personal-hint {
+    margin-bottom: var(--sp-2);
+  }
+
   .chat-onboarding__actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
     gap: var(--sp-2);
+  }
+
+  .chat-onboarding__recheck {
+    font-weight: 500;
   }
 
   .chat-onboarding__ready-note {

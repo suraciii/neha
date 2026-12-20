@@ -232,7 +232,7 @@ interface Overrides {
   account?: Account;
   bot?: Bot | Accessor<Bot | null>;
   models?: Model[] | Accessor<Model[] | undefined>;
-  providers?: Provider[];
+  providers?: Provider[] | Accessor<Provider[]>;
   allowPersonalProviders?:
     | ChatViewProps["allowPersonalProviders"]
     | Accessor<ChatViewProps["allowPersonalProviders"]>;
@@ -273,6 +273,7 @@ interface Overrides {
   error?: string | null;
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
 }
@@ -294,7 +295,12 @@ function view(overrides: Overrides = {}) {
         ? overrides.models()
         : overrides.models
       : modelChoices;
-  const providersValue = "providers" in overrides ? overrides.providers : modelProviders;
+  const providersValue = () =>
+    "providers" in overrides
+      ? typeof overrides.providers === "function"
+        ? overrides.providers()
+        : overrides.providers
+      : modelProviders;
   const base = {
     conversationId: overrides.conversationId ?? "h1",
     conversationLoaded: true,
@@ -345,6 +351,7 @@ function view(overrides: Overrides = {}) {
     error: overrides.error ?? null,
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
+    onRecheckWorkspace: overrides.onRecheckWorkspace,
     onRefreshComputers: overrides.onRefreshComputers,
     onDecide: overrides.onDecide ?? (() => undefined),
     onDecideQuestion: overrides.onDecideQuestion ?? (() => undefined),
@@ -366,7 +373,7 @@ function view(overrides: Overrides = {}) {
       {...base}
       bot={typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot)}
       models={modelsValue()}
-      providers={providersValue}
+      providers={providersValue()}
       allowPersonalProviders={
         typeof overrides.allowPersonalProviders === "function"
           ? overrides.allowPersonalProviders()
@@ -2111,11 +2118,14 @@ describe("ChatView", () => {
     );
   });
 
-  it("starts with the refined static prompts and focuses a chosen one without sending", () => {
+  it("opens an empty Chat with its greeting, icon-led prompts and a draft-only focus", () => {
     const onSend = vi.fn<ChatViewProps["onSend"]>();
     const screen = view({ onSend });
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
-    expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
+    expect(element(screen.container, ".chat__empty h2").textContent).toBe("Hi, I'm Scout");
+    expect(element(screen.container, ".chat__empty-greeting").textContent).toBe(
+      "What would you like to help with today?",
+    );
     const prompts = [
       "Help me pick the one thing to finish today.",
       "Tell me what you can do best for me now.",
@@ -2127,6 +2137,27 @@ describe("ChatView", () => {
       );
     expect(labels()).toEqual(prompts);
     expect(labels().join(" ")).not.toContain("Create a research assistant");
+    // Each row leads with a kind icon and ends with the diagonal arrow; the
+    // whole row is one button whose accessible name is just its sentence.
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-icon use")].map((node) =>
+        node.getAttribute("href"),
+      ),
+    ).toEqual(["/sprite.svg#i-edit", "/sprite.svg#i-sparkles", "/sprite.svg#i-calendar"]);
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-arrow use")].map((node) =>
+        node.getAttribute("href"),
+      ),
+    ).toEqual([
+      "/sprite.svg#i-arrow-up-right",
+      "/sprite.svg#i-arrow-up-right",
+      "/sprite.svg#i-arrow-up-right",
+    ]);
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-text")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(prompts);
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
     expect(screen.container.querySelector(".chat__empty button")).toBeNull();
@@ -2393,6 +2424,109 @@ describe("ChatView", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+  });
+
+  it("keeps a draft and focus through late suggestions, a Model readback, and a reconnect", async () => {
+    let resolveAnswer: (value: unknown) => void = () => undefined;
+    const command = vi.fn((name: string) => {
+      if (name === "chat_suggestions") {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const [revision, setRevision] = createSignal(0);
+    const transport = {
+      command,
+      connectionRevision: () => revision(),
+      supportsChatSuggestions: () => revision() >= 1,
+    } as unknown as Commands;
+    const screen = view({ models, providers: modelProviders, commands: transport });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    // The Model list reads back and the connection greets; only then may the
+    // one suggestion request leave.
+    flush(() => setModels(modelChoices));
+    flush(() => setRevision(1));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    input.focus();
+    flush(() => fireEvent.input(input, { target: { value: "My draft stays" } }));
+    // A reconnect while the answer is in flight must not ask again, replace
+    // the draft, or pull focus away from the composer.
+    flush(() => setRevision(2));
+    resolveAnswer({
+      suggestions: ["Late one", "Late two", "Late three"],
+      from_model: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(input.value).toBe("My draft stays");
+    expect(document.activeElement).toBe(input);
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual([
+      "Help me pick the one thing to finish today.",
+      "Tell me what you can do best for me now.",
+      "Break this week into steps and follow up.",
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "chat_suggestions")).toHaveLength(1);
+  });
+
+  it("keeps the welcome panel out of a loading Chat and out of a Chat with history", () => {
+    const loading = view({ conversationLoaded: false });
+    expect(loading.container.querySelector(".chat__stream--loading")).toBeTruthy();
+    expect(loading.container.querySelector(".chat__empty-greeting")).toBeNull();
+    expect(loading.container.querySelector(".chat__empty-ready")).toBeNull();
+    expect(loading.container.querySelectorAll(".chat__suggestion")).toHaveLength(0);
+    cleanup();
+
+    const history = view({
+      messages: [message("Earlier note", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    expect(history.container.querySelector(".chat__empty")).toBeNull();
+    expect(history.container.querySelector(".chat__empty-greeting")).toBeNull();
+    expect(history.container.querySelector(".chat__suggestion")).toBeNull();
+    expect(history.container.textContent).toContain("Earlier note");
+  });
+
+  it("recovers at the foot of existing history instead of showing the welcome screen", async () => {
+    const [models, setModels] = createSignal<Model[]>([]);
+    const [providers, setProviders] = createSignal<Provider[]>([]);
+    const screen = view({
+      bot: { ...bot, model: null },
+      models,
+      providers,
+      messages: [message("Earlier note", "user", "2026-01-01T00:00:00.000Z", "m1")],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-chat-onboarding="needs_setup"]')).toBeTruthy(),
+    );
+    // The missing Model waits inline under the history; the first-run
+    // welcome card, its avatar, and the empty block stay out of the stream.
+    expect(screen.container.querySelector(".chat-onboarding--inline")).toBeTruthy();
+    expect(screen.container.querySelector(".chat-onboarding--empty")).toBeNull();
+    expect(screen.container.querySelector(".chat-welcome__avatar")).toBeNull();
+    expect(screen.container.querySelector(".chat__empty")).toBeNull();
+    // Another client connects a Space Provider with a default Model.
+    flush(() => {
+      setProviders(modelProviders);
+      setModels(modelChoices);
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull(),
+    );
+    expect(element(screen.container, ".chat-onboarding__ready-note").textContent).toBe(
+      "Model is ready — you can continue chatting.",
+    );
+    expect(screen.container.querySelector(".chat__empty")).toBeNull();
+    expect(screen.container.textContent).toContain("Earlier note");
   });
 
   // A Chat the reader opens at a named Message holds at that Message: the

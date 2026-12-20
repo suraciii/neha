@@ -71,6 +71,8 @@ export interface ChatShellPorts {
     readFailed: Accessor<boolean>;
     error: Accessor<string | null>;
     retry: () => void;
+    /** Re-reads the Bots, Chats, Providers, and Models in place. */
+    recheck: () => Promise<void>;
     models: Accessor<Model[]>;
     providers: Accessor<Provider[]>;
   };

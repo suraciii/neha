@@ -924,6 +924,8 @@ const app = {
   "chat.createdBot.setInstructions": "Set instructions",
   "chat.createdBot.setInstructionsFor": "Set working instructions for {name}",
   "chat.hint": "Enter to send · Shift+Enter for a new line",
+  "chat.empty.greeting": "What would you like to help with today?",
+  "chat.empty.title": "Hi, I'm {name}",
   "chat.computerOffline": "This computer cannot be reached.",
   "chat.computerOfflineReason": "This computer is offline.",
   "chat.computerReconnect": "Reconnect",
@@ -939,17 +941,21 @@ const app = {
   "chat.message.copyFailed": "Copy failed",
   "chat.offline": "Offline",
   "chat.online": "Online",
-  "chat.onboarding.admin":
-    "Hi, I'm {name}. I don't have a model yet. Pick a provider to get started.",
-  "chat.onboarding.connectPersonal": "Connect my personal Provider",
-  "chat.onboarding.member": "Hi, I'm {name}. I don't have a model yet.",
+  "chat.onboarding.admin": "Connect a model and we can start chatting.",
+  "chat.onboarding.checking": "Checking…",
+  "chat.onboarding.connectPersonal": "Connect my personal model",
+  "chat.onboarding.member":
+    "This Space doesn't have a model yet. Ask a Space Admin to connect one.",
   "chat.onboarding.openModels": "Open Models settings",
-  "chat.onboarding.personalHint": "Only your private Chats use a Personal Provider.",
+  "chat.onboarding.personalHint":
+    "Personal models are only for your own private chat with this Bot.",
   "chat.onboarding.personalDisabledNoSpace":
     "This Space turned off Personal Models, and no Space Model is available yet.",
   "chat.onboarding.contactAdmin": "Ask the Space Admin to configure a shared model.",
   "chat.onboarding.ready": "Model connected — we're ready to chat.",
   "chat.onboarding.readyContinue": "Model is ready — you can continue chatting.",
+  "chat.onboarding.recheck": "Check again",
+  "chat.onboarding.recheckStill": "No model is available yet.",
   "chat.onboarding.unavailable":
     "My configured model isn't available right now, so I can't reply yet.",
   "chat.openBot": "Open details for {name}",

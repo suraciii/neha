@@ -1,8 +1,9 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -27,6 +28,8 @@ export interface ChatModelOnboardingProps {
   providerError: string | null;
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  /** Re-reads the workspace's Models and Providers without leaving this Chat. */
+  onRecheckWorkspace?: () => Promise<void>;
   onConnectVendor?: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider?: (input: CustomProviderInput) => Promise<boolean>;
   onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
@@ -39,8 +42,21 @@ export interface ChatModelOnboardingProps {
 // usable Model. Nothing rendered here is written to the Record: the moment a
 // Provider connects or a usable Model is chosen, the prompt clears in place and
 // the real composer unlocks.
+//
+// A fresh Space without any Provider or Model opens on a centred welcome card:
+// the identity, the reason it cannot talk yet, and only the next step this
+// viewer may take. An already-configured Bot whose Model went away keeps the
+// compact bubble, whose one action is the composer's own Model chooser.
 export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const [personalOpen, setPersonalOpen] = createSignal(false);
+  const [rechecking, setRechecking] = createSignal(false);
+  const [stillMissing, setStillMissing] = createSignal(false);
+  let recheckGeneration = 0;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    recheckGeneration += 1;
+  });
 
   const canConnectSpace = () =>
     props.readiness === "needs_setup" &&
@@ -61,7 +77,40 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   // form) or when no inline form is mounted.
   const formMounted = () => canConnectSpace() || (canConnectPersonal() && personalOpen());
 
-  return (
+  const checking = () => rechecking() || props.providerBusy === true;
+
+  // Re-reads the Space's Providers and Models in place. The read is real: it
+  // travels through the same workspace reload the shell uses, so a Provider
+  // another client connected clears this card without leaving the Chat. A
+  // failed read publishes its reason as readFailed and the banner owns the
+  // retry; this guard only keeps a second press from leaving while one runs.
+  async function recheck() {
+    if (checking()) return;
+    const read = props.onRecheckWorkspace;
+    if (!read) return;
+    const generation = ++recheckGeneration;
+    setRechecking(true);
+    setStillMissing(false);
+    try {
+      await read();
+      if (disposed || generation !== recheckGeneration) return;
+      if (props.readiness === "needs_setup" && props.readFailed !== true) setStillMissing(true);
+    } catch {
+      // The workspace read already publishes its failure; the banner beside
+      // this card carries the reason and the same retry.
+    } finally {
+      if (generation === recheckGeneration) setRechecking(false);
+    }
+  }
+
+  // A failed read keeps the form mounted but hidden, so its typed values and
+  // the API key survive the retry; the banner retries the same in-place read.
+  const retryRead = () => {
+    if (props.onRecheckWorkspace) void recheck();
+    else props.onRetryWorkspace?.();
+  };
+
+  const Unavailable = () => (
     <div
       class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
       data-chat-onboarding={props.readiness}
@@ -70,31 +119,66 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
         <div class="chat-onboarding__body">
           <div class="chat-onboarding__bubble">
             <p class="chat-onboarding__greeting">
-              {props.readiness === "model_unavailable"
-                ? props.personalModelDisabled
-                  ? t("chat.onboarding.personalDisabledNoSpace")
-                  : t("chat.onboarding.unavailable", { name: props.bot.name })
-                : props.account.is_admin
-                  ? t("chat.onboarding.admin", { name: props.bot.name })
-                  : t("chat.onboarding.member", { name: props.bot.name })}
+              {props.personalModelDisabled
+                ? t("chat.onboarding.personalDisabledNoSpace")
+                : t("chat.onboarding.unavailable", { name: props.bot.name })}
             </p>
-            <Show when={props.readiness === "needs_setup" && !props.account.is_admin}>
-              <p class="chat-onboarding__note">{t("setup.noAdmin")}</p>
-            </Show>
           </div>
-
           <Show
-            when={
-              props.readiness === "needs_setup" &&
-              (props.readFailed || (!formMounted() && Boolean(props.providerError)))
+            when={props.account.is_admin && props.onOpenModelsSettings}
+            fallback={
+              <Show when={!props.account.is_admin}>
+                <p class="chat-onboarding__note" role="status">
+                  {t("chat.onboarding.contactAdmin")}
+                </p>
+              </Show>
             }
           >
+            <div class="chat-onboarding__actions">
+              <Show when={props.account.is_admin && props.onOpenModelsSettings}>
+                <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
+                  {t("chat.onboarding.openModels")}
+                </Button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+
+  const NeedsSetup = () => (
+    <div
+      class={`chat-onboarding chat-onboarding--welcome${
+        props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"
+      }`}
+      data-chat-onboarding="needs_setup"
+    >
+      <div class="chat-welcome">
+        <Show when={!props.hasMessages}>
+          <div class="chat-welcome__avatar">
+            <BotAvatar name={props.bot.name} size="lg" picture={props.bot.picture} />
+          </div>
+        </Show>
+        <h2 class="chat-welcome__title">{t("chat.empty.title", { name: props.bot.name })}</h2>
+        <p class="chat-welcome__copy">
+          {props.account.is_admin ? t("chat.onboarding.admin") : t("chat.onboarding.member")}
+        </p>
+        <div class="chat-welcome__body">
+          <Show when={props.readFailed}>
             <Banner
               tone="error"
-              onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
-              retryLabel={props.readFailed ? t("boot.retry") : undefined}
+              class="chat-welcome__banner"
+              onRetry={retryRead}
+              retryLabel={t("boot.retry")}
+              retryDisabled={checking()}
             >
-              {props.readFailed ? t("roster.readFailed") : props.providerError}
+              {props.providerError ?? t("roster.readFailed")}
+            </Banner>
+          </Show>
+          <Show when={props.readFailed !== true && !formMounted() && Boolean(props.providerError)}>
+            <Banner tone="error" class="chat-welcome__banner">
+              {props.providerError}
             </Banner>
           </Show>
 
@@ -123,11 +207,18 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             <Show
               when={personalOpen()}
               fallback={
-                <div class="chat-onboarding__actions">
-                  <Button data-onboarding-personal-toggle onClick={() => setPersonalOpen(true)}>
-                    {t("chat.onboarding.connectPersonal")}
-                  </Button>
-                </div>
+                <>
+                  <div class="chat-onboarding__actions">
+                    <Button
+                      variant="primary"
+                      data-onboarding-personal-toggle
+                      onClick={() => setPersonalOpen(true)}
+                    >
+                      {t("chat.onboarding.connectPersonal")}
+                    </Button>
+                  </div>
+                  <p class="chat-onboarding__personal-hint">{t("chat.onboarding.personalHint")}</p>
+                </>
               }
             >
               <div class="chat-onboarding__flow" hidden={props.readFailed}>
@@ -157,28 +248,37 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             </Show>
           </Show>
 
-          <Show when={props.readiness === "model_unavailable"}>
-            <Show
-              when={props.account.is_admin && props.onOpenModelsSettings}
-              fallback={
-                <Show when={!props.account.is_admin}>
-                  <p class="chat-onboarding__note" role="status">
-                    {t("chat.onboarding.contactAdmin")}
-                  </p>
-                </Show>
-              }
+          <Show
+            when={
+              props.readFailed !== true &&
+              props.onRecheckWorkspace !== undefined &&
+              props.readiness === "needs_setup"
+            }
+          >
+            <Button
+              variant="link"
+              class="chat-onboarding__recheck"
+              data-onboarding-recheck
+              loading={checking()}
+              disabled={checking()}
+              onClick={() => void recheck()}
             >
-              <div class="chat-onboarding__actions">
-                <Show when={props.account.is_admin && props.onOpenModelsSettings}>
-                  <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
-                    {t("chat.onboarding.openModels")}
-                  </Button>
-                </Show>
-              </div>
-            </Show>
+              {rechecking() ? t("chat.onboarding.checking") : t("chat.onboarding.recheck")}
+            </Button>
+          </Show>
+          <Show when={stillMissing()}>
+            <p class="chat-onboarding__note" role="status">
+              {t("chat.onboarding.recheckStill")}
+            </p>
           </Show>
         </div>
       </div>
     </div>
+  );
+
+  return (
+    <Show when={props.readiness === "needs_setup"} fallback={<Unavailable />}>
+      <NeedsSetup />
+    </Show>
   );
 }

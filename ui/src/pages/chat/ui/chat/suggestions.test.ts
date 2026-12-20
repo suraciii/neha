@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
-import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS } from "./suggestions";
+import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
 
 afterEach(() => flush(() => setLocale("en-US")));
 
@@ -52,5 +52,18 @@ describe("empty-chat suggestions", () => {
     expect(liveSuggestionsFrom({ suggestions: ["a", 2, "c"], from_model: true })).toBeNull();
     expect(liveSuggestionsFrom(null)).toBeNull();
     expect(liveSuggestionsFrom("not an answer")).toBeNull();
+  });
+
+  it("leads each starting prompt with the icon for its kind or position", () => {
+    expect([0, 1, 2].map((index) => suggestionIcon(index, false))).toEqual([
+      "edit",
+      "sparkles",
+      "calendar",
+    ]);
+    expect([0, 1, 2].map((index) => suggestionIcon(index, true))).toEqual([
+      "message",
+      "book",
+      "clock",
+    ]);
   });
 });
