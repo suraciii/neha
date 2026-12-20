@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Account, Group } from "@/shared/api";
+import type { Account, Group, Preview } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { GroupRow } from "./Groups";
 
@@ -17,12 +17,13 @@ const group: Group = {
   active_runs: [],
 } as Group;
 
-function renderRow(soloLocal?: boolean) {
+function renderRow(soloLocal?: boolean, preview?: Preview) {
   return render(() => (
     <GroupRow
       group={group}
       account={account}
       soloLocal={soloLocal}
+      preview={preview}
       bots={[]}
       users={[]}
       active={false}
@@ -49,5 +50,25 @@ describe("GroupRow", () => {
     const shared = renderRow();
     expect(shared.container.textContent).toContain(t("group.public"));
     shared.unmount();
+  });
+
+  it("localizes an anchored failure preview in Chinese without rewriting prose", () => {
+    setLocale("zh-CN");
+    const failed = renderRow(undefined, {
+      text: "I could not answer: the Provider cut the reply at its output limit",
+      file: false,
+    });
+    expect(failed.container.querySelector(".roster__preview")?.textContent).toBe(
+      t("chat.failure.truncated"),
+    );
+    failed.unmount();
+
+    const quoted = renderRow(undefined, {
+      text: 'It quoted "has no configured price" in passing.',
+      file: false,
+    });
+    expect(quoted.container.querySelector(".roster__preview")?.textContent).toBe(
+      'It quoted "has no configured price" in passing.',
+    );
   });
 });

@@ -1336,6 +1336,15 @@ pub struct RunView {
     pub usage_seq: Seq,
     /// The failure, when it failed.
     pub error: Option<String>,
+    /// The stable class of the failure, when it is known.
+    ///
+    /// It is the slug `RunFinished::error_code` recorded. A record written
+    /// before the field existed carries none, unless its failure text is one
+    /// of the fixed sentences an older version wrote: a cold read recognizes
+    /// those and fills the class in. A successful Run carries none, and a
+    /// client that reads none explains the failure text alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     /// The approval the run waits on, while it is undecided.
     pub approval: Option<Id>,
     /// The Credential request the run is waiting on while pending, and then

@@ -2087,6 +2087,142 @@ async fn a_tool_choice_rejection_retries_without_tools() {
 }
 
 #[tokio::test]
+async fn a_tool_choice_rejection_keeps_the_tools_a_tool_round_needs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "param": "tool_choice",
+                            "message": "tool_choice: Unsupported parameter",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = cache_breakpoint_request(&base);
+    request.disable_tools = true;
+    // A mid-run summary replays a tool round: Anthropic refuses a `tool_use`
+    // block or a `tool_result` beside an empty tool table.
+    request.messages = vec![
+        ChatMessage::new(ChatRole::User, "go"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "toolu_1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        ),
+        ChatMessage::tool_result("toolu_1", "ok"),
+        ChatMessage::new(ChatRole::User, "summarize"),
+    ];
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"]["type"], "none");
+    assert!(
+        bodies[1].get("tool_choice").is_none(),
+        "only the refused control goes: {}",
+        bodies[1]
+    );
+    assert_eq!(
+        bodies[1]["tools"][0]["name"], "read_file",
+        "the tool round's Messages keep their tool table"
+    );
+    assert_eq!(
+        bodies[1]["messages"][1]["content"][0]["type"], "tool_use",
+        "the replayed tool round stays in the retry"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_422_tool_choice_refusal_retries_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    // A compatible gateway behind the Messages protocol answers 422 with
+    // its own wording for a control it does not accept.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let ok = single_text_sse("done");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let ok = ok.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        axum::Json(json!({"error": {
+                            "code": "InvalidParameter",
+                            "message": "tool_choice only 'auto' is supported",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(ok)
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = cache_breakpoint_request(&base);
+    request.disable_tools = true;
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"]["type"], "none");
+    assert!(
+        bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
+        "no tool Message rides this retry, so the tools go too: {}",
+        bodies[1]
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn an_unrelated_400_never_disables_cache_control() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

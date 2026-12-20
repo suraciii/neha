@@ -437,6 +437,25 @@ describe("live action evidence and Run state", () => {
     });
   });
 
+  it("overwrites the start clock when a resumed Run restarts its count", () => {
+    const run = runtime();
+    const before = "2026-01-01T00:00:00.000Z";
+    const resumed = "2026-01-01T00:05:00.000Z";
+    const active = emptyActivity({ run: "r2", startedAt: before });
+    run.setActivity(active);
+    run.setGroupActivities({ r2: active });
+    flush();
+    run.noteStartedAt("r2", before);
+    run.noteStartedAt("r2", resumed, true);
+    flush();
+    expect(run.startedAtOf("r2")).toBe(resumed);
+    expect(run.activity()?.startedAt).toBe(resumed);
+    expect(run.groupActivities().r2?.startedAt).toBe(resumed);
+    // A later first-word event still keeps the current clock.
+    run.noteStartedAt("r2", "2026-01-01T00:06:00.000Z");
+    expect(run.startedAtOf("r2")).toBe(resumed);
+  });
+
   it("clears its internal mappings on reset and when a Conversation lets its Runs go", () => {
     const run = runtime();
     run.setActivity(emptyActivity());

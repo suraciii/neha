@@ -30,6 +30,7 @@ import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
+import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
@@ -431,7 +432,13 @@ export default function Roster(props: RosterProps) {
     if (chat === null) return t("roster.start");
     const recorded = props.previews[chat.id];
     if (recorded && "text" in recorded) {
-      if (recorded.text) return plainPreview(recorded.text);
+      if (recorded.text) {
+        if (locale() === "zh-CN") {
+          const code = failureCodeOf(undefined, recorded.text);
+          if (code !== null) return plainPreview(t(failureKey(code)));
+        }
+        return plainPreview(recorded.text);
+      }
       if (recorded.card) return t("roster.app");
       return recorded.file ? t("roster.file") : t("roster.startChat", { name: bot.name });
     }

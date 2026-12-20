@@ -11,10 +11,10 @@ use crate::model::{
 use super::calls::{model_calls, step_calls};
 use super::projection::{
     Anchor, chars_of, context_threshold, fingerprinted, may_compact, project_for_request,
-    prompt_tokens, retain_tokens, with_system,
+    prompt_tokens, retain_tokens, wire_max_output, with_system,
 };
 use super::resume::PreparedStep;
-use super::{LoopError, Recorder, RunOutcome, Runtime};
+use super::{CompactionMode, LoopError, Recorder, RunOutcome, Runtime};
 
 /// The inputs one fresh Model request uses.
 pub(super) struct RequestConfig<'a> {
@@ -33,7 +33,10 @@ pub(super) struct RequestState<'a> {
     pub(super) messages: &'a mut Vec<Message>,
     pub(super) usage: &'a mut Usage,
     pub(super) anchor: &'a mut Option<Anchor>,
+    /// Whether this Run already tried the proactive pressure compaction.
     pub(super) compacted: &'a mut bool,
+    /// Whether this Run already tried the passive `ContextTooLong` recovery.
+    pub(super) overflow_compacted: &'a mut bool,
     pub(super) continuation: &'a mut Option<Continuation>,
 }
 
@@ -71,6 +74,7 @@ where
         usage,
         anchor,
         compacted,
+        overflow_compacted,
         continuation,
     } = state;
 
@@ -121,6 +125,7 @@ where
                 step,
                 messages,
                 tools,
+                CompactionMode::Pressure,
                 retain_tokens(context_window, max_output).unwrap_or(0),
             )
             .await?
@@ -154,11 +159,16 @@ where
         if let Some(outcome) = budget_outcome(recorder, *usage).await {
             return Ok(RequestStep::Finished(outcome));
         }
+        // The reply limit stays inside the room the projection leaves: a
+        // Model declared with an output limit as large as its window would
+        // otherwise be refused for `prompt + max_tokens > window` on every
+        // step, and the retry below reads the compaction's shorter projection.
+        let wire_output = wire_max_output(context_window, max_output, projection.estimate);
         match model
             .complete(ModelRequest {
                 messages: projection.messages.clone(),
                 tools: tools.to_vec(),
-                max_output,
+                max_output: wire_output,
                 thinking,
                 continuation: continuation.clone(),
                 allow_empty: allow_empty || runtime.may_finish_silently(),
@@ -188,16 +198,19 @@ where
                         error: Some(failure.detail),
                     }));
                 }
-                // A Provider that reports the input as too long gets one
-                // compaction with no retained tail and one retry, and only a
-                // projection strictly shorter than the refused one is retried:
-                // the same text would be refused again.
+                // A Provider that reports the input as too long gets its own
+                // compaction slot, with no retained tail and one retry, and
+                // only a projection strictly shorter than the refused one is
+                // retried: the same text would be refused again. The pressure
+                // slot never blocks this recovery.
                 if failure.context_too_large
-                    && !*compacted
+                    && !*overflow_compacted
                     && may_compact(context_window, max_output)
-                    && let Some(compaction) = recorder.compact(step, messages, tools, 0).await?
+                    && let Some(compaction) = recorder
+                        .compact(step, messages, tools, CompactionMode::Overflow, 0)
+                        .await?
                 {
-                    *compacted = true;
+                    *overflow_compacted = true;
                     *messages = with_system(messages, compaction);
                     let mut candidate =
                         project_for_request(messages, tools, None, context_window, max_output);

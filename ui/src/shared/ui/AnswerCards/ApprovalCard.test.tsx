@@ -926,9 +926,48 @@ describe("ApprovalCard", () => {
 
     const listed = card(lasting);
     expect(element(listed.container, ".approval__reason").textContent).toBe(
-      "Scout is accessing this computer for the first time (read-only). Choosing Always allow lets it read/write files and run commands here.",
+      "Scout is accessing this computer for the first time (read-only). Allowing lets it read/write files and run commands here.",
     );
     expect(listed.container.querySelector(".approval__cautions")).toBeNull();
+
+    // A shell command the Space proved read-only (cautions list present and
+    // empty) keeps the gentle sentence, which describes what allowing does.
+    const shell = card({ ...lasting, tool: "shell", summary: "shell: ls" });
+    expect(element(shell.container, ".approval__reason").textContent).toBe(
+      "Scout is accessing this computer for the first time (read-only). Allowing lets it read/write files and run commands here.",
+    );
+
+    // An old Space that omits cautions cannot prove a shell command read-only,
+    // so the card falls back to the full risk sentence.
+    const oldSpaceShellRecord: Approval = {
+      ...firstUse,
+      tool: "shell",
+      summary: "shell: ls",
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    };
+    delete oldSpaceShellRecord.cautions;
+    const oldSpaceShell = card(oldSpaceShellRecord);
+    expect(element(oldSpaceShell.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on this computer.",
+    );
+    expect(buttons(oldSpaceShell.container).map((item) => item.textContent)).toEqual([
+      "Only Scout",
+      "Allow all my Bots",
+      "Deny",
+    ]);
+
+    // A write keeps the risk disclosure and the caution chip it names.
+    const write = card({
+      ...lasting,
+      tool: "write_file",
+      summary: "write_file: notes.txt",
+      cautions: ["not_undoable"],
+    });
+    expect(element(write.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on this computer.",
+    );
+    expect(texts(write.container, ".approval__caution")).toEqual(["This can't be undone"]);
 
     const namedScope = { local_computer: { computer: "c4" } };
     const named = card(
@@ -944,7 +983,7 @@ describe("ApprovalCard", () => {
       computers,
     );
     expect(element(named.container, ".approval__reason").textContent).toBe(
-      "Scout is accessing pluto for the first time (read-only). Choosing Always allow lets it read/write files and run commands on pluto.",
+      "Scout is accessing pluto for the first time (read-only). Allowing lets it read/write files and run commands here.",
     );
 
     // A tool that is not proven read-only keeps the risk disclosure even when
@@ -963,7 +1002,7 @@ describe("ApprovalCard", () => {
     const chinese = card(lasting);
     await waitFor(() =>
       expect(element(chinese.container, ".approval__reason").textContent).toBe(
-        "Scout 首次访问这台电脑（本次仅查看内容）。如果选择始终允许，之后它会在这台电脑上自主读写文件和运行命令。",
+        "Scout 首次访问这台电脑（本次仅查看内容）。允许后，它可在这台电脑上读写文件和运行命令。",
       ),
     );
     const chineseNamed = card(
@@ -980,7 +1019,7 @@ describe("ApprovalCard", () => {
     );
     await waitFor(() =>
       expect(element(chineseNamed.container, ".approval__reason").textContent).toBe(
-        "Scout 首次访问 pluto（本次仅查看内容）。如果选择始终允许，之后它会在 pluto 上自主读写文件和运行命令。",
+        "Scout 首次访问 pluto（本次仅查看内容）。允许后，它可在这台电脑上读写文件和运行命令。",
       ),
     );
   });

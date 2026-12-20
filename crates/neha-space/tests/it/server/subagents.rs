@@ -1146,6 +1146,14 @@ async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
         wait_status(&mut socket, later, "succeeded").await["status"],
         "succeeded"
     );
+    // The stop reaches the child's execution: its lane retires instead of
+    // waiting out the Model stream the test still holds.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_lanes_to_retire(&running),
+    )
+    .await
+    .expect("the stopped Subagent's lane retires without its Model reply");
     let stopped: Vec<String> = live_record(&running)
         .await
         .iter()

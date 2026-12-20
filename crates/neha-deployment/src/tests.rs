@@ -1289,6 +1289,7 @@ fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
         usage: None,
         usage_seq: Seq::ZERO,
         error: None,
+        error_code: None,
         approval: None,
         vault_request: None,
         question: None,

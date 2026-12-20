@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Approval } from "@/shared/api";
+import type { Approval, QuestionView } from "@/shared/api";
 import {
   answerApproval,
   type ChatSetter,
@@ -63,5 +63,29 @@ describe("forgetting one Run's attention", () => {
     expect(value.pending.a2).toBeUndefined();
     expect(value.pending.a3).toBeDefined();
     expect(value.approvals.map((entry) => entry.approval)).toEqual(["a3"]);
+  });
+
+  it("closes a cascaded Subagent's open Question and clears its attention", () => {
+    const { value, set } = state();
+    const question = (id: string, run: string): QuestionView =>
+      ({
+        question: id,
+        run,
+        chat: "h1",
+        bot: "b1",
+        acting: "u1",
+        expired: false,
+        closed: false,
+        decision: null,
+      }) as QuestionView;
+    value.questions.q2 = question("q2", "sub2");
+    value.questions.q3 = question("q3", "unrelated");
+    value.attention.questions.q2 = "h1";
+    value.attention.questions.q3 = "h1";
+    forgetRunAttention(set, "main", ["sub2"]);
+    expect(value.questions.q2?.closed).toBe(true);
+    expect(value.questions.q3?.closed).toBe(false);
+    expect(value.attention.questions.q2).toBeUndefined();
+    expect(value.attention.questions.q3).toBe("h1");
   });
 });

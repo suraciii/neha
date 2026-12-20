@@ -895,6 +895,146 @@ async fn a_tool_choice_rejection_retries_without_tools() {
     task.abort();
 }
 
+#[tokio::test]
+async fn a_tool_choice_rejection_keeps_the_tools_a_tool_round_needs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({"error": {
+                            "message": "Unsupported parameter: tool_choice",
+                            "param": "tool_choice",
+                            "code": "unknown_parameter",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(format!("{stream}data: [DONE]\n\n"))
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.disable_tools = true;
+    request.tools = vec![tool("read_file")];
+    // A mid-run summary replays a tool round: a strict endpoint refuses
+    // those Messages beside an empty tool table.
+    request.messages = vec![
+        ChatMessage::new(ChatRole::User, "go"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "call-1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        ),
+        ChatMessage::tool_result("call-1", "ok"),
+        ChatMessage::new(ChatRole::User, "summarize"),
+    ];
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"], "none");
+    assert!(
+        bodies[1].get("tool_choice").is_none(),
+        "only the refused control goes: {}",
+        bodies[1]
+    );
+    assert_eq!(
+        bodies[1]["tools"][0]["function"]["name"], "read_file",
+        "the tool round's Messages keep their tool table"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_422_tool_choice_refusal_retries_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    // Zhipu and DashScope answer 422 with their own wording for a control
+    // they do not accept.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let recorded = recorder();
+    let requests = Arc::clone(&recorded);
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "done"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let requests = Arc::clone(&requests);
+            let stream = stream.clone();
+            async move {
+                record(&requests, &body);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        axum::Json(serde_json::json!({"error": {
+                            "code": "InvalidParameter",
+                            "message": "tool_choice only 'auto' is supported",
+                        }})),
+                    )
+                        .into_response()
+                } else {
+                    event_stream(format!("{stream}data: [DONE]\n\n"))
+                }
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.disable_tools = true;
+    request.tools = vec![tool("read_file")];
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "done");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["tool_choice"], "none");
+    assert!(
+        bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
+        "no tool Message rides this retry, so the tools go too: {}",
+        bodies[1]
+    );
+    task.abort();
+}
+
 #[test]
 fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
     let rejection = |body: serde_json::Value| crate::ModelError::Request {

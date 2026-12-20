@@ -755,6 +755,49 @@ fn the_default_model_prefers_an_image_reading_model_at_the_same_tier() {
 }
 
 #[test]
+fn the_default_model_prefers_images_only_within_one_generation() {
+    fn candidate<'a>(
+        id: &'a str,
+        release_date: Option<&'a str>,
+        reads_images: bool,
+    ) -> super::DefaultModelCandidate<'a> {
+        super::DefaultModelCandidate {
+            id,
+            display_name: None,
+            release_date,
+            reads_images,
+        }
+    }
+    let compare = |left: (Option<&'static str>, bool), right: (Option<&'static str>, bool)| {
+        super::compare_default_models(
+            None,
+            &candidate("model-a", left.0, left.1),
+            &candidate("model-b", right.0, right.1),
+        )
+    };
+    assert_eq!(
+        compare((Some("2026-01-01"), true), (Some("2026-04-01"), false)),
+        std::cmp::Ordering::Greater,
+        "within 90 days the image-reading Model wins the same-generation tie"
+    );
+    assert_eq!(
+        compare((Some("2025-12-31"), true), (Some("2026-04-01"), false)),
+        std::cmp::Ordering::Less,
+        "a Model released more than 90 days later is a newer generation"
+    );
+    assert_eq!(
+        compare((None, true), (None, false)),
+        std::cmp::Ordering::Greater,
+        "two undated Models are compared by image support"
+    );
+    assert_eq!(
+        compare((None, true), (Some("2026-01-01"), false)),
+        std::cmp::Ordering::Less,
+        "a dated Model leads an undated one without image tie-breaking"
+    );
+}
+
+#[test]
 fn the_default_model_avoids_vertical_and_cobranded_models() {
     let vertical = catalog_from(
         r#"{
@@ -902,13 +945,20 @@ fn the_default_model_avoids_vertical_and_cobranded_models() {
 fn the_shipped_catalog_defaults_avoid_vertical_and_cobranded_models() {
     let catalog = super::full_seed();
     for (vendor, expected, forbidden) in [
-        // GLM-4.6V is the same mainline tier as GLM-5.3 and reads images, so
-        // the image-reading preference now leads it over the newer text-only
-        // Model; the specialized legal variant still stays out.
-        ("zhipuai", "glm-4.6v", "legal"),
-        ("zai", "glm-4.6v", "legal"),
+        // GLM-4.6V is eight months older than GLM-5.3, so the image
+        // preference no longer pulls Zhipu AI back a generation; the
+        // specialized legal variant still stays out.
+        ("zhipuai", "glm-5.3", "legal"),
+        ("zai", "glm-5.3", "legal"),
         ("openai", "gpt-6.2-sol", "healthcare"),
         ("volcengine", "doubao-seed-2-1-pro-260915", "kimi"),
+        ("deepseek", "deepseek-v4-pro", "flash"),
+        ("alibaba-cn", "qwen4-max", "glm"),
+        ("moonshotai-cn", "kimi-k3.1-pro", "highspeed"),
+        ("siliconflow-cn", "deepseek-ai/DeepSeek-V4-Pro", "flash"),
+        ("minimax-cn", "MiniMax-M3", "flash"),
+        ("stepfun", "step-5-preview", "flash"),
+        ("tencent-tokenhub", "hy4", "flash"),
     ] {
         let chosen = catalog
             .provider(vendor)

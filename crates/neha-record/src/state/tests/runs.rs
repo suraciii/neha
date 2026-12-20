@@ -5091,3 +5091,390 @@ fn run_finished_moves_the_terminal_run_and_all_questions_to_the_cold_snapshot() 
             .all(|question| question.pending() || state.hot().runs.contains_key(&question.run))
     );
 }
+
+/// Replays one Run of `bot_chat` to its start.
+fn started_run(state: &mut ReplayState, owner: Id, bot_id: Id, chat: Id, run: Id) {
+    let bot = Author::Bot(bot_id);
+    let data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot_id,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(EventKind::RunStarted, bot, owner, data, 5))
+        .unwrap();
+}
+
+#[test]
+fn a_run_end_keeps_the_failure_class_it_records() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let mut state = ReplayState::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    for (index, (end, code)) in [
+        (
+            serde_json::json!({
+                "status": "failed",
+                "error": "I could not answer: the request is larger than the Model's context",
+                "error_code": "context_too_long",
+            }),
+            Some("context_too_long"),
+        ),
+        // An end written before the class existed keeps only its sentence.
+        (
+            serde_json::json!({
+                "status": "failed",
+                "error": "I could not answer: the Provider filtered the reply",
+            }),
+            Some("filtered"),
+        ),
+        // A failure outside the vocabulary reads by its text alone.
+        (
+            serde_json::json!({
+                "status": "failed",
+                "error": "I could not finish the run: the shell tool is unavailable",
+            }),
+            None,
+        ),
+        (serde_json::json!({"status": "cancelled"}), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = Id::new();
+        started_run(&mut state, owner, bot_id, chat, run);
+        let mut end = end;
+        end["run"] = serde_json::json!(run);
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot_id),
+                owner,
+                end,
+                6 + i64::try_from(index).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(
+            state
+                .terminal_run(run)
+                .and_then(|run| run.error_code.clone()),
+            code.map(str::to_owned),
+            "the Run the {index}th end finished"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_stops_or_fails_closes_the_question_its_end_expired_first() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let mut state = ReplayState::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    for (index, (status, closed)) in [
+        ("failed", true),
+        ("cancelled", true),
+        // A Run that answered keeps an expired Question open, as before.
+        ("succeeded", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = Id::new();
+        let question = Id::new();
+        let message = Id::new();
+        let seq = 10 * index;
+        started_run(&mut state, owner, bot_id, chat, run);
+        for (offset, (kind, data)) in [
+            (
+                EventKind::MessageAdded,
+                serde_json::json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            ),
+            (
+                EventKind::QuestionRequested,
+                serde_json::json!({
+                    "question": question,
+                    "message": message,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot_id,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "question-call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+            ),
+            // A stop or a failure expires the pending Question in the same
+            // batch, before the Run's end.
+            (
+                EventKind::QuestionExpired,
+                serde_json::json!({"question": question, "run": run}),
+            ),
+            (
+                EventKind::RunFinished,
+                serde_json::json!({"run": run, "status": status}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state
+                .apply(&acted_event(
+                    kind,
+                    bot,
+                    owner,
+                    data,
+                    i64::try_from(seq + offset).unwrap(),
+                ))
+                .unwrap();
+        }
+        assert_eq!(
+            state.question(question).map(|question| question.closed),
+            Some(closed),
+            "the Question of a Run that ended {status}"
+        );
+        assert!(state.question(question).unwrap().expired);
+    }
+}
+
+#[test]
+fn a_cold_run_read_resolves_the_class_of_a_legacy_failure_sentence() {
+    use crate::state::runs::{legacy_error_code, recorded_error_code};
+
+    assert_eq!(
+        recorded_error_code(Some("truncated"), Some("any other text")),
+        Some("truncated".to_owned()),
+        "the class the end carries wins over its text"
+    );
+    assert_eq!(
+        recorded_error_code(
+            None,
+            Some("I could not answer: the Provider filtered the reply")
+        ),
+        Some("filtered".to_owned())
+    );
+    assert_eq!(
+        recorded_error_code(None, Some("I could not finish the run: x")),
+        None
+    );
+    assert_eq!(recorded_error_code(None, None), None);
+    assert_eq!(legacy_error_code("I could not answer: "), None);
+}
+
+#[test]
+fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
+    use crate::state::runs::legacy_error_code;
+    use neha::billing::QuotaRefusal;
+    use neha::model::RunFailureCode;
+    use neha::time::Timestamp;
+
+    let resets_at = Timestamp::from_microseconds(1_767_225_600_000_000).unwrap();
+    let mut sentences: Vec<(String, &str)> = [
+        (
+            "I could not answer: the Provider cut the reply at its output limit",
+            "truncated",
+        ),
+        (
+            "I could not answer: the Provider filtered the reply",
+            "filtered",
+        ),
+        (
+            "I could not answer: the Provider closed the stream before the reply was complete",
+            "stream_ended",
+        ),
+        ("The Model returned an empty reply.", "empty_reply"),
+        (
+            "I could not answer: the Model returned an empty reply",
+            "empty_reply",
+        ),
+        (
+            "I could not answer: the request is larger than the Model's context",
+            "context_too_long",
+        ),
+        (
+            "I could not answer: the Provider rate-limited the call (HTTP 429): Too many requests",
+            "rate_limited",
+        ),
+        (
+            "I could not answer: the Provider rejected the credential (HTTP 401): Unauthorized",
+            "auth_failed",
+        ),
+        (
+            "I could not answer: the Provider rejected the request (HTTP 400): Bad request",
+            "request_rejected",
+        ),
+        (
+            "I could not answer: the Provider failed (HTTP 500): Internal Server Error",
+            "provider_unavailable",
+        ),
+        (
+            "I could not answer: the Provider could not be reached (connection_refused): dns error",
+            "provider_unavailable",
+        ),
+        (
+            "I could not answer: the Provider reported an error: overloaded",
+            "provider_unavailable",
+        ),
+        (
+            "I could not answer: the Provider's reply did not fit the protocol",
+            "provider_unavailable",
+        ),
+        (
+            "I could not answer: the Deployment's hosted Model service is temporarily unavailable; \
+             ask your Deployment Operator to check upstream status",
+            "provider_unavailable",
+        ),
+        (
+            "I stopped this run at its next safe point because it reached its Action limit: \
+             actions used: 24 (limit: 24).",
+            "budget_exceeded",
+        ),
+        (
+            "I could not answer: I stopped this run at its next safe point because it reached its \
+             wall-clock limit: 3600s elapsed (limit: 86400s).",
+            "budget_exceeded",
+        ),
+        (
+            "I stopped this run at its next safe point because it reached its wall-clock limit: \
+             0.500s elapsed (limit: 1.500s).",
+            "budget_exceeded",
+        ),
+    ]
+    .into_iter()
+    .map(|(sentence, code)| (sentence.to_owned(), code))
+    .collect();
+    // The Deployment's safe refusal is a library constant; read it there.
+    sentences.push((
+        format!(
+            "I could not answer: {}",
+            neha::billing::DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        ),
+        "provider_unavailable",
+    ));
+    // The quota gate writes its own sentences: read them from it.
+    for refusal in [
+        QuotaRefusal::MemberLimitExceeded {
+            spent_micro_usd: 12_500_000,
+            limit_micro_usd: 20_000_000,
+            resets_at,
+            for_owner: true,
+        },
+        QuotaRefusal::MemberLimitExceeded {
+            spent_micro_usd: 12_500_000,
+            limit_micro_usd: 20_000_000,
+            resets_at,
+            for_owner: false,
+        },
+        QuotaRefusal::UnpricedModelBlocked {
+            model_name: "glm-5.4".to_owned(),
+        },
+        QuotaRefusal::SpaceCreditExhausted {
+            granted_micro_usd: 10_000_000,
+            spent_micro_usd: 10_000_000,
+        },
+        QuotaRefusal::SpaceCreditSuspended,
+        QuotaRefusal::DeploymentPaused,
+        QuotaRefusal::StoreUnavailable,
+    ] {
+        sentences.push((
+            format!("I could not answer: {}", refusal.message()),
+            "quota_exceeded",
+        ));
+    }
+    let classes: Vec<&str> = [
+        RunFailureCode::Truncated,
+        RunFailureCode::Filtered,
+        RunFailureCode::StreamEnded,
+        RunFailureCode::EmptyReply,
+        RunFailureCode::ContextTooLong,
+        RunFailureCode::RateLimited,
+        RunFailureCode::AuthFailed,
+        RunFailureCode::ProviderUnavailable,
+        RunFailureCode::RequestRejected,
+        RunFailureCode::BudgetExceeded,
+        RunFailureCode::QuotaExceeded,
+    ]
+    .into_iter()
+    .map(RunFailureCode::as_str)
+    .collect();
+    for (sentence, code) in &sentences {
+        assert!(
+            classes.contains(code),
+            "{code} is not a class a client knows: {sentence}"
+        );
+        assert_eq!(legacy_error_code(sentence), Some(*code), "{sentence}");
+    }
+    // A reply that quotes a failure phrase, or a failure outside the
+    // vocabulary, is none of these sentences and names nothing.
+    for text in [
+        "The Model returned an empty reply. Let me try a shorter answer.",
+        "The Provider rate-limited the call (HTTP 429), so I retried later.",
+        "I could not answer: the request is larger than the Model's context, so I shortened it.",
+        "I could not finish the run: I could not answer: the Provider filtered the reply",
+        "I could not answer: ",
+        "I could not answer: the Provider could not be reached (carrier pigeon): lost",
+        "I could not answer: the Provider could not be reached (timeout):x",
+        "I could not answer: the Provider could not be reached timeout: x",
+        "I could not answer: the Deployment's hosted Model service is temporarily unavailable",
+        "I could not answer: the Provider rejected the credential (HTTP 401)",
+        "I could not answer: the Provider reported an error: ",
+        "I could not answer: the Provider rejected the credential (HTTP 401): ",
+        "I stopped this run at its next safe point because it reached its Action limit: \
+         actions used: 24 (limit: 24)",
+        "I stopped this run at its next safe point because it reached its Action limit: \
+         actions used: 024 (limit: 24).",
+        "I could not answer: your monthly Space Model spending limit is reached ($12.50 / $20.00, \
+         resets 2026-01-01); ask a Space Admin to adjust your limit or switch a private Bot to a \
+         Personal Model!",
+        "I could not answer: the monthly Space Model spending limit was reached (resets 2026-01-01); \
+         ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model",
+        "I could not answer: the Provider could not be reached (timeout): ",
+        "I could not answer: cannot verify Space spending quota right now; please try again later",
+        "I could not answer: this Space enforces monthly spending limits, and Model \"\" has no \
+         configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models",
+        "",
+    ] {
+        assert_eq!(legacy_error_code(text), None, "{text}");
+    }
+}

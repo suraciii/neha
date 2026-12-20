@@ -318,6 +318,7 @@ fn hydrate_hot_projections(
             usage: dto.usage,
             usage_seq: dto.usage_seq,
             error: dto.error,
+            error_code: None,
             approval: dto.approval,
             vault_request: dto.vault_request,
             question: dto.question,

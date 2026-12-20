@@ -105,6 +105,10 @@ pub(crate) async fn finish_quiet_run(
     let runs: &RunQueue = &plane.runs;
     let expiry: &Expiry = &plane.expiry;
     let standing: &neha_bot::automation::StandingControl = &plane.standing;
+    // A stop records the Run's end and then signals this channel. The one
+    // Action of a quiet check listens for it, instead of holding the Bot's
+    // lane until the shell ends on its own.
+    let (_cancel_hold, mut cancel) = runs.hold_cancel(pending.run);
 
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
@@ -451,12 +455,14 @@ pub(crate) async fn finish_quiet_run(
         match recorder.authorized_action(action, &call).await {
             Ok(authorization) => authorization,
             Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
             Err(error) => return Err(quiet_error(error)),
         }
     } else {
         match recorder.approve(1, &call, action, &[], false).await {
             Ok(authorization) => authorization,
             Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
             Err(error) => return Err(quiet_error(error)),
         }
     };
@@ -490,6 +496,7 @@ pub(crate) async fn finish_quiet_run(
     {
         Ok(()) => {}
         Err(LoopError::Draining) => return Ok(Finished::Draining),
+        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
         Err(LoopError::Refused(reason)) => {
             return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
         }
@@ -515,11 +522,13 @@ pub(crate) async fn finish_quiet_run(
     let result = match refused {
         Some(reason) => neha_computer::ActionResult::failed(reason),
         None => match parsed {
-            neha_computer::Action::Shell { command } => {
-                runtime
-                    .execute(neha_computer::Action::Shell { command })
-                    .await
-            }
+            neha_computer::Action::Shell { command } => tokio::select! {
+                biased;
+                // The stop already recorded the `unknown` outcome of the
+                // Action this check left open.
+                _ = cancel.cancelled() => return Ok(Finished::Cancelled),
+                result = runtime.execute(neha_computer::Action::Shell { command }) => result,
+            },
             _ => neha_computer::ActionResult::failed(
                 "the Watcher did not name a shell command".to_owned(),
             ),
@@ -527,7 +536,7 @@ pub(crate) async fn finish_quiet_run(
     };
     let succeeded = result.output.shell.is_some();
     let error = result.error.clone();
-    recorder
+    match recorder
         .action_finished(
             1,
             action,
@@ -539,11 +548,19 @@ pub(crate) async fn finish_quiet_run(
             &[],
         )
         .await
-        .map_err(quiet_error)?;
-    recorder
+    {
+        Ok(()) => {}
+        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
+        Err(error) => return Err(quiet_error(error)),
+    }
+    match recorder
         .step(1, neha::usage::Usage::default(), 1, Vec::new())
         .await
-        .map_err(quiet_error)?;
+    {
+        Ok(()) => {}
+        Err(LoopError::Cancelled) => return Ok(Finished::Cancelled),
+        Err(error) => return Err(quiet_error(error)),
+    }
     finish_quiet_terminal(
         store,
         state,

@@ -23,11 +23,13 @@ async fn a_long_chat_compacts_before_the_run() {
     .await;
     // The pressure threshold includes the current tool schemas; adjust the
     // window when the advertised schemas grow so the third run is still the
-    // first to cross it (11,000 tokens with a 100-token output prunes at 8,800).
+    // first to cross it (12,500 tokens with a 100-token output prunes at
+    // 10,000), while the prompt plus its tool schemas still leave room for
+    // the flush turn's declared output.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 11_000, 100),
+        provider_add_limits(base, 12_500, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
@@ -312,6 +314,94 @@ async fn a_long_chat_compacts_before_the_run() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_pre_run_compaction_records_no_summary_and_starts_no_step() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let rule = "Keep the deploy notes current.";
+    let long_reply = "y".repeat(2_600);
+    let summary = "Earlier the owner asked to keep the deploy notes current.";
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        tool(
+            "remember",
+            json!({"kind": "rule", "scope": "owner", "text": rule}),
+        ),
+        text(&long_reply),
+        text(&long_reply),
+        // The third Run compacts before its first step: its flush waits here
+        // while the test stops the Run.
+        hold("[]"),
+        text(summary),
+        text("must not be sent after the stop"),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 12_500, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let _bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    for index in 0..2 {
+        let message = long_text(&format!("note {index}: "), 4_000);
+        let result = send(&mut socket, chat, &message).await;
+        assert_eq!(result["status"], "succeeded", "{result}");
+    }
+    let third = run_of(&submit(&mut socket, chat, &long_text("note 2: ", 4_000), None).await);
+    wait_for_requests(&recorded, 4).await;
+    wait_status(&mut socket, third, "running").await;
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: third }).await;
+    assert_eq!(stopped["status"], "cancelled");
+
+    // Let the held flush finish; the stopped Run must neither record its
+    // summary nor start a step.
+    gates[0].open();
+    wait_status(&mut socket, third, "cancelled").await;
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        4,
+        "the stopped pre-run compaction sends no summary or step request"
+    );
+    assert_eq!(
+        requests[3]["tool_choice"], "none",
+        "the held request is the pre-run flush"
+    );
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let messages = messages.as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .all(|message| !message["compacted"].as_bool().unwrap_or(false)),
+        "a stopped pre-run compaction marks no boundary: {messages:?}"
+    );
+    assert!(
+        !chat_texts(&mut socket, chat)
+            .await
+            .iter()
+            .any(|text| text == summary),
+        "the stopped summary never reaches the Chat"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

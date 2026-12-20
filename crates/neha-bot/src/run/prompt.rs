@@ -1886,30 +1886,42 @@ pub(crate) const INLINE_IMAGE_NOT_INLINED_NOTE: &str = "[not inlined]";
 
 /// Appends the inline marker after one `[File id=...]` pointer.
 ///
-/// The pointer line is the one `format_message_text` writes. A pointer that
-/// already carries either marker is left alone so a repeated attach stays
-/// idempotent.
+/// The pointer line is the one `format_message_text` writes at the tail of
+/// the text. Matching searches from the tail for a line starting with the
+/// File's pointer prefix and scans to the line-ending `]`, so brackets inside
+/// a File name stay intact and a lookalike in the User's own text is not
+/// marked. A pointer that already carries either marker is left alone so a
+/// repeated attach stays idempotent.
 pub(crate) fn mark_inline_picture_pointer(text: &mut String, file: &FileView, attached: &[Id]) {
     let marker = if attached.contains(&file.id) {
         INLINE_IMAGE_ATTACHED_NOTE
     } else {
         INLINE_IMAGE_NOT_INLINED_NOTE
     };
-    let prefix = format!("[File id={}", file.id);
-    let Some(start) = text.find(&prefix) else {
-        return;
-    };
-    let Some(close) = text[start..].find(']') else {
-        return;
-    };
-    let end = start + close + 1;
-    let tail = &text[end..];
-    if tail.starts_with(&format!(" {INLINE_IMAGE_ATTACHED_NOTE}"))
-        || tail.starts_with(&format!(" {INLINE_IMAGE_NOT_INLINED_NOTE}"))
-    {
-        return;
+    let prefix = format!("[File id={} ", file.id);
+    let attached_suffix = format!(" {INLINE_IMAGE_ATTACHED_NOTE}");
+    let not_inlined_suffix = format!(" {INLINE_IMAGE_NOT_INLINED_NOTE}");
+    let mut search_end = text.len();
+    loop {
+        let Some(start) = text[..search_end].rfind(&prefix) else {
+            return;
+        };
+        if start == 0 || text.as_bytes()[start - 1] == b'\n' {
+            let line_end = text[start..]
+                .find('\n')
+                .map_or(text.len(), |offset| start + offset);
+            let line = &text[start..line_end];
+            if line.ends_with(&attached_suffix) || line.ends_with(&not_inlined_suffix) {
+                return;
+            }
+            if !line.ends_with(']') {
+                return;
+            }
+            text.insert_str(line_end, &format!(" {marker}"));
+            return;
+        }
+        search_end = start;
     }
-    text.insert_str(end, &format!(" {marker}"));
 }
 
 /// The one picture allowance shared by a trigger and every Steer in its turn.
@@ -4200,6 +4212,71 @@ mod tests {
         let attached =
             LoopMessage::user("[File id=00000000-0000-0000-0000-000000000001 name=\"a.png\"]");
         assert!(history_has_file_pointer(&[attached]));
+    }
+
+    #[test]
+    fn inline_picture_markers_keep_brackets_in_names_and_ignore_body_text() {
+        fn file_view(name: &str, media_type: &str) -> FileView {
+            FileView {
+                id: Id::new(),
+                chat: Id::new(),
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                size: 10,
+                sha256: "digest".to_owned(),
+                author: Author::User(Id::new()),
+                acting: None,
+                at: Timestamp::from_microseconds(1).unwrap(),
+                seq: Seq::from_i64(1).unwrap(),
+            }
+        }
+        let photo = file_view("photo [1].png", "image/png");
+        let essay = file_view("作文 [终稿].jpg", "image/jpeg");
+        let pointer = |file: &FileView| {
+            format!(
+                "[File id={} name={:?} type={} size={}]",
+                file.id, file.name, file.media_type, file.size
+            )
+        };
+        let photo_line = pointer(&photo);
+        let essay_line = pointer(&essay);
+        let mut text = format!(
+            "please check {photo_line} in my notes\n{photo_line}\n\n{photo_line}\n{essay_line}\n\n[Card]\ncard body"
+        );
+
+        super::mark_inline_picture_pointer(&mut text, &photo, &[photo.id]);
+        super::mark_inline_picture_pointer(&mut text, &essay, &[]);
+
+        let marked_photo = format!("{photo_line} {}", super::INLINE_IMAGE_ATTACHED_NOTE);
+        let marked_essay = format!("{essay_line} {}", super::INLINE_IMAGE_NOT_INLINED_NOTE);
+        assert!(text.lines().any(|line| line == marked_photo), "{text}");
+        assert!(text.lines().any(|line| line == marked_essay), "{text}");
+        assert!(
+            text.starts_with(&format!(
+                "please check {photo_line} in my notes\n{photo_line}\n\n"
+            )),
+            "the User's own lookalike text is untouched: {text}"
+        );
+        assert_eq!(
+            text.lines().filter(|line| *line == photo_line).count(),
+            1,
+            "only the appended pointer line is marked: {text}"
+        );
+        assert_eq!(
+            text.matches(super::INLINE_IMAGE_ATTACHED_NOTE).count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches(super::INLINE_IMAGE_NOT_INLINED_NOTE).count(),
+            1,
+            "{text}"
+        );
+
+        let marked = text.clone();
+        super::mark_inline_picture_pointer(&mut text, &photo, &[photo.id]);
+        super::mark_inline_picture_pointer(&mut text, &essay, &[]);
+        assert_eq!(text, marked, "repeated marking is idempotent");
     }
 
     #[test]

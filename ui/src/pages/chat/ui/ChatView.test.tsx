@@ -1058,6 +1058,23 @@ describe("ChatView", () => {
     expect(modelPicker.textContent).toContain("GPT-4o");
   });
 
+  it("hides the switch-model button for a shared Bot the reader cannot change", () => {
+    const screen = view({
+      bot: { ...bot, owner: "u2", model: "m1" },
+      models: modelChoices,
+      providers: modelProviders,
+      onBotModel: vi.fn(async () => true),
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+      }),
+    );
+    expect(screen.container.textContent).toContain("This model works with text only");
+    expect(screen.container.querySelector(".composer__switch-model")).toBeNull();
+  });
+
   it("ties the visually hidden keyboard hint to the field", () => {
     const screen = view();
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");

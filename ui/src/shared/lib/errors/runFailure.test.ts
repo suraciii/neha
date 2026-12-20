@@ -65,13 +65,82 @@ describe("failureCodeOf", () => {
       failureCodeOf(null, "the Provider rejected the credential (HTTP 401): invalid API key"),
     ).toBe("auth_failed");
     expect(failureCodeOf("future_code", "the Provider filtered the reply")).toBe("filtered");
+    expect(
+      failureCodeOf(
+        null,
+        "I could not answer: the Provider rate-limited the call (HTTP 429): slow down",
+      ),
+    ).toBe("rate_limited");
+    expect(
+      failureCodeOf(
+        null,
+        "I could not answer: the Provider could not be reached (dns): host not found",
+      ),
+    ).toBe("provider_unavailable");
+    expect(
+      failureCodeOf(
+        null,
+        "I stopped this run at its next safe point because it reached its Action limit: actions used: 3 (limit: 3).",
+      ),
+    ).toBe("budget_exceeded");
+    expect(
+      failureCodeOf(
+        null,
+        "I stopped this run at its next safe point because it reached its wall-clock limit: 12.500s elapsed (limit: 30.000s).",
+      ),
+    ).toBe("budget_exceeded");
+    expect(
+      failureCodeOf(
+        null,
+        "I could not answer: the monthly Space Model spending limit was reached (resets 2026-12-01); ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model",
+      ),
+    ).toBe("quota_exceeded");
+    expect(
+      failureCodeOf(
+        null,
+        "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model",
+      ),
+    ).toBe("quota_exceeded");
+    expect(
+      failureCodeOf(
+        null,
+        'I could not answer: this Space enforces monthly spending limits, and Model "m1" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models',
+      ),
+    ).toBe("quota_exceeded");
   });
 
   it("leaves a tool, stop, or unknown English failure alone", () => {
     expect(failureCodeOf(null, "the shell exited with code 1")).toBeNull();
     expect(failureCodeOf(null, "the provider rejected the model request")).toBeNull();
+    expect(failureCodeOf(null, "I could not answer: the shell is not reachable")).toBeNull();
     expect(failureCodeOf(null, null)).toBeNull();
     expect(failureCodeOf(null, "")).toBeNull();
+  });
+
+  it("leaves a successful message that quotes a failure phrase alone", () => {
+    // The old loose marker match rewrote ordinary replies that only quoted a
+    // phrase. An anchored sentence match keeps the whole reply as written.
+    expect(
+      failureCodeOf(
+        null,
+        'When the Model has nothing to say it replies "The Model returned an empty reply."',
+      ),
+    ).toBeNull();
+    expect(
+      failureCodeOf(
+        null,
+        'A Model with "has no configured price" cannot be billed for a Space limit.',
+      ),
+    ).toBeNull();
+    expect(
+      failureCodeOf(
+        null,
+        'The guide quotes: "the Provider rate-limited the call (HTTP 429): slow down" as an example.',
+      ),
+    ).toBeNull();
+    expect(
+      failureCodeOf(null, "Earlier I saw: has no configured price in the settings page."),
+    ).toBeNull();
   });
 });
 

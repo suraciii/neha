@@ -1394,6 +1394,54 @@ pub(crate) fn rejects_named_field(error: &ModelError, field: &str) -> bool {
     false
 }
 
+/// The HTTP statuses a Provider answers when it refuses a request parameter.
+///
+/// OpenAI-compatible endpoints answer 400; Zhipu and DashScope answer 422 for
+/// the same kind of refusal (`InvalidParameter`).
+pub(crate) fn refuses_parameter(status: u16) -> bool {
+    matches!(status, 400 | 422)
+}
+
+/// Whether a rejected request says the Provider refuses the `tool_choice`
+/// control.
+///
+/// The generic field rejection covers an endpoint that names the field with a
+/// protocol refusal phrase. Compatible Providers word it their own way, so the
+/// raw body is read for those spellings as well: DashScope's `InvalidParameter`
+/// code beside the field, Zhipu's `only 'auto' is supported`, and a message
+/// saying what `tool_choice` must be. Each still has to name the control.
+pub(crate) fn rejects_tool_choice(error: &ModelError) -> bool {
+    if rejects_named_field(error, "tool_choice") {
+        return true;
+    }
+    let ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let body = body.to_ascii_lowercase();
+    if !body.contains("tool_choice") {
+        return false;
+    }
+
+    [
+        "invalidparameter",
+        "only 'auto' is supported",
+        "tool_choice must be",
+    ]
+    .iter()
+    .any(|marker| body.contains(marker))
+}
+
+/// Whether the Messages hold a tool round: an assistant call or its result.
+///
+/// A strict endpoint refuses a tool Message or a `tool_calls` turn when the
+/// request defines no tools, so a retry that keeps these Messages keeps the
+/// tool table too and drops only the control it refused.
+pub(crate) fn carries_tool_round(messages: &[ChatMessage]) -> bool {
+    messages
+        .iter()
+        .any(|message| message.role == ChatRole::Tool || !message.tool_calls.is_empty())
+}
+
 /// A Model call failed.
 /// Names a Provider protocol for a metric label.
 fn protocol_label(protocol: ProviderProtocol) -> &'static str {
@@ -1782,6 +1830,84 @@ mod tests {
         });
 
         (format!("http://{addr}/v1"), task)
+    }
+
+    #[test]
+    fn a_tool_choice_refusal_is_read_from_the_protocol_fields_or_the_providers_wording() {
+        use super::{carries_tool_round, refuses_parameter, rejects_tool_choice};
+
+        let rejection = |status, body: serde_json::Value| ModelError::Request {
+            status,
+            detail: body.to_string(),
+            body: body.to_string(),
+        };
+        // An OpenAI-compatible endpoint names the field with a protocol phrase.
+        assert!(rejects_tool_choice(&rejection(
+            400,
+            json!({"error": {"param": "tool_choice", "message": "Unsupported parameter"}})
+        )));
+        // DashScope answers 422 with its own code beside the field.
+        assert!(rejects_tool_choice(&rejection(
+            422,
+            json!({"error": {
+                "code": "InvalidParameter",
+                "message": "The parameter `tool_choice` specified in the request is not valid",
+                "request_id": "req-1",
+            }})
+        )));
+        // Zhipu only accepts `auto`.
+        assert!(rejects_tool_choice(&rejection(
+            400,
+            json!({"error": {"code": "1214", "message": "tool_choice only 'auto' is supported"}})
+        )));
+        assert!(rejects_tool_choice(&rejection(
+            422,
+            json!({"message": "tool_choice must be one of: auto"})
+        )));
+        // Another parameter's refusal, or a body that never names the control,
+        // keeps the request as it is.
+        assert!(!rejects_tool_choice(&rejection(
+            422,
+            json!({"error": {"code": "InvalidParameter", "message": "`max_tokens` is not valid"}})
+        )));
+        assert!(!rejects_tool_choice(&rejection(
+            400,
+            json!({"error": {"code": "InvalidParameter", "message": "bad request"}})
+        )));
+        assert!(
+            !rejects_tool_choice(&rejection(
+                400,
+                json!({"error": {"message": "the tool_choice value is fine"}})
+            )),
+            "a body that names the control without a refusal phrase keeps the request"
+        );
+        assert!(!rejects_tool_choice(&ModelError::ContextTooLarge));
+        assert!(!rejects_tool_choice(&ModelError::Provider(
+            "tool_choice must be auto".to_owned()
+        )));
+
+        assert!(refuses_parameter(400) && refuses_parameter(422));
+        assert!(!refuses_parameter(404) && !refuses_parameter(500));
+
+        let plain = vec![ChatMessage::new(ChatRole::User, "hello")];
+        assert!(!carries_tool_round(&plain));
+        assert!(!carries_tool_round(&[ChatMessage::new(
+            ChatRole::Assistant,
+            "text"
+        )]));
+        let called = ChatMessage::assistant_calls(
+            Some("calling".to_owned()),
+            vec![ChatToolCall {
+                id: "call-1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        );
+        assert!(carries_tool_round(&[plain[0].clone(), called]));
+        assert!(carries_tool_round(&[
+            plain[0].clone(),
+            ChatMessage::tool_result("call-1", "ok")
+        ]));
     }
 
     #[test]

@@ -124,6 +124,10 @@ pub fn cache_key_for_run(state: neha_record::state::StateRef<'_>, run: Id) -> Op
 /// replaces the oldest span, and the request reads the summary and the text
 /// after the cut. A conversation with no span to cut, or one whose summary
 /// failed, keeps its whole history: the run goes on either way.
+///
+/// The compaction is Model work a stopped Run must neither start nor finish:
+/// a stop that lands while it runs ends the flush or the summary where it is,
+/// and nothing is recorded for the Run the User already ended.
 #[allow(clippy::too_many_arguments)]
 pub async fn compact_history(
     store: &ProjectedStore,
@@ -139,6 +143,8 @@ pub async fn compact_history(
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return (history, history_cursors);
     }
+    // The stop command signals this channel after it records the Run's end.
+    let (_cancel_hold, mut cancel) = log.runs().hold_cancel(pending.run);
     let Some(threshold) =
         neha_loop::context_threshold(pending.model.context_limit, pending.model.max_output)
     else {
@@ -208,30 +214,46 @@ pub async fn compact_history(
     let Some(plan) = plan else {
         return (history, history_cursors);
     };
-    // This run attempts one compaction. A summary that fails after a flush
-    // that wrote notes leaves the notes in the record and the run with its
-    // original history: the loop does not flush the same cut again.
+    // A stop that landed while the plan was read starts no Model work. This
+    // run attempts one compaction: a summary that fails after a flush that
+    // wrote notes leaves the notes in the record and the run with its
+    // original history; the loop does not flush the same cut again.
+    if cancel.is_cancelled() {
+        return (history, history_cursors);
+    }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     // The silent turn writes notes first when the Run has not read untrusted
-    // external tool output, so the summary can count on them.
+    // external tool output, so the summary can count on them. A stop that
+    // lands while the turn is in flight ends it, and its notes are not written.
     if !tainted {
-        log.write_notes(
-            compactor,
-            &history,
-            &offered.tools,
-            &offered.mcp.prompt_catalog(),
-        )
-        .await;
+        let conversation = log
+            .flushed_conversation(&history, &offered.mcp.prompt_catalog())
+            .await;
+        let notes = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return (history, history_cursors),
+            notes = compactor.flush(&conversation, &offered.tools) => notes,
+        };
+        if cancel.is_cancelled() {
+            return (history, history_cursors);
+        }
+        log.write_flushed_notes(notes).await;
     }
     // The summary reuses the Run's own system prompt, offered tools, and the
-    // Messages before the cut, then appends its instruction.
-    let Some(summary) = compactor
-        .summarize(Some(&system), &plan.span, &offered.tools)
-        .await
-    else {
+    // Messages before the cut, then appends its instruction. A stop that lands
+    // while it is in flight ends it: the Run the User ended gets no compaction.
+    let summary = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return (history, history_cursors),
+        summary = compactor.summarize(Some(&system), &plan.span, &offered.tools) => summary,
+    };
+    let Some(summary) = summary else {
         return (history, history_cursors);
     };
+    if cancel.is_cancelled() {
+        return (history, history_cursors);
+    }
     if let Err(error) = log
         .record_compaction(plan.thread, plan.up_to_seq, summary)
         .await

@@ -847,15 +847,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
-    if (
+    const shownByStream = props.status.failed() ? new Set(current.map((entry) => entry.run)) : null;
+    const list =
       held !== null &&
       expandedActivityRun() === held.run &&
       heldAnchorId() === null &&
       !current.some((entry) => entry.run === held.run)
-    ) {
-      return [...current, held];
-    }
-    return current;
+        ? [...current, held]
+        : current;
+    // The failed main Run already sits in the stream through CurrentActivity;
+    // the live strip keeps only work that is still able to run.
+    return shownByStream === null ? list : list.filter((entry) => !shownByStream.has(entry.run));
   };
 
   function anchoredArticle(run: string): HTMLElement | null {
@@ -1298,10 +1300,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (!isBot() || message.run === null) return message.text;
               const runActivity = activities().find((entry) => entry.run === message.run);
               if (runActivity && !runActivity.failed) return message.text;
-              const code =
+              // A failed Run can keep the prose its Model generated before
+              // the failure. Only the failure sentence itself is replaced;
+              // kept prose stays the Message it is.
+              if (
                 runActivity?.failed &&
                 runActivity.error !== null &&
-                message.text === runActivity.error
+                message.text !== runActivity.error
+              ) {
+                return message.text;
+              }
+              const code =
+                runActivity?.failed && runActivity.error !== null
                   ? failureCodeOf(runActivity.errorCode, runActivity.error)
                   : failureCodeOf(undefined, message.text);
               return code === null ? message.text : t(failureKey(code));

@@ -78,7 +78,10 @@ impl ResolvedModel {
 /// An exact entry keeps its vendor and values. A conservative fallback (a
 /// normalized id in the preferred vendor or another vendor's entry for the
 /// same normalized Model id) carries only values the matching entries agree
-/// on, so a conflicting catalog never invents capability or limits.
+/// on, so a conflicting catalog never invents capability or limits. A
+/// cross-vendor fallback borrows only the Model's capabilities and context or
+/// output limits; another vendor's status, release date, and pricing stay
+/// unset because they describe that vendor's listing, not the Model.
 #[derive(Clone, Debug)]
 struct CatalogMetadata {
     vendor: String,
@@ -121,6 +124,7 @@ impl CatalogMetadata {
         name: &str,
         candidates: &[&CatalogModel],
         protocol: ProviderProtocol,
+        cross_vendor: bool,
     ) -> Option<Self> {
         if candidates.is_empty() {
             return None;
@@ -143,10 +147,15 @@ impl CatalogMetadata {
         );
         let thinking =
             unanimous(candidates.iter().map(|model| model.thinking_for(protocol))).flatten();
-        let status = unanimous(candidates.iter().map(|model| model.status.clone())).flatten();
-        let release_date =
-            unanimous(candidates.iter().map(|model| model.release_date.clone())).flatten();
-        let pricing = unanimous(candidates.iter().map(|model| model.pricing.clone())).flatten();
+        let (status, release_date, pricing) = if cross_vendor {
+            (None, None, None)
+        } else {
+            (
+                unanimous(candidates.iter().map(|model| model.status.clone())).flatten(),
+                unanimous(candidates.iter().map(|model| model.release_date.clone())).flatten(),
+                unanimous(candidates.iter().map(|model| model.pricing.clone())).flatten(),
+            )
+        };
         Some(Self {
             vendor: vendor.to_owned(),
             model: name.to_owned(),
@@ -285,7 +294,7 @@ fn lookup_catalog_model(
             .filter(|model| normalized_model_id(&model.id) == wanted)
             .collect();
         if !normalized.is_empty() {
-            return CatalogMetadata::fallback(vendor, name, &normalized, protocol);
+            return CatalogMetadata::fallback(vendor, name, &normalized, protocol, false);
         }
         let undated: Vec<&CatalogModel> = provider
             .models
@@ -293,7 +302,7 @@ fn lookup_catalog_model(
             .filter(|model| base_model_id(&model.id) == base)
             .collect();
         if !undated.is_empty() {
-            return CatalogMetadata::fallback(vendor, name, &undated, protocol);
+            return CatalogMetadata::fallback(vendor, name, &undated, protocol, false);
         }
     }
     let normalized: Vec<&CatalogModel> = catalog
@@ -302,7 +311,7 @@ fn lookup_catalog_model(
         .filter(|model| normalized_model_id(&model.id) == wanted)
         .collect();
     if !normalized.is_empty() {
-        return CatalogMetadata::fallback(vendor, name, &normalized, protocol);
+        return CatalogMetadata::fallback(vendor, name, &normalized, protocol, true);
     }
     let undated: Vec<&CatalogModel> = catalog
         .providers()
@@ -310,7 +319,7 @@ fn lookup_catalog_model(
         .filter(|model| base_model_id(&model.id) == base)
         .collect();
     if !undated.is_empty() {
-        return CatalogMetadata::fallback(vendor, name, &undated, protocol);
+        return CatalogMetadata::fallback(vendor, name, &undated, protocol, true);
     }
     None
 }
@@ -3495,6 +3504,102 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_cross_vendor_metadata_fallback_borrows_only_capabilities_and_limits() {
+        let catalog: super::Catalog = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "deepseek": {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": null,
+                    "env": [],
+                    "doc": null,
+                    "models": {
+                        "deepseek-v5-1": {
+                            "id": "deepseek-v5-1",
+                            "name": "DeepSeek V5.1",
+                            "reasoning": true,
+                            "tool_call": true,
+                            "reads_images": true,
+                            "context_limit": 128000,
+                            "context_limit_stated": true,
+                            "max_output": 16384,
+                            "max_output_stated": true,
+                            "reasoning_options": [],
+                            "release_date": "2026-01-02",
+                            "status": "beta",
+                            "pricing": {"input": 150000, "output": 600000}
+                        }
+                    }
+                },
+                "reseller": {
+                    "id": "reseller",
+                    "name": "Reseller",
+                    "npm": "@ai-sdk/openai-compatible",
+                    "api": null,
+                    "env": [],
+                    "doc": null,
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "id": "deepseek-v4.1-flash",
+                            "name": "DeepSeek V4.1 Flash",
+                            "reasoning": true,
+                            "tool_call": true,
+                            "reads_images": true,
+                            "context_limit": 1000000,
+                            "context_limit_stated": true,
+                            "max_output": 384000,
+                            "max_output_stated": true,
+                            "reasoning_options": [],
+                            "release_date": "2026-09-10",
+                            "status": "deprecated",
+                            "pricing": {"input": 200000, "output": 800000}
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("the synthetic catalog deserializes");
+
+        let local = lookup_catalog_model(
+            Some(&catalog),
+            Some("deepseek"),
+            "deepseek-v5.1",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the same-vendor normalized fallback");
+        assert!(!local.exact);
+        assert_eq!(local.status.as_deref(), Some("beta"));
+        assert_eq!(local.release_date.as_deref(), Some("2026-01-02"));
+        assert_eq!(
+            local
+                .pricing
+                .as_ref()
+                .map(|pricing| (pricing.input, pricing.output)),
+            Some((150_000, 600_000))
+        );
+
+        let cross = lookup_catalog_model(
+            Some(&catalog),
+            Some("deepseek"),
+            "deepseek-v4.1-flash",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the cross-vendor fallback");
+        assert!(!cross.exact);
+        assert!(cross.reads_images);
+        assert!(cross.tools);
+        assert_eq!(cross.context_limit, Some(1_000_000));
+        assert_eq!(cross.max_output, Some(384_000));
+        assert_eq!(cross.status, None, "a reseller's status is not borrowed");
+        assert_eq!(
+            cross.release_date, None,
+            "a reseller's release date is not borrowed"
+        );
+        assert_eq!(cross.pricing, None, "a reseller's pricing is not borrowed");
     }
 
     fn model(name: &str, release_date: Option<&str>) -> ResolvedModel {

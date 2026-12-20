@@ -485,6 +485,54 @@ describe("App run activity", () => {
     expect(element(view, ".activity__reason").textContent).not.toContain("HTTP 401");
   });
 
+  it("keeps a truncated reply's prose even when it quotes the failure sentence", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    const partial =
+      "Here is the kept prose; it mentions the Provider cut the reply at its output limit.";
+    failRun(
+      "r1",
+      { id: "m2", text: partial },
+      "I could not answer: the Provider cut the reply at its output limit",
+      "truncated",
+    );
+    await waitFor(() => expect(title(view)).toBe("Failed"));
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
+    const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
+      (node) => node.textContent ?? "",
+    );
+    expect(texts).toEqual(["please work", partial]);
+  });
+
+  it("leaves a successful reply that quotes failure phrases as written", async () => {
+    workingChat();
+    const quoted =
+      'The log said "The Model returned an empty reply." and "has no configured price" as examples.';
+    space.messages.push({
+      id: "m2",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: quoted,
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+    });
+    const view = await openChat();
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".chat__text")).map(
+          (node) => node.textContent ?? "",
+        ),
+      ).toEqual(["please work", quoted]),
+    );
+  });
+
   it("keeps an open L1 panel completed instead of closing it", async () => {
     workingChat();
     const view = await openChat();

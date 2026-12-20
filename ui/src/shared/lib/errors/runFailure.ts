@@ -54,46 +54,210 @@ export function failureKey(code: RunFailureCode): MessageKey {
   return FAILURE_KEYS[code];
 }
 
-// Historical records carry only the English failure text. Matching its known
-// phrases gives a Chinese reader the same explanation a coded failure gets,
-// while an unknown failure, such as a tool's own error, stays untouched.
-const LEGACY_FAILURE_MARKERS: readonly [RunFailureCode, readonly string[]][] = [
-  ["truncated", ["the provider cut the reply at its output limit"]],
-  ["filtered", ["the provider filtered the reply"]],
-  ["stream_ended", ["the provider closed the stream before the reply was complete"]],
-  ["empty_reply", ["the model returned an empty reply"]],
-  ["context_too_long", ["the request is larger than the model's context"]],
-  ["rate_limited", ["the provider rate-limited the call"]],
-  ["auth_failed", ["the provider rejected the credential"]],
-  [
-    "provider_unavailable",
-    [
-      "the provider failed (http",
-      "the provider could not be reached",
-      "the provider reported an error",
-      "the provider's reply did not fit the protocol",
-      "the deployment's hosted model service is temporarily unavailable",
-    ],
-  ],
-  ["request_rejected", ["the provider rejected the request"]],
-  ["budget_exceeded", ["i stopped this run at its next safe point because it reached its"]],
-  [
-    "quota_exceeded",
-    [
-      "spending limit is reached",
-      "spending limit was reached",
-      "hosted model credit is exhausted",
-      "hosted model access is suspended",
-      "hosted models are paused",
-      "cannot verify space spending quota",
-      "has no configured price",
-    ],
-  ],
+// Historical records carry only the English failure text the Space wrote.
+// Those fixed sentences are matched whole, with only the values the Space
+// itself put in fixed positions (an HTTP status, a transport kind, a budget
+// count, a quota amount or date), so a successful reply that mentions one of
+// the phrases inside its own prose is never rewritten. This mirrors the
+// record's own `legacy_error_code` rule so a hot answer and a cold read name
+// the same failure class.
+const HTTP_FAILURE_LEADS: readonly [string, RunFailureCode][] = [
+  ["the Provider rate-limited the call (HTTP ", "rate_limited"],
+  ["the Provider rejected the credential (HTTP ", "auth_failed"],
+  ["the Provider rejected the request (HTTP ", "request_rejected"],
+  ["the Provider failed (HTTP ", "provider_unavailable"],
 ];
+
+const FIXED_QUOTA_REFUSALS: ReadonlySet<string> = new Set([
+  "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator",
+  "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later",
+  "cannot verify Space spending quota right now; please try again",
+]);
+
+const TRANSPORT_KINDS: readonly string[] = [
+  "dns",
+  "connection_refused",
+  "tls",
+  "timeout",
+  "policy",
+  "stream",
+  "other",
+];
+
+const LEADING_DIGITS = /^[0-9]+/;
+
+function takeDigits(text: string): [digits: string, rest: string] | null {
+  const match = LEADING_DIGITS.exec(text);
+  if (!match) return null;
+  return [match[0], text.slice(match[0].length)];
+}
+
+function hasLeadingZero(digits: string): boolean {
+  return digits.length > 1 && digits.startsWith("0");
+}
+
+// Whether a Provider failure sentence continues `({status}): {detail}` with a
+// numeric status and a non-empty detail to its end.
+function statusDetail(rest: string): boolean {
+  const split = rest.indexOf("): ");
+  if (split < 0) return false;
+  const status = rest.slice(0, split);
+  const detail = rest.slice(split + 3);
+  return status.length > 0 && /^[0-9]+$/.test(status) && detail.length > 0;
+}
+
+// Splits one duration the Run budget writes (`30s`, `1.500s`) from the rest
+// of a sentence.
+function takeDuration(text: string): string | null {
+  const seconds = takeDigits(text);
+  if (!seconds) return null;
+  const [digits, afterSeconds] = seconds;
+  if (hasLeadingZero(digits)) return null;
+  let rest = afterSeconds;
+  if (rest.startsWith(".")) {
+    const millis = takeDigits(rest.slice(1));
+    if (!millis || millis[0].length !== 3) return null;
+    rest = millis[1];
+  }
+  return rest.startsWith("s") ? rest.slice(1) : null;
+}
+
+// Splits one amount of Model spending the quota gate writes (`$1.2345`)
+// from the rest of a sentence.
+function takeMoney(text: string): string | null {
+  if (!text.startsWith("$")) return null;
+  const dollars = takeDigits(text.slice(1));
+  if (!dollars) return null;
+  const [whole, afterWhole] = dollars;
+  if (hasLeadingZero(whole)) return null;
+  if (!afterWhole.startsWith(".")) return null;
+  const fraction = takeDigits(afterWhole.slice(1));
+  if (!fraction) return null;
+  const [cents, rest] = fraction;
+  if (cents.length < 2 || cents.length > 6) return null;
+  return rest;
+}
+
+// Splits one calendar date the quota gate writes (`2026-12-01`) from the rest
+// of a sentence.
+function takeDate(text: string): string | null {
+  const year = takeDigits(text);
+  if (!year || !year[1].startsWith("-")) return null;
+  const month = takeDigits(year[1].slice(1));
+  if (!month || !month[1].startsWith("-")) return null;
+  const day = takeDigits(month[1].slice(1));
+  if (!day) return null;
+  if (year[0].length !== 4 || month[0].length !== 2 || day[0].length !== 2) return null;
+  return day[1];
+}
+
+function providerUnavailable(text: string): boolean {
+  const reached = "the Provider could not be reached (";
+  if (text.startsWith(reached)) {
+    const rest = text.slice(reached.length);
+    for (const kind of TRANSPORT_KINDS) {
+      const prefix = `${kind}): `;
+      if (rest.startsWith(prefix) && rest.length > prefix.length) return true;
+    }
+  }
+  const reported = "the Provider reported an error: ";
+  return text.startsWith(reported) && text.length > reported.length;
+}
+
+function budgetExceeded(text: string): boolean {
+  const stopped = "I stopped this run at its next safe point because it reached its ";
+  if (!text.startsWith(stopped)) return false;
+  const rest = text.slice(stopped.length);
+  const actionLead = "Action limit: actions used: ";
+  if (rest.startsWith(actionLead)) {
+    const used = takeDigits(rest.slice(actionLead.length));
+    if (!used || hasLeadingZero(used[0]) || !used[1].startsWith(" (limit: ")) return false;
+    const limit = takeDigits(used[1].slice(" (limit: ".length));
+    return limit !== null && limit[1] === ")." && !hasLeadingZero(limit[0]);
+  }
+  const clockLead = "wall-clock limit: ";
+  if (!rest.startsWith(clockLead)) return false;
+  const elapsed = takeDuration(rest.slice(clockLead.length));
+  if (elapsed === null || !elapsed.startsWith(" elapsed (limit: ")) return false;
+  const limit = takeDuration(elapsed.slice(" elapsed (limit: ".length));
+  return limit === ").";
+}
+
+function quotaExceeded(text: string): boolean {
+  const ownerAdmin =
+    "; ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+  const memberAdmin =
+    "; ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
+  const operator =
+    "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+  const unpriced =
+    '" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models';
+  const ownerLimit = "your monthly Space Model spending limit is reached (";
+  if (text.startsWith(ownerLimit)) {
+    const spent = takeMoney(text.slice(ownerLimit.length));
+    if (spent === null || !spent.startsWith(" / ")) return false;
+    const limit = takeMoney(spent.slice(3));
+    if (limit === null || !limit.startsWith(", resets ")) return false;
+    const date = takeDate(limit.slice(", resets ".length));
+    return date !== null && date.startsWith(")") && date.slice(1) === ownerAdmin;
+  }
+  const otherLimit = "the monthly Space Model spending limit was reached (resets ";
+  if (text.startsWith(otherLimit)) {
+    const date = takeDate(text.slice(otherLimit.length));
+    return date !== null && date.startsWith(")") && date.slice(1) === memberAdmin;
+  }
+  const unpricedLead = 'this Space enforces monthly spending limits, and Model "';
+  if (text.startsWith(unpricedLead)) {
+    const rest = text.slice(unpricedLead.length);
+    const index = rest.indexOf(unpriced);
+    if (index < 0) return false;
+    const name = rest.slice(0, index);
+    const tail = rest.slice(index + unpriced.length);
+    return name.length > 0 && !name.includes('"') && tail.length === 0;
+  }
+  const creditLead = "this Space's Deployment hosted Model credit is exhausted (";
+  if (text.startsWith(creditLead)) {
+    const spent = takeMoney(text.slice(creditLead.length));
+    if (spent === null || !spent.startsWith(" / ")) return false;
+    const total = takeMoney(spent.slice(3));
+    return total === operator;
+  }
+  return false;
+}
+
+function legacyFailureCode(failure: string): RunFailureCode | null {
+  const text = failure.startsWith("I could not answer: ")
+    ? failure.slice("I could not answer: ".length)
+    : failure;
+  switch (text) {
+    case "The Model returned an empty reply.":
+    case "the Model returned an empty reply":
+      return "empty_reply";
+    case "the Provider cut the reply at its output limit":
+      return "truncated";
+    case "the Provider filtered the reply":
+      return "filtered";
+    case "the Provider closed the stream before the reply was complete":
+      return "stream_ended";
+    case "the request is larger than the Model's context":
+      return "context_too_long";
+    case "the Provider's reply did not fit the protocol":
+    case "the Deployment's hosted Model service is temporarily unavailable; ask your Deployment Operator to check upstream status":
+      return "provider_unavailable";
+  }
+  if (FIXED_QUOTA_REFUSALS.has(text)) return "quota_exceeded";
+  for (const [lead, code] of HTTP_FAILURE_LEADS) {
+    if (text.startsWith(lead) && statusDetail(text.slice(lead.length))) return code;
+  }
+  if (providerUnavailable(text)) return "provider_unavailable";
+  if (budgetExceeded(text)) return "budget_exceeded";
+  if (quotaExceeded(text)) return "quota_exceeded";
+  return null;
+}
 
 /**
  * The stable failure class for a Run, preferring the record's own code and
- * falling back to the known English failure text of an older record.
+ * falling back to the fixed English failure sentences of an older record.
  */
 export function failureCodeOf(
   errorCode: string | null | undefined,
@@ -102,12 +266,8 @@ export function failureCodeOf(
   if (errorCode && (KNOWN_FAILURE_CODES as readonly string[]).includes(errorCode)) {
     return errorCode as RunFailureCode;
   }
-  const text = (failure ?? "").toLowerCase();
-  if (text === "") return null;
-  for (const [code, markers] of LEGACY_FAILURE_MARKERS) {
-    if (markers.some((marker) => text.includes(marker))) return code;
-  }
-  return null;
+  if (!failure) return null;
+  return legacyFailureCode(failure);
 }
 
 const MODEL_FAILURE_MARKERS = [

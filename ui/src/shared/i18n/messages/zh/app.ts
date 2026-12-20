@@ -805,9 +805,9 @@ const app: Record<AppKey, string> = {
   "chat.approval.reason.firstUseOnceNamed":
     "{name} 将在 {computer} 上直接读写文件和运行命令。本次确认仅生效一次。",
   "chat.approval.reason.firstUseReadOnly":
-    "{name} 首次访问这台电脑（本次仅查看内容）。如果选择始终允许，之后它会在这台电脑上自主读写文件和运行命令。",
+    "{name} 首次访问这台电脑（本次仅查看内容）。允许后，它可在这台电脑上读写文件和运行命令。",
   "chat.approval.reason.firstUseReadOnlyNamed":
-    "{name} 首次访问 {computer}（本次仅查看内容）。如果选择始终允许，之后它会在 {computer} 上自主读写文件和运行命令。",
+    "{name} 首次访问 {computer}（本次仅查看内容）。允许后，它可在这台电脑上读写文件和运行命令。",
   "chat.approval.reason.firstUseReadOnlyOnce":
     "{name} 首次访问这台电脑（本次仅查看内容）。本次确认仅生效一次。",
   "chat.approval.reason.firstUseReadOnlyOnceNamed":

@@ -2057,6 +2057,7 @@ mod tests {
             usage: None,
             usage_seq: seq(3),
             error: None,
+            error_code: None,
             approval: None,
             vault_request: None,
             question: None,

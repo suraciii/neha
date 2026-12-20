@@ -11,8 +11,9 @@ use serde_json::Value;
 
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
-    Reasoning, ReasoningCapture, Usage, image_data_url, protocol_wire, provider_error,
-    rejects_named_field, rejects_parameter, says_input_too_long, send_response,
+    Reasoning, ReasoningCapture, Usage, carries_tool_round, image_data_url, protocol_wire,
+    provider_error, refuses_parameter, rejects_named_field, rejects_parameter, rejects_tool_choice,
+    says_input_too_long, send_response,
 };
 
 pub(super) async fn openai_responses(
@@ -45,7 +46,7 @@ pub(super) async fn openai_responses(
         .await
         {
             Ok(response) => break response,
-            Err((Some(status), error)) if status == reqwest::StatusCode::BAD_REQUEST => {
+            Err((Some(status), error)) if refuses_parameter(status.as_u16()) => {
                 // Drop only the fields this endpoint names; the successful
                 // stream has not been touched.
                 let rejected_summary = include_summary
@@ -53,8 +54,7 @@ pub(super) async fn openai_responses(
                     && rejects_reasoning_summary(&error);
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
-                let rejected_tools =
-                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 if !rejected_summary && !rejected_cache_key && !rejected_tools {
                     return Err(error);
                 }
@@ -367,9 +367,15 @@ fn responses_body<'a>(
             parameters: &tool.parameters,
         })
         .collect();
-    // A private call that an endpoint refused gets no tools at all: sending
-    // them back without `tool_choice: none` would let the Model call one.
+    // A private call that an endpoint refused keeps its tools off: without
+    // `tool_choice: none` the Model could call one. The tool table leaves the
+    // request only when no input item carries a tool round (`function_call`
+    // or `function_call_output`), because a strict endpoint refuses those
+    // beside an empty table; otherwise only the control goes, and the
+    // instruction not to call a tool and the caller's refusal of any returned
+    // call stand guard.
     let tools_off = request.disable_tools && !request.tools.is_empty();
+    let drop_tools = tools_off && !include_disabled_tools && !carries_tool_round(&request.messages);
     ResponsesBody {
         model: request.model,
         instructions: if system.is_empty() {
@@ -378,11 +384,7 @@ fn responses_body<'a>(
             Some(system)
         },
         input: normalized.into_iter().flatten().collect(),
-        tools: if tools_off && !include_disabled_tools {
-            Vec::new()
-        } else {
-            tools
-        },
+        tools: if drop_tools { Vec::new() } else { tools },
         tool_choice: (tools_off && include_disabled_tools).then_some("none"),
         prompt_cache_key: if include_cache_key {
             request.cache_key.as_deref()

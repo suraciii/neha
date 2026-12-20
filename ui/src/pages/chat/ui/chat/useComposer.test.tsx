@@ -10,6 +10,7 @@ import {
   type ComposerContextSlot,
   type ComposerController,
   createComposer,
+  isImageFile,
   type PendingAttachment,
 } from "./useComposer";
 
@@ -890,5 +891,21 @@ describe("the composer's pending attachments", () => {
 
     const second = mountComposer({ bot: namedBot("b1", "p1", "Sage"), keep });
     expect(second.controller.attachments().map((attachment) => attachment.id)).toEqual([kept?.id]);
+  });
+});
+
+describe("isImageFile", () => {
+  it("recognizes common image suffixes when the browser supplies no image MIME", () => {
+    for (const name of ["photo.png", "scan.JPG", "shot.jpeg", "anim.gif", "page.webp"]) {
+      expect(isImageFile(new File(["x"], name, { type: "" })), name).toBe(true);
+      expect(
+        isImageFile(new File(["x"], name, { type: "application/octet-stream" })),
+        `${name} octet-stream`,
+      ).toBe(true);
+    }
+    expect(isImageFile(new File(["x"], "photo.png", { type: "image/png" }))).toBe(true);
+    expect(isImageFile(new File(["x"], "notes.txt", { type: "text/plain" }))).toBe(false);
+    expect(isImageFile(new File(["x"], "notes.txt", { type: "" }))).toBe(false);
+    expect(isImageFile(new File(["x"], "photo.png", { type: "text/plain" }))).toBe(false);
   });
 });

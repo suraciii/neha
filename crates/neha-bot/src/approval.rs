@@ -770,7 +770,7 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
     // A leading `cd <dir> &&` sets the directory for the read-only remainder.
     // The directory takes no option, the separator must be `&&`, and the
     // remainder still passes every segment rule below.
-    let command = strip_leading_cd_prefix(command).unwrap_or(command);
+    let command = strip_leading_cd_prefix(command, style).unwrap_or(command);
     let mut saw_segment = false;
     for segment in command.split([';', '|', '&']) {
         let segment = segment.trim();
@@ -817,14 +817,14 @@ fn has_unquoted_parentheses(command: &str) -> bool {
 /// Only the first statement may be `cd` with one non-option directory, and
 /// only `&&` may join it to the read-only remainder; `;`, `|`, a lone `&`, or
 /// redirection around the `cd` stays refused.
-fn strip_leading_cd_prefix(command: &str) -> Option<&str> {
-    let index = find_unquoted_double_amp(command)?;
+fn strip_leading_cd_prefix(command: &str, style: PathStyle) -> Option<&str> {
+    let index = find_unquoted_double_amp(command, style)?;
     let prefix = command[..index].trim();
     let rest = command[index + 2..].trim();
     if rest.is_empty() || has_unquoted_separator(prefix) {
         return None;
     }
-    let words = shell_words(prefix)?;
+    let words = shell_words(prefix, style)?;
     let [cd, directory] = words.as_slice() else {
         return None;
     };
@@ -858,7 +858,11 @@ fn has_unquoted_separator(text: &str) -> bool {
 }
 
 /// Finds the first `&&` outside quotes.
-fn find_unquoted_double_amp(command: &str) -> Option<usize> {
+///
+/// POSIX shells let a backslash escape the next character outside single
+/// quotes; Windows PowerShell and `cmd.exe` treat it as a literal path
+/// separator, so it never hides a quote or separator there.
+fn find_unquoted_double_amp(command: &str, style: PathStyle) -> Option<usize> {
     let bytes = command.as_bytes();
     let mut single = false;
     let mut double = false;
@@ -873,7 +877,7 @@ fn find_unquoted_double_amp(command: &str) -> Option<usize> {
             continue;
         }
         if double {
-            if byte == b'\\' {
+            if byte == b'\\' && style == PathStyle::Posix {
                 index += 2;
                 continue;
             }
@@ -892,7 +896,7 @@ fn find_unquoted_double_amp(command: &str) -> Option<usize> {
                 double = true;
                 index += 1;
             }
-            b'\\' => index += 2,
+            b'\\' if style == PathStyle::Posix => index += 2,
             b'&' if bytes.get(index + 1) == Some(&b'&') => return Some(index),
             _ => index += 1,
         }
@@ -1149,7 +1153,7 @@ fn has_ambiguous_shell_character(command: &str) -> bool {
 /// whole: `fd -xrm` runs a command exactly as `fd -x rm` does. The words are
 /// split with shell quoting removed, so `find '-delete'` is the same command.
 fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
-    let Some(words) = shell_words(segment) else {
+    let Some(words) = shell_words(segment, style) else {
         return false;
     };
     let Some((command, args)) = words.split_first() else {
@@ -1162,12 +1166,28 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
     if command == "neha" {
         return read_only_neha_cli(&args);
     }
-    // Windows PowerShell's directory listing is read-only with its safe
-    // parameters; `cmd.exe` aliases and unknown parameters stay refused.
+    // Windows PowerShell's directory listing (including the `ls` alias) is
+    // read-only with its safe parameters; `cmd.exe` switches and unknown
+    // parameters stay refused.
     if style == PathStyle::Windows
-        && (command.eq_ignore_ascii_case("get-childitem") || command.eq_ignore_ascii_case("dir"))
+        && (command.eq_ignore_ascii_case("get-childitem")
+            || command.eq_ignore_ascii_case("dir")
+            || command.eq_ignore_ascii_case("ls"))
     {
         return powershell_directory_list_is_read_only(&args);
+    }
+    if style == PathStyle::Windows {
+        // PowerShell parses single-dash words as parameter names on its
+        // cmdlets and aliases, and resolves `where` to `Where-Object`. Only
+        // the directory-listing branch above has a parameter allowlist, so
+        // every other PowerShell switch and `where` fail closed.
+        if command.eq_ignore_ascii_case("where")
+            || args
+                .iter()
+                .any(|arg| arg.starts_with('-') && !arg.starts_with("--"))
+        {
+            return false;
+        }
     }
     if !READ_ONLY_COMMANDS.contains(&command) {
         return false;
@@ -1259,9 +1279,10 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
 
 /// Returns whether the `neha` CLI subcommand and its arguments are read-only.
 ///
-/// Only the named listing and download forms pass, and each takes its exact
+/// Only the named listing and Page-show forms pass, and each takes its exact
 /// arguments. `/json`-style flags, write commands, and the bare program stay
-/// refused. `page get --out` is refused because it writes to a chosen path.
+/// refused. `page get` writes a file and `file list` does not exist, so both
+/// stay refused.
 fn read_only_neha_cli(args: &[&str]) -> bool {
     let Some((family, rest)) = args.split_first() else {
         return false;
@@ -1271,9 +1292,9 @@ fn read_only_neha_cli(args: &[&str]) -> bool {
     };
     let list_flags = rest.is_empty() || rest == ["--json"];
     match (*family, *subcommand) {
-        ("library", "list") | ("file", "list") => list_flags,
+        ("library", "list") => list_flags,
         ("page", "list") => list_flags || matches!(rest, ["--bot", id] if safe_cli_value(id)),
-        ("page", "get") => rest.is_empty() || matches!(rest, [id] if safe_cli_value(id)),
+        ("page", "show") => matches!(rest, [id] if safe_cli_value(id)),
         _ => false,
     }
 }
@@ -1322,10 +1343,11 @@ fn safe_cli_value(value: &str) -> bool {
 /// Splits one command segment into the words the shell would pass.
 ///
 /// Quotes are removed and a quoted word stays one word, so a flag hidden in
-/// quotes (`find '-delete'`) is checked as the flag it becomes. A backslash
-/// escapes the next character outside single quotes. `None` means the text
-/// cannot be split with certainty, which fails closed.
-fn shell_words(segment: &str) -> Option<Vec<String>> {
+/// quotes (`find '-delete'`) is checked as the flag it becomes. On POSIX a
+/// backslash escapes the next character outside single quotes; on Windows it
+/// is always a literal path separator. `None` means the text cannot be split
+/// with certainty, which fails closed.
+fn shell_words(segment: &str, style: PathStyle) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut current = String::new();
     let mut in_word = false;
@@ -1344,7 +1366,7 @@ fn shell_words(segment: &str) -> Option<Vec<String>> {
         if double {
             match character {
                 '"' => double = false,
-                '\\' => current.push(characters.next()?),
+                '\\' if style == PathStyle::Posix => current.push(characters.next()?),
                 _ => current.push(character),
             }
             continue;
@@ -1358,7 +1380,7 @@ fn shell_words(segment: &str) -> Option<Vec<String>> {
                 double = true;
                 in_word = true;
             }
-            '\\' => {
+            '\\' if style == PathStyle::Posix => {
                 current.push(characters.next()?);
                 in_word = true;
             }
@@ -3782,6 +3804,62 @@ mod read_tests {
     }
 
     #[test]
+    fn windows_backslashes_are_path_separators_not_escapes() {
+        // A Windows backslash is a literal path separator, not the POSIX
+        // escape that would fold a space into the preceding word and hide the
+        // flag or command that follows.
+        for command in [
+            r"fd .\ -x calc.exe",
+            r"find .\ -delete",
+            r"rg foo\ --pre=calc.exe .",
+            r"env a=b\ calc.exe",
+            r"Get-ChildItem C:\Users\ -OutFile out.txt",
+            r#"fd "a\" -x calc.exe \"""#,
+            r"Get-ChildItem C:\Users\ -OutVariable leaked",
+            r"Get-ChildItem C:\Users\ -Wait",
+            r"cat notes.txt -OutVariable leaked",
+            r"pwd -Wait",
+            "where notes.txt",
+            "WHERE notes.txt",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must refuse {command:?}"
+            );
+        }
+        for command in [
+            r#"Get-ChildItem "C:\Users\""#,
+            r"Get-ChildItem C:\Users\",
+            r#"cd "C:\Users\" && dir"#,
+            r#"cd "C:\Users\" && ls"#,
+            r#"ls "C:\Program Files\""#,
+            r"ls C:\Users -Name",
+            r"dir C:\Users",
+        ] {
+            assert!(
+                super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must allow the trailing-backslash path in {command:?}"
+            );
+        }
+        // POSIX behavior is unchanged: an unquoted backslash still makes the
+        // pipeline ambiguous and fails closed.
+        for command in [
+            r"fd .\ -x calc.exe",
+            r"find .\ -delete",
+            r"rg foo\ --pre=calc.exe .",
+            r"env a=b\ calc.exe",
+            r"Get-ChildItem C:\Users\ -OutFile out.txt",
+            r#"fd "a\" -x calc.exe \"""#,
+            r#"Get-ChildItem "C:\Users\""#,
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "POSIX keeps refusing {command:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_read_only_shell_command_refuses_unicode_quotes_dashes_and_controls() {
         // PowerShell treats the Unicode quotation marks as quotes and POSIX
         // shells treat the Unicode dashes as option prefixes, so every
@@ -3980,12 +4058,10 @@ mod read_tests {
         for command in [
             "neha library list",
             "neha library list --json",
-            "neha file list",
             "neha page list",
             "neha page list --json",
             "neha page list --bot 0195a3c4-7b1e-7000-8000-000000000001",
-            "neha page get 0195a3c4-7b1e-7000-8000-000000000001",
-            "neha page get",
+            "neha page show 0195a3c4-7b1e-7000-8000-000000000001",
         ] {
             assert!(
                 super::is_read_only_shell_command(command),
@@ -3997,12 +4073,21 @@ mod read_tests {
             "neha library",
             "neha library pin --page 0195a3c4-7b1e-7000-8000-000000000001",
             "neha library list --bad",
+            "neha file list",
             "neha file get 0195a3c4-7b1e-7000-8000-000000000001",
             "neha page save --file page.html --title Report",
+            "neha page get",
+            "neha page get 0195a3c4-7b1e-7000-8000-000000000001",
             "neha page get --out report.html",
             "neha page get a b",
+            "neha page show",
+            "neha page show 0195a3c4-7b1e-7000-8000-000000000001 extra",
+            "neha page show -x",
+            "neha page show --json 0195a3c4-7b1e-7000-8000-000000000001",
             "neha page list --bot",
             "neha page list --bot -x",
+            "neha page list --target elsewhere",
+            "neha library list --target elsewhere",
             "neha library list; rm -rf /",
             "neha library list > out.txt",
             "sudo neha library list",
@@ -4068,6 +4153,9 @@ mod read_tests {
             r"dir C:\Users",
             r#"dir -Name "C:\Program Files""#,
             "dir",
+            r"ls C:\Users",
+            r"ls -Name C:\Users",
+            r#"ls "C:\Users\""#,
         ] {
             assert!(
                 super::is_read_only_shell_command_for(command, PathStyle::Windows),
@@ -4083,6 +4171,11 @@ mod read_tests {
             "Get-ChildItem @args",
             r"Get-ChildItem 'C:\Users'",
             "Get-ChildItem -Recurse; rm -rf /",
+            "ls -la",
+            "ls -OutFile out.txt",
+            "ls -OutVariable leaked",
+            "ls -Wait C:\\Users",
+            "where foo",
         ] {
             assert!(
                 !super::is_read_only_shell_command_for(command, PathStyle::Windows),
@@ -4105,11 +4198,28 @@ mod read_tests {
             )
         };
         assert!(read_only(r"Get-ChildItem C:\Users", PathStyle::Windows).is_empty());
+        assert!(read_only(r#"Get-ChildItem "C:\Users\""#, PathStyle::Windows).is_empty());
+        assert!(read_only(r#"cd "C:\Users\" && dir"#, PathStyle::Windows).is_empty());
         assert_eq!(
             read_only(r"Get-ChildItem C:\Users", PathStyle::Posix),
             vec![super::Caution::NotUndoable],
             "the same word is not a POSIX read-only command"
         );
+        for command in [
+            r"fd .\ -x calc.exe",
+            r"find .\ -delete",
+            r"rg foo\ --pre=calc.exe .",
+            r"env a=b\ calc.exe",
+            r"Get-ChildItem C:\Users\ -OutFile out.txt",
+            r#"fd "a\" -x calc.exe \"""#,
+            "where notes.txt",
+        ] {
+            assert_eq!(
+                read_only(command, PathStyle::Windows),
+                vec![super::Caution::NotUndoable],
+                "{command:?} must keep the NotUndoable caution on Windows"
+            );
+        }
         assert!(read_only("ls \"作文 (1).jpg\"", PathStyle::Posix).is_empty());
         assert!(read_only("neha library list", PathStyle::Posix).is_empty());
         assert_eq!(

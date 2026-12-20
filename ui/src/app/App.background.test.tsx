@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { EventKind, RecordEvent } from "@/shared/api";
+import type { Chat, EventKind, RecordEvent } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import { element, openChat, renderApp, useView, type View } from "@/test/view";
 
@@ -243,6 +243,68 @@ describe("Subagent background", () => {
     space.runs["sub-live"] = { status: "running" };
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
     await waitFor(() => expect(space.stoppedRuns).toContain("sub-live"));
+  });
+
+  it("keeps a failed Run's card in the stream while a live Subagent keeps Stop", async () => {
+    space.statuses["h1"] = "failed";
+    space.activeRuns["h1"] = null;
+    space.chats = [
+      {
+        ...space.chats[0]!,
+        status: "failed",
+        active_run: null,
+        background: [
+          {
+            subagent: "s-live",
+            title: "Research",
+            status: "running",
+            run: "sub-live",
+            can_stop: true,
+          },
+        ],
+      } as Chat,
+    ];
+    space.messages.push(
+      {
+        id: "m1",
+        chat: "h1",
+        author: { kind: "user", id: "u1" },
+        acting: null,
+        text: "please work",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: "r-main",
+        file: null,
+      },
+      {
+        id: "m2",
+        chat: "h1",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        text: "I could not answer: the Provider cut the reply at its output limit",
+        at: "2026-01-01T00:00:01.000Z",
+        seq: "2",
+        run: "r-main",
+        file: null,
+      },
+    );
+    space.runs["r-main"] = {
+      status: "failed",
+      error: "I could not answer: the Provider cut the reply at its output limit",
+      steps: [{ index: 1, tool_calls: 0 }],
+      actions: [{ id: "act1", step: 1, tool: "shell", status: "failed", error: "boom" }],
+    };
+
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--failed")).toBeTruthy(),
+    );
+    // The stream shows the failed main Run once; the live strip holds only the
+    // work that can still be stopped.
+    expect(view.container.querySelectorAll(".activity")).toHaveLength(1);
+    expect(view.container.querySelector(".chat__live .activity")).toBeNull();
+    expect(view.container.querySelector(".chat__live .chat__jobline--work")).toBeTruthy();
+    expect(view.container.querySelector(".chat__live .chat__stop")).toBeTruthy();
   });
 });
 
