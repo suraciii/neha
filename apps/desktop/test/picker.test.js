@@ -48,8 +48,8 @@ function fakeView() {
   };
 }
 
-function setupShell(t) {
-  const app = loadMain(t);
+function setupShell(t, options) {
+  const app = loadMain(t, options);
   const { context } = app;
   let size = [1200, 800];
   const children = [];
@@ -184,6 +184,7 @@ test("adding a Space from the picker shares the browser sign-in path", async (t)
     `
       launcherView = { webContents: __launcher };
       pickerView = { webContents: __picker };
+      pickerOpen = true;
       closePicker = () => __calls.push("closePicker");
       installMenu = () => __calls.push("installMenu");
       addRemoteSpace = async (target, bootstrap) => __calls.push(["add", target, bootstrap]);
@@ -249,4 +250,151 @@ test("adding a Space from the picker shares the browser sign-in path", async (t)
     },
   );
   assert.deepEqual(plain(calls), []);
+});
+
+test("a Space add that finishes after its picker closes or is replaced leaves no browser wait", async (t) => {
+  const gates = [];
+  const { app, context, pickerView, spaceView, children } = setupShell(t, {
+    sessionFetch: async (url) => {
+      const text = String(url);
+      if (text.endsWith("/api/host/config")) {
+        const entry = gates.shift();
+        entry.markStarted();
+        await entry.gate;
+        return new Response(
+          JSON.stringify({ initialized: true, account: null, address_mode: "single_origin" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (text.endsWith("/api/host/connect/start")) {
+        return new Response(
+          JSON.stringify({ device: "device-1", code: "ABCD1234", expires_in: 60, interval: 0.001 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  context.__added = [];
+  vm.runInContext(
+    `
+      fetchSpaceBootstrap = async () => null;
+      addRemoteSpace = async (...args) => __added.push(args);
+      installMenu = () => {};
+    `,
+    context,
+  );
+  const configGate = () => {
+    let markStarted;
+    let release;
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return { started, gate, markStarted, release };
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const waitOutcome = async () => {
+    let timer;
+    try {
+      return await Promise.race([
+        context.waitRemoteLogin(),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ status: "still-waiting" }), 50);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const openPicker = app.ipc.get(CHANNELS.spaceOpenPicker);
+  const closePicker = app.ipc.get(CHANNELS.spacesClose);
+  const addSpace = app.ipc.get(CHANNELS.spacesAdd);
+
+  // Closing the picker while the Space is still probed cancels the browser wait.
+  const first = configGate();
+  gates.push(first);
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await settle();
+  assert.equal(context.pickerOpen, true);
+  const closedAdd = addSpace({ sender: pickerView.webContents }, "https://space.example.com");
+  await first.started;
+  closePicker({ sender: pickerView.webContents });
+  assert.equal(context.pickerOpen, false);
+  first.release();
+  assert.deepEqual(plain(await closedAdd), { ok: false });
+  assert.deepEqual(app.openedExternal, ["https://space.example.com/device?code=ABCD1234"]);
+  assert.deepEqual(plain(context.__added), []);
+  assert.equal(context.activeKey, "local");
+  assert.deepEqual(
+    plain(await waitOutcome()),
+    { status: "idle" },
+    "the cancelled browser sign-in leaves no pending wait",
+  );
+
+  // Reopening the picker does not make the old request close or add to it.
+  const second = configGate();
+  gates.push(second);
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await settle();
+  assert.equal(context.pickerOpen, true);
+  const replacedAdd = addSpace({ sender: pickerView.webContents }, "https://space.example.com");
+  await second.started;
+  closePicker({ sender: pickerView.webContents });
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await settle();
+  assert.equal(context.pickerOpen, true);
+  second.release();
+  assert.deepEqual(plain(await replacedAdd), { ok: false });
+  assert.equal(app.openedExternal.length, 2);
+  assert.equal(context.pickerOpen, true, "the stale request leaves the replacement picker open");
+  assert.equal(children.includes(pickerView), true);
+  assert.deepEqual(plain(context.__added), []);
+  assert.deepEqual(plain(await waitOutcome()), { status: "idle" });
+});
+
+test("a Space add that becomes ready after its picker closed adds nothing", async (t) => {
+  const { app, context, pickerView, spaceView } = setupShell(t);
+  const calls = [];
+  let resolveBegin;
+  context.__calls = calls;
+  context.__began = new Promise((resolve) => {
+    resolveBegin = resolve;
+  });
+  vm.runInContext(
+    `
+      beginRemoteConnect = async (target) => {
+        __calls.push(["begin", target]);
+        return __began;
+      };
+      cancelRemoteLogin = () => {
+        __calls.push("cancelRemoteLogin");
+        return { status: "cancelled" };
+      };
+      addRemoteSpace = async (target, bootstrap) => __calls.push(["add", target, bootstrap]);
+      installMenu = () => __calls.push("installMenu");
+    `,
+    context,
+  );
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const openPicker = app.ipc.get(CHANNELS.spaceOpenPicker);
+  const closePicker = app.ipc.get(CHANNELS.spacesClose);
+  const addSpace = app.ipc.get(CHANNELS.spacesAdd);
+  openPicker({ sender: spaceView.webContents }, { x: 10, y: 10, height: 30 }, "en-US");
+  await new Promise((resolve) => setImmediate(resolve));
+  const pending = addSpace({ sender: pickerView.webContents }, "https://space.example.com");
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+  closePicker({ sender: pickerView.webContents });
+  assert.equal(context.pickerOpen, false);
+  resolveBegin({
+    status: "ready",
+    bootstrap: { addressMode: "subdomain", rootOrigin: "https://example.com" },
+  });
+  assert.deepEqual(plain(await pending), { ok: false });
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+  assert.equal(context.pickerOpen, false);
+  assert.equal(context.activeKey, "local");
 });

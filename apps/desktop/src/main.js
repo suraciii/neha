@@ -142,6 +142,7 @@ ctx.localRecoveryTask = null;
 ctx.localSpaceNeedsStart = false;
 ctx.activeKey = null;
 ctx.pickerOpen = false;
+ctx.pickerGeneration = 0;
 ctx.pickerAnchor = null;
 ctx.pickerLocale = null;
 // The system language the native surfaces were last drawn with. A window

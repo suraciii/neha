@@ -170,6 +170,7 @@ export interface ShellContext {
   localSpaceNeedsStart: boolean;
   activeKey: string | null;
   pickerOpen: boolean;
+  pickerGeneration: number;
   pickerAnchor: { x: number; y: number; height?: number } | null;
   pickerLocale: "en-US" | "zh-CN" | null;
   lastSystemLocale: "en-US" | "zh-CN" | null;
