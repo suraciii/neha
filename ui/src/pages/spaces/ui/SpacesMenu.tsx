@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import {
   launcherBridge,
+  type RemoteLoginOutcome,
   type SpaceEntry,
   type SpacesPanelLayout,
   spacesBridge,
@@ -68,6 +69,11 @@ export default function SpacesMenu() {
   const [url, setUrl] = createSignal("");
   const [addError, setAddError] = createSignal<string | null>(null);
   const [connecting, setConnecting] = createSignal(false);
+  // A remote Space that needs a sign-in finishes it in the system browser;
+  // the picker keeps the add form on screen while it waits.
+  const [waiting, setWaiting] = createSignal<{ host: string } | null>(null);
+  // One browser sign-in at a time: an older wait must not clear a newer one.
+  let waitGeneration = 0;
   const [startingLocal, setStartingLocal] = createSignal(false);
   const [syncing, setSyncing] = createSignal(false);
   const [syncNote, setSyncNote] = createSignal<string | null>(null);
@@ -89,8 +95,10 @@ export default function SpacesMenu() {
   let addButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let addInput: HTMLInputElement | undefined;
+  let cancelWaitButton: HTMLButtonElement | undefined;
 
   function close() {
+    if (waiting() !== null) void cancelWaiting();
     api?.close();
   }
 
@@ -147,6 +155,15 @@ export default function SpacesMenu() {
     },
   );
 
+  createEffect(
+    () => waiting() !== null,
+    (isWaiting) => {
+      // The submit button the person just used leaves the screen; the one
+      // control that still acts must take the focus.
+      if (isWaiting) queueMicrotask(() => cancelWaitButton?.focus());
+    },
+  );
+
   // Escape closes the picker even from a field: a 320px panel leaves no other
   // way out for a reader without a pointer. A row in the middle of an edit
   // keeps the key for itself: the first press cancels the edit, and only the
@@ -163,6 +180,10 @@ export default function SpacesMenu() {
       }
       if (removing() !== null) {
         setRemoving(null);
+        return;
+      }
+      if (waiting() !== null) {
+        void cancelWaiting();
         return;
       }
       if (adding()) {
@@ -305,9 +326,46 @@ export default function SpacesMenu() {
     setAdding(false);
   }
 
+  /** Follows one browser approval until it lands, is refused, or is stopped. */
+  async function watchRemoteLogin(generation: number) {
+    const bridge = launcher;
+    if (!bridge?.waitRemoteLogin) return;
+    let outcome: RemoteLoginOutcome | undefined;
+    try {
+      outcome = await bridge.waitRemoteLogin();
+    } catch {
+      outcome = { status: "failed" };
+    }
+    // An approval closes the picker and opens the Space; nothing is left to show.
+    if (outcome?.status === "approved") return;
+    if (generation !== waitGeneration) return;
+    setWaiting(null);
+    if (outcome?.status === "cancelled" || outcome?.status === "idle") return;
+    setAddError(
+      outcome?.status === "expired"
+        ? t("spaces.add.expired")
+        : outcome?.status === "denied"
+          ? t("spaces.add.denied")
+          : t("spaces.add.failed"),
+    );
+    queueMicrotask(() => addInput?.focus());
+  }
+
+  async function cancelWaiting() {
+    waitGeneration += 1;
+    setWaiting(null);
+    setAddError(null);
+    try {
+      await launcher?.cancelRemoteLogin?.();
+    } catch {
+      // The request expires on its own even when the shell cannot be told.
+    }
+    queueMicrotask(() => addInput?.focus());
+  }
+
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    if (!api || connecting()) return;
+    if (!api || connecting() || waiting() !== null) return;
     const value = url().trim();
     // A field the page cannot read as an address never reaches the shell: the
     // error is the field's own line, and nothing is added.
@@ -320,6 +378,12 @@ export default function SpacesMenu() {
     try {
       const result = await api.add(value);
       if (!result.ok) {
+        if (result.waiting === true) {
+          setWaiting({ host: result.host ?? "" });
+          const generation = ++waitGeneration;
+          void watchRemoteLogin(generation);
+          return;
+        }
         setAddError(result.message ?? t("spaces.add.failed"));
         return;
       }
@@ -447,7 +511,11 @@ export default function SpacesMenu() {
                   </button>
                 }
               >
-                <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
+                <form
+                  class="spaces__add-form"
+                  aria-busy={waiting() !== null ? "true" : undefined}
+                  onSubmit={(event) => void add(event)}
+                >
                   <label class="field">
                     <span class="field__label">{t("spaces.add.url")}</span>
                     <input
@@ -459,21 +527,47 @@ export default function SpacesMenu() {
                       placeholder={t("spaces.add.placeholder")}
                       value={url()}
                       ref={addInput}
+                      readonly={connecting() || waiting() !== null}
                       onInput={(event) => setUrl(event.currentTarget.value)}
                     />
                     <span class="field__hint">{t("spaces.add.hint")}</span>
                   </label>
+                  <Show when={waiting()}>
+                    <p class="spaces__waiting" role="status">
+                      {t("spaces.add.waiting")}
+                    </p>
+                    <Show when={(waiting()?.host ?? "") !== ""}>
+                      <p class="spaces__waiting-host">{waiting()?.host}</p>
+                    </Show>
+                    <p class="spaces__waiting-hint">{t("spaces.add.waitingHint")}</p>
+                  </Show>
                   <div class="spaces__add-actions">
-                    <Button disabled={connecting()} onClick={cancelAdd}>
-                      {t("common.cancel")}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      type="submit"
-                      disabled={connecting() || url().trim() === ""}
+                    <Show
+                      when={waiting()}
+                      fallback={
+                        <>
+                          <Button disabled={connecting()} onClick={cancelAdd}>
+                            {t("common.cancel")}
+                          </Button>
+                          <Button
+                            variant="primary"
+                            type="submit"
+                            disabled={connecting() || url().trim() === ""}
+                          >
+                            {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                          </Button>
+                        </>
+                      }
                     >
-                      {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                    </Button>
+                      <Button
+                        ref={(element) => {
+                          cancelWaitButton = element;
+                        }}
+                        onClick={() => void cancelWaiting()}
+                      >
+                        {t("common.cancel")}
+                      </Button>
+                    </Show>
                   </div>
                   <Show when={addError()}>
                     <Banner tone="error" class="form__error">

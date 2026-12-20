@@ -694,9 +694,11 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     return url.toString();
   }
 
-  function launcherPageUrl(remoteAccess = false) {
+  /** @param {boolean} [remoteAccess] @param {string | null} [returnKey] */
+  function launcherPageUrl(remoteAccess = false, returnKey = null) {
     const url = new URL(ctx.LAUNCHER_URL);
     if (remoteAccess) url.searchParams.set("remote-access", "1");
+    if (remoteAccess && returnKey) url.searchParams.set("return", returnKey);
     const savedLocale = validLocale(ctx.model?.locale) ?? validLocale(ctx.pickerLocale);
     if (savedLocale !== null) url.searchParams.set("locale", savedLocale);
     return url.toString();
@@ -764,6 +766,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     }
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
+    ctx.launcherReturnKey = null;
     ctx.log("loading the Space chooser");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(launcherPageUrl(false));
@@ -789,11 +792,16 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       launcher = ctx.createView(ctx.LAUNCHER_URL);
       ctx.launcherView = launcher;
     }
+    const returnKey =
+      !ctx.rootActive && ctx.activeKey !== null && ctx.activeKey !== ctx.LAUNCHER_KEY
+        ? ctx.activeKey
+        : null;
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
+    ctx.launcherReturnKey = returnKey;
     ctx.log("loading the Space chooser at Remote Access settings");
     ctx.attach(launcher);
-    void launcher.webContents.loadURL(launcherPageUrl(true));
+    void launcher.webContents.loadURL(launcherPageUrl(true, returnKey));
     ctx.mainWindow.setTitle("Neha");
     ctx.installMenu();
     ctx.maybeCapture();
@@ -832,6 +840,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.rootOrigin = root;
     }
     ctx.rootReturnKey = returnKey;
+    ctx.launcherReturnKey = null;
     ctx.rootActive = true;
     ctx.activeKey = null;
     ctx.attach(ctx.rootView);
@@ -1058,6 +1067,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     entry.lastUsed = Date.now();
     ctx.rootActive = false;
     ctx.activeKey = key;
+    ctx.launcherReturnKey = null;
     const view = entry.view;
     if (!view) throw new Error("the Space view is unavailable");
     ctx.attach(view);

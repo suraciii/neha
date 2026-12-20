@@ -3,6 +3,7 @@
 // their real width, and clicking the chip or shortcut toggles it closed.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const { loadMain } = require("./support/main-harness");
@@ -168,4 +169,84 @@ test("rejects non-allowlisted locale strings and guards focus when closed during
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(context.pickerOpen, false);
   assert.equal(pickerView.focused(), pickerFocusBefore);
+});
+
+test("adding a Space from the picker shares the browser sign-in path", async (t) => {
+  const app = loadMain(t);
+  const { context } = app;
+  const calls = [];
+  const picker = { isDestroyed: () => false };
+  const launcher = { isDestroyed: () => false };
+  context.__calls = calls;
+  context.__picker = picker;
+  context.__launcher = launcher;
+  vm.runInContext(
+    `
+      launcherView = { webContents: __launcher };
+      pickerView = { webContents: __picker };
+      closePicker = () => __calls.push("closePicker");
+      installMenu = () => __calls.push("installMenu");
+      addRemoteSpace = async (target, bootstrap) => __calls.push(["add", target, bootstrap]);
+      beginRemoteConnect = async (target) => {
+        __calls.push(["begin", target]);
+        return __began;
+      };
+      registerIpc();
+    `,
+    context,
+  );
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const add = app.ipc.get(CHANNELS.spacesAdd);
+  const connect = app.ipc.get(CHANNELS.connectRemote);
+  const event = { sender: picker };
+
+  // Waiting leaves the picker open and reports the deployment host.
+  context.__began = { status: "waiting", host: "space.example.com" };
+  assert.deepEqual(plain(await add(event, "https://space.example.com")), {
+    ok: false,
+    waiting: true,
+    host: "space.example.com",
+  });
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+
+  // A browser that did not open reports the failure without closing the picker.
+  calls.length = 0;
+  context.__began = { status: "failed" };
+  assert.deepEqual(plain(await add(event, "https://space.example.com")), {
+    ok: false,
+    message: "the browser did not open",
+  });
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+
+  // Ready saves the Space with the probed bootstrap, then closes the picker.
+  calls.length = 0;
+  const bootstrap = { addressMode: "subdomain", rootOrigin: "https://example.com" };
+  context.__began = { status: "ready", bootstrap };
+  assert.deepEqual(plain(await add(event, "https://space.example.com")), { ok: true });
+  assert.deepEqual(plain(calls), [
+    ["begin", "https://space.example.com"],
+    ["add", "https://space.example.com", bootstrap],
+    "closePicker",
+    "installMenu",
+  ]);
+
+  // Connect Remote shares the same handshake without touching the picker.
+  calls.length = 0;
+  context.__began = { status: "waiting", host: "space.example.com" };
+  assert.deepEqual(plain(await connect(event, "https://space.example.com")), {
+    ok: false,
+    waiting: true,
+    host: "space.example.com",
+  });
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+
+  // An untrusted sender is refused before any connection starts.
+  calls.length = 0;
+  assert.deepEqual(
+    plain(await add({ sender: { isDestroyed: () => false } }, "https://space.example.com")),
+    {
+      ok: false,
+    },
+  );
+  assert.deepEqual(plain(calls), []);
 });

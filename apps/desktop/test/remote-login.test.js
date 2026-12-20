@@ -56,7 +56,7 @@ function shell(handler, bootstrap = null, options = {}) {
     pollFloorMs: 1,
     ...options,
   });
-  return { remote, opened, saved, bootstraps, requests };
+  return { remote, opened, saved, bootstraps, requests, ctx };
 }
 
 const signedIn = (url) => url.endsWith("/api/host/config");
@@ -103,6 +103,33 @@ test("an anonymous Space signs in through the browser and then opens", async () 
   assert.equal((await remote.waitRemoteLogin()).status, "approved");
   assert.deepEqual(saved, ["https://space.example.com"]);
   assert.equal(requests.length >= 4, true);
+});
+
+test("an approved browser sign-in closes an open picker and refreshes the menu", async () => {
+  let polls = 0;
+  const { remote, saved, ctx } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      return answer({ device: "device-picker", code: "PICK1234", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/device-picker/poll")) {
+      polls += 1;
+      return answer({ status: polls === 1 ? "pending" : "approved" });
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  const calls = [];
+  ctx.closePicker = () => calls.push("closePicker");
+  ctx.installMenu = () => calls.push("installMenu");
+  assert.deepEqual(await remote.beginRemoteConnect("https://space.example.com"), {
+    status: "waiting",
+    host: "space.example.com",
+  });
+  assert.equal((await remote.waitRemoteLogin()).status, "approved");
+  assert.deepEqual(saved, ["https://space.example.com"]);
+  assert.deepEqual(calls, ["closePicker", "installMenu"]);
 });
 
 test("a refusal in the browser ends the wait without storing the Space", async () => {
