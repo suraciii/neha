@@ -34,9 +34,8 @@
     white-space: nowrap;
   }
 
-  /* Keep the status/model/duration and the Token/cost pair as two groups so a
-     narrow screen wraps between them, never between a Token control and its
-     cost or a separator and its label. */
+  /* Keep the status and the Bot/start/duration facts in one wrapping group so a
+     narrow screen wraps between facts, never between a separator and its label. */
   .run-details__meta-group {
     display: inline-flex;
     align-items: center;
@@ -45,12 +44,10 @@
   }
 
   .run-details__meta-group--lead {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    row-gap: 2px;
     overflow: hidden;
-  }
-
-  .run-details__meta-group--usage {
-    flex: none;
   }
 
   .run-details__meta-part {
@@ -68,60 +65,16 @@
     white-space: nowrap;
   }
 
-  .run-details__cost {
-    flex: none;
-  }
-
   .run-details__dot {
     flex: none;
     color: var(--line-strong);
   }
-
-  .run-details__tokens {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    flex: none;
-    min-height: 24px;
-    margin: 0;
-    padding: 0 2px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: var(--text-sm);
-  }
-
-  .run-details__tokens:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .run-details__tokens-chev {
-    flex: none;
-    color: var(--ink-4);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .run-details__tokens[aria-expanded="true"] .run-details__tokens-chev {
-    transform: rotate(180deg);
-  }
-
-  .run-details__tokens--static {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  /* Token detail and Stop failures live below the PageHeader as a tray with
-     its own column, so the header's Back and Stop controls keep one height
-     whether the counters are open or closed. */
+  /* A Stop failure lives below the PageHeader in a tray with its own column,
+     so the header's Back and Stop controls keep one height. */
   .run-details__head-tray {
     flex: none;
   }
 
-  .run-details__head-tray[data-open="true"],
   .run-details__head-tray[data-error="true"] {
     border-bottom: 1px solid var(--line);
   }
@@ -131,38 +84,8 @@
     margin: 0 auto;
   }
 
-  .run-details__head-tray[data-open="true"] .run-details__head-tray-inner,
   .run-details__head-tray[data-error="true"] .run-details__head-tray-inner {
     padding: var(--sp-2) 0 var(--sp-3);
-  }
-
-  .run-details__usage {
-    max-height: 0;
-    overflow: hidden;
-    opacity: 0;
-    transition:
-      max-height var(--dur-base) var(--ease-soft),
-      opacity var(--dur-fast) var(--ease-soft);
-  }
-
-  .run-details__usage[data-open="true"] {
-    max-height: 260px;
-    opacity: 1;
-  }
-
-  .run-details__usage-title {
-    margin: var(--sp-3) 0 var(--sp-2);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .run-details__head-tray .run-details__usage-title {
-    margin-top: 0;
-  }
-
-  .run-details__usage .usage-counts {
-    margin-bottom: var(--sp-2);
   }
 
   .run-details__stop {
@@ -332,7 +255,7 @@
 
   .run-details__toggle--action {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
     gap: var(--sp-3);
   }
@@ -350,9 +273,40 @@
     white-space: nowrap;
   }
 
-  /* A call's readable line: its tool name, summary, and result cue, with the
-   Computer it ran on under it when it left Home. A Step may reach more than
-   one machine, so the label belongs to the call. */
+  /* One heading opens each contiguous group of calls on the same Computer.
+   The heading is printed once; each call keeps the machine in its accessible
+   name through a visually hidden label inside the toggle. */
+
+  .run-details__computer-group {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: var(--gap-item) 0 var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .run-details__computer-group .icon {
+    color: var(--ink-4);
+  }
+
+  .run-details__computer-heading {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .run-details__action + .run-details__computer-group {
+    margin-top: var(--gap-cluster);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .run-details__computer-group + .run-details__action {
+    border-top: 0;
+  }
+
+  /* A call's readable line: its tool name, summary, and result cue. The
+   status shape and word follow on the right. */
 
   .run-details__action-main {
     display: flex;
@@ -387,15 +341,6 @@
 
   .run-details__hint {
     flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .run-details__computer {
     min-width: 0;
     overflow: hidden;
     color: var(--ink-4);
@@ -572,6 +517,102 @@
     font-weight: 600;
   }
 
+  /* The Model and its recorded usage share one quiet fold below the timeline,
+   away from the status line. The total stays visible in the fold's summary. */
+
+  .run-details__tech {
+    margin-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .run-details__tech-fold > .disclosure__trigger {
+    min-height: var(--h-ctl-lg);
+    padding-block: var(--sp-3);
+    padding-inline: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+  }
+
+  .run-details__tech-fold > .disclosure__content {
+    padding: 0;
+  }
+
+  .run-details__tech-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .run-details__tech-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    font-weight: 500;
+  }
+
+  .run-details__tech-title .icon {
+    color: var(--ink-3);
+  }
+
+  .run-details__tech-total {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .run-details__tech-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    padding-bottom: var(--sp-2);
+  }
+
+  .run-details__tech-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+  }
+
+  .run-details__tech-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    padding: 6px 0;
+    font-size: var(--text-sm);
+  }
+
+  .run-details__tech-row + .run-details__tech-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .run-details__tech-row dt {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .run-details__tech-row dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
+  .run-details__usage-title {
+    margin: 0 0 var(--gap-cluster);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
   @media (forced-colors: none) {
     .run-details button:focus-visible {
       outline: none;
@@ -606,11 +647,6 @@
       min-height: var(--h-ctl-md);
     }
 
-    .run-details__tokens {
-      min-height: var(--h-ctl-lg);
-      padding: 0 var(--sp-2);
-    }
-
     .run-details__head-tray {
       background: var(--raised);
     }
@@ -639,27 +675,8 @@
       overflow: visible;
     }
 
-    .run-details__meta-sep {
-      display: none;
-    }
-
-    .run-details__meta-group--usage {
-      flex: 0 1 auto;
-    }
-
-    /* The transparent 44px touch box stays; the visible control aligns with
-       the meta lead instead of sitting indented like a pill. */
-    .run-details__tokens:not(.run-details__tokens--static) {
-      margin-left: calc(-1 * var(--sp-2));
-    }
-
-    .run-details__tokens:hover {
-      background: transparent;
-      color: var(--ink-3);
-    }
-
     .run-details__toggle--action {
-      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
     }
 
     .run-details__subagent {
@@ -676,8 +693,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .run-details__usage,
-    .run-details__tokens,
     .run-details__toggle,
     .run-details__subagent {
       transition: none;

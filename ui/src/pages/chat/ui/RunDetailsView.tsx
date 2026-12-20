@@ -4,6 +4,7 @@
 
 import {
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   For,
@@ -33,12 +34,14 @@ import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CodeBlock from "@/shared/ui/CodeBlock";
+import Disclosure from "@/shared/ui/Disclosure";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
+import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {
@@ -52,14 +55,13 @@ interface RunDetailsViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
   onOpenSettingsModels?: () => void;
+  // The Bots the Space knows, so the meta line names the Bot that ran it.
+  bots?: { id: string; name: string }[];
   // The Computers the Chat knows, so each Action row names the machine it ran
   // on. Without one of these sources no row gains a label: an older page keeps
   // the reader it had.
   computers?: Computer[];
   computerNames?: Record<string, string>;
-  // The Bot's Home Computer. Its rows keep the plain tool line; only a granted
-  // machine adds a name.
-  homeComputer?: string | null;
 }
 
 interface ReasoningRowProps {
@@ -79,7 +81,9 @@ interface ActionRowProps {
   // Show the call's Step only inside its opened details: a reader looking at
   // one call still knows where it sits, while the flow keeps no numbered heads.
   showStep: boolean;
-  // The name of the Computer the action ran on, when it ran on one.
+  // The name of the Computer the action ran on, when it ran on one. The list
+  // prints the name once above a contiguous group; each call keeps its own
+  // Computer for assistive technology.
   computer?: string | null;
   expanded: boolean;
   detail?: ActionDetail;
@@ -107,6 +111,16 @@ function actionStatusLabel(action: TraceAction): string {
   if (action.status === "failed") return t("runDetails.status.failed");
   if (action.status === "timed_out") return t("runDetails.status.timed_out");
   return t("runDetails.status.unknown");
+}
+
+// The shape beside the status word: a call in flight moves, the ended calls
+// keep their outcome shape, and an unreadable record stays one quiet dot.
+function actionMarkStatus(action: TraceAction): RunMarkStatus {
+  if (action.in_progress === true) return "running";
+  if (action.status === "succeeded") return "succeeded";
+  if (action.status === "failed") return "failed";
+  if (action.status === "timed_out") return "timed_out";
+  return "unknown";
 }
 
 function formatBytes(bytes: number): string {
@@ -424,6 +438,7 @@ function ActionRow(props: ActionRowProps) {
         ariaExpanded={props.expanded}
         onClick={props.onToggle}
       >
+        <RunStatusMark status={actionMarkStatus(action())} class="run-details__action-mark" />
         <span class="run-details__action-main">
           <span class="run-details__action-text">
             <Show when={headline().lead}>
@@ -454,16 +469,16 @@ function ActionRow(props: ActionRowProps) {
               )}
             </Show>
           </span>
-          {/* The target Computer is a label on the call itself, not a step
-              title: a step may reach several machines. */}
-          <Show when={props.computer}>
-            {(computer) => (
-              <span class="run-details__computer">
-                {t("chatActions.runDetails.computer", { computer: computer() })}
-              </span>
-            )}
-          </Show>
         </span>
+        {/* The visible group heading above the list names the machine once;
+            each call keeps that fact in its accessible name. */}
+        <Show when={props.computer}>
+          {(computer) => (
+            <span class="run-details__computer-sr sr-only">
+              {t("runDetails.computerGroup", { computer: computer() })}
+            </span>
+          )}
+        </Show>
         <span class={`run-details__status ${statusClass()}`}>{actionStatusLabel(action())}</span>
         <Icon name="chevron-down" size="sm" class="run-details__chev" />
       </Button>
@@ -555,7 +570,6 @@ function ActionRow(props: ActionRowProps) {
 
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
-  const usageId = createUniqueId();
   const [trace, setTrace] = createSignal<RunTraceResult | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [pageError, setPageError] = createSignal(false);
@@ -573,7 +587,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [reasoningErrors, setReasoningErrors] = createSignal<Record<number, boolean>>({});
   const [actionErrors, setActionErrors] = createSignal<Record<string, boolean>>({});
   const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
-  const [usageOpen, setUsageOpen] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
 
@@ -606,7 +619,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setReasoningErrors({});
     setActionErrors({});
     setLightbox(null);
-    setUsageOpen(false);
     setStopping(false);
     setStopError(false);
     reasoningPending.clear();
@@ -956,25 +968,66 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const canLoadEarlier = () => trace()?.has_earlier === true || earlierActionCursor() !== undefined;
   const canLoadLater = () => trace()?.has_later === true || laterActionCursor() !== undefined;
 
-  const metaLead = (): string[] => {
+  const botName = (): string | null => {
+    const current = run();
+    if (!current) return null;
+    const known = props.bots?.find((bot) => bot.id === current.bot);
+    const name = known?.name.trim() ?? "";
+    return name === "" ? null : name;
+  };
+
+  // The meta line names who and when; the Model and usage facts live in their
+  // own fold below the timeline.
+  const metaParts = (): string[] => {
     const current = run();
     if (!current) return [];
-    const parts = [runStatusLabel(current.status)];
-    const model = current.model?.trim();
-    const thinking = current.thinking;
-    const thinkingLabel = thinking ? t(`level.${thinking}`) : null;
-    if (model && thinkingLabel) {
-      parts.push(`${model} · ${thinkingLabel}`);
-    } else if (model) {
-      parts.push(model);
-    } else if (thinkingLabel) {
-      parts.push(thinkingLabel);
-    }
+    const parts: string[] = [];
+    const name = botName();
+    if (name !== null) parts.push(name);
+    const started = current.started_at?.trim() ?? "";
+    if (started !== "") parts.push(t("runDetails.started", { time: dateTimeLabel(started) }));
     if (current.duration_ms !== undefined && current.duration_ms !== null) {
       parts.push(durationLabel(current.duration_ms));
     }
     return parts;
   };
+
+  // The Computer one call ran on, named the way the Chat names it. A call that
+  // recorded no Computer (an MCP tool or a record operation) belongs to no
+  // machine group.
+  const actionComputer = (action: TraceAction): { id: string; name: string } | null => {
+    const id = action.computer?.trim() ?? "";
+    if (id === "") return null;
+    const name = computerNameOf(id, props.computers, props.computerNames);
+    return name === null || name === "" ? null : { id, name };
+  };
+
+  // Contiguous calls on one Computer share one heading. The map remembers
+  // whether an action opens a group and which group it belongs to; a call on
+  // another machine, or one on none, closes the group and the next call on
+  // that machine opens a fresh one.
+  const computerGroups = createMemo(() => {
+    const groups = new Map<string, { id: string; name: string; starts: boolean }>();
+    let previous: string | null = null;
+    let current = { id: "", name: "" };
+    for (const step of contentSteps()) {
+      for (const action of step.actions) {
+        const computer = actionComputer(action);
+        if (computer === null) {
+          previous = null;
+          continue;
+        }
+        if (computer.id !== previous) {
+          previous = computer.id;
+          current = { id: computer.id, name: computer.name };
+          groups.set(action.action, { ...current, starts: true });
+        } else {
+          groups.set(action.action, { ...current, starts: false });
+        }
+      }
+    }
+    return groups;
+  });
 
   const costLabel = (): string | null => {
     const current = run();
@@ -1041,7 +1094,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           back = element;
         }}
         onBack={props.onClose}
-        title={t("runDetails.title")}
+        title={run()?.title?.trim() || t("runDetails.title")}
         titleId={titleId}
         titleClass="run-details__title"
         actions={
@@ -1063,55 +1116,20 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             {(current) => (
               <span class="run-details__meta">
                 <span class="run-details__meta-group run-details__meta-group--lead">
-                  <For each={metaLead()}>
-                    {(part, index) => (
+                  <span class="run-details__meta-part">
+                    <RunStatusMark status={current().status} class="run-details__run-mark" />
+                    <span class="run-details__meta-text">{runStatusLabel(current().status)}</span>
+                  </span>
+                  <For each={metaParts()}>
+                    {(part) => (
                       <span class="run-details__meta-part">
-                        <Show when={index() > 0}>
-                          <span class="run-details__dot" aria-hidden="true">
-                            ·
-                          </span>
-                        </Show>
+                        <span class="run-details__dot" aria-hidden="true">
+                          ·
+                        </span>
                         <span class="run-details__meta-text">{part}</span>
                       </span>
                     )}
                   </For>
-                </span>
-                <Show when={metaLead().length > 0}>
-                  <span class="run-details__dot run-details__meta-sep" aria-hidden="true">
-                    ·
-                  </span>
-                </Show>
-                <span class="run-details__meta-group run-details__meta-group--usage">
-                  <Show
-                    when={usage()}
-                    fallback={
-                      <span class="run-details__tokens run-details__tokens--static">
-                        {tokenCount(current().total_tokens)}
-                      </span>
-                    }
-                  >
-                    <Button
-                      variant="ghost"
-                      class="run-details__tokens"
-                      ariaExpanded={usageOpen()}
-                      ariaControls={usageId}
-                      title={t("runDetails.tokenBreakdown")}
-                      onClick={() => setUsageOpen((open) => !open)}
-                    >
-                      <span>{tokenCount(current().total_tokens)}</span>
-                      <Icon name="chevron-down" size="sm" class="run-details__tokens-chev" />
-                    </Button>
-                  </Show>
-                  <Show when={costLabel()}>
-                    {(cost) => (
-                      <>
-                        <span class="run-details__dot" aria-hidden="true">
-                          ·
-                        </span>
-                        <span class="run-details__cost">{cost()}</span>
-                      </>
-                    )}
-                  </Show>
                 </span>
               </span>
             )}
@@ -1119,26 +1137,8 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         }
       />
 
-      <div
-        class="run-details__head-tray"
-        data-open={usage() && usageOpen() ? "true" : undefined}
-        data-error={stopError() ? "true" : undefined}
-      >
+      <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
         <div class="run-details__head-tray-inner">
-          <Show when={usage()}>
-            {(current) => (
-              <div
-                class="run-details__usage"
-                id={usageId}
-                data-open={usageOpen() ? "true" : undefined}
-              >
-                <Show when={usageOpen()}>
-                  <h2 class="run-details__usage-title">{t("runDetails.tokenBreakdown")}</h2>
-                  <UsageCounts usage={current()} />
-                </Show>
-              </div>
-            )}
-          </Show>
           <Show when={stopError()}>
             <p class="run-details__stop-error" role="alert">
               {t("runDetails.stopFailed")}
@@ -1266,30 +1266,44 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                             <Show when={step.actions.length > 0}>
                               <ol class="run-details__actions">
                                 <For each={step.actions}>
-                                  {(action) => (
-                                    <ActionRow
-                                      action={action}
-                                      actionRun={shown().run.run}
-                                      step={step.step}
-                                      showStep={contentSteps().length > 1}
-                                      computer={
-                                        action.computer && action.computer !== props.homeComputer
-                                          ? computerNameOf(
-                                              action.computer,
-                                              props.computers,
-                                              props.computerNames,
-                                            )
-                                          : null
-                                      }
-                                      expanded={actionOpen(action)}
-                                      detail={actionDetails()[action.action]}
-                                      loading={actionLoading()[action.action] ?? false}
-                                      error={actionErrors()[action.action] ?? false}
-                                      onToggle={() => toggleAction(action)}
-                                      onRetry={() => void loadAction(action)}
-                                      onImage={(src, name) => setLightbox({ src, name })}
-                                    />
-                                  )}
+                                  {(action) => {
+                                    const group = () => computerGroups().get(action.action);
+                                    return (
+                                      <>
+                                        <Show when={group()}>
+                                          {(entry) => (
+                                            <Show when={entry().starts}>
+                                              <li
+                                                class="run-details__computer-group"
+                                                data-computer={entry().id}
+                                              >
+                                                <Icon name="monitor" size="sm" />
+                                                <span class="run-details__computer-heading">
+                                                  {t("runDetails.computerGroup", {
+                                                    computer: entry().name,
+                                                  })}
+                                                </span>
+                                              </li>
+                                            </Show>
+                                          )}
+                                        </Show>
+                                        <ActionRow
+                                          action={action}
+                                          actionRun={shown().run.run}
+                                          step={step.step}
+                                          showStep={contentSteps().length > 1}
+                                          computer={group()?.name ?? null}
+                                          expanded={actionOpen(action)}
+                                          detail={actionDetails()[action.action]}
+                                          loading={actionLoading()[action.action] ?? false}
+                                          error={actionErrors()[action.action] ?? false}
+                                          onToggle={() => toggleAction(action)}
+                                          onRetry={() => void loadAction(action)}
+                                          onImage={(src, name) => setLightbox({ src, name })}
+                                        />
+                                      </>
+                                    );
+                                  }}
                                 </For>
                               </ol>
                             </Show>
@@ -1328,6 +1342,68 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       </>
                     )}
                   </Show>
+                  <section class="run-details__tech" aria-label={t("runDetails.modelUsage")}>
+                    <Disclosure
+                      class="run-details__tech-fold"
+                      summary={
+                        <span class="run-details__tech-head">
+                          <span class="run-details__tech-title">
+                            <Icon name="cpu" size="sm" />
+                            <span>{t("runDetails.modelUsage")}</span>
+                          </span>
+                          <span class="run-details__tech-total">
+                            {tokenCount(shown().run.total_tokens)}
+                          </span>
+                        </span>
+                      }
+                    >
+                      <div class="run-details__tech-body">
+                        <dl class="run-details__tech-list">
+                          <Show when={shown().run.model?.trim()}>
+                            {(model) => (
+                              <div class="run-details__tech-row">
+                                <dt>{t("bot.section.model")}</dt>
+                                <dd>{model()}</dd>
+                              </div>
+                            )}
+                          </Show>
+                          <Show when={shown().run.thinking}>
+                            {(thinking) => (
+                              <div class="run-details__tech-row">
+                                <dt>{t("bot.model.thinking")}</dt>
+                                <dd>{t(`level.${thinking()}`)}</dd>
+                              </div>
+                            )}
+                          </Show>
+                        </dl>
+                        <Show
+                          when={usage()}
+                          fallback={
+                            <p class="run-details__missing">{t("runDetails.usageUnavailable")}</p>
+                          }
+                        >
+                          {(currentUsage) => (
+                            <>
+                              <h3 class="run-details__usage-title">
+                                {t("runDetails.tokenBreakdown")}
+                              </h3>
+                              <UsageCounts usage={currentUsage()} />
+                            </>
+                          )}
+                        </Show>
+                        <Show when={costLabel()}>
+                          {(cost) => (
+                            <dl class="run-details__tech-list">
+                              <div class="run-details__tech-row">
+                                <dt>{t("runDetails.cost")}</dt>
+                                <dd>{cost()}</dd>
+                              </div>
+                            </dl>
+                          )}
+                        </Show>
+                      </div>
+                    </Disclosure>
+                  </section>
                 </>
               )}
             </Show>

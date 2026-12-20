@@ -196,7 +196,7 @@ describe("the Page viewer", () => {
     flush(() => setViewWidth(1024));
     flush(() => fireEvent.click(element(view, "button.page-card")));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
-    const screen = view.container.querySelector<HTMLElement>(".computer__screen--button");
+    const screen = view.container.querySelector<HTMLElement>(".computer__machine-head--action");
     expect(screen).toBeTruthy();
     expect(screen?.closest("[inert]")).toBeTruthy();
     expect(element(view, ".roster").hasAttribute("inert")).toBe(false);

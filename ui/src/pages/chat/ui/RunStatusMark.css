@@ -1,0 +1,31 @@
+@layer pages {
+  /* One status shape shared by the Run reader, the computer rows, and the
+   * current-work row. It stays the same 18px box so a status word beside it
+   * never moves between surfaces; the short text beside it names the state. */
+  .run-status-mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    color: var(--ink-3);
+  }
+
+  .run-status-mark--succeeded {
+    color: var(--success);
+  }
+
+  .run-status-mark--failed,
+  .run-status-mark--timed_out {
+    color: var(--danger);
+  }
+
+  .run-status-mark--cancelled,
+  .run-status-mark--unknown {
+    color: var(--ink-4);
+  }
+
+  .run-status-mark .spinner {
+    color: var(--ink-3);
+  }
+}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Bot,
   type ChatStatus,
@@ -8,6 +8,7 @@ import {
   computerComputeSupported,
   computerOffersScreen,
   type RunActivity,
+  type RunListItem,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import {
@@ -22,6 +23,7 @@ import {
   sessionsOf,
   watchProcessChanges,
 } from "@/shared/lib/computers";
+import { dateTimeLabel } from "@/shared/lib/format";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -37,7 +39,6 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Meter from "@/shared/ui/Meter";
 import { LoadingState } from "@/shared/ui/Spinner";
-import StatePill from "@/shared/ui/StatePill";
 import {
   computerKind,
   computerSharing,
@@ -46,13 +47,13 @@ import {
   localComputerIsHere,
   sshEndpoint,
   sshReadOnly,
-  sshState,
   sshStateWithReason,
 } from "../model/computer";
 import { planProgress } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import { SubagentList } from "./chat/ChatHeader";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
+import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 import "./ComputerPanel.css";
 
@@ -84,6 +85,8 @@ interface ComputerPanelProps {
   localComputerId?: string | null;
   // Opens the Chat's existing screen surface. The Local connection is read-only.
   onWatch: () => void;
+  // Opens the Run in the page's one Run details reader.
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
   // Whether the Chat's Screen is open over the conversation. The static
   // preview collapses while it is, so one Computer never shows two screens.
   screenOpen?: boolean;
@@ -132,6 +135,59 @@ function latestActionComputer(activity: RunActivity | null, home: string | null)
     }
   }
   return null;
+}
+
+// The row that opens a Run: the current work or the Bot's last Run. With a
+// Run and a reader that can open it, the whole row is one button; without one
+// the same facts stay a plain row and claim no action.
+function OngoingRow(props: {
+  status: RunMarkStatus;
+  title: string;
+  sub: string | null;
+  run: string | null;
+  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+}) {
+  const content = () => (
+    <>
+      <RunStatusMark status={props.status} class="computer__ongoing-mark" />
+      <span class="computer__ongoing-text">
+        <span class="computer__ongoing-title">{props.title}</span>
+        <Show when={props.sub}>{(sub) => <span class="computer__ongoing-sub">{sub()}</span>}</Show>
+      </span>
+      <Icon name="chevron-right" size="sm" class="computer__ongoing-chev" />
+    </>
+  );
+  return (
+    <Show
+      when={props.run !== null && props.onOpenRun !== undefined}
+      fallback={<div class="computer__ongoing">{content()}</div>}
+    >
+      <button
+        type="button"
+        class="computer__ongoing"
+        onClick={(event) => {
+          const run = props.run;
+          if (run !== null) props.onOpenRun?.(run, event.currentTarget);
+        }}
+      >
+        {content()}
+      </button>
+    </Show>
+  );
+}
+
+// One granted Computer's process list under its own row, so a Run that moves
+// between machines never swaps another machine's processes into view.
+function MachineProcesses(props: { commands: Commands; computer: string; resetKey: string }) {
+  const list = createProcessList(props.commands, () => ({ computer: props.computer }));
+  return (
+    <BackgroundProcessSection
+      items={list.items()}
+      commands={props.commands}
+      onChanged={list.refresh}
+      resetKey={props.resetKey}
+    />
+  );
 }
 
 // The Computer a Bot works on, as the Chat shows it beside the roster: its
@@ -251,13 +307,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // needs no row, so the overview names only the work the reader is waiting on.
   const openPlan = () =>
     activeWork() ? (props.activity?.plan ?? []).filter((entry) => entry.state !== "done") : [];
-  // The Computer the reader picked from the selector. It stays picked until the
-  // Chat changes, so a Run that moves to another machine does not pull the
-  // panel away from the reader's choice.
-  const [pinned, setPinned] = createSignal<string | null>(null);
   // The Computers the panel offers: the Bot's Home Computer, then each Local
-  // Computer a Computer Grant lets it use. A Bot with no grant keeps the one
-  // Computer the panel has always shown, and the selector stays out.
+  // Computer a Computer Grant lets it use. Each machine keeps its own row.
   const targets = (): PanelTarget[] => {
     const list: PanelTarget[] = [];
     const home = props.computer;
@@ -269,10 +320,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
     return list;
   };
-  const multi = () =>
-    props.computer !== null &&
-    (props.bot?.granted_computers?.length ?? 0) > 0 &&
-    targets().length > 1;
   // The Computer the Run works on now: the newest action's target while the Run
   // is in flight. No grant means the only target is the Home Computer.
   const actingId = (): string | null => {
@@ -280,44 +327,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const acting = latestActionComputer(props.activity, props.bot?.computer ?? null);
     return acting !== null && targets().some((target) => target.id === acting) ? acting : null;
   };
-  // What the panel shows: the reader's pick, else the machine the Run follows,
-  // else the Home Computer.
-  const chosen = (): PanelTarget | null => {
-    const list = targets();
-    if (list.length === 0) return null;
-    const wanted = pinned() ?? actingId();
-    return (
-      list.find((target) => target.id === wanted) ??
-      list.find((target) => target.home) ??
-      list[0] ??
-      null
-    );
+  const actingTarget = (): PanelTarget | null => {
+    const acting = actingId();
+    return acting === null ? null : (targets().find((target) => target.id === acting) ?? null);
   };
   // Whether the target can be reached now. An SSH Computer reports Ready or
   // Connected as online and Unreachable as not; the word it reads comes from
   // the state the Space records, not this boolean.
   const online = (target: PanelTarget): boolean =>
     target.home ? computerOnline() : target.computer.online === true;
-  // A new Chat starts from the Run's own target rather than the previous Chat's
-  // pick.
-  createEffect(
-    () => `${props.conversationId ?? ""}\0${props.bot?.id ?? ""}`,
-    () => {
-      setPinned(null);
-    },
+  // The Home Computer's processes keep their own list under its row; a granted
+  // Computer reads its own below. A process terminal belongs to the Computer
+  // and Conversation on screen, so switching either resets its expansion.
+  const processList = createProcessList(props.commands, () =>
+    props.computer === null ? null : { computer: props.computer.id },
   );
-  // The shown Computer's processes follow the same pick as its machine card: a
-  // granted machine's rows replace the Home Computer's instead of mixing two
-  // machines' work into one list.
-  const processList = createProcessList(props.commands, () => {
-    const target = chosen();
-    return target === null ? null : { computer: target.id };
-  });
-  // A process terminal belongs to the Computer and Conversation on screen;
-  // switching either resets the section's expansion and wide dialog.
   const processResetKey = () =>
-    `${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${chosen()?.id ?? ""}`;
-  let workspaceRef: HTMLSpanElement | undefined;
+    `${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${props.computer?.id ?? ""}`;
   const screenOffered = () => computerOffersScreen(props.computer);
   // A Computer with a screen opens it from the preview frame; while the Screen
   // is open the frame is gone rather than duplicated beside the conversation.
@@ -623,14 +649,77 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreenNote");
     return target.computer.screen === true ? t("chat.target.screenElsewhere") : null;
   };
-  // Keep problems, ongoing Compute charges, and actionable screens prominent.
-  // Only a healthy idle machine moves its explanation into Details.
-  const quietMachine = (target: PanelTarget) => {
-    if (activeWork()) return false;
-    if (!target.home) return online(target);
-    if (screenOffered() || localWatchable() || draining() || canStopComputer()) return false;
-    const phase = desktopState();
-    return phase === "asleep" || (phase === null && online(target));
+  // The subline of one machine row: what the reader can do with it now, or
+  // why its screen stays out of this Chat. The state word lives on the row
+  // above, so offline and an unwatchable screen never collapse into one fact.
+  const homeRowNote = (): string => {
+    if (screenOffered()) {
+      return preview() ? previewAction() : t("computer.panel.screenOpen");
+    }
+    return compactText();
+  };
+  const rowNote = (target: PanelTarget): string =>
+    target.home ? homeRowNote() : targetReason(target);
+  // The Screen fact the Details disclosure keeps: the same reason a compact
+  // Home Computer row names, and a granted machine's own explanation.
+  const screenFact = (target: PanelTarget): string | null =>
+    target.home ? (screenOffered() ? null : compactText()) : targetReason(target);
+
+  // The current-work row: the plan entry in progress, else the state word in
+  // the reader's language. Raw tool names and arguments stay in the Run's own
+  // record, never in the Bot overview.
+  const canOpenWork = () => props.activity !== null && props.onOpenRun !== undefined;
+  const workStatus = (): RunMarkStatus => {
+    if (props.status === "working") return "running";
+    if (props.status === "waiting") return "waiting";
+    return "failed";
+  };
+  const workTitle = (): string => {
+    if (props.status === "working") {
+      const doing = props.activity?.plan.find((entry) => entry.state === "doing");
+      if (doing) return doing.title;
+    }
+    return statusOf(props.status);
+  };
+  const workSub = (): string | null => {
+    if (props.status === "working") {
+      const acting = actingTarget();
+      if (acting) return t("computer.work.onComputer", { computer: targetTitle(acting) });
+    }
+    return canOpenWork() ? t("runDetails.viewDetails") : null;
+  };
+
+  // The Bot's newest Run, read while the Chat itself is idle. The generation
+  // drops an answer that arrives after this Bot or its state changed.
+  const [recentRun, setRecentRun] = createSignal<RunListItem | null>(null);
+  let recentGeneration = 0;
+  createEffect(
+    () => ({ bot: props.bot?.id ?? null, idle: !activeWork() }),
+    ({ bot, idle }) => {
+      const generation = ++recentGeneration;
+      setRecentRun(null);
+      if (!idle || bot === null) return;
+      void props.commands
+        .command("run_list", { bot, limit: 1 })
+        .then((answer) => {
+          if (generation !== recentGeneration) return;
+          const runs = Array.isArray(answer.runs) ? answer.runs : [];
+          setRecentRun(runs[0] ?? null);
+        })
+        .catch(() => {
+          if (generation === recentGeneration) setRecentRun(null);
+        });
+    },
+  );
+  onCleanup(() => {
+    recentGeneration += 1;
+  });
+  const recentTitle = (entry: RunListItem): string =>
+    entry.title?.trim() || t(`runDetails.status.${entry.status}`);
+  const recentSub = (entry: RunListItem): string => {
+    const status = t(`runDetails.status.${entry.status}`);
+    const time = entry.started_at ? dateTimeLabel(entry.started_at) : "—";
+    return entry.title?.trim() ? `${status} · ${time}` : time;
   };
 
   // A reader whose pointer or keyboard is on a screen entry is about to open the
@@ -647,28 +736,33 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     element.addEventListener("pointerenter", warmScreen);
     element.addEventListener("focus", warmScreen);
   };
+  // The memory entry belongs to the same low-frequency group as the schedule
+  // and the details. An empty schedule already offers it, so the panel adds
+  // its own only when that group does not.
+  const showMemoryLink = () => {
+    const schedule = props.schedule;
+    if (!schedule) return false;
+    const standing = schedule.standing;
+    return !standing.supported || standing.rows.length > 0 || standing.error !== null;
+  };
 
   return (
     <>
-      {/* An idle Chat has no work line: the tab stays quiet until a Run gives
-          it something to show. A live Run keeps the state, the plan's progress,
-          and the steps still open; a tool log belongs to the Run's own record,
-          not to the Bot overview. */}
+      {/* The current work comes first. An idle Chat shows the Bot's last Run
+          instead, so the tab never invents work that is not happening. A live
+          Run keeps the plan's progress and the steps still open; a tool log
+          belongs to the Run's own record, not to the Bot overview. */}
       <Show when={activeWork()}>
         <section class="computer__work" aria-labelledby="computer-work-title">
           <h3 class="computer__work-title" id="computer-work-title">
             {t("computer.work.title")}
           </h3>
-          <StatePill
-            class="computer__state"
-            state={
-              props.status === "working"
-                ? "running"
-                : props.status === "failed"
-                  ? "failed"
-                  : "attention"
-            }
-            label={statusOf(props.status)}
+          <OngoingRow
+            status={workStatus()}
+            title={workTitle()}
+            sub={workSub()}
+            run={props.activity?.run ?? null}
+            onOpenRun={props.onOpenRun}
           />
           <Show when={plan().total > 0}>
             <div class="computer__progress">
@@ -703,6 +797,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </section>
       </Show>
 
+      <Show when={!activeWork() && recentRun()}>
+        {(entry) => (
+          <section class="computer__work" aria-labelledby="computer-recent-title">
+            <h3 class="computer__work-title" id="computer-recent-title">
+              {t("computer.recent.title")}
+            </h3>
+            <OngoingRow
+              status={entry().status}
+              title={recentTitle(entry())}
+              sub={recentSub(entry())}
+              run={entry().run}
+              onOpenRun={props.onOpenRun}
+            />
+          </section>
+        )}
+      </Show>
+
       <Show when={subagents().length > 0}>
         <section class="computer__subagents" aria-labelledby="computer-subagents-title">
           <h3 class="computer__section" id="computer-subagents-title">
@@ -717,15 +828,189 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </section>
       </Show>
 
-      {/* The background processes the shown Computer runs. The section hides
-          itself when the list is empty: an idle Computer says nothing rather
-          than offering an empty drawer. */}
-      <BackgroundProcessSection
-        items={processList.items()}
-        commands={props.commands}
-        onChanged={processList.refresh}
-        resetKey={processResetKey()}
-      />
+      <section class="computer__machine" aria-labelledby="computer-panel-title">
+        <h2 class="computer__section" id="computer-panel-title">
+          {t("computer.panel.title")}
+        </h2>
+        <Show
+          when={targets().length > 0}
+          fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
+        >
+          <ul class="computer__machines">
+            <For each={targets()}>
+              {(target) => {
+                const headContent = () => (
+                  <>
+                    <span class="computer__machine-icon" aria-hidden="true">
+                      <Icon name="monitor" size="lg" />
+                    </span>
+                    <span class="computer__machine-body">
+                      <span class="computer__machine-title">
+                        <span class="computer__machine-name">{targetTitle(target)}</span>
+                        <Show when={target.home}>
+                          <span class="computer__machine-tag">{t("chat.target.home")}</span>
+                        </Show>
+                        <Show when={actingId() === target.id}>
+                          <span class="computer__machine-acting">
+                            <span class="computer__target-pulse" aria-hidden="true" />
+                            {t("chat.target.acting")}
+                          </span>
+                        </Show>
+                      </span>
+                      <span class="computer__machine-note">{rowNote(target)}</span>
+                    </span>
+                    <span class="computer__machine-state">
+                      <span class={targetDot(target)} aria-hidden="true" />
+                      <span class="computer__machine-state-text">{targetState(target)}</span>
+                      <Show when={target.home && preview()}>
+                        <Icon name="chevron-right" size="sm" class="computer__machine-chev" />
+                      </Show>
+                    </span>
+                  </>
+                );
+                return (
+                  <li class="computer__machine-row" data-computer={target.id}>
+                    {/* The Home Computer's screen is the one this Chat can open.
+                        Its row is the action, labelled with what pressing it does;
+                        another machine names its own state and reason, not a
+                        second screen this Chat cannot show. */}
+                    <Show
+                      when={target.home && preview()}
+                      fallback={<div class="computer__machine-head">{headContent()}</div>}
+                    >
+                      <button
+                        type="button"
+                        class="computer__machine-head computer__machine-head--action"
+                        ref={warmOnEnter}
+                        onClick={props.onWatch}
+                      >
+                        {headContent()}
+                      </button>
+                    </Show>
+                    <Show when={target.home}>
+                      {/* A draining Computer is winding down after its usage ran
+                          out; the Workspace stays, so the reader is told the
+                          files are safe. The server's reason names the actual
+                          limit: usage, an Operator pause, or a ban. */}
+                      <Show when={draining()}>
+                        <p class="computer__drain" role="status">
+                          {t("computer.panel.drainingReason", { reason: drainingReason() ?? "" })}
+                        </p>
+                      </Show>
+                      <Show
+                        when={
+                          props.computer?.kind === "hosted" &&
+                          computeSupported() &&
+                          capability()?.compute_paused === true
+                        }
+                      >
+                        <p class="computer__notice">{t("computer.panel.computePaused")}</p>
+                      </Show>
+                      <Show
+                        when={
+                          props.computer?.kind === "hosted" &&
+                          computeSupported() &&
+                          computeRate() > 0
+                        }
+                      >
+                        <p class="computer__compute">
+                          {t("computer.panel.computeRate", {
+                            rate: formatHourlyRate(computeRate()),
+                          })}
+                        </p>
+                      </Show>
+                      <Show when={canRetryWake()}>
+                        <div class="computer__controls">
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            class="computer__wake"
+                            icon="play"
+                            disabled={waking()}
+                            onClick={() => void wakeComputer()}
+                          >
+                            {waking()
+                              ? t("computer.panel.waking")
+                              : t("computer.panel.retryWakeAction")}
+                          </Button>
+                        </div>
+                      </Show>
+                      <Show when={wakeFailed()}>
+                        <Banner tone="error">{t("computer.panel.wakeFailed")}</Banner>
+                      </Show>
+                      <Show when={canStopComputer()}>
+                        <div class="computer__controls">
+                          {/* A sleep ends the background processes running here,
+                              so the confirmation names how many go with it
+                              rather than treating the Desktop as empty. */}
+                          <InlineConfirm
+                            armed={armedStop()}
+                            label={t("computer.panel.stop")}
+                            confirmLabel={stopConfirmLabel()}
+                            hint={stopConfirmHint()}
+                            tone="neutral"
+                            disabled={stopping()}
+                            working={stopping()}
+                            class="computer__stop-confirm"
+                            actionSize="sm"
+                            actionClass="computer__stop"
+                            onArm={() => void armStopComputer()}
+                            onCancel={() => setArmedStop(false)}
+                            onConfirm={stopComputer}
+                          />
+                        </div>
+                      </Show>
+                      <Show when={stopFailed()}>
+                        <Banner tone="error">{t("computer.panel.stopFailed")}</Banner>
+                      </Show>
+                      <Show
+                        when={props.computer?.kind === "local" && props.computer.screen === true}
+                      >
+                        <Show when={viewers() > 0}>
+                          <p class="computer__viewers" role="status">
+                            {viewers() === 1
+                              ? t("computer.panel.viewers.one")
+                              : t("computer.panel.viewers.many", { count: viewers() })}
+                          </p>
+                        </Show>
+                        <Show when={localWatchable()}>
+                          <Button
+                            variant="quiet"
+                            class="computer__watch"
+                            icon="monitor"
+                            ref={warmOnEnter}
+                            onClick={props.onWatch}
+                          >
+                            {t("computer.panel.watch")}
+                          </Button>
+                        </Show>
+                      </Show>
+                    </Show>
+                    {/* Each Computer keeps its own background processes under
+                        its row, so moving between machines never mixes two
+                        machines' work in one list. */}
+                    <Show when={target.home}>
+                      <BackgroundProcessSection
+                        items={processList.items()}
+                        commands={props.commands}
+                        onChanged={processList.refresh}
+                        resetKey={processResetKey()}
+                      />
+                    </Show>
+                    <Show when={!target.home}>
+                      <MachineProcesses
+                        commands={props.commands}
+                        computer={target.id}
+                        resetKey={`${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${target.id}`}
+                      />
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </Show>
+      </section>
 
       <Show when={props.schedule}>
         {(schedule) => (
@@ -737,199 +1022,17 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         )}
       </Show>
 
-      {/* A Bot that may use more than its Home Computer picks the machine the
-          panel shows with one pill per Computer. The Run's own target is
-          followed until the reader picks another, and the machine the Run works
-          on now keeps its live mark wherever the pick stands. */}
-      <Show when={multi()}>
-        <fieldset class="computer__targets" aria-label={t("chat.target.label")}>
-          <For each={targets()}>
-            {(target) => (
-              <Button
-                variant="ghost"
-                class={`computer__target${chosen()?.id === target.id ? " computer__target--selected" : ""}${actingId() === target.id ? " computer__target--acting" : ""}`}
-                ariaPressed={chosen()?.id === target.id}
-                data-computer={target.id}
-                onClick={() => setPinned(target.id)}
-              >
-                <span class="computer__target-name">{targetTitle(target)}</span>
-                <span class="computer__target-state">
-                  <span class={targetDot(target)} aria-hidden="true" />
-                  <span>{sshState(target.computer) ?? targetState(target)}</span>
-                  <Show when={target.home}>
-                    <span class="computer__target-tag">{t("chat.target.home")}</span>
-                  </Show>
-                  <Show when={actingId() === target.id}>
-                    <span class="computer__target-acting">
-                      <span class="computer__target-pulse" aria-hidden="true" />
-                      {t("chat.target.acting")}
-                    </span>
-                  </Show>
-                </span>
-              </Button>
-            )}
-          </For>
-        </fieldset>
-      </Show>
-
-      <section class="computer__machine" aria-labelledby="computer-panel-title">
-        <h2 class="computer__section" id="computer-panel-title">
-          {t("computer.panel.title")}
-        </h2>
-        <Show
-          when={chosen()}
-          fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
+      <Show when={showMemoryLink()}>
+        <button
+          type="button"
+          class="computer__memory"
+          onClick={() => props.schedule?.onBot("memory")}
         >
-          {(target) => (
-            <>
-              {/* A granted Computer is not the machine the Bot lives on: the
-                  Chat's Screen and Stop control stay with the Home Computer, so
-                  its card names the machine and state without an action. The
-                  Home Computer without a screen keeps the same quiet card. */}
-              <Show when={!target().home || !screenOffered()}>
-                <div
-                  class={`computer__screen computer__screen--compact${quietMachine(target()) ? " computer__screen--quiet" : ""}`}
-                  data-computer={target().id}
-                >
-                  <span class="computer__screen-meta">
-                    <span class="computer__screen-title">{targetTitle(target())}</span>
-                    <span
-                      class={`computer__screen-state${computerFailed(target()) ? " computer__screen-state--failed" : ""}`}
-                    >
-                      <span class={targetDot(target())} aria-hidden="true" />
-                      {targetState(target())}
-                    </span>
-                    <Show when={!quietMachine(target())}>
-                      <span class="computer__screen-text">{targetReason(target())}</span>
-                    </Show>
-                  </span>
-                  <Show when={!quietMachine(target())}>
-                    <span class="computer__thumb" aria-hidden="true">
-                      <Icon name="monitor" size="md" />
-                    </span>
-                  </Show>
-                </div>
-              </Show>
-              {/* The Home Computer's screen is the one this Chat can open. Its
-                  card says the name and the real phase; the action is the card's
-                  own label rather than a second copy of the state. */}
-              <Show when={target().home && preview()}>
-                <Button
-                  variant="ghost"
-                  class="computer__screen computer__screen--button"
-                  ref={warmOnEnter}
-                  onClick={props.onWatch}
-                >
-                  <span class="computer__screen-meta">
-                    <span class="computer__screen-title">{targetTitle(target())}</span>
-                    <span
-                      class={`computer__screen-state${computerFailed(target()) ? " computer__screen-state--failed" : ""}`}
-                    >
-                      <span class={targetDot(target())} aria-hidden="true" />
-                      {targetState(target())}
-                    </span>
-                    <span class="computer__screen-action">{previewAction()}</span>
-                  </span>
-                  <span class="computer__thumb" aria-hidden="true">
-                    <Icon name="monitor" size="md" />
-                  </span>
-                </Button>
-              </Show>
-              <Show when={target().home}>
-                {/* A draining Computer is winding down after its usage ran out;
-                    the Workspace stays, so the reader is told the files are safe.
-                    The server's reason names the actual limit: usage, an
-                    Operator pause, or a ban. */}
-                <Show when={draining()}>
-                  <p class="computer__drain" role="status">
-                    {t("computer.panel.drainingReason", { reason: drainingReason() ?? "" })}
-                  </p>
-                </Show>
-                <Show
-                  when={
-                    props.computer?.kind === "hosted" &&
-                    computeSupported() &&
-                    capability()?.compute_paused === true
-                  }
-                >
-                  <p class="computer__notice">{t("computer.panel.computePaused")}</p>
-                </Show>
-                <Show
-                  when={
-                    props.computer?.kind === "hosted" && computeSupported() && computeRate() > 0
-                  }
-                >
-                  <p class="computer__compute">
-                    {t("computer.panel.computeRate", { rate: formatHourlyRate(computeRate()) })}
-                  </p>
-                </Show>
-                <Show when={canRetryWake()}>
-                  <div class="computer__controls">
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      class="computer__wake"
-                      icon="play"
-                      disabled={waking()}
-                      onClick={() => void wakeComputer()}
-                    >
-                      {waking() ? t("computer.panel.waking") : t("computer.panel.retryWakeAction")}
-                    </Button>
-                  </div>
-                </Show>
-                <Show when={wakeFailed()}>
-                  <Banner tone="error">{t("computer.panel.wakeFailed")}</Banner>
-                </Show>
-                <Show when={canStopComputer()}>
-                  <div class="computer__controls">
-                    {/* A sleep ends the background processes running here, so
-                        the confirmation names how many go with it rather than
-                        treating the Desktop as empty. */}
-                    <InlineConfirm
-                      armed={armedStop()}
-                      label={t("computer.panel.stop")}
-                      confirmLabel={stopConfirmLabel()}
-                      hint={stopConfirmHint()}
-                      tone="neutral"
-                      disabled={stopping()}
-                      working={stopping()}
-                      class="computer__stop-confirm"
-                      actionSize="sm"
-                      actionClass="computer__stop"
-                      onArm={() => void armStopComputer()}
-                      onCancel={() => setArmedStop(false)}
-                      onConfirm={stopComputer}
-                    />
-                  </div>
-                </Show>
-                <Show when={stopFailed()}>
-                  <Banner tone="error">{t("computer.panel.stopFailed")}</Banner>
-                </Show>
-                <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
-                  <Show when={viewers() > 0}>
-                    <p class="computer__viewers" role="status">
-                      {viewers() === 1
-                        ? t("computer.panel.viewers.one")
-                        : t("computer.panel.viewers.many", { count: viewers() })}
-                    </p>
-                  </Show>
-                  <Show when={localWatchable()}>
-                    <Button
-                      variant="quiet"
-                      class="computer__watch"
-                      icon="monitor"
-                      ref={warmOnEnter}
-                      onClick={props.onWatch}
-                    >
-                      {t("computer.panel.watch")}
-                    </Button>
-                  </Show>
-                </Show>
-              </Show>
-            </>
-          )}
-        </Show>
-      </section>
+          <Icon name="book" size="sm" />
+          <span class="computer__memory-label">{t("bot.sidebar.memory.add")}</span>
+          <Icon name="chevron-right" size="sm" class="computer__memory-chev" />
+        </button>
+      </Show>
 
       {/* The record's low-frequency facts, the platform permissions, and the
           steady-state screen explanation stay one native disclosure. It opens
@@ -937,185 +1040,195 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       <Disclosure class="computer__more" title={t("computer.panel.details")}>
         <div class="computer__more-body">
           <Show
-            when={chosen()}
+            when={targets().length > 0}
             fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
           >
-            {(target) => (
-              <>
-                <dl class="computer__facts">
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.name")}</dt>
-                    <dd>{targetTitle(target())}</dd>
-                  </div>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.kind")}</dt>
-                    <dd>{computerKind(target().computer)}</dd>
-                  </div>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.status")}</dt>
-                    <dd>
-                      <span class={targetStateClass(target())}>{targetState(target())}</span>
-                    </dd>
-                  </div>
-                  <div class="computer__fact">
-                    <dt>{t("bot.computer.sharing")}</dt>
-                    <dd>{computerSharing(target().computer.sharing)}</dd>
-                  </div>
-                  <Show when={quietMachine(target())}>
-                    <div class="computer__fact">
-                      <dt>{t("chat.screen")}</dt>
-                      <dd>{targetReason(target())}</dd>
-                    </div>
-                  </Show>
-                  <Show when={sshEndpoint(target().computer) !== null}>
-                    <div class="computer__fact">
-                      <dt>{t("bot.computer.sshAddress")}</dt>
-                      <dd class="mono">{sshEndpoint(target().computer)}</dd>
-                    </div>
-                    <div class="computer__fact">
-                      <dt>{t("bot.computer.access")}</dt>
-                      <dd>{sshReadOnly(target().computer)}</dd>
-                    </div>
-                  </Show>
-                  {/* A Local Computer's record names no Workspace: the machine
-                      keeps it, and the Space holds no copy. Say nothing rather
-                      than invent one. Long paths truncate onto one line with a
-                      quiet copy action. */}
-                  <Show when={target().computer.workspace !== ""}>
-                    <div class="computer__fact computer__fact--workspace">
-                      <dt>
-                        {t(
-                          target().computer.kind === "ssh"
-                            ? "bot.computer.remoteDir"
-                            : "bot.computer.workspace",
-                        )}
-                      </dt>
-                      <dd class="computer__workspace">
-                        <span
-                          ref={(element) => {
-                            workspaceRef = element;
-                          }}
-                          class="mono computer__workspace-path"
-                          title={target().computer.workspace}
-                        >
-                          {target().computer.workspace}
-                        </span>
-                        <CopyButton
-                          class="computer__copy"
-                          value={target().computer.workspace}
-                          label={t("computer.panel.workspace.copy")}
-                          copiedLabel={t("computer.panel.workspace.copied")}
-                          failedLabel={t("chat.message.copyFailed")}
-                          fallbackElement={() => workspaceRef}
-                        />
-                      </dd>
-                    </div>
-                  </Show>
-                </dl>
-
-                <Show when={target().home && target().computer.kind === "local"}>
-                  <section class="computer__apps" aria-labelledby="computer-apps-title">
-                    <h3 class="computer__section" id="computer-apps-title">
-                      {t("computer.appControl.title")}
-                    </h3>
+            <For each={targets()}>
+              {(target) => {
+                let workspaceRef: HTMLSpanElement | undefined;
+                return (
+                  <section class="computer__target-details" data-computer={target.id}>
+                    <Show when={targets().length > 1}>
+                      <h3 class="computer__section">{targetTitle(target)}</h3>
+                    </Show>
                     <dl class="computer__facts">
                       <div class="computer__fact">
-                        <dt>{t("computer.appControl.status")}</dt>
+                        <dt>{t("bot.computer.name")}</dt>
+                        <dd>{targetTitle(target)}</dd>
+                      </div>
+                      <div class="computer__fact">
+                        <dt>{t("bot.computer.kind")}</dt>
+                        <dd>{computerKind(target.computer)}</dd>
+                      </div>
+                      <div class="computer__fact">
+                        <dt>{t("bot.computer.status")}</dt>
                         <dd>
-                          {target().computer.app_control === true
-                            ? t("computer.appControl.available")
-                            : t("computer.appControl.unavailable")}
+                          <span class={targetStateClass(target)}>{targetState(target)}</span>
                         </dd>
                       </div>
                       <div class="computer__fact">
-                        <dt>{t("computer.appControl.access")}</dt>
-                        <dd>{t("computer.appControl.ownerOnly")}</dd>
+                        <dt>{t("bot.computer.sharing")}</dt>
+                        <dd>{computerSharing(target.computer.sharing)}</dd>
                       </div>
+                      <Show when={screenFact(target)}>
+                        {(reason) => (
+                          <div class="computer__fact">
+                            <dt>{t("chat.screen")}</dt>
+                            <dd>{reason()}</dd>
+                          </div>
+                        )}
+                      </Show>
+                      <Show when={sshEndpoint(target.computer) !== null}>
+                        <div class="computer__fact">
+                          <dt>{t("bot.computer.sshAddress")}</dt>
+                          <dd class="mono">{sshEndpoint(target.computer)}</dd>
+                        </div>
+                        <div class="computer__fact">
+                          <dt>{t("bot.computer.access")}</dt>
+                          <dd>{sshReadOnly(target.computer)}</dd>
+                        </div>
+                      </Show>
+                      {/* A Local Computer's record names no Workspace: the
+                          machine keeps it, and the Space holds no copy. Say
+                          nothing rather than invent one. Long paths truncate
+                          onto one line with a quiet copy action. */}
+                      <Show when={target.computer.workspace !== ""}>
+                        <div class="computer__fact computer__fact--workspace">
+                          <dt>
+                            {t(
+                              target.computer.kind === "ssh"
+                                ? "bot.computer.remoteDir"
+                                : "bot.computer.workspace",
+                            )}
+                          </dt>
+                          <dd class="computer__workspace">
+                            <span
+                              ref={(element) => {
+                                workspaceRef = element;
+                              }}
+                              class="mono computer__workspace-path"
+                              title={target.computer.workspace}
+                            >
+                              {target.computer.workspace}
+                            </span>
+                            <CopyButton
+                              class="computer__copy"
+                              value={target.computer.workspace}
+                              label={t("computer.panel.workspace.copy")}
+                              copiedLabel={t("computer.panel.workspace.copied")}
+                              failedLabel={t("chat.message.copyFailed")}
+                              fallbackElement={() => workspaceRef}
+                            />
+                          </dd>
+                        </div>
+                      </Show>
                     </dl>
-                  </section>
-                </Show>
 
-                <Show when={target().home && (target().computer.permissions?.length ?? 0) > 0}>
-                  <section
-                    class="computer__permissions"
-                    aria-labelledby="computer-permissions-title"
-                  >
-                    <h3 class="computer__section" id="computer-permissions-title">
-                      {t("computer.panel.permissions")}
-                    </h3>
-                    <dl class="computer__facts">
-                      <For each={target().computer.permissions ?? []}>
-                        {(permission) => {
-                          const guideKey = () => `${permission.kind}:guide`;
-                          const settingsKey = () => `${permission.kind}:settings`;
-                          return (
-                            <div class="computer__fact">
-                              <dt>{permissionKind(permission.kind)}</dt>
-                              <dd>
-                                <span class="computer__permission-line">
-                                  <span class="computer__permission-state">
-                                    {permissionState(permission.state)}
-                                  </span>
-                                  <Show when={canGuidePermission(permission)}>
-                                    <span class="computer__permission-actions">
-                                      <Button
-                                        variant="link"
-                                        class="computer__permission-action"
-                                        disabled={permissionBusy() !== null}
-                                        onClick={() =>
-                                          void requestPermission(permission.kind, false)
-                                        }
-                                      >
-                                        {permissionBusy() === guideKey()
-                                          ? t("computer.permissions.opening")
-                                          : t("computer.permissions.request")}
-                                      </Button>
-                                      <Button
-                                        variant="link"
-                                        class="computer__permission-action"
-                                        disabled={permissionBusy() !== null}
-                                        onClick={() =>
-                                          void requestPermission(permission.kind, true)
-                                        }
-                                      >
-                                        {permissionBusy() === settingsKey()
-                                          ? t("computer.permissions.opening")
-                                          : t("computer.permissions.openSettings")}
-                                      </Button>
+                    <Show when={target.home && target.computer.kind === "local"}>
+                      <section class="computer__apps" aria-labelledby="computer-apps-title">
+                        <h3 class="computer__section" id="computer-apps-title">
+                          {t("computer.appControl.title")}
+                        </h3>
+                        <dl class="computer__facts">
+                          <div class="computer__fact">
+                            <dt>{t("computer.appControl.status")}</dt>
+                            <dd>
+                              {target.computer.app_control === true
+                                ? t("computer.appControl.available")
+                                : t("computer.appControl.unavailable")}
+                            </dd>
+                          </div>
+                          <div class="computer__fact">
+                            <dt>{t("computer.appControl.access")}</dt>
+                            <dd>{t("computer.appControl.ownerOnly")}</dd>
+                          </div>
+                        </dl>
+                      </section>
+                    </Show>
+
+                    <Show when={target.home && (target.computer.permissions?.length ?? 0) > 0}>
+                      <section
+                        class="computer__permissions"
+                        aria-labelledby="computer-permissions-title"
+                      >
+                        <h3 class="computer__section" id="computer-permissions-title">
+                          {t("computer.panel.permissions")}
+                        </h3>
+                        <dl class="computer__facts">
+                          <For each={target.computer.permissions ?? []}>
+                            {(permission) => {
+                              const guideKey = () => `${permission.kind}:guide`;
+                              const settingsKey = () => `${permission.kind}:settings`;
+                              return (
+                                <div class="computer__fact">
+                                  <dt>{permissionKind(permission.kind)}</dt>
+                                  <dd>
+                                    <span class="computer__permission-line">
+                                      <span class="computer__permission-state">
+                                        {permissionState(permission.state)}
+                                      </span>
+                                      <Show when={canGuidePermission(permission)}>
+                                        <span class="computer__permission-actions">
+                                          <Button
+                                            variant="link"
+                                            class="computer__permission-action"
+                                            disabled={permissionBusy() !== null}
+                                            onClick={() =>
+                                              void requestPermission(permission.kind, false)
+                                            }
+                                          >
+                                            {permissionBusy() === guideKey()
+                                              ? t("computer.permissions.opening")
+                                              : t("computer.permissions.request")}
+                                          </Button>
+                                          <Button
+                                            variant="link"
+                                            class="computer__permission-action"
+                                            disabled={permissionBusy() !== null}
+                                            onClick={() =>
+                                              void requestPermission(permission.kind, true)
+                                            }
+                                          >
+                                            {permissionBusy() === settingsKey()
+                                              ? t("computer.permissions.opening")
+                                              : t("computer.permissions.openSettings")}
+                                          </Button>
+                                        </span>
+                                      </Show>
                                     </span>
-                                  </Show>
-                                </span>
-                              </dd>
-                            </div>
-                          );
-                        }}
-                      </For>
-                    </dl>
-                    <Show
-                      when={
-                        isWindowsComputer(target().computer) &&
-                        (target().computer.permissions ?? []).some((permission) =>
-                          canGuidePermission(permission),
-                        )
-                      }
-                    >
-                      <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
+                                  </dd>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </dl>
+                        <Show
+                          when={
+                            isWindowsComputer(target.computer) &&
+                            (target.computer.permissions ?? []).some((permission) =>
+                              canGuidePermission(permission),
+                            )
+                          }
+                        >
+                          <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
+                        </Show>
+                        <Show when={permissionFeedback()}>
+                          {(feedback) => (
+                            <p class="computer__note" role="status">
+                              {feedback()}
+                            </p>
+                          )}
+                        </Show>
+                      </section>
                     </Show>
-                    <Show when={permissionFeedback()}>
-                      {(feedback) => (
-                        <p class="computer__note" role="status">
-                          {feedback()}
-                        </p>
-                      )}
+
+                    <Show when={targetNote(target)}>
+                      {(note) => <p class="computer__note">{note()}</p>}
                     </Show>
                   </section>
-                </Show>
-
-                <Show when={targetNote(target())}>
-                  {(note) => <p class="computer__note">{note()}</p>}
-                </Show>
-              </>
-            )}
+                );
+              }}
+            </For>
           </Show>
         </div>
       </Disclosure>

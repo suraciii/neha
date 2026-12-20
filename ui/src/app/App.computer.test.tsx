@@ -77,7 +77,7 @@ function fact(view: View, label: string): string | null {
 
 // The panel's one state word, when it states one.
 function stateText(view: View): string {
-  return element(view, ".computer__state").textContent ?? "";
+  return element(view, ".computer__ongoing-title").textContent ?? "";
 }
 
 async function inspectComputer() {
@@ -111,21 +111,23 @@ describe("the Chat's Computer panel", () => {
     expect(fact(view, "Workspace")).toBe("/w");
     expect(panel.querySelector(".computer__work")).toBeNull();
 
-    // An idle machine the reader cannot work on is one quiet line; the
-    // disclosure says why its screen is not here.
-    const screen = element(view, ".computer__screen");
-    expect(screen.className).toContain("computer__screen--quiet");
-    expect(screen.textContent).toContain("Workstation");
-    expect(screen.textContent).toContain("Online");
+    // An idle machine the reader cannot work on is one row; the disclosure
+    // says why its screen is not here.
+    const row = element(view, ".computer__machine-row");
+    expect(row.textContent).toContain("Workstation");
+    expect(row.textContent).toContain("Online");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "The local screen is unavailable.",
+    );
     expect(fact(view, "Screen")).toBe("The local screen is unavailable.");
     expect(view.baseElement.querySelector(".computer__note")).toBeNull();
-    // No fake control or preview stands inside the quiet line.
-    expect(screen.matches("button, a, [role='button'], [tabindex]")).toBe(false);
+    // No fake control or preview stands inside the row.
+    expect(row.matches("button, a, [role='button'], [tabindex]")).toBe(false);
     expect(
-      screen.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
+      row.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
         .length,
     ).toBe(0);
-    expect(screen.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
+    expect(row.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
   });
 
   it("shows the overview on wide screens and keeps the reader's choice when switching Chats", async () => {
@@ -253,13 +255,13 @@ describe("the Chat's Computer panel", () => {
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
     expect(fact(hosted, "Workspace")).toBe("/hosted");
     // A Hosted Computer has a screen of its own: the frame says where it opens.
-    expect(element(hosted, ".computer__screen").textContent).toContain("Open screen");
+    expect(element(hosted, ".computer__machine-row").textContent).toContain("Open screen");
     expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses the Bot");
     // The frame is the Screen's own entry: choosing it opens the same surface
     // and leaves the panel without a second screen.
-    flush(() => fireEvent.click(element(hosted, "button.computer__screen--button")));
+    flush(() => fireEvent.click(element(hosted, "button.computer__machine-head--action")));
     await waitFor(() => expect(hosted.container.querySelector(".screen")).toBeTruthy());
-    expect(hosted.container.querySelector(".computer__screen--button")).toBeNull();
+    expect(hosted.container.querySelector(".computer__machine-head--action")).toBeNull();
 
     // A Local Computer's record names no Workspace, so the panel says nothing.
     space.bot.computer = "p1";
@@ -287,7 +289,7 @@ describe("the Chat's Computer panel", () => {
     emitComputerChanged(space.computer.id);
 
     await waitFor(() =>
-      expect(element(view, ".computer__screen-text").textContent).toBe(
+      expect(element(view, ".computer__machine-note").textContent).toBe(
         "This Computer reports a local screen.",
       ),
     );
@@ -306,7 +308,7 @@ describe("the Chat's Computer panel", () => {
     space.computer.permissions = [];
     emitComputerChanged(space.computer.id);
     await waitFor(() => expect(fact(view, "Status")).toBe("Offline"));
-    expect(element(view, ".computer__screen-text").textContent).toBe(
+    expect(element(view, ".computer__machine-note").textContent).toBe(
       "The local screen is unavailable.",
     );
     expect(view.baseElement.querySelector(".computer__permissions")).toBeNull();
@@ -376,7 +378,7 @@ describe("the Chat's Computer panel", () => {
     const view = await inspectComputer();
     expect(fact(view, "Status")).toBe("Online");
     expect(fact(view, "Screen")).toBe("This Computer has no screen.");
-    expect(element(view, ".computer__screen").textContent).toContain("Default Computer");
+    expect(element(view, ".computer__machine-row").textContent).toContain("Default Computer");
     expect(element(view, ".computer__note").textContent).toBe("It runs commands and files only.");
     // The Chat offers no Screen control for a Computer without one.
     expect(view.baseElement.querySelector(".chat__screen")).toBeNull();
@@ -398,7 +400,7 @@ describe("the Chat's Computer panel", () => {
     space.hostedComputer.starting = false;
     const asleep = await inspectComputer();
     expect(fact(asleep, "Status")).toBe("Asleep");
-    expect(element(asleep, ".computer__screen").textContent).toContain("Open to wake");
+    expect(element(asleep, ".computer__machine-row").textContent).toContain("Open to wake");
     expect(asleep.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
 
     space.hostedComputer.asleep = false;
@@ -406,13 +408,15 @@ describe("the Chat's Computer panel", () => {
     cleanup();
     const starting = await inspectComputer();
     expect(fact(starting, "Status")).toBe("Setting up");
-    expect(element(starting, ".computer__screen").textContent).toContain("Setting up");
+    expect(element(starting, ".computer__machine-row").textContent).toContain("Setting up");
 
     space.hostedComputer.restoring = true;
     cleanup();
     const restoring = await inspectComputer();
     expect(fact(restoring, "Status")).toBe("Restoring workspace");
-    expect(element(restoring, ".computer__screen").textContent).toContain("Restoring workspace");
+    expect(element(restoring, ".computer__machine-row").textContent).toContain(
+      "Restoring workspace",
+    );
     expect(restoring.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
     expect(restoring.container.querySelector(".computer__fact dd .state-text--danger")).toBeNull();
 
@@ -422,7 +426,7 @@ describe("the Chat's Computer panel", () => {
     cleanup();
     const awake = await inspectComputer();
     expect(fact(awake, "Status")).toBe("Awake");
-    expect(element(awake, ".computer__screen").textContent).toContain("Open screen");
+    expect(element(awake, ".computer__machine-row").textContent).toContain("Open screen");
     expect(awake.container.querySelector(".computer__fact dd .state-text--online")).toBeTruthy();
   });
 
@@ -541,7 +545,7 @@ describe("the Chat's Computer panel", () => {
     // Returning to the wide shell restores the three-column arrangement.
     flush(() => setViewWidth(1440));
     expect(element(view, ".computer")).toBeTruthy();
-    expect(element(view, ".computer__screen-title").textContent).toBe("Workstation");
+    expect(element(view, ".computer__machine-name").textContent).toBe("Workstation");
     expect(element(view, ".chat")).toBe(chat);
     expect(input.value).toBe(draft);
   });
@@ -567,8 +571,8 @@ describe("the Chat's Computer panel", () => {
     flush(() => setLocale("zh-CN"));
     const view = await inspectComputer();
     expect(element(view, "#computer-panel-title").textContent).toBe("电脑");
-    const machine = element(view, ".computer__screen");
-    expect(machine.className).toContain("computer__screen--quiet");
+    const machine = element(view, ".computer__machine-row");
+    expect(machine.querySelector(".computer__machine-note")?.textContent).toBe("本机屏幕不可用。");
     expect(machine.textContent).toContain("Workstation");
     expect(machine.textContent).toContain("在线");
     expect(fact(view, "屏幕")).toBe("本机屏幕不可用。");

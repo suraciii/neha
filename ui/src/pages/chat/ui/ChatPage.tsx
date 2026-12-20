@@ -827,6 +827,7 @@ export default function ChatPage(props: ChatPageProps) {
               activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
               screenOpen={!leavingChat() && screenOpen()}
               onWatch={watchScreen}
+              onOpenRun={onOpenRun}
             />
           </ChatSidebar>
         )}
