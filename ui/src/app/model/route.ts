@@ -323,8 +323,8 @@ export function createRoute(deps: RouteDeps) {
     showView("board");
   }
 
-  // Leaves the Board for the Boards surface, which owns creation and the
-  // archived list.
+  // Leaves the Board for the view it was opened from; a phone steps back
+  // through the history entry that opened it.
   function closeBoard() {
     noteNavigation();
     if (isMobile() && onPhoneStep()) {
