@@ -3,6 +3,8 @@ package ai.neha.android;
 import android.Manifest;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -12,16 +14,20 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.provider.MediaStore;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.MimeTypeMap;
+import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -36,11 +42,20 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -62,6 +77,7 @@ import java.util.Map;
 public class MainActivity extends BridgeActivity {
 
     private static final int DOWNLOAD_PERMISSION = 7001;
+    private static final String IMAGE_ALBUM = "Neha";
 
     // Whether the page's history entry is the root screen. This is the other
     // half of a contract with the browser client: ui/src/app/model/route.ts
@@ -102,8 +118,10 @@ public class MainActivity extends BridgeActivity {
     private AppUpdater updater;
     private FrameLayout authLayer;
     private WebView auth;
+    private Button authClose;
     private FrameLayout rootLayer;
     private WebView rootView;
+    private LinearLayout spaceShell;
     private int openGeneration;
     private boolean spaceCommitted;
     private String committedSpaceUrl;
@@ -113,7 +131,19 @@ public class MainActivity extends BridgeActivity {
     private String lastSpaceUrl;
     private ValueCallback<Uri[]> pendingFileChooser;
     private boolean fileChooserMultiple;
+    private boolean pendingFileChooserCapture;
+    private File pendingCaptureFile;
+    private Uri pendingCaptureUri;
     private ActivityResultLauncher<String[]> fileChooserLauncher;
+    private ActivityResultLauncher<String[]> singleFileChooserLauncher;
+    private ActivityResultLauncher<Uri> takePictureLauncher;
+    private ActivityResultLauncher<String> cameraPermissionLauncher;
+    private ActivityResultLauncher<String[]> mediaPermissionLauncher;
+    private PermissionRequest pendingMediaPermission;
+    private String[] pendingMediaResources;
+    private PermissionRequest awaitingMediaPermission;
+    private String[] awaitingMediaResources;
+    private AlertDialog mediaPermissionDialog;
 
     private String pendingDownloadUrl;
     private String pendingDownloadUserAgent;
@@ -133,21 +163,37 @@ public class MainActivity extends BridgeActivity {
         local = getBridge().getWebView();
         configureLocalWebView();
         createSpaceWebView();
+        applySurfaceTheme();
         if (updater != null) updater.start();
         fileChooserLauncher = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(),
-            uris -> {
-                ValueCallback<Uri[]> callback = pendingFileChooser;
-                pendingFileChooser = null;
-                if (callback == null) return;
-                if (uris == null || uris.isEmpty()) {
-                    callback.onReceiveValue(null);
-                    return;
+            this::deliverFileChooserResult
+        );
+        singleFileChooserLauncher = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(),
+            uri -> deliverFileChooserResult(uri == null ? null : Collections.singletonList(uri))
+        );
+        takePictureLauncher = registerForActivityResult(
+            new ActivityResultContracts.TakePicture() {
+                @Override
+                public Intent createIntent(@NonNull Context context, @NonNull Uri input) {
+                    Intent intent = super.createIntent(context, input);
+                    intent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    );
+                    return intent;
                 }
-                List<Uri> chosen = new ArrayList<>(uris);
-                if (!fileChooserMultiple) chosen = chosen.subList(0, 1);
-                callback.onReceiveValue(chosen.toArray(new Uri[0]));
-            }
+            },
+            this::onTakePictureResult
+        );
+        cameraPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            this::onCameraPermissionResult
+        );
+        mediaPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(),
+            results -> onMediaSystemPermissionsResult()
         );
         watchBack();
 
@@ -181,12 +227,15 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        applySurfaceTheme();
         if (updater != null) updater.onConfigurationChanged();
     }
 
     @Override
     public void onDestroy() {
         openGeneration++;
+        cancelPendingFileChooser();
+        denyAllMediaPermissions();
         closeRoot();
         closeAuth();
         if (space != null) {
@@ -198,6 +247,52 @@ public class MainActivity extends BridgeActivity {
             updater = null;
         }
         super.onDestroy();
+    }
+
+    private boolean isNightMode() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private int surfaceGroundColor() {
+        return isNightMode() ? 0xFF0A0A0A : Color.WHITE;
+    }
+
+    /**
+     * Applies the shell's light or dark surface. Capacitor's SystemBars plugin
+     * caches its startup bar style, so the Activity updates the DecorView,
+     * system-bar appearances, and every native surface on each configuration
+     * change itself.
+     */
+    private void applySurfaceTheme() {
+        boolean night = isNightMode();
+        int ground = surfaceGroundColor();
+        int ink = night ? 0xFFF5F5F5 : Color.BLACK;
+        if (getWindow() != null) {
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                decor.setBackgroundColor(ground);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                    getWindow(),
+                    decor
+                );
+                if (controller != null) {
+                    controller.setAppearanceLightStatusBars(!night);
+                    controller.setAppearanceLightNavigationBars(!night);
+                }
+            }
+        }
+        if (local != null) local.setBackgroundColor(ground);
+        if (spaceShell != null) spaceShell.setBackgroundColor(ground);
+        if (space != null) space.setBackgroundColor(ground);
+        if (rootLayer != null) rootLayer.setBackgroundColor(ground);
+        if (rootView != null) rootView.setBackgroundColor(ground);
+        if (authLayer != null) authLayer.setBackgroundColor(ground);
+        if (auth != null) auth.setBackgroundColor(ground);
+        if (authClose != null) {
+            authClose.setTextColor(ink);
+            authClose.setBackgroundColor(night ? 0xFF1A1A1A : Color.WHITE);
+        }
     }
 
     private void configureLocalWebView() {
@@ -222,7 +317,7 @@ public class MainActivity extends BridgeActivity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
-        space.setBackgroundColor(Color.WHITE);
+        space.setBackgroundColor(surfaceGroundColor());
         CookieManager.getInstance().setAcceptThirdPartyCookies(space, false);
         space.setWebViewClient(new SpaceWebViewClient(this));
         space.setWebChromeClient(new SpaceWebChromeClient(this));
@@ -230,6 +325,8 @@ public class MainActivity extends BridgeActivity {
 
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(surfaceGroundColor());
+        spaceShell = shell;
 
         LinearLayout banner = new LinearLayout(this);
         banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -248,8 +345,8 @@ public class MainActivity extends BridgeActivity {
             1
         ));
 
-        Button update = quietBannerButton("Update");
-        Button later = quietBannerButton("Later");
+        Button update = quietBannerButton(getString(R.string.update_action));
+        Button later = quietBannerButton(getString(R.string.update_not_now));
         banner.addView(update, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -527,7 +624,7 @@ public class MainActivity extends BridgeActivity {
             if (updater != null) updater.setSpaceVisible(false);
 
             FrameLayout layer = new FrameLayout(this);
-            layer.setBackgroundColor(Color.WHITE);
+            layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
             WebSettings settings = view.getSettings();
             settings.setJavaScriptEnabled(true);
@@ -543,7 +640,7 @@ public class MainActivity extends BridgeActivity {
             settings.setMediaPlaybackRequiresUserGesture(true);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
-            view.setBackgroundColor(Color.WHITE);
+            view.setBackgroundColor(surfaceGroundColor());
             view.setWebViewClient(new RootWebViewClient(this, normalizedRoot));
             view.setWebChromeClient(
                 new WebChromeClient() {
@@ -586,6 +683,7 @@ public class MainActivity extends BridgeActivity {
             ViewCompat.requestApplyInsets(layer);
             rootLayer = layer;
             rootView = view;
+            applySurfaceTheme();
             view.loadUrl(url);
         });
     }
@@ -708,6 +806,7 @@ public class MainActivity extends BridgeActivity {
 
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
+        denyAllMediaPermissions();
         spaceRequested = false;
         pendingSpaceUrl = null;
         spaceCommitted = false;
@@ -802,7 +901,7 @@ public class MainActivity extends BridgeActivity {
             if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return;
 
             FrameLayout layer = new FrameLayout(this);
-            layer.setBackgroundColor(Color.WHITE);
+            layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
             WebSettings settings = view.getSettings();
             settings.setJavaScriptEnabled(true);
@@ -814,8 +913,9 @@ public class MainActivity extends BridgeActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             settings.setSupportMultipleWindows(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
-            view.setBackgroundColor(Color.WHITE);
+            view.setBackgroundColor(surfaceGroundColor());
             view.setWebViewClient(new AuthWebViewClient(this));
             view.setWebChromeClient(
                 new WebChromeClient() {
@@ -831,10 +931,8 @@ public class MainActivity extends BridgeActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT
             ));
             Button close = new Button(this);
-            close.setText("Close");
+            close.setText(R.string.action_close);
             close.setAllCaps(false);
-            close.setTextColor(Color.BLACK);
-            close.setBackgroundColor(Color.WHITE);
             close.setElevation(dp(6));
             FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -845,14 +943,40 @@ public class MainActivity extends BridgeActivity {
             close.setOnClickListener(ignored -> closeAuth());
             layer.addView(close, closeParams);
 
+            ViewCompat.setOnApplyWindowInsetsListener(
+                layer,
+                (container, insets) -> {
+                    Insets bars = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    );
+                    container.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    // Capacitor's SystemBars listener on the DecorView already
+                    // insets the keyboard and leaves IME insets flowing; this
+                    // layer only takes the system bars and cutout, so the IME
+                    // stays untouched instead of being padded twice.
+                    return new WindowInsetsCompat.Builder(insets)
+                        .setInsets(
+                            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
+                            Insets.of(0, 0, 0, 0)
+                        )
+                        .build();
+                }
+            );
+
             ViewGroup content = findViewById(android.R.id.content);
-            if (content == null) return;
+            if (content == null) {
+                view.destroy();
+                return;
+            }
             content.addView(layer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             ));
+            ViewCompat.requestApplyInsets(layer);
             authLayer = layer;
             auth = view;
+            authClose = close;
+            applySurfaceTheme();
 
             WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(view);
@@ -876,6 +1000,7 @@ public class MainActivity extends BridgeActivity {
         FrameLayout layer = authLayer;
         auth = null;
         authLayer = null;
+        authClose = null;
         if (view != null) view.stopLoading();
         if (layer != null && layer.getParent() instanceof ViewGroup) {
             ((ViewGroup) layer.getParent()).removeView(layer);
@@ -884,19 +1009,391 @@ public class MainActivity extends BridgeActivity {
     }
 
     boolean showFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
-        if (fileChooserLauncher == null) return false;
+        if (callback == null) return false;
+        cancelPendingFileChooser();
+        if (
+            fileChooserLauncher == null ||
+            singleFileChooserLauncher == null ||
+            takePictureLauncher == null ||
+            cameraPermissionLauncher == null
+        ) {
+            callback.onReceiveValue(null);
+            return true;
+        }
         pendingFileChooser = callback;
-        fileChooserMultiple = params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+        fileChooserMultiple =
+            params != null &&
+            params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+        if (params != null && params.isCaptureEnabled()) {
+            pendingFileChooserCapture = true;
+            pendingCaptureFile = createCaptureFile();
+            pendingCaptureUri = pendingCaptureFile == null ? null : captureUri(pendingCaptureFile);
+            pendingCaptureFile = pendingCaptureUri == null ? null : pendingCaptureFile;
+            if (pendingCaptureUri == null) {
+                failPendingFileChooser(R.string.camera_unavailable);
+                return true;
+            }
+            if (
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
+                } catch (RuntimeException refused) {
+                    failPendingFileChooser(R.string.camera_unavailable);
+                }
+                return true;
+            }
+            launchCapture();
+            return true;
+        }
+        String[] types = parseAcceptedTypes(params == null ? null : params.getAcceptTypes());
+        try {
+            if (fileChooserMultiple) {
+                fileChooserLauncher.launch(types);
+            } else {
+                singleFileChooserLauncher.launch(types);
+            }
+        } catch (RuntimeException refused) {
+            cancelPendingFileChooser();
+        }
+        return true;
+    }
+
+    private void deliverFileChooserResult(List<Uri> uris) {
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        boolean multiple = fileChooserMultiple;
+        pendingFileChooser = null;
+        fileChooserMultiple = false;
+        pendingFileChooserCapture = false;
+        if (callback == null) return;
+        if (uris == null || uris.isEmpty()) {
+            callback.onReceiveValue(null);
+            return;
+        }
+        List<Uri> chosen = new ArrayList<>(uris);
+        if (!multiple) chosen = chosen.subList(0, 1);
+        callback.onReceiveValue(chosen.toArray(new Uri[0]));
+    }
+
+    private void onTakePictureResult(boolean success) {
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        Uri capture = pendingCaptureUri;
+        File captureFile = pendingCaptureFile;
+        pendingFileChooser = null;
+        pendingFileChooserCapture = false;
+        pendingCaptureUri = null;
+        pendingCaptureFile = null;
+        boolean hasPhoto =
+            captureFile != null && captureFile.exists() && captureFile.length() > 0;
+        if (callback != null && capture != null && (success || hasPhoto)) {
+            callback.onReceiveValue(new Uri[] { capture });
+            return;
+        }
+        deleteCaptureFile(captureFile);
+        if (callback != null) callback.onReceiveValue(null);
+    }
+
+    private void onCameraPermissionResult(boolean granted) {
+        if (!pendingFileChooserCapture || pendingFileChooser == null) return;
+        if (granted) {
+            launchCapture();
+        } else {
+            failPendingFileChooser(R.string.file_chooser_camera_permission_denied);
+        }
+    }
+
+    private void launchCapture() {
+        Uri capture = pendingCaptureUri;
+        if (capture == null) {
+            failPendingFileChooser(R.string.camera_unavailable);
+            return;
+        }
+        try {
+            takePictureLauncher.launch(capture);
+        } catch (RuntimeException refused) {
+            failPendingFileChooser(R.string.camera_unavailable);
+        }
+    }
+
+    private void failPendingFileChooser(int messageRes) {
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        File captureFile = pendingCaptureFile;
+        pendingFileChooser = null;
+        fileChooserMultiple = false;
+        pendingFileChooserCapture = false;
+        pendingCaptureFile = null;
+        pendingCaptureUri = null;
+        deleteCaptureFile(captureFile);
+        if (callback != null) callback.onReceiveValue(null);
+        Toast.makeText(this, messageRes, Toast.LENGTH_SHORT).show();
+    }
+
+    private void cancelPendingFileChooser() {
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        File captureFile = pendingCaptureFile;
+        pendingFileChooser = null;
+        fileChooserMultiple = false;
+        pendingFileChooserCapture = false;
+        pendingCaptureFile = null;
+        pendingCaptureUri = null;
+        deleteCaptureFile(captureFile);
+        if (callback != null) callback.onReceiveValue(null);
+    }
+
+    private void deleteCaptureFile(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
+    private File createCaptureFile() {
+        File directory = new File(getCacheDir(), "captures");
+        if (!directory.exists() && !directory.mkdirs()) return null;
+        File file = new File(directory, "capture-" + System.currentTimeMillis() + ".jpg");
+        try {
+            if (!file.createNewFile()) return null;
+        } catch (IOException refused) {
+            return null;
+        }
+        return file;
+    }
+
+    private Uri captureUri(File file) {
+        try {
+            return FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+        } catch (IllegalArgumentException refused) {
+            deleteCaptureFile(file);
+            return null;
+        }
+    }
+
+    private String[] parseAcceptedTypes(String[] accepted) {
         List<String> types = new ArrayList<>();
-        String[] accepted = params.getAcceptTypes();
         if (accepted != null) {
-            for (String type : accepted) {
-                if (type != null && type.contains("/")) types.add(type);
+            for (String entry : accepted) {
+                if (entry == null) continue;
+                for (String raw : entry.split(",")) {
+                    String token = raw.trim();
+                    if (token.isEmpty()) continue;
+                    String mime;
+                    if (token.contains("/")) {
+                        if (token.startsWith("/") || token.endsWith("/")) {
+                            return new String[] { "*/*" };
+                        }
+                        mime = token.toLowerCase(Locale.ROOT);
+                    } else {
+                        String extension = token.startsWith(".") ? token.substring(1) : token;
+                        if (extension.isEmpty()) return new String[] { "*/*" };
+                        mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                            extension.toLowerCase(Locale.ROOT)
+                        );
+                        if (mime == null || mime.isEmpty()) return new String[] { "*/*" };
+                    }
+                    if (!types.contains(mime)) types.add(mime);
+                }
             }
         }
         if (types.isEmpty()) types.add("*/*");
-        fileChooserLauncher.launch(types.toArray(new String[0]));
-        return true;
+        return types.toArray(new String[0]);
+    }
+
+    void requestMediaPermission(PermissionRequest request) {
+        if (request == null) return;
+        runOnUiThread(() -> handleMediaPermissionRequest(request));
+    }
+
+    private void handleMediaPermissionRequest(PermissionRequest request) {
+        if (isFinishing() || isDestroyed()) {
+            denyPermission(request);
+            return;
+        }
+        Uri originUri = request.getOrigin();
+        String origin = originUri == null ? null : originUri.toString();
+        String[] resources = request.getResources();
+        if (!MediaPermissionPolicy.allows(origin, resources, this::isSpaceAddress)) {
+            denyPermission(request);
+            return;
+        }
+        if (awaitingMediaPermission != null) {
+            // Android's system prompt belongs to the earlier request; a new
+            // request must not inherit its result.
+            denyPermission(request);
+            return;
+        }
+        denyPendingMediaPermission();
+        pendingMediaPermission = request;
+        pendingMediaResources = resources;
+        showMediaPermissionDialog(origin, resources);
+    }
+
+    void cancelMediaPermissionRequest(PermissionRequest request) {
+        runOnUiThread(
+            () -> {
+                if (request == null) return;
+                if (request == pendingMediaPermission) {
+                    denyPendingMediaPermission();
+                } else if (request == awaitingMediaPermission) {
+                    denyAwaitingMediaPermission();
+                }
+            }
+        );
+    }
+
+    private void showMediaPermissionDialog(String origin, String[] resources) {
+        String host = SpaceAddress.labelOf(origin);
+        if (host == null || host.isEmpty()) host = origin;
+        AlertDialog.Builder builder = new AlertDialog.Builder(
+            this,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        );
+        builder.setTitle(R.string.media_permission_title);
+        builder.setMessage(
+            getString(R.string.media_permission_message, host, mediaAccessLabel(resources))
+        );
+        builder.setPositiveButton(
+            R.string.media_permission_allow,
+            (dialog, which) -> allowPendingMediaPermission()
+        );
+        builder.setNegativeButton(
+            R.string.media_permission_deny,
+            (dialog, which) -> denyPendingMediaPermission()
+        );
+        builder.setOnCancelListener(ignored -> denyPendingMediaPermission());
+        AlertDialog dialog = builder.create();
+        mediaPermissionDialog = dialog;
+        dialog.show();
+    }
+
+    private String mediaAccessLabel(String[] resources) {
+        boolean camera = false;
+        boolean microphone = false;
+        for (String resource : resources) {
+            if (MediaPermissionPolicy.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                camera = true;
+            } else if (MediaPermissionPolicy.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                microphone = true;
+            }
+        }
+        if (camera && microphone) return getString(R.string.media_permission_camera_microphone);
+        if (microphone) return getString(R.string.media_permission_microphone);
+        return getString(R.string.media_permission_camera);
+    }
+
+    private void allowPendingMediaPermission() {
+        PermissionRequest request = pendingMediaPermission;
+        String[] resources = pendingMediaResources;
+        pendingMediaPermission = null;
+        pendingMediaResources = null;
+        dismissMediaPermissionDialog();
+        if (request == null || resources == null) return;
+        List<String> missing = new ArrayList<>();
+        for (String resource : resources) {
+            String permission = mediaPermissionFor(resource);
+            if (permission == null) continue;
+            if (
+                ContextCompat.checkSelfPermission(this, permission) !=
+                PackageManager.PERMISSION_GRANTED &&
+                !missing.contains(permission)
+            ) {
+                missing.add(permission);
+            }
+        }
+        if (missing.isEmpty()) {
+            grantAllowedMediaResources(request, resources);
+            return;
+        }
+        awaitingMediaPermission = request;
+        awaitingMediaResources = resources;
+        if (mediaPermissionLauncher == null) {
+            denyAwaitingMediaPermission();
+            return;
+        }
+        try {
+            mediaPermissionLauncher.launch(missing.toArray(new String[0]));
+        } catch (RuntimeException refused) {
+            denyAwaitingMediaPermission();
+        }
+    }
+
+    private void onMediaSystemPermissionsResult() {
+        PermissionRequest request = awaitingMediaPermission;
+        String[] resources = awaitingMediaResources;
+        awaitingMediaPermission = null;
+        awaitingMediaResources = null;
+        if (request == null || resources == null) return;
+        grantAllowedMediaResources(request, resources);
+    }
+
+    private void grantAllowedMediaResources(PermissionRequest request, String[] resources) {
+        List<String> granted = new ArrayList<>();
+        for (String resource : resources) {
+            String permission = mediaPermissionFor(resource);
+            if (
+                permission != null &&
+                ContextCompat.checkSelfPermission(this, permission) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                granted.add(resource);
+            }
+        }
+        if (granted.isEmpty()) {
+            denyPermission(request);
+            return;
+        }
+        try {
+            request.grant(granted.toArray(new String[0]));
+        } catch (RuntimeException ignored) {
+            // The WebView may have released the request while Android asked.
+        }
+    }
+
+    private static String mediaPermissionFor(String resource) {
+        if (MediaPermissionPolicy.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+            return Manifest.permission.CAMERA;
+        }
+        if (MediaPermissionPolicy.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+            return Manifest.permission.RECORD_AUDIO;
+        }
+        return null;
+    }
+
+    private void denyPendingMediaPermission() {
+        PermissionRequest request = pendingMediaPermission;
+        pendingMediaPermission = null;
+        pendingMediaResources = null;
+        dismissMediaPermissionDialog();
+        if (request != null) denyPermission(request);
+    }
+
+    private void denyAwaitingMediaPermission() {
+        PermissionRequest request = awaitingMediaPermission;
+        awaitingMediaPermission = null;
+        awaitingMediaResources = null;
+        if (request != null) denyPermission(request);
+    }
+
+    private void denyAllMediaPermissions() {
+        denyAwaitingMediaPermission();
+        denyPendingMediaPermission();
+    }
+
+    private void dismissMediaPermissionDialog() {
+        AlertDialog dialog = mediaPermissionDialog;
+        mediaPermissionDialog = null;
+        if (dialog != null) {
+            dialog.setOnCancelListener(null);
+            dialog.dismiss();
+        }
+    }
+
+    private static void denyPermission(PermissionRequest request) {
+        try {
+            request.deny();
+        } catch (RuntimeException ignored) {
+            // The WebView already released the request.
+        }
     }
 
     private void watchBack() {
@@ -1036,8 +1533,24 @@ public class MainActivity extends BridgeActivity {
         if (url == null) return;
         String scheme = Uri.parse(url).getScheme();
         scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
+        if (scheme.equals("data")) {
+            if (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingDownloadUrl = url;
+                pendingDownloadUserAgent = userAgent;
+                pendingDownloadContentDisposition = contentDisposition;
+                pendingDownloadMimeType = mimeType;
+                requestStoragePermission();
+                return;
+            }
+            saveDataImage(url, contentDisposition);
+            return;
+        }
         if (!scheme.equals("http") && !scheme.equals("https")) {
-            Toast.makeText(this, "This file cannot be downloaded here.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
             return;
         }
         if (
@@ -1049,10 +1562,17 @@ public class MainActivity extends BridgeActivity {
             pendingDownloadUserAgent = userAgent;
             pendingDownloadContentDisposition = contentDisposition;
             pendingDownloadMimeType = mimeType;
-            requestPermissions(new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE }, DOWNLOAD_PERMISSION);
+            requestStoragePermission();
             return;
         }
         enqueueDownload(url, userAgent, contentDisposition, mimeType);
+    }
+
+    private void requestStoragePermission() {
+        requestPermissions(
+            new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE },
+            DOWNLOAD_PERMISSION
+        );
     }
 
     @Override
@@ -1060,25 +1580,32 @@ public class MainActivity extends BridgeActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != DOWNLOAD_PERMISSION) return;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted) {
-            enqueueDownload(
-                pendingDownloadUrl,
-                pendingDownloadUserAgent,
-                pendingDownloadContentDisposition,
-                pendingDownloadMimeType
-            );
-        } else {
-            Toast.makeText(this, "Allow storage to save the download.", Toast.LENGTH_SHORT).show();
-        }
+        String url = pendingDownloadUrl;
+        String userAgent = pendingDownloadUserAgent;
+        String contentDisposition = pendingDownloadContentDisposition;
+        String mimeType = pendingDownloadMimeType;
         pendingDownloadUrl = null;
         pendingDownloadUserAgent = null;
         pendingDownloadContentDisposition = null;
         pendingDownloadMimeType = null;
+        if (!granted) {
+            Toast.makeText(this, R.string.download_storage_permission, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (url == null) return;
+        String scheme = Uri.parse(url).getScheme();
+        scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
+        if (scheme.equals("data")) {
+            saveDataImage(url, contentDisposition);
+        } else {
+            enqueueDownload(url, userAgent, contentDisposition, mimeType);
+        }
     }
 
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
         if (url == null) return;
-        String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+        String name = DownloadName.fromContentDisposition(contentDisposition);
+        if (name == null) name = URLUtil.guessFileName(url, contentDisposition, mimeType);
         if (name == null || name.isEmpty()) name = "download";
         name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
 
@@ -1094,9 +1621,129 @@ public class MainActivity extends BridgeActivity {
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
             DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             manager.enqueue(request);
-            Toast.makeText(this, "Downloading " + name, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show();
         } catch (RuntimeException refused) {
-            Toast.makeText(this, "This file cannot be downloaded here.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /**
+     * Decodes a data: image URL off the main thread and saves it to the system
+     * gallery under Pictures/Neha so other apps' image pickers see it.
+     */
+    private void saveDataImage(String url, String contentDisposition) {
+        new Thread(
+            () -> {
+                DataImageDownload.Image image;
+                try {
+                    image = DataImageDownload.decode(url);
+                } catch (IllegalArgumentException refused) {
+                    showDownloadToast(R.string.download_unsupported);
+                    return;
+                }
+                String named = DownloadName.fromContentDisposition(contentDisposition);
+                String fileName = named != null
+                    ? named
+                    : image.fallbackName(System.currentTimeMillis());
+                try {
+                    saveImageToGallery(image, fileName);
+                } catch (IOException | RuntimeException failed) {
+                    showDownloadToast(R.string.image_save_failed);
+                    return;
+                }
+                runOnUiThread(
+                    () -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(
+                            this,
+                            getString(R.string.image_saved, fileName),
+                            Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                );
+            },
+            "neha-image-download"
+        ).start();
+    }
+
+    private void showDownloadToast(int messageRes) {
+        runOnUiThread(
+            () -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, messageRes, Toast.LENGTH_SHORT).show();
+            }
+        );
+    }
+
+    private void saveImageToGallery(DataImageDownload.Image image, String fileName) throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveImageToMediaStore(image, fileName);
+        } else {
+            saveImageToPicturesDirectory(image, fileName);
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private void saveImageToMediaStore(DataImageDownload.Image image, String fileName) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+        values.put(MediaStore.Images.Media.MIME_TYPE, image.mimeType);
+        values.put(
+            MediaStore.Images.Media.RELATIVE_PATH,
+            Environment.DIRECTORY_PICTURES + "/" + IMAGE_ALBUM
+        );
+        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        ContentResolver resolver = getContentResolver();
+        Uri item = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (item == null) throw new IOException("MediaStore refused the image");
+        boolean complete = false;
+        try {
+            try (OutputStream output = resolver.openOutputStream(item)) {
+                if (output == null) throw new IOException("MediaStore refused the image stream");
+                output.write(image.bytes);
+                output.flush();
+            }
+            ContentValues published = new ContentValues();
+            published.put(MediaStore.Images.Media.IS_PENDING, 0);
+            if (resolver.update(item, published, null, null) <= 0) {
+                throw new IOException("MediaStore refused to publish the image");
+            }
+            complete = true;
+        } finally {
+            if (!complete) {
+                try {
+                    resolver.delete(item, null, null);
+                } catch (RuntimeException ignored) {
+                    // A failed pending row is deleted on a best-effort basis.
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void saveImageToPicturesDirectory(DataImageDownload.Image image, String fileName) throws IOException {
+        File pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+        File album = new File(pictures, IMAGE_ALBUM);
+        if (!album.exists() && !album.mkdirs()) {
+            throw new IOException("Could not create the pictures album");
+        }
+        File target = new File(album, fileName);
+        boolean complete = false;
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            output.write(image.bytes);
+            output.flush();
+            complete = true;
+        } finally {
+            if (!complete && target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+        }
+        MediaScannerConnection.scanFile(
+            getApplicationContext(),
+            new String[] { target.getAbsolutePath() },
+            new String[] { image.mimeType },
+            null
+        );
     }
 }

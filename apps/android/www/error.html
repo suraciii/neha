@@ -14,11 +14,11 @@
     <link rel="stylesheet" href="styles.css" />
     <script src="error.js" defer></script>
   </head>
-  <body>
+  <body class="booting">
     <main class="screen screen--message">
       <img class="mark" src="neha-mark.png" alt="" width="56" height="56" />
-      <h1 class="title">This Space cannot be reached.</h1>
-      <p class="detail">Check the connection and try again.</p>
+      <h1 class="title" id="title">This Space cannot be reached.</h1>
+      <p class="detail" id="detail">Check the connection and try again.</p>
       <p class="error" id="error" role="alert" hidden></p>
       <button class="action" id="retry" type="button">Try again</button>
       <button class="quiet" id="choose" type="button">Change Space</button>

@@ -265,6 +265,100 @@ test("Remote access settings… focuses the trusted launcher at the section quer
   assert.deepEqual(titles, ["Neha"]);
 });
 
+test("Remote Access settings remembers the Space it was opened from", async (t) => {
+  const main = loadMain(t);
+  const loads = [];
+  main.context.__loads = loads;
+  const spaceView = {
+    setBounds: () => {},
+    webContents: {
+      isDestroyed: () => false,
+      getURL: () => "http://neha-abc.localhost:7337/",
+      focus: () => {},
+      send: () => {},
+    },
+  };
+  const rootView = {
+    setBounds: () => {},
+    webContents: {
+      isDestroyed: () => false,
+      getURL: () => "https://example.com/",
+      focus: () => {},
+      loadURL: async () => {},
+    },
+  };
+  main.context.__spaceView = spaceView;
+  main.context.__rootView = rootView;
+  vm.runInContext(
+    `
+      mainWindow = {
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        show: () => {},
+        focus: () => {},
+        setTitle: () => {},
+        contentView: { addChildView: () => {}, removeChildView: () => {} },
+        getContentSize: () => [1200, 800],
+      };
+      launcherView = {
+        setBounds: () => {},
+        webContents: {
+          isDestroyed: () => false,
+          focus: () => {},
+          loadURL: async (url) => __loads.push(url),
+        },
+      };
+      spaces.set("local", {
+        key: "local",
+        url: "http://neha-abc.localhost:7337/",
+        origin: "http://neha-abc.localhost:7337",
+        online: true,
+        waiting: 0,
+        view: __spaceView,
+      });
+      installMenu = () => {};
+      applyWindowTitle = () => {};
+      maybeCapture = () => {};
+      pushAttention = () => {};
+      evictBeyondCap = () => {};
+      writeModel = (next) => next;
+      ensureLocalSpace = async () => "http://neha-abc.localhost:7337/";
+    `,
+    main.context,
+  );
+
+  // Opening from a Space names it in the launcher address.
+  vm.runInContext(
+    `activeKey = "local"; rootActive = false; showRemoteAccessSettings();`,
+    main.context,
+  );
+  assert.deepEqual(loads, ["neha://ui/desktop.html?remote-access=1&return=local"]);
+  assert.equal(vm.runInContext("activeKey", main.context), "launcher");
+
+  // Showing a Space keeps the existing Space-switch behavior.
+  await vm.runInContext('showSpace("local")', main.context);
+  assert.equal(vm.runInContext("activeKey", main.context), "local");
+
+  // Opening from the launcher itself carries no return Space.
+  vm.runInContext("showLauncher();", main.context);
+  assert.equal(loads.at(-1), "neha://ui/desktop.html");
+  vm.runInContext("showRemoteAccessSettings();", main.context);
+  assert.equal(loads.at(-1), "neha://ui/desktop.html?remote-access=1");
+
+  // Opening a root view works and is never captured as a return Space.
+  vm.runInContext(`rootView = __rootView; rootOrigin = "https://example.com";`, main.context);
+  await vm.runInContext('openRoot("https://example.com/")', main.context);
+  assert.equal(vm.runInContext("activeKey", main.context), null);
+  assert.equal(vm.runInContext("rootActive", main.context), true);
+
+  // An active root view is never captured as the return Space.
+  vm.runInContext(
+    `activeKey = "local"; rootActive = true; showRemoteAccessSettings();`,
+    main.context,
+  );
+  assert.equal(loads.at(-1), "neha://ui/desktop.html?remote-access=1");
+});
+
 test("a failed apply keeps the settings and reports a warning with a stopped view", async (t) => {
   const main = loadMain(t);
   setModel(main, emptyModel());

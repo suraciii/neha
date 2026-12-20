@@ -50,6 +50,8 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "cancelRemoteLogin",
     "chooseLocal",
     "connectRemote",
+    "errorOpenLauncher",
+    "errorRetry",
     "getPreferences",
     "onPreferencesChanged",
     "onRemoteAccessChanged",
@@ -127,6 +129,8 @@ test("a Space page can open its root but never receives the Space list", async (
     "setRemoteAccess",
     "testRemoteAccess",
     "onRemoteAccessChanged",
+    "errorRetry",
+    "errorOpenLauncher",
   ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
@@ -193,6 +197,8 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.showPhonePairing, "function");
   assert.equal(typeof exposed.nehaDesktop.onRemoteAccessChanged, "function");
+  assert.equal(typeof exposed.nehaDesktop.errorRetry, "function");
+  assert.equal(typeof exposed.nehaDesktop.errorOpenLauncher, "function");
   assert.equal(typeof exposed.nehaDesktop.setLocale, "function");
   assert.equal(typeof exposed.nehaDesktop.setTimeZone, "function");
   assert.equal(typeof exposed.nehaDesktop.getPreferences, "function");

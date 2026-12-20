@@ -156,9 +156,12 @@ export interface ShellContext {
   launcherView: WebContentsView | undefined;
   pickerView: WebContentsView | undefined;
   rootView: WebContentsView | undefined;
+  errorView: WebContentsView | undefined;
   rootOrigin: string | null;
   rootActive: boolean;
   rootReturnKey: string | null;
+  errorTarget: { kind: "space"; key: string } | { kind: "root" } | null;
+  rootLoadError: { failedUrl: string } | null;
   localOrigin: string | null | undefined;
   localUrl: string | null;
   localListening: string | null | undefined;
@@ -167,6 +170,7 @@ export interface ShellContext {
   localSpaceNeedsStart: boolean;
   activeKey: string | null;
   pickerOpen: boolean;
+  pickerGeneration: number;
   pickerAnchor: { x: number; y: number; height?: number } | null;
   pickerLocale: "en-US" | "zh-CN" | null;
   lastSystemLocale: "en-US" | "zh-CN" | null;
@@ -203,7 +207,7 @@ export interface ShellContext {
   ) => WebContentsView;
   createWindow: () => void;
   evictBeyondCap: () => void;
-  isExternalHttp: (value: unknown) => boolean;
+  isAllowedExternalLink: (value: unknown) => boolean;
   layout: () => void;
   liveView: <T>(view: T | null | undefined) => T | null;
   navigationAllowed: (
@@ -242,6 +246,7 @@ export interface ShellContext {
   removeView: (view: WebContentsView | null | undefined) => void;
   returnToRootSpace: () => Promise<void>;
   returnToRootSpaceAt: (url: unknown) => Promise<void>;
+  retryLoadError: () => Promise<boolean>;
   setOnline: (entry: SpaceEntry, online: boolean) => void;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;
@@ -339,7 +344,10 @@ export interface ShellContext {
     cookie: { name: string; value: string },
     signal: AbortSignal,
   ) => Promise<string>;
-  restartControllerDaemon: (controller: ComputerController) => void;
+  restartControllerDaemon: (
+    controller: ComputerController,
+    options?: { deferIfBusy?: boolean },
+  ) => void;
   resumeComputerControllers: () => void;
   resumeLocalComputer: () => void;
   retryLocalComputer: (
@@ -474,13 +482,16 @@ export interface ShellContext {
   updateSleepPrevention: () => void;
 
   // --- Remote browser sign-in (remote-login.js) ---------------------------
-  beginRemoteConnect: (url: unknown) => Promise<{
+  beginRemoteConnect: (
+    url: unknown,
+    token?: unknown,
+  ) => Promise<{
     status: string;
     bootstrap?: SpaceBootstrap | null;
     host?: string;
   }>;
   waitRemoteLogin: () => Promise<{ status: string; message?: string }>;
-  cancelRemoteLogin: () => { status: string };
+  cancelRemoteLogin: (token?: unknown) => { status: string };
 
   // --- Native menu, tray, and updater (tray.js) ---------------------------
   broadcastUpdaterState: () => void;

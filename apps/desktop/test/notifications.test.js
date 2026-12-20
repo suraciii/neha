@@ -2,7 +2,10 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const {
+  MAX_RATE_ENTRIES,
   MAX_LIVE_NOTIFICATIONS,
+  NOTIFY_BURST_LIMIT,
+  NOTIFY_BURST_WINDOW_MS,
   NOTIFY_INTERVAL_MS,
   allowNotification,
   notificationFrom,
@@ -43,12 +46,64 @@ test("a payload cannot carry control characters or unbounded text", () => {
   assert.equal(notification.body.length, 240);
 });
 
-test("one Space cannot show notifications faster than the interval", () => {
+test("one Chat and title cannot notify faster than the interval", () => {
   const times = new Map();
   const now = 10_000;
-  assert.equal(allowNotification(times, "local", now), true);
-  assert.equal(allowNotification(times, "local", now + 10), false);
-  assert.equal(allowNotification(times, "local", now + NOTIFY_INTERVAL_MS), true);
-  assert.equal(allowNotification(times, "remote", now + NOTIFY_INTERVAL_MS), true);
+  assert.equal(allowNotification(times, "local", "h1", "Scout", now), true);
+  assert.equal(allowNotification(times, "local", "h1", "Scout", now + 10), false);
+  assert.equal(allowNotification(times, "local", "h1", "Scout", now + NOTIFY_INTERVAL_MS), true);
+
+  const other = new Map();
+  assert.equal(allowNotification(other, "local", "h1", "Scout", now), true);
+  assert.equal(allowNotification(other, "local", "h2", "Scout", now), true, "another Chat");
+  assert.equal(allowNotification(other, "local", "h1", "Quill", now), true, "another title");
+  assert.equal(allowNotification(other, "remote", "h1", "Scout", now), true, "another Space");
+});
+
+test("one Space cannot burst more than its limit in the window", () => {
+  const times = new Map();
+  const now = 50_000;
+  for (let index = 0; index < NOTIFY_BURST_LIMIT; index += 1) {
+    assert.equal(allowNotification(times, "local", `h${index}`, "Scout", now + index), true);
+  }
+  assert.equal(
+    allowNotification(times, "local", "h9", "Scout", now + NOTIFY_BURST_LIMIT),
+    false,
+    "the Space's burst is capped even for a new Chat",
+  );
+  assert.equal(
+    allowNotification(times, "remote", "h9", "Scout", now + NOTIFY_BURST_LIMIT),
+    true,
+    "another Space is unaffected",
+  );
+  assert.equal(
+    allowNotification(times, "local", "h9", "Scout", now + NOTIFY_BURST_WINDOW_MS),
+    true,
+    "the burst window lets the Space notify again",
+  );
+});
+
+test("the rate table drops expired entries and stays bounded", () => {
+  const times = new Map();
+  const now = 100_000;
+  const keyCount = () => [...times.values()].reduce((total, rate) => total + rate.keys.size, 0);
+  let created = 0;
+  for (let space = 0; created < MAX_RATE_ENTRIES; space += 1) {
+    for (let index = 0; index < NOTIFY_BURST_LIMIT && created < MAX_RATE_ENTRIES; index += 1) {
+      assert.equal(allowNotification(times, `s${space}`, `c${index}`, "Scout", now), true);
+      created += 1;
+    }
+  }
+  assert.equal(keyCount(), MAX_RATE_ENTRIES);
+  assert.equal(allowNotification(times, "extra", "c", "Scout", now), false, "the table is capped");
+  assert.equal(times.has("extra"), false, "a rejected notice creates no entry");
+
+  const later = now + NOTIFY_INTERVAL_MS;
+  assert.equal(allowNotification(times, "fresh", "c", "Scout", later), true);
+  assert.equal(keyCount(), 1, "expired keys are pruned and free capacity");
+  const afterWindow = now + NOTIFY_BURST_WINDOW_MS;
+  assert.equal(allowNotification(times, "fresh", "next", "Scout", afterWindow), true);
+  assert.equal(keyCount(), 1, "the earlier key expired");
+  assert.equal(times.size, 1, "Spaces with expired keys and bursts are removed");
   assert.equal(MAX_LIVE_NOTIFICATIONS, 32);
 });

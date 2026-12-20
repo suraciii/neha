@@ -39,6 +39,8 @@ const CHANNELS = __CHANNELS__;
  *   connectRemote: (url: unknown) => Promise<unknown>,
  *   waitRemoteLogin: () => Promise<unknown>,
  *   cancelRemoteLogin: () => Promise<unknown>,
+ *   errorRetry: () => Promise<unknown>,
+ *   errorOpenLauncher: () => Promise<unknown>,
  *   remoteAccess: () => Promise<unknown>,
  *   setRemoteAccess: (config: RemoteAccessInput) => Promise<unknown>,
  *   testRemoteAccess: (origin?: unknown) => Promise<unknown>,
@@ -137,6 +139,10 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // person approves there; the launcher shows that wait and can cancel it.
     waitRemoteLogin: () => ipcRenderer.invoke(CHANNELS.remoteLoginWait),
     cancelRemoteLogin: () => ipcRenderer.invoke(CHANNELS.remoteLoginCancel),
+    // A trusted load-error page can retry the page that failed or return to
+    // the saved Space list. The main process owns the failed target.
+    errorRetry: () => ipcRenderer.invoke(CHANNELS.errorRetry),
+    errorOpenLauncher: () => ipcRenderer.invoke(CHANNELS.errorOpenLauncher),
     // Remote Access is a Local Space setting the trusted launcher owns. The
     // probe runs in the main process; a Space page never receives these.
     remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),

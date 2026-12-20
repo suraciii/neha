@@ -32,6 +32,8 @@ test("every IPC channel is named once and the preload names exactly those", () =
     "openSpaceFile",
     "saveSpaceFileAs",
     "saveSpaceExportAs",
+    "errorRetry",
+    "errorOpenLauncher",
   ]) {
     assert.equal(typeof CHANNELS[name], "string", name);
   }

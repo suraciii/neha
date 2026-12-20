@@ -344,6 +344,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     const views = [
       ctx.launcherView,
       ctx.pickerView,
+      ctx.errorView,
       ...[...ctx.spaces.values()].map((entry) => entry.view),
     ];
     for (const view of views) {

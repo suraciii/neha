@@ -21,7 +21,10 @@ ANDROID = ROOT / "apps" / "android"
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
 JAVA_TEST_DIR = ANDROID / "android" / "app" / "src" / "test" / "java" / "ai" / "neha" / "android"
 JAVA_SOURCES = (
+    "DataImageDownload.java",
+    "DownloadName.java",
     "InstallSessionRecord.java",
+    "MediaPermissionPolicy.java",
     "SpaceAddress.java",
     "SpaceBootstrap.java",
     "SpaceList.java",
@@ -34,7 +37,10 @@ JAVA_SOURCES = (
     "UpdateDialogLifecycle.java",
 )
 JAVA_TESTS = (
+    "DataImageDownloadTest.java",
+    "DownloadNameTest.java",
     "InstallSessionRecordTest.java",
+    "MediaPermissionPolicyTest.java",
     "SpaceAddressTest.java",
     "SpaceBootstrapTest.java",
     "SpaceListTest.java",

@@ -175,8 +175,14 @@ origin change and saves the canonical address.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.
-- A downloaded File keeps the name the Space's URL carries; the Space serves
-  File bytes by id, so the saved name can differ from the File's display name.
-- A `blob:` or `data:` download has no URL for `DownloadManager`; the app
-  reports that it cannot download it. Files in Chats are served over HTTPS and
-  download normally.
+- Downloads take the name the Space sends in `Content-Disposition` (a valid
+  RFC 8187 `filename*` wins over `filename`), falling back to the URL's name
+  when the header names no file.
+- `data:` image downloads (PNG, JPEG, or WebP) save to `Pictures/Neha` in the
+  system gallery so other apps' image pickers see them immediately. `blob:`
+  and non-image `data:` downloads have no URL for `DownloadManager`; the app
+  reports that it cannot download them. Files in Chats are served over HTTPS
+  and download normally.
+- The file picker honours single and multiple selection, accepted file types,
+  and camera capture. A Space page's camera or microphone request shows that
+  Space's hostname and asks the User before Android's own permission prompt.

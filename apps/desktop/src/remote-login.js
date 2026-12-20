@@ -17,7 +17,7 @@ const CONNECT_TIMEOUT_MS = 8_000;
 /** @typedef {{ method?: string, headers?: Record<string, string>, body?: string }} JsonRequestInit */
 /** @typedef {{ status: string, message?: string }} LoginResult */
 /** @typedef {{ kind: "fallback", bootstrap?: any, location?: URL } | { kind: "sign-in", root: string, target: unknown, token?: string, invitation: boolean, bootstrap?: any }} PreparedLogin */
-/** @typedef {{ status: string, root: string, target: unknown, bootstrap: any, token?: string, device: string, expiresIn: number, interval: number, waiters: Array<(result: LoginResult) => void>, abort: AbortController }} PendingLogin */
+/** @typedef {{ status: string, request: number, token: unknown, root: string, target: unknown, bootstrap: any, device: string, expiresIn: number, interval: number, waiters: Array<(result: LoginResult) => void>, abort: AbortController }} PendingLogin */
 
 /**
  * @param {import("./shell-context").ShellDeps & { pollFloorMs?: number, pollTimeoutMs?: number }} deps
@@ -35,6 +35,10 @@ module.exports = function createRemoteLogin({
   // The one browser sign-in this shell is waiting on, if any.
   /** @type {PendingLogin | null} */
   let pending = null;
+  // Every begin gets a request number: a later begin supersedes any earlier
+  // probe still in flight, so a slow earlier request cannot replace the newer
+  // browser sign-in.
+  let nextRequest = 0;
 
   /** @param {number} ms */
   function sleep(ms) {
@@ -212,6 +216,10 @@ module.exports = function createRemoteLogin({
     if (state.status !== "waiting") return;
     try {
       await ctx.addRemoteSpace(state.target, state.bootstrap);
+      // A picker opened over a Space stays on top while it is open; closing it
+      // here shows the Space the browser sign-in just added.
+      ctx.closePicker?.();
+      ctx.installMenu?.();
       settle(state, { status: "approved" });
     } catch (error) {
       settle(state, {
@@ -275,20 +283,25 @@ module.exports = function createRemoteLogin({
    * Answers `{status:"ready"}` when the existing in-app path applies, or
    * `{status:"waiting", host}` once the browser is open.
    */
-  /** @param {unknown} url */
-  async function beginRemoteConnect(url) {
+  /** @param {unknown} url @param {unknown} [token] */
+  async function beginRemoteConnect(url, token) {
+    const request = ++nextRequest;
     if (pending) cancelRemoteLogin();
     const prepared = await prepare(url);
+    if (request !== nextRequest) return { status: "superseded" };
     if (prepared.kind !== "sign-in") {
       return { status: "ready", bootstrap: prepared.bootstrap ?? null };
     }
     const started = await startRequest(prepared);
+    if (request !== nextRequest) return { status: "superseded" };
     if (started === null) {
       return { status: "ready", bootstrap: prepared.bootstrap ?? null };
     }
     /** @type {PendingLogin} */
     const state = {
       status: "waiting",
+      request,
+      token: token ?? request,
       root: prepared.root,
       target: prepared.target,
       bootstrap: prepared.bootstrap,
@@ -316,7 +329,11 @@ module.exports = function createRemoteLogin({
         /** @type {{ message?: string }} */ (error)?.message || String(error),
       );
       settle(state, { status: "failed" });
+      if (request !== nextRequest) return { status: "superseded" };
       return { status: "failed" };
+    }
+    if (request !== nextRequest || pending !== state) {
+      return { status: "superseded" };
     }
     void poll(state);
     return { status: "waiting", host: hostLabel(prepared.root) };
@@ -332,10 +349,16 @@ module.exports = function createRemoteLogin({
     return new Promise((resolve) => state.waiters.push(resolve));
   }
 
-  /** Stops waiting for the browser; the request itself expires on its own. */
-  function cancelRemoteLogin() {
+  /**
+   * Stops waiting for the browser; the request itself expires on its own.
+   * With a token, only the pending request carrying that token is cancelled;
+   * without one, the current pending request is cancelled for the UI.
+   * @param {unknown} [token]
+   */
+  function cancelRemoteLogin(token) {
     if (pending === null) return { status: "idle" };
     const state = pending;
+    if (token !== undefined && state.token !== token) return { status: "idle" };
     settle(state, { status: "cancelled" });
     state.abort.abort();
     return { status: "cancelled" };

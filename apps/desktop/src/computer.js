@@ -9,7 +9,7 @@ const { CHANNELS } = require("./ipc-channels");
 const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./dsh-cua");
 const { messages: desktopMessages } = require("./i18n");
 
-/** @typedef {{ key: string, home: string, configFile: string, workspace: string, daemon: any, pairing: any, watcher: any, retrying: boolean, credentialRejected: boolean, lastFailure: string | null, connect: any, pairingRequest: any, driverState: string | undefined, phase: string, status: string, activity: { until: number, timer?: any } | undefined, restartTimer: any, restartAttempt: number, generation: number, restartRequested: boolean, [key: string]: any }} ComputerController */
+/** @typedef {{ key: string, home: string, configFile: string, workspace: string, daemon: any, pairing: any, watcher: any, retrying: boolean, credentialRejected: boolean, lastFailure: string | null, connect: any, pairingRequest: any, driverState: string | undefined, phase: string, status: string, activity: { until: number, timer?: any } | undefined, activeActions: number, pendingRestart: boolean, idleRestartTimer: any, restartTimer: any, restartAttempt: number, generation: number, restartRequested: boolean, [key: string]: any }} ComputerController */
 /** @typedef {{ name: string, value: string, secure?: boolean, [key: string]: any }} Cookie */
 /** @typedef {{ key: string, controller: ComputerController, origin: string, generation: number, cancelled: boolean, abort?: AbortController, [key: string]: any }} PairingRequest */
 /** @typedef {{ controller: ComputerController, request: PairingRequest, origin: string, generation: number, spaceKey: string | null, workspace: string, token: string, pollSecret: string, device: string | null, expiresIn: number, interval: number, cancelled: boolean, abort: AbortController, done?: Promise<void>, settle?: () => void, expiresAt?: number, [key: string]: any }} PairingSession */
@@ -28,8 +28,9 @@ function errorMessage(error) {
  * Pairing and daemon startup never await it, and the app control driver
  * install task is not extended by it. A failed install only logs and leaves
  * any existing environment alone. Once a new environment is published, every
- * live Local Computer daemon is restarted so its next Hello advertises the
- * managed office Python.
+ * live Local Computer daemon is asked to restart so its next Hello advertises
+ * the managed office Python; a daemon running an Action or being watched waits
+ * until it is idle instead of interrupting the work.
  * @param {{ ctx: ShellContext, app: import("electron").App, path: typeof import("node:path"), process: NodeJS.Process, ensure: typeof import("./office-runtime").ensureOfficeRuntime, manifest: string }} deps
  */
 function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, manifest }) {
@@ -66,7 +67,9 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
         });
         if (result?.changed !== true) return;
         for (const controller of ctx.computerControllers.values()) {
-          if (ctx.controllerDaemonLive(controller)) ctx.restartControllerDaemon(controller);
+          if (ctx.controllerDaemonLive(controller)) {
+            ctx.restartControllerDaemon(controller, { deferIfBusy: true });
+          }
         }
       } catch (error) {
         if (!signal.aborted && !ctx.quitting) {
@@ -229,6 +232,13 @@ function createComputer({ ctx, electron, lib }) {
         // stays authoritative; this only names remote work while the Space is
         // otherwise idle.
         activity: undefined,
+        // Actions the daemon started and has not yet ended. A second Bot may
+        // work on the same controller while the first Action runs.
+        activeActions: 0,
+        // A restart requested while this controller was busy, run when idle.
+        pendingRestart: false,
+        // A delayed flush after a cancelled Action left the controller idle.
+        idleRestartTimer: undefined,
         // A daemon that exited unexpectedly comes back on a bounded backoff.
         restartTimer: undefined,
         restartAttempt: 0,
@@ -438,6 +448,8 @@ function createComputer({ ctx, electron, lib }) {
    */
   function noteRemoteActionStart(controller) {
     if (controller.daemon === undefined) return;
+    cancelIdleRestart(controller);
+    controller.activeActions += 1;
     clearRemoteAction(controller);
     /** @type {{ until: number, timer?: any }} */
     const activity = { until: Number.POSITIVE_INFINITY };
@@ -450,6 +462,12 @@ function createComputer({ ctx, electron, lib }) {
    */
   function noteRemoteAction(controller) {
     if (controller.daemon === undefined) return;
+    controller.activeActions = Math.max(0, controller.activeActions - 1);
+    if (controller.activeActions > 0) {
+      ctx.installMenu();
+      return;
+    }
+    cancelIdleRestart(controller);
     const window = remoteActionWindow();
     clearRemoteAction(controller);
     /** @type {{ until: number, timer?: any }} */
@@ -459,6 +477,7 @@ function createComputer({ ctx, electron, lib }) {
       clearTimeout(activity.timer);
       controller.activity = undefined;
       if (ctx.quitting !== true) ctx.installMenu();
+      flushPendingRestart(controller);
     }, window + 50);
     activity.timer?.unref?.();
     controller.activity = activity;
@@ -532,14 +551,29 @@ function createComputer({ ctx, electron, lib }) {
    * @param {string} status
    */
   function setControllerStatus(controller, status) {
-    if (status === "Offline") clearRemoteAction(controller);
-    if (controller.status === status) return;
-    controller.status = status;
-    if (controller.phase !== "pairing") {
-      controller.phase = status === "Offline" ? "offline" : "online";
+    let clearedActivity = false;
+    if (status === "Offline") {
+      clearedActivity = controller.activeActions !== 0 || controller.activity !== undefined;
+      controller.activeActions = 0;
+      clearRemoteAction(controller);
     }
-    ctx.installMenu();
-    ctx.refreshSpaceLists?.();
+    if (controller.status !== status) {
+      controller.status = status;
+      if (controller.phase !== "pairing") {
+        controller.phase = status === "Offline" ? "offline" : "online";
+      }
+      ctx.installMenu();
+      ctx.refreshSpaceLists?.();
+    } else if (clearedActivity) {
+      // A late Action can arrive after the Space already reported Offline, so
+      // clearing it must still refresh the menu.
+      ctx.installMenu();
+    }
+    // A cancelled Action owns a delayed flush for one idle window; an Online
+    // report inside that window must not restart the daemon ahead of it.
+    if (status === "Online" && controller.idleRestartTimer === undefined) {
+      flushPendingRestart(controller);
+    }
   }
 
   /**
@@ -554,6 +588,8 @@ function createComputer({ ctx, electron, lib }) {
   function stopController(controller, { force = false, preservePairingRequest = false } = {}) {
     controller.generation += 1;
     controller.restartRequested = false;
+    controller.pendingRestart = false;
+    cancelIdleRestart(controller);
     cancelControllerRestart(controller);
     if (controller.pairingRequest && !preservePairingRequest) {
       controller.pairingRequest.cancelled = true;
@@ -586,6 +622,8 @@ function createComputer({ ctx, electron, lib }) {
       if (controller.daemon === child) controller.daemon = undefined;
       controller.phase = "offline";
       controller.status = "Offline";
+      controller.activeActions = 0;
+      clearRemoteAction(controller);
       ctx.installMenu();
     });
   }
@@ -642,7 +680,7 @@ function createComputer({ ctx, electron, lib }) {
           // A daemon that was already running advertised its old capabilities.
           // Wait for that exact child to exit before starting its replacement.
           if ((changed || retry) && ctx.controllerDaemonLive(controller)) {
-            ctx.restartControllerDaemon(controller);
+            ctx.restartControllerDaemon(controller, { deferIfBusy: true });
           }
         } catch (error) {
           controller.driverState = "unavailable";
@@ -663,14 +701,72 @@ function createComputer({ ctx, electron, lib }) {
     );
   }
 
-  /** Restarts one daemon after its driver changed, without touching its consent.
+  /** Whether a controller must finish its work before a daemon restart.
    * @param {ComputerController} controller
    */
-  function restartControllerDaemon(controller) {
+  function controllerRestartBusy(controller) {
+    return (
+      controller.activeActions > 0 ||
+      ctx.controllerInUse(controller) ||
+      controller.status === "Being watched remotely" ||
+      controller.status === "Controlled remotely"
+    );
+  }
+
+  /** Cancels a restart waiting out its idle window.
+   * @param {ComputerController} controller
+   */
+  function cancelIdleRestart(controller) {
+    if (controller.idleRestartTimer === undefined) return;
+    clearTimeout(controller.idleRestartTimer);
+    controller.idleRestartTimer = undefined;
+  }
+
+  /** Waits out one idle Action window before restarting a controller whose
+   * pending restart followed a cancelled Action, so a following Action can
+   * claim the daemon before a restart stops it.
+   * @param {ComputerController} controller
+   */
+  function scheduleIdleRestart(controller) {
+    if (!controller.pendingRestart || controller.idleRestartTimer !== undefined) return;
+    controller.idleRestartTimer = setTimeout(() => {
+      controller.idleRestartTimer = undefined;
+      flushPendingRestart(controller);
+    }, remoteActionWindow());
+    controller.idleRestartTimer?.unref?.();
+  }
+
+  /** Restarts a daemon whose earlier restart waited for the controller to be idle.
+   * @param {ComputerController} controller
+   */
+  function flushPendingRestart(controller) {
+    if (!controller.pendingRestart) return;
+    if (ctx.quitting || controller.credentialRejected) return;
+    if (ctx.computerControllers.get(controller.key) !== controller) return;
+    if (!ctx.controllerDaemonLive(controller)) return;
+    if (controllerRestartBusy(controller)) return;
+    cancelIdleRestart(controller);
+    controller.pendingRestart = false;
+    ctx.restartControllerDaemon(controller);
+  }
+
+  /** Restarts one daemon after its driver or managed runtime changed, without
+   * touching its consent. With `deferIfBusy`, a controller running an Action or
+   * watched remotely keeps working until it returns to idle.
+   * @param {ComputerController} controller
+   * @param {{ deferIfBusy?: boolean }} [options]
+   */
+  function restartControllerDaemon(controller, { deferIfBusy = false } = {}) {
     if (controller.credentialRejected || ctx.quitting) return;
     if (ctx.computerControllers.get(controller.key) !== controller) return;
     const origin = ctx.spaceOriginFor(controller.key);
     if (origin === null) return;
+    if (deferIfBusy && controllerRestartBusy(controller)) {
+      controller.pendingRestart = true;
+      return;
+    }
+    controller.pendingRestart = false;
+    cancelIdleRestart(controller);
     cancelControllerRestart(controller);
     controller.restartRequested = true;
     if (!ctx.controllerDaemonLive(controller)) {
@@ -1276,6 +1372,8 @@ function createComputer({ ctx, electron, lib }) {
     controller.daemon = child;
     controller.phase = "starting";
     controller.status = "Offline";
+    controller.pendingRestart = false;
+    cancelIdleRestart(controller);
     // A deliberate stop (Quit, update, removal, or the page's retry) bumps the
     // generation, so this child's close is not treated as a crash to restart.
     const startedGeneration = controller.generation;
@@ -1339,8 +1437,12 @@ function createComputer({ ctx, electron, lib }) {
         return;
       }
       if (phase === "cancelled") {
-        clearRemoteAction(controller);
-        ctx.installMenu();
+        controller.activeActions = Math.max(0, controller.activeActions - 1);
+        if (controller.activeActions === 0) {
+          clearRemoteAction(controller);
+          ctx.installMenu();
+          scheduleIdleRestart(controller);
+        }
         return;
       }
       const status = localComputerStatus(line);
@@ -1366,6 +1468,7 @@ function createComputer({ ctx, electron, lib }) {
         connectTimer = null;
       }
       clearRemoteAction(controller);
+      controller.activeActions = 0;
       controller.daemon = undefined;
       controller.phase = "offline";
       controller.status = "Offline";
@@ -1529,6 +1632,8 @@ function createComputer({ ctx, electron, lib }) {
   function noteCredentialRejected(controller) {
     if (controller.credentialRejected) return;
     controller.credentialRejected = true;
+    controller.pendingRestart = false;
+    cancelIdleRestart(controller);
     cancelControllerRestart(controller);
     ctx.log("the Space rejected this computer's saved pairing; waiting for an explicit repair");
     ctx.emitComputerState(controller, "failed", credentialRejectedMessage(controller.key));

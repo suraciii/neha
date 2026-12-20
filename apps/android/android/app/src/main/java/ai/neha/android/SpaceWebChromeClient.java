@@ -2,11 +2,12 @@ package ai.neha.android;
 
 import android.net.Uri;
 import android.os.Message;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
-/** The file picker and the provider sign-in window for the Space's WebView. */
+/** The file picker, media permissions, and provider sign-in window for the Space's WebView. */
 final class SpaceWebChromeClient extends WebChromeClient {
 
     private final MainActivity activity;
@@ -27,6 +28,16 @@ final class SpaceWebChromeClient extends WebChromeClient {
         FileChooserParams params
     ) {
         return activity.showFileChooser(callback, params);
+    }
+
+    @Override
+    public void onPermissionRequest(PermissionRequest request) {
+        activity.requestMediaPermission(request);
+    }
+
+    @Override
+    public void onPermissionRequestCanceled(PermissionRequest request) {
+        activity.cancelMediaPermissionRequest(request);
     }
 
     @Override

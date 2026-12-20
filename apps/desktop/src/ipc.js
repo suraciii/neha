@@ -531,8 +531,8 @@ function createIpc({ ctx, electron, lib }) {
   // collect an object the main process no longer holds. The set is bounded so
   // a page that notifies repeatedly cannot grow it.
   const liveNotifications = new Set();
-  // The last notification each Space asked for; the page supplies the words,
-  // so the shell rate limits them.
+  // Recent notifications by Space, Chat, and title; the page supplies the
+  // words, so the shell bounds and rate limits them.
   const notifiedAt = new Map();
   /**
    * @param {unknown} sender
@@ -577,6 +577,7 @@ function createIpc({ ctx, electron, lib }) {
   function isTrustedPage(sender) {
     if (ctx.launcherView && ctx.launcherView.webContents === sender) return true;
     if (ctx.pickerView && ctx.pickerView.webContents === sender) return true;
+    if (ctx.errorView && ctx.errorView.webContents === sender) return true;
     return false;
   }
 
@@ -936,6 +937,38 @@ function createIpc({ ctx, electron, lib }) {
     return /** @type {{ message?: string }} */ (error)?.message || String(error);
   }
 
+  /**
+   * Starts the system-browser sign-in when the deployment asks for one, then
+   * saves the Space. Shared by the launcher and the Spaces picker so both wait
+   * on the same remote-login flow.
+   * @param {string} target
+   * @param {(() => boolean) | null} [stillWanted]
+   */
+  async function connectRemoteSpace(target, stillWanted = null) {
+    const token = {};
+    try {
+      const began = await ctx.beginRemoteConnect(target, token);
+      if (began.status === "superseded") return { ok: false };
+      if (stillWanted !== null && !stillWanted()) {
+        // The caller went away while the Space was probed: stop only this
+        // request's browser wait and never switch to the Space it would add.
+        if (began.status === "waiting") ctx.cancelRemoteLogin(token);
+        return { ok: false };
+      }
+      if (began.status === "waiting") {
+        return { ok: false, waiting: true, host: began.host };
+      }
+      if (began.status === "failed") {
+        return { ok: false, message: "the browser did not open" };
+      }
+      await ctx.addRemoteSpace(target, began.bootstrap);
+      return { ok: true };
+    } catch (error) {
+      ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
+      return { ok: false, message: messageOf(error) };
+    }
+  }
+
   function registerIpc() {
     ipcMain.handle(CHANNELS.hostedRoot, async (/** @type {IpcInvokeEvent} */ event) => {
       return ctx.rootForSender(event.sender)?.root ?? null;
@@ -993,23 +1026,9 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.connectRemote,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
         if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-        const target = String(url);
-        try {
-          // A Space whose root has no session signs in through the browser: the
-          // shell's own view cannot finish a cross-origin provider redirect.
-          const began = await ctx.beginRemoteConnect(target);
-          if (began.status === "waiting") {
-            return { ok: false, waiting: true, host: began.host };
-          }
-          if (began.status === "failed") {
-            return { ok: false, message: "the browser did not open" };
-          }
-          await ctx.addRemoteSpace(target, began.bootstrap);
-          return { ok: true };
-        } catch (error) {
-          ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
-          return { ok: false, message: messageOf(error) };
-        }
+        // A Space whose root has no session signs in through the browser: the
+        // shell's own view cannot finish a cross-origin provider redirect.
+        return connectRemoteSpace(String(url));
       },
     );
 
@@ -1023,6 +1042,28 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(CHANNELS.remoteLoginCancel, (/** @type {IpcInvokeEvent} */ event) => {
       if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { status: "idle" };
       return ctx.cancelRemoteLogin();
+    });
+
+    // A trusted load-error page's two ways out. The page names no target: the
+    // shell retries the Space or deployment root that failed, or returns to
+    // the saved Space list.
+    ipcMain.handle(CHANNELS.errorRetry, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+      try {
+        return { ok: (await ctx.retryLoadError()) !== false };
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
+    });
+
+    ipcMain.handle(CHANNELS.errorOpenLauncher, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+      try {
+        ctx.showLauncher();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
     });
 
     // Remote Access belongs to the trusted launcher. Its probe runs here, in the
@@ -1100,14 +1141,24 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.spacesAdd,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
         if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-        try {
-          await ctx.addRemoteSpace(String(url));
+        // A request from the picker belongs to that open picker; one from the
+        // launcher page keeps the shared path without picker ownership.
+        const picker =
+          ctx.pickerView && ctx.pickerView.webContents === event.sender ? ctx.pickerView : null;
+        const pickerGeneration = ctx.pickerGeneration;
+        const ownsPicker =
+          picker === null
+            ? null
+            : () =>
+                ctx.pickerOpen &&
+                ctx.pickerView === picker &&
+                ctx.pickerGeneration === pickerGeneration;
+        const result = await connectRemoteSpace(String(url), ownsPicker);
+        if (result.ok && (ownsPicker === null || ownsPicker())) {
           ctx.closePicker();
           ctx.installMenu();
-          return { ok: true };
-        } catch (error) {
-          return { ok: false, message: messageOf(error) };
         }
+        return result;
       },
     );
 
@@ -1247,8 +1298,9 @@ function createIpc({ ctx, electron, lib }) {
         if (key === null) return;
         if (typeof Notification !== "function" || !Notification.isSupported()) return;
         const parsed = notificationFrom(payload);
-        if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
+        if (parsed === null) return;
         const { title, body, chat, message } = parsed;
+        if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return;
         const notification = new Notification({ title, body });
         liveNotifications.add(notification);
         while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
@@ -1259,15 +1311,17 @@ function createIpc({ ctx, electron, lib }) {
         const forget = () => liveNotifications.delete(notification);
         notification.on("close", forget);
         notification.on("failed", forget);
-        notification.on("click", () => {
+        notification.on("click", async () => {
           forget();
           ctx.showMainWindow();
-          const entry = ctx.spaces.get(key);
-          if (entry === undefined || entry === null) return;
-          void ctx
-            .showSpace(key)
-            .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
-          const view = entry.view;
+          try {
+            // A recycled Space is recreated here; never read the old entry.
+            await ctx.showSpace(key);
+          } catch (error) {
+            ctx.logLoadError("cannot open that Space", key, error);
+          }
+          if (ctx.rootActive) return;
+          const view = ctx.spaces.get(key)?.view;
           if (view && !view.webContents.isDestroyed()) {
             view.webContents.send(CHANNELS.notificationOpen, { chat, message });
           }

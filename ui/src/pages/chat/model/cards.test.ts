@@ -139,17 +139,18 @@ describe("cards", () => {
     expect(plainJson(undefined)).toBeUndefined();
   });
 
-  it("opens only the web over TLS and the loopback Space", () => {
+  it("opens only the web over TLS, the loopback Space, and mailto", () => {
     expect(cardLink("https://example.com/a?b=c")).toBe("https://example.com/a?b=c");
     expect(cardLink("http://localhost:7337/healthz")).toBe("http://localhost:7337/healthz");
     expect(cardLink("http://127.0.0.1:7337/healthz")).toBe("http://127.0.0.1:7337/healthz");
+    expect(cardLink("http://[::1]:7337/healthz")).toBe("http://[::1]:7337/healthz");
+    expect(cardLink("mailto:user@example.com")).toBe("mailto:user@example.com");
     for (const url of [
       "javascript:alert(1)",
       "data:text/html,hi",
       "file:///etc/passwd",
       "http://example.com/a",
       "//example.com/a",
-      "mailto:user@example.com",
       "ftp://example.com/a",
       "blob:https://example.com/a",
       "vbscript:msgbox(1)",

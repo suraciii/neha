@@ -67,7 +67,48 @@ test("choosing a notice never sends to a destroyed Space view", (t) => {
   assert.equal(sent, 0);
 });
 
-test("one Space cannot show notices faster than the interval", (t) => {
+test("choosing a notice reopens a recycled Space before naming the Chat", async (t) => {
+  const main = loadMain(t);
+  const sender = { send() {}, isDestroyed: () => false };
+  const { focused, opened } = space(main, sender);
+  const calls = [];
+  const reopened = {
+    send: (...args) => calls.push(args),
+    isDestroyed: () => false,
+  };
+  notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
+  main.context.spaces.delete("local");
+  main.context.showSpace = async (key) => {
+    opened.push(key);
+    main.context.spaces.set(key, { key, view: { webContents: reopened } });
+  };
+
+  main.notifications[0].emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(focused, ["main"]);
+  assert.deepEqual(opened, ["local"]);
+  assert.deepEqual(calls, [[CHANNELS.notificationOpen, { chat: "h1", message: "m1" }]]);
+});
+
+test("choosing a notice leaves the Chat alone when the shell moved to the root view", async (t) => {
+  const main = loadMain(t);
+  let sent = 0;
+  const sender = { send: () => (sent += 1), isDestroyed: () => false };
+  main.context.registerIpc();
+  main.context.spaces.set("local", { key: "local", view: { webContents: sender } });
+  main.context.showMainWindow = () => {};
+  main.context.showSpace = async () => {};
+  notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
+  main.context.rootActive = true;
+
+  main.notifications[0].emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(sent, 0);
+});
+
+test("one Chat and title cannot show notices faster than the interval", (t) => {
   const main = loadMain(t);
   const sender = { send() {}, isDestroyed: () => false };
   space(main, sender);
@@ -75,8 +116,10 @@ test("one Space cannot show notices faster than the interval", (t) => {
 
   notify(main, sender, payload);
   notify(main, sender, payload);
+  notify(main, sender, { ...payload, chat: "h2" });
+  notify(main, sender, { ...payload, chat: "h1", title: "Quill" });
 
-  assert.equal(main.notifications.length, 1);
+  assert.equal(main.notifications.length, 3);
   assert.ok(NOTIFY_INTERVAL_MS > 0);
 });
 

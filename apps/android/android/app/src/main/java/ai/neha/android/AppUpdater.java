@@ -1560,8 +1560,8 @@ final class AppUpdater {
         );
         bannerRow.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
-        bannerUpdate.setText(text("Update", "更新"));
-        bannerLater.setText(text("Not now", "稍后"));
+        bannerUpdate.setText(R.string.update_action);
+        bannerLater.setText(R.string.update_not_now);
         if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size()));
         boolean enabled = !isBusy() && state != UpdateState.CHECKING;
         bannerUpdate.setEnabled(enabled);
@@ -1728,11 +1728,9 @@ final class AppUpdater {
     }
 
     private boolean textIsChinese() {
-        return "zh".equals(activity.getResources().getConfiguration().locale.getLanguage());
-    }
-
-    private String text(String english, String chinese) {
-        return textIsChinese() ? chinese : english;
+        return "zh".equals(
+            activity.getResources().getConfiguration().getLocales().get(0).getLanguage()
+        );
     }
 
     private int dp(Context context, int value) {

@@ -1936,3 +1936,373 @@ test("a completed driver install restarts the running daemon", {
   await until(() => spawned.calls.length === 2, "the installed driver restarts the daemon");
   assert.equal(controllerState(main, ACME, "driverState"), "installed");
 });
+
+test("two concurrent remote Actions keep one Space in use until the last finishes", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  assert.equal(controllerState(main, ACME, "activeActions"), 2);
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+  assert.equal(controllerState(main, ACME, "activeActions"), 1);
+  // Wait out the short idle window: the first finish must not have started it,
+  // because the second Action is still working.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(controllerState(main, ACME, "activeActions"), 1);
+  assert.notEqual(
+    controllerState(main, ACME, "activity"),
+    undefined,
+    "the first finish leaves the second Action working",
+  );
+  assert.equal(
+    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+    true,
+  );
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.notEqual(controllerState(main, ACME, "activity"), undefined);
+  await until(
+    () => controllerState(main, ACME, "activity") === undefined,
+    "the idle window ends after the last Action",
+  );
+  assert.equal(
+    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+    false,
+  );
+});
+
+test("a deferred restart waits for an active Action and runs when the Space is idle", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+  const restart = (defer) =>
+    vm.runInContext(
+      `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), ${
+        defer ? "{ deferIfBusy: true }" : ""
+      })`,
+      main.context,
+    );
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  restart(true);
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  assert.equal(spawned.calls.length, 1);
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "the restart follows the idle window",
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the replacement daemon starts");
+  assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
+
+  await publish(spawned.children[1], "computer.connected");
+  await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
+  restart(true);
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  await publishAction(spawned.children[1], computerId("p-acme"), "cancelled", "cancelled");
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.equal(controllerState(main, ACME, "activity"), undefined);
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "cancelling the Action lets the restart run after the idle window",
+  );
+  spawned.children[1].emit("close", 0, null);
+  await until(() => spawned.calls.length === 3, "the second replacement daemon starts");
+
+  await publish(spawned.children[2], "computer.connected");
+  restart(true);
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  assert.equal(controllerState(main, ACME, "restartRequested"), true);
+  spawned.children[2].emit("close", 0, null);
+  await until(() => spawned.calls.length === 4, "an idle controller restarts immediately");
+});
+
+test("a deferred restart waits while the screen is watched or controlled", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  const restart = () =>
+    vm.runInContext(
+      `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
+      main.context,
+    );
+
+  await publish(spawned.children[0], "computer.control.changed", {
+    viewers: 1,
+    controlled: false,
+  });
+  assert.equal(controllerState(main, ACME, "status"), "Being watched remotely");
+  restart();
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  await publish(spawned.children[0], "computer.control.changed", {
+    viewers: 0,
+    controlled: false,
+  });
+  assert.equal(controllerState(main, ACME, "status"), "Online");
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "returning online flushes the restart after viewing ends",
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the watched Space's daemon restarts");
+
+  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "computer.control.changed", {
+    viewers: 0,
+    controlled: true,
+  });
+  assert.equal(controllerState(main, ACME, "status"), "Controlled remotely");
+  restart();
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  await publish(spawned.children[1], "computer.control.changed", {
+    viewers: 0,
+    controlled: false,
+  });
+  assert.equal(controllerState(main, ACME, "status"), "Online");
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "returning online flushes the restart after control ends",
+  );
+  spawned.children[1].emit("close", 0, null);
+  await until(() => spawned.calls.length === 3, "the controlled Space's daemon restarts");
+});
+
+test("stopping or rejecting a controller clears a deferred restart", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  const controller = JSON.stringify(ACME);
+  const defer = () =>
+    vm.runInContext(
+      `restartControllerDaemon(computerController(${controller}), { deferIfBusy: true })`,
+      main.context,
+    );
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  defer();
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  const stopping = vm.runInContext(
+    `stopController(computerController(${controller}))`,
+    main.context,
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  spawned.children[0].emit("close", 0, null);
+  await stopping;
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.equal(controllerState(main, ACME, "activity"), undefined);
+
+  run(main, ACME);
+  await until(() => spawned.calls.length === 2, "a new daemon starts");
+  await publish(spawned.children[1], "computer.connected");
+  await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
+  defer();
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  await publishConnectFailure(spawned.children[1], "credential");
+  assert.equal(controllerState(main, ACME, "credentialRejected"), true);
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+});
+
+test("a new daemon clears a dormant deferred restart", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  vm.runInContext("COMPUTER_RESTART_BASE_MS = 5; COMPUTER_RESTART_MAX_MS = 20;", main.context);
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  vm.runInContext(
+    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
+    main.context,
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the crashed daemon comes back on its own backoff");
+  await until(
+    () => controllerState(main, ACME, "pendingRestart") === false,
+    "the new daemon advertises the new environment and clears the pending restart",
+  );
+});
+
+test("a repeated Offline report clears remote work and refreshes the menu", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  let menuRefreshes = 0;
+  const installMenu = main.context.installMenu;
+  main.context.installMenu = () => {
+    menuRefreshes += 1;
+    installMenu();
+  };
+
+  await publish(spawned.children[0], "computer.disconnected");
+  assert.equal(controllerState(main, ACME, "status"), "Offline");
+  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+  assert.equal(controllerState(main, ACME, "activeActions"), 1);
+  assert.notEqual(controllerState(main, ACME, "activity"), undefined);
+  assert.equal(
+    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+    true,
+  );
+
+  menuRefreshes = 0;
+  await publish(spawned.children[0], "computer.disconnected");
+  assert.equal(controllerState(main, ACME, "status"), "Offline");
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.equal(controllerState(main, ACME, "activity"), undefined);
+  assert.equal(
+    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+    false,
+  );
+  assert.equal(menuRefreshes, 1, "clearing a late Action refreshes the menu");
+});
+
+test("a cancelled Action's pending restart lets the next Action start first", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+  const bot = computerId("p-acme");
+  const actionLine = (fields) =>
+    `${JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer",
+      event: "computer.action",
+      bot_id: bot,
+      ...fields,
+    })}\n`;
+
+  await publishAction(spawned.children[0], bot, "running", "started");
+  vm.runInContext(
+    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
+    main.context,
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+
+  // One daemon line cancels the Action and the next line starts another in
+  // the same turn: the pending restart must not stop the daemon underneath it.
+  spawned.children[0].stderr.write(
+    actionLine({ phase: "cancelled", status: "cancelled" }) +
+      actionLine({ phase: "started", status: "running" }),
+  );
+  await flush();
+  await flush();
+
+  assert.equal(controllerState(main, ACME, "activeActions"), 1);
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  assert.equal(
+    controllerState(main, ACME, "daemon"),
+    spawned.children[0],
+    "the next Action keeps its daemon",
+  );
+
+  await publishAction(spawned.children[0], bot, "success", "finished");
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "the restart waits for the next Action to finish",
+  );
+  spawned.children[0].emit("close", 0, null);
+  await until(
+    () => spawned.calls.length === 2,
+    "the daemon restarts after the new Action finishes",
+  );
+});
+
+test("an Online report does not bypass a cancelled Action's idle restart window", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 100;", main.context);
+  const bot = computerId("p-acme");
+  const line = (target, fields) =>
+    `${JSON.stringify({ service: "neha-computer", target, ...fields })}\n`;
+
+  await publishAction(spawned.children[0], bot, "running", "started");
+  vm.runInContext(
+    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
+    main.context,
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+
+  // The daemon cancels the Action and reports the screen back to Online in the
+  // same turn: the idle window must still guard the following Action.
+  spawned.children[0].stderr.write(
+    line("neha::computer", {
+      event: "computer.action",
+      phase: "cancelled",
+      bot_id: bot,
+      status: "cancelled",
+    }) +
+      line("neha::computer::status", {
+        event: "computer.control.changed",
+        viewers: 0,
+        controlled: false,
+      }),
+  );
+  await flush();
+  await flush();
+
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.equal(controllerState(main, ACME, "status"), "Online");
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  assert.notEqual(controllerState(main, ACME, "idleRestartTimer"), undefined);
+  assert.equal(controllerState(main, ACME, "daemon"), spawned.children[0]);
+  assert.equal(spawned.calls.length, 1);
+
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "the idle window still restarts the daemon after the Online report",
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  assert.equal(controllerState(main, ACME, "idleRestartTimer"), undefined);
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the replacement daemon starts");
+});

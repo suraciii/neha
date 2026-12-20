@@ -253,7 +253,7 @@ test("the shell starts through a real CommonJS require", async (t) => {
   const declared = new Set(Object.values(CHANNELS));
   // 43 channels are invoked by a page; the other ten are events the main
   // process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 43, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 45, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }
@@ -271,6 +271,8 @@ test("the shell starts through a real CommonJS require", async (t) => {
   assert.ok(calls.handlers.has(CHANNELS.getPreferences));
   assert.ok(calls.handlers.has(CHANNELS.setLocale));
   assert.ok(calls.handlers.has(CHANNELS.setTimeZone));
+  assert.ok(calls.handlers.has(CHANNELS.errorRetry));
+  assert.ok(calls.handlers.has(CHANNELS.errorOpenLauncher));
   assert.ok(
     calls.loaded.some((url) => url === "neha://ui/desktop.html"),
     "the launcher page was loaded",

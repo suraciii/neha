@@ -66,6 +66,11 @@ export default function DesktopLauncher() {
 
   const remoteAccessHighlighted = () =>
     new URLSearchParams(location.search).get("remote-access") === "1";
+  // The Space the shell opened Remote Access from, so Back can return there.
+  const returnSpaceKey = (() => {
+    const key = new URLSearchParams(location.search).get("return");
+    return key === null || key.trim() === "" ? null : key;
+  })();
   const hasRemoteAccessBridge = () =>
     launcher?.remoteAccess !== undefined && launcher?.setRemoteAccess !== undefined;
 
@@ -266,7 +271,7 @@ export default function DesktopLauncher() {
     queueMicrotask(() => addressField?.focus());
   }
 
-  function closeRemoteView() {
+  function leaveRemoteView() {
     setRemoteViewOpen(false);
     if (remoteAccessHighlighted()) {
       history.replaceState({}, "", location.pathname);
@@ -275,6 +280,17 @@ export default function DesktopLauncher() {
       if (remoteNavRow?.isConnected) remoteNavRow.focus();
       else if (welcomeTitle?.isConnected) welcomeTitle.focus();
     });
+  }
+
+  function closeRemoteView() {
+    if (returnSpaceKey === null || !list) {
+      leaveRemoteView();
+      return;
+    }
+    // The shell switches to the Space that opened Remote Access, so keep this
+    // view on screen while it does instead of flashing the chooser. A Space
+    // that can no longer open falls back to the chooser.
+    void list.open(returnSpaceKey).catch(() => leaveRemoteView());
   }
 
   function AddressForm(props: { welcome?: boolean }) {
