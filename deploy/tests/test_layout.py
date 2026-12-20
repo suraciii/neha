@@ -701,6 +701,36 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("Swatinem/rust-cache", self.workflow)
         self.assertIn("actions/attest-build-provenance@", self.workflow)
 
+    def test_installer_smoke_reads_current_browser_url_labels(self) -> None:
+        # `neha serve` prints `Local browser: <origin>` under dual-origin local
+        # mode and `Open in a browser: <origin>` otherwise; installer smokes
+        # must accept both so a default label change cannot break Nightly or
+        # Release packaging.
+        nightly = (REPO_ROOT / ".github" / "workflows" / "nightly.yml").read_text(
+            encoding="utf-8"
+        )
+        for name, text in (("release.yml", self.workflow), ("nightly.yml", nightly)):
+            self.assertNotIn(
+                '"Open in a browser:',
+                text,
+                f"{name} must also match 'Local browser:' from neha serve",
+            )
+            self.assertNotIn(
+                "/Open in a browser:",
+                text,
+                f"{name} must also match 'Local browser:' from neha serve",
+            )
+            self.assertIn(
+                "(?:Local browser|Open in a browser): (https?://\\S+)",
+                text,
+                f"{name} Windows smoke must accept Local browser and Open in a browser",
+            )
+        self.assertIn(
+            "/(Local browser|Open in a browser): https?:\\/\\//",
+            nightly,
+            "nightly.yml macOS smoke must accept Local browser and Open in a browser",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

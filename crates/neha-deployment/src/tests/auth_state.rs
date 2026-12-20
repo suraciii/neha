@@ -2,7 +2,7 @@
 //! `neha-host` with the Deployment runtime database.
 
 use neha::auth_state::{local, unix_micros_now};
-use neha_host::auth::state::postgres;
+use neha_host::auth::state::{RATE_LIMIT_LOCK_SQL, postgres};
 
 fn unique_suffix() -> String {
     let id = neha::id::Id::new().to_string();
@@ -84,6 +84,168 @@ async fn postgres_state_is_shared_and_one_use() {
             .unwrap()
             .allowed
     );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_rate_limit_capacity_reprunes_between_periodic_prunes() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
+    let backend = postgres((*pool).clone());
+    let kind = format!("capacity-{}", unique_suffix());
+    let now = 1_900_000_000_000_000_i64;
+    let window = 10_000_000_i64;
+    let reserve = |key: &'static str, at: i64| {
+        let backend = backend.clone();
+        let kind = kind.clone();
+        async move {
+            backend
+                .reserve_rate(&kind, key, 10, 3, 2, at)
+                .await
+                .unwrap()
+                .allowed
+        }
+    };
+    assert!(reserve("first", now).await);
+    assert!(reserve("second", now + 1).await);
+    assert!(
+        !reserve("third", now + 1).await,
+        "a new key is refused once the kind holds max_keys live keys"
+    );
+    // One window later the fast indexed count excludes `first`; `third` takes
+    // the freed slot. Two seconds later `second` is stale even though no
+    // periodic prune exists on PostgreSQL; the exact-cutoff capacity check must
+    // still admit `fourth`. `fifth` is then refused and the refusal deletes
+    // the expired rows of the kind.
+    assert!(reserve("third", now + window).await);
+    assert!(reserve("fourth", now + window + 2_000_000).await);
+    assert!(
+        !reserve("fifth", now + window + 3_000_000).await,
+        "the freed slot was taken by `fourth`"
+    );
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM rate_limit_attempts WHERE kind = $1")
+            .bind(&kind)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining, 2,
+        "a refused reservation cleans expired rows of the kind and keeps the live ones"
+    );
+}
+
+#[cfg(feature = "postgres")]
+async fn wait_for_rate_limit_advisory_waiter(pool: &sqlx::PgPool) {
+    for _ in 0..500 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks \
+             WHERE locktype = 'advisory' AND NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND classid = 734220100)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the rate-limit operation never waited on its per-key advisory lock");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_rate_limits_shard_advisory_locks_per_key() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
+    let backend = postgres((*pool).clone());
+    let kind = format!("shard-{}", unique_suffix());
+    let key_a = format!("a-{}", unique_suffix());
+    let key_b = format!("b-{}", unique_suffix());
+    let timeout = std::time::Duration::from_secs(5);
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(RATE_LIMIT_LOCK_SQL)
+        .bind(&kind)
+        .bind(&key_a)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    // Another key of the same kind never waits on key A's lock.
+    let other_key = tokio::time::timeout(
+        timeout,
+        backend.reserve_rate(&kind, &key_b, 60, 5, 10, unix_micros_now()),
+    )
+    .await
+    .expect("a different key must not block on the held key")
+    .unwrap();
+    assert!(other_key.allowed);
+
+    // A same-key reservation waits for the holder and then completes.
+    let task = {
+        let backend = backend.clone();
+        let kind = kind.clone();
+        let key = key_a.clone();
+        tokio::spawn(async move {
+            backend
+                .reserve_rate(&kind, &key, 60, 5, 10, unix_micros_now())
+                .await
+                .unwrap()
+                .allowed
+        })
+    };
+    wait_for_rate_limit_advisory_waiter(&pool).await;
+    assert!(
+        !task.is_finished(),
+        "a same-key reservation must wait for the key lock"
+    );
+    holder.commit().await.unwrap();
+    assert!(
+        tokio::time::timeout(timeout, task)
+            .await
+            .expect("the same-key reservation completes after the lock is released")
+            .unwrap()
+    );
+
+    // `refund_rate` and `clear_rate` take the same per-(kind, key) lock.
+    for operation in ["refund", "clear"] {
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query(RATE_LIMIT_LOCK_SQL)
+            .bind(&kind)
+            .bind(&key_a)
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let task = {
+            let backend = backend.clone();
+            let kind = kind.clone();
+            let key = key_a.clone();
+            tokio::spawn(async move {
+                if operation == "refund" {
+                    backend.refund_rate(&kind, &key, 0).await.unwrap();
+                } else {
+                    backend.clear_rate(&kind, &key).await.unwrap();
+                }
+            })
+        };
+        wait_for_rate_limit_advisory_waiter(&pool).await;
+        assert!(
+            !task.is_finished(),
+            "{operation}_rate must wait for the same key lock"
+        );
+        holder.commit().await.unwrap();
+        tokio::time::timeout(timeout, task)
+            .await
+            .unwrap_or_else(|_| panic!("{operation}_rate completes after the lock is released"))
+            .unwrap();
+    }
 }
 
 #[cfg(feature = "postgres")]

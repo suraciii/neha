@@ -1457,6 +1457,11 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         since_micros: Option<i64>,
         exclude_personal: bool,
     ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+    /// Aggregates the filtered `usage_summary` ledgers directly in SQL.
+    fn usage_summary_aggregates(
+        &self,
+        query: crate::billing::UsageSummaryQuery,
+    ) -> BoxFuture<'_, Result<crate::billing::UsageSummaryAggregates, StoreError>>;
     fn member_month_space_spend(
         &self,
         user: Id,
@@ -2893,6 +2898,12 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         exclude_personal: bool,
     ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>> {
         (**self).usage_records(acting_user, since_micros, exclude_personal)
+    }
+    fn usage_summary_aggregates(
+        &self,
+        query: crate::billing::UsageSummaryQuery,
+    ) -> BoxFuture<'_, Result<crate::billing::UsageSummaryAggregates, StoreError>> {
+        (**self).usage_summary_aggregates(query)
     }
     fn member_month_space_spend(
         &self,

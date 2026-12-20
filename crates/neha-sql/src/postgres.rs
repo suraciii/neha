@@ -52,6 +52,9 @@ static CONFIGURED_POOL_MAX_CONNECTIONS: AtomicU32 = AtomicU32::new(0);
 const RUNTIME_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a control query waits for a connection.
 const CONTROL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The connection budget of the control pool shared by background scans,
+/// leases, maintenance locks, and heartbeats.
+pub const CONTROL_POOL_MAX_CONNECTIONS: u32 = 4;
 /// How long a heartbeat query waits for its dedicated connection.
 const HEARTBEAT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long an idle runtime connection stays pooled before the pool retires it.
@@ -137,7 +140,7 @@ pub enum Database {
 pub struct PgPools {
     /// The pool used by foreground queries.
     pub business: Arc<PgPool>,
-    /// The two-connection pool used by background heartbeats and maintenance locks.
+    /// The four-connection pool used by background scans, leases, and maintenance locks.
     pub control: Arc<PgPool>,
     /// The dedicated pool the Pod heartbeat uses so maintenance cannot starve it.
     pub heartbeat: Arc<PgPool>,
@@ -265,11 +268,11 @@ async fn shared_pools_for_business(
     }))
 }
 
-/// Builds a two-connection pool with the same endpoint and session options.
+/// Builds the four-connection control pool with the same endpoint and session options.
 pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
     build_runtime_pool(
         pool.connect_options().as_ref().clone(),
-        2,
+        CONTROL_POOL_MAX_CONNECTIONS,
         CONTROL_ACQUIRE_TIMEOUT,
     )
     .await

@@ -56,6 +56,25 @@ async fn the_owner_saves_edits_and_clears_memory_from_the_client() {
     )
     .await;
     assert_eq!(edited["replaced"], json!([memory]));
+    // Replacing the now-superseded original again is refused through the
+    // point-read fallback, exactly as it was when every memory was loaded.
+    let stale = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MemorySave {
+            bot,
+            kind: neha::memory::MemoryKind::Rule,
+            scope: neha::memory::MemoryScope::Owner,
+            scope_id: None,
+            text: "A stale replacement must be refused.".to_owned(),
+            replaces: Some(memory),
+        },
+    )
+    .await;
+    assert!(
+        matches!(stale, Err((neha::error::ErrorCode::NotFound, _))),
+        "a superseded replacement target is refused: {stale:?}"
+    );
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     let entries = listed["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);

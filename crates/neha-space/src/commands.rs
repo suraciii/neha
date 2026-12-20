@@ -1315,7 +1315,7 @@ async fn execute_inner(
             let views = context
                 .store
                 .reader()
-                .questions_in(conversation)
+                .questions_in(conversation, None)
                 .await
                 .map_err(store_error)?
                 .into_iter()
@@ -1653,7 +1653,7 @@ async fn execute_inner(
                 Some(chat) => context
                     .store
                     .reader()
-                    .vault_requests_in_chat(account.id, chat)
+                    .vault_requests_in_chat(account.id, chat, None)
                     .await
                     .map_err(store_error)?,
                 None => context

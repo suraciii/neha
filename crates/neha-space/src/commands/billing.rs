@@ -12,9 +12,9 @@ use super::authority::require_still_administers;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::billing::{
-    StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
-    model_period_spend_by_member, period_start_micros, resolve_member_quota_status,
-    unpriced_space_models,
+    StoredMemberQuota, StoredQuotaPolicy, UsageSummaryQuery, aggregate_usage_summary_from_sql,
+    build_member_usage_rows, model_period_spend_by_member, period_start_micros,
+    resolve_member_quota_status, unpriced_space_models,
 };
 use neha_record_sql::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
@@ -84,20 +84,17 @@ pub(super) async fn usage_summary(
         UsageQueryScope::Me => (Some(account.id), false),
         UsageQueryScope::Space => (None, true),
     };
-    let mut rows = context
+    let aggregates = context
         .store
-        .usage_records(user_filter, since, exclude_personal)
-        .await
-        .map_err(store_error)?;
-    if let Some(bot_id) = arguments.bot {
-        rows.retain(|row| row.bot_id == Some(bot_id));
-    }
-    // V1 keeps the Bot filter on Model calls only: Hosted Compute belongs to a
-    // Computer's owner, so filtering compute rows by Bot would hide the cost
-    // that still counts toward the same totals.
-    let compute_rows = context
-        .store
-        .compute_usage_records(since, user_filter)
+        .usage_summary_aggregates(UsageSummaryQuery {
+            acting_user: user_filter,
+            since_micros: since,
+            exclude_personal,
+            bot: arguments.bot,
+            include_model: arguments.kind.includes_model(),
+            include_compute: arguments.kind.includes_compute(),
+            include_member_breakdown: arguments.scope == UsageQueryScope::Space,
+        })
         .await
         .map_err(store_error)?;
     let compute_policy = match context.compute_meter() {
@@ -135,9 +132,10 @@ pub(super) async fn usage_summary(
 
     // Match provider_list visibility without a catalog lookup for local-only
     // bills. If the catalog is unavailable, keep the snapshots but omit ids.
-    let hosted = if rows
-        .iter()
-        .any(|row| row.provider_scope == neha::usage::ProviderScope::Deployment)
+    let hosted = if aggregates
+        .model
+        .as_ref()
+        .is_some_and(|model| model.deployment_calls > 0)
     {
         super::providers::load_deployment_catalog(context.delegated_models()).await
     } else {
@@ -148,13 +146,12 @@ pub(super) async fn usage_summary(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        aggregate_usage_summary(
+        aggregate_usage_summary_from_sql(
             arguments.scope,
             arguments.period,
             arguments.kind,
             account.id,
-            &rows,
-            &compute_rows,
+            &aggregates,
             &state,
             hosted
                 .as_ref()

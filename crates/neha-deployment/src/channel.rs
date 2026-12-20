@@ -81,6 +81,7 @@ pub(crate) fn spawn(
             hosting,
             tasks: HashMap::new(),
             offline: HashMap::new(),
+            cross_space_scan: None,
         };
         loop {
             if *stop.borrow() {
@@ -118,7 +119,9 @@ pub(crate) fn spawn(
             && !hosting.placement.is_fenced()
         {
             let current_pod_id = pod_id(&hosting);
-            manager.release_poller_leases(&current_pod_id).await;
+            manager
+                .release_poller_leases(&hosting, &current_pod_id)
+                .await;
         }
         manager.offline.clear();
         tracing::info!(
@@ -165,6 +168,20 @@ struct DesiredPoll {
     offline: Arc<OfflineSpace>,
 }
 
+/// One row of the additive cross-Space candidate scan.
+#[cfg(feature = "postgres")]
+type CrossSpaceCandidateRow = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    i64,
+    Vec<String>,
+    i64,
+);
+
 /// Whether a running poll task still matches the desired generation and Pod
 /// identity. A rejoined Pod has a new identity even when its reconnect keeps
 /// the same token generation.
@@ -177,6 +194,9 @@ struct Manager {
     hosting: Weak<DeploymentRuntime>,
     tasks: HashMap<(Id, Id), PollTask>,
     offline: HashMap<Id, Arc<OfflineSpace>>,
+    /// Cached probe for the additive cross-Space candidate function.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    cross_space_scan: Option<bool>,
 }
 
 impl Manager {
@@ -191,11 +211,30 @@ impl Manager {
             let draining = pod_is_draining(hosting);
             self.stop_all().await;
             if draining && !hosting.placement.is_fenced() && pod_id(hosting) == current_pod_id {
-                self.release_poller_leases(&current_pod_id).await;
+                self.release_poller_leases(hosting, &current_pod_id).await;
             }
             self.offline.clear();
             return Ok(());
         }
+        #[cfg(feature = "postgres")]
+        if self.cross_space_scan != Some(false)
+            && let Some(pool) = hosting.cp.store.control_pool()
+        {
+            match self.reconcile_cross_space(hosting, &pool).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => self.cross_space_scan = Some(false),
+                Err(error) => return Err(error),
+            }
+        }
+        self.reconcile_per_space(hosting).await
+    }
+
+    /// Reconciles one Space at a time; used by SQLite deployments and as the
+    /// N-1 fallback when the additive cross-Space scan function is absent.
+    async fn reconcile_per_space(
+        &mut self,
+        hosting: &Arc<DeploymentRuntime>,
+    ) -> Result<(), HostingError> {
         let spaces = tokio::time::timeout(
             neha_host::types::BACKGROUND_STEP_TIMEOUT,
             hosting.cp.store.all_spaces(),
@@ -364,6 +403,19 @@ impl Manager {
                 }
             }
         }
+        self.finish_reconcile(hosting, &unresolved, &preserved, desired)
+            .await;
+        Ok(())
+    }
+
+    /// Stops stale poll tasks and starts the desired ones.
+    async fn finish_reconcile(
+        &mut self,
+        hosting: &Arc<DeploymentRuntime>,
+        unresolved: &HashSet<Id>,
+        preserved: &HashSet<(Id, Id)>,
+        desired: HashMap<(Id, Id), DesiredPoll>,
+    ) {
         let stale = self
             .tasks
             .iter()
@@ -416,7 +468,290 @@ impl Manager {
                 },
             );
         }
-        Ok(())
+    }
+
+    /// Reconciles every active connection in this compute pool from one
+    /// cross-Space candidate query and opens a Space transaction only for the
+    /// connections this Pod must resume or start.
+    #[cfg(feature = "postgres")]
+    async fn reconcile_cross_space(
+        &mut self,
+        hosting: &Arc<DeploymentRuntime>,
+        pool: &sqlx::PgPool,
+    ) -> Result<bool, HostingError> {
+        let rows = tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            sqlx::query_as::<_, CrossSpaceCandidateRow>(
+                "SELECT c.space_id::text, c.connection_id::text, c.status, c.paused_until, \
+                        c.poller_pod_id, c.poller_lease_until, c.token_generation, \
+                        (SELECT COALESCE(array_agg(pod_id::text ORDER BY pod_id), ARRAY[]::text[]) \
+                         FROM cluster_nodes \
+                         WHERE compute_pool = $1 \
+                           AND last_heartbeat >= now() - make_interval(secs => $2) \
+                           AND NOT draining AND pod_addr <> '') AS pods, \
+                        (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT AS db_now \
+                 FROM neha_channel_poll_candidates() AS c \
+                 JOIN host_spaces hs ON hs.id = c.space_id::text \
+                 WHERE hs.compute_pool = $1 \
+                   AND hs.status = 'active' \
+                   AND hs.deleted_at IS NULL \
+                 ORDER BY hs.created_at, hs.id, c.connection_id",
+            )
+            .bind(hosting.compute_pool.as_str())
+            .bind(i32::try_from(CLUSTER_LEASE_TTL_SECS).unwrap_or(i32::MAX))
+            .fetch_all(pool),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the channel candidate scan timed out".to_owned()))?;
+        let candidates = match rows {
+            Ok(rows) => rows,
+            Err(error)
+                if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => {
+                return Err(HostingError::Message(format!(
+                    "the channel candidate scan failed: {error}"
+                )));
+            }
+        };
+        self.cross_space_scan = Some(true);
+        // A task that lost its lease or finished its work must not keep the
+        // key occupied; the next pass decides whether to start a new one.
+        self.tasks.retain(|_, task| !task.task.is_finished());
+        let pod_id = pod_id(hosting);
+        let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
+        let mut unresolved: HashSet<Id> = HashSet::new();
+        let mut preserved: HashSet<(Id, Id)> = HashSet::new();
+        for (
+            space_text,
+            connection_text,
+            status,
+            paused_until,
+            poller_pod_id,
+            poller_lease_until,
+            token_generation,
+            pods,
+            db_now,
+        ) in candidates
+        {
+            let Ok(space) = space_text.parse::<Id>() else {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.connections_unreadable",
+                    "the channel candidate scan returned an invalid Space id"
+                );
+                continue;
+            };
+            let Ok(connection) = connection_text.parse::<Id>() else {
+                unresolved.insert(space);
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.connections_unreadable",
+                    space = %space,
+                    "the channel candidate scan returned an invalid connection id"
+                );
+                continue;
+            };
+            let now = db_now;
+            if !pollable(&status, paused_until, now) {
+                continue;
+            }
+            if !this_pod_polls_lease(
+                &pod_id,
+                &pods,
+                connection,
+                poller_pod_id.as_deref(),
+                poller_lease_until,
+                Some(now),
+            ) {
+                continue;
+            }
+            if status == STATUS_PAUSED {
+                let Some(offline) = self
+                    .offline_space_for(hosting, space, &mut unresolved)
+                    .await
+                else {
+                    continue;
+                };
+                match tokio::time::timeout(
+                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                    offline.resume_inbound(connection, token_generation, now),
+                )
+                .await
+                {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => continue,
+                    Ok(Err(error)) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.status_write_failed",
+                            space = %space,
+                            connection = %connection,
+                            error = %error,
+                            "a paused channel connection could not resume"
+                        );
+                        continue;
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.status_write_failed",
+                            space = %space,
+                            connection = %connection,
+                            "resuming a paused channel connection timed out"
+                        );
+                        continue;
+                    }
+                }
+            }
+            // An already-running poll task whose token generation and Pod
+            // identity still match the row needs no Space transaction or
+            // fresh secret read: its token is unchanged.
+            if self
+                .tasks
+                .get(&(space, connection))
+                .is_some_and(|task| poll_task_matches(task, token_generation, &pod_id))
+            {
+                preserved.insert((space, connection));
+                continue;
+            }
+            let Some(offline) = self
+                .offline_space_for(hosting, space, &mut unresolved)
+                .await
+            else {
+                continue;
+            };
+            let row = match tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                offline.connection(connection),
+            )
+            .await
+            {
+                Ok(Ok(Some(row))) => row,
+                Ok(Ok(None)) => continue,
+                Ok(Err(error)) => {
+                    unresolved.insert(space);
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.connections_unreadable",
+                        space = %space,
+                        connection = %connection,
+                        error = %error,
+                        "a Space's channel connection could not be read"
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    unresolved.insert(space);
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.connections_unreadable",
+                        space = %space,
+                        connection = %connection,
+                        "reading a Space's channel connection timed out"
+                    );
+                    continue;
+                }
+            };
+            match tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                offline.secret(&secret_name(connection)),
+            )
+            .await
+            {
+                Ok(Ok(Some(token))) if !token.trim().is_empty() => {
+                    desired.insert(
+                        (space, connection),
+                        DesiredPoll {
+                            generation: row.token_generation,
+                            pod_id: pod_id.clone(),
+                            base_url: row.base_url,
+                            token,
+                            cursor: row.sync_cursor,
+                            offline: Arc::clone(&offline),
+                        },
+                    );
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    if self
+                        .tasks
+                        .get(&(space, connection))
+                        .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
+                    {
+                        preserved.insert((space, connection));
+                    }
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.token_unreadable",
+                        space = %space,
+                        connection = %connection,
+                        error_kind = neha_space::channel::service::secret_error_kind(&error),
+                        "a channel token could not be opened; the connection waits for a re-scan"
+                    );
+                }
+                Err(_) => {
+                    if self
+                        .tasks
+                        .get(&(space, connection))
+                        .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
+                    {
+                        preserved.insert((space, connection));
+                    }
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.token_unreadable",
+                        space = %space,
+                        connection = %connection,
+                        "reading a channel token timed out; the connection waits for a re-scan"
+                    );
+                }
+            }
+        }
+        self.finish_reconcile(hosting, &unresolved, &preserved, desired)
+            .await;
+        // Keep only Spaces this Pod actually holds poll tasks for.
+        let task_spaces: HashSet<Id> = self.tasks.keys().map(|(space, _)| *space).collect();
+        self.offline.retain(|space, _| task_spaces.contains(space));
+        Ok(true)
+    }
+
+    /// Returns one Space's offline Record for this pass, remembering a Space
+    /// that could not be opened so its existing poll tasks stay unresolved.
+    #[cfg(feature = "postgres")]
+    async fn offline_space_for(
+        &mut self,
+        hosting: &Arc<DeploymentRuntime>,
+        space: Id,
+        unresolved: &mut HashSet<Id>,
+    ) -> Option<Arc<OfflineSpace>> {
+        if unresolved.contains(&space) {
+            return None;
+        }
+        match tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            self.offline_space(hosting, space),
+        )
+        .await
+        {
+            Ok(Some(offline)) => Some(offline),
+            Ok(None) => {
+                unresolved.insert(space);
+                None
+            }
+            Err(_) => {
+                unresolved.insert(space);
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.space_open_failed",
+                    space = %space,
+                    "opening a Space's channel state timed out"
+                );
+                None
+            }
+        }
     }
 
     /// Returns one Space's cached offline Record, opening it on first use.
@@ -483,7 +818,106 @@ impl Manager {
     /// The manager calls this once it observes a drain, so another live Pod can
     /// take over each connection on its next pass rather than waiting for the
     /// lease TTL to run out.
-    async fn release_poller_leases(&self, pod_id: &str) {
+    #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
+    async fn release_poller_leases(&mut self, hosting: &Arc<DeploymentRuntime>, pod_id: &str) {
+        #[cfg(feature = "postgres")]
+        if self.cross_space_scan != Some(false)
+            && let Some(pool) = hosting.cp.store.control_pool()
+        {
+            let query = tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                sqlx::query_as::<_, (String, String, i64)>(
+                    "SELECT c.space_id::text, c.connection_id::text, c.token_generation \
+                     FROM neha_channel_poll_candidates() AS c \
+                     JOIN host_spaces hs ON hs.id = c.space_id::text \
+                     WHERE hs.compute_pool = $1 \
+                       AND hs.status = 'active' \
+                       AND hs.deleted_at IS NULL \
+                       AND c.poller_pod_id = $2 \
+                     ORDER BY hs.created_at, hs.id, c.connection_id",
+                )
+                .bind(hosting.compute_pool.as_str())
+                .bind(pod_id)
+                .fetch_all(&pool),
+            )
+            .await;
+            match query {
+                Ok(Ok(rows)) => {
+                    self.cross_space_scan = Some(true);
+                    let mut by_space: Vec<(Id, Vec<(Id, i64)>)> = Vec::new();
+                    for (space_text, connection_text, generation) in rows {
+                        let Ok(space) = space_text.parse::<Id>() else {
+                            continue;
+                        };
+                        let Ok(connection) = connection_text.parse::<Id>() else {
+                            continue;
+                        };
+                        if let Some((_, connections)) =
+                            by_space.iter_mut().find(|(id, _)| *id == space)
+                        {
+                            connections.push((connection, generation));
+                        } else {
+                            by_space.push((space, vec![(connection, generation)]));
+                        }
+                    }
+                    for (space, connections) in by_space {
+                        let Some(offline) = self.offline_space(hosting, space).await else {
+                            continue;
+                        };
+                        for (connection, generation) in connections {
+                            match tokio::time::timeout(
+                                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                                offline.release_poll(connection, pod_id, generation),
+                            )
+                            .await
+                            {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(error)) => {
+                                    tracing::warn!(
+                                        target: "neha::channel",
+                                        event = "channel.manager.lease_release_failed",
+                                        space = %space,
+                                        connection = %connection,
+                                        error = %error,
+                                        "a draining Pod could not release a channel lease"
+                                    );
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        target: "neha::channel",
+                                        event = "channel.manager.lease_release_failed",
+                                        space = %space,
+                                        connection = %connection,
+                                        "releasing a draining Pod's channel lease timed out"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                Ok(Err(error))
+                    if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) =>
+                {
+                    self.cross_space_scan = Some(false);
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.lease_release_failed",
+                        error = %error,
+                        "a draining Pod could not read its channel leases"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.lease_release_failed",
+                        "reading a draining Pod's channel leases timed out"
+                    );
+                }
+            }
+        }
         for (space, offline) in &self.offline {
             let rows = match tokio::time::timeout(
                 neha_host::types::BACKGROUND_STEP_TIMEOUT,
@@ -1446,11 +1880,30 @@ pub(crate) fn this_pod_polls(
     row: &neha_record_sql::store::StoredChannelConnection,
     db_now: Option<i64>,
 ) -> bool {
-    if row.poller_pod_id.as_deref() == Some(pod_id) {
+    this_pod_polls_lease(
+        pod_id,
+        pods,
+        connection,
+        row.poller_pod_id.as_deref(),
+        row.poller_lease_until,
+        db_now,
+    )
+}
+
+/// Returns whether this Pod should poll one connection from its lease fields.
+pub(crate) fn this_pod_polls_lease(
+    pod_id: &str,
+    pods: &[String],
+    connection: Id,
+    poller_pod_id: Option<&str>,
+    poller_lease_until: Option<i64>,
+    db_now: Option<i64>,
+) -> bool {
+    if poller_pod_id == Some(pod_id) {
         // This Pod already owns the database lease; renewing it is its job.
         return true;
     }
-    match (row.poller_pod_id.as_deref(), row.poller_lease_until) {
+    match (poller_pod_id, poller_lease_until) {
         // A lease that recorded no expiry can never be renewed, so any live Pod
         // may claim it; the claiming UPDATE still arbitrates.
         (Some(_), None) => true,
@@ -2001,6 +2454,7 @@ mod tests {
             hosting: Arc::downgrade(&hosting),
             tasks: HashMap::new(),
             offline: HashMap::new(),
+            cross_space_scan: None,
         };
         manager.tasks.insert(
             (Id::new(), Id::new()),
@@ -2093,6 +2547,7 @@ mod tests {
             hosting: Arc::downgrade(&hosting),
             tasks: HashMap::new(),
             offline: HashMap::new(),
+            cross_space_scan: None,
         };
         manager
             .reconcile(&hosting)
@@ -2210,6 +2665,7 @@ mod tests {
             hosting: Arc::downgrade(&hosting),
             tasks: HashMap::new(),
             offline: HashMap::new(),
+            cross_space_scan: None,
         };
         manager.tasks.insert(
             (space.id, connection),
@@ -2288,6 +2744,7 @@ mod tests {
             hosting: Arc::downgrade(&hosting),
             tasks: HashMap::new(),
             offline: HashMap::new(),
+            cross_space_scan: None,
         };
         manager.tasks.insert(
             (space.id, connection),

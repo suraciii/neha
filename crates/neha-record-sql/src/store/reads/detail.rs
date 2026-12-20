@@ -81,21 +81,48 @@ pub(super) async fn read_compaction(
 pub(super) async fn read_questions_in(
     exec: &mut DbExec<'_>,
     chat: Id,
+    limit: Option<usize>,
 ) -> Result<Vec<QuestionView>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT ")
+    let limit =
+        i64::try_from(history_list_limit(limit)).map_err(|_| corrupt("question list limit"))?;
+    let mut latest_q = exec.sql();
+    latest_q
+        .push("SELECT ")
         .push(QUESTION_COLUMNS)
         .push(" FROM questions WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(chat)
-        .push(" ORDER BY seq ASC");
-    exec.fetch_all(q)
-        .await?
-        .iter()
-        .map(|row| QuestionReadRow::from_db_row(row)?.into_view())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StoreError::from)
+        .push(" ORDER BY seq DESC LIMIT ")
+        .bind(limit);
+    let mut rows = exec.fetch_all(latest_q).await?;
+    rows.reverse();
+
+    // An active card is never truncated, even when it is older than the newest
+    // page of answered or expired Questions.
+    let mut pending_q = exec.sql();
+    pending_q
+        .push("SELECT ")
+        .push(QUESTION_COLUMNS)
+        .push(" FROM questions")
+        .indexed_by("questions_pending")
+        .push(" WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" AND decision_json IS NULL AND expired = 0 AND closed = 0 ORDER BY seq ASC");
+    let pending = exec.fetch_all(pending_q).await?;
+
+    let mut seen = HashSet::new();
+    let mut questions = Vec::with_capacity(rows.len() + pending.len());
+    for row in rows.iter().chain(pending.iter()) {
+        let view = QuestionReadRow::from_db_row(row)?.into_view()?;
+        if seen.insert(view.question) {
+            questions.push(view);
+        }
+    }
+    questions.sort_by_key(|view| view.seq.as_i64());
+    Ok(questions)
 }
 
 pub(super) async fn read_question(
@@ -199,21 +226,34 @@ pub(super) async fn read_bot_affected_groups(
         groups.insert(required_id(row.col_str(0)?)?);
     }
 
-    let handoff_like = format!("%{bot_id}%");
     let mut handoff_q = exec.sql();
     handoff_q
-        .push("SELECT chat_id, handoff_json FROM messages WHERE ")
+        .push("SELECT DISTINCT chat_id FROM messages WHERE ")
         .where_space()
-        .push("handoff_json IS NOT NULL AND handoff_json LIKE ")
-        .bind(&handoff_like);
-    for row in exec.fetch_all(handoff_q).await? {
-        let chat = row.col_str(0)?;
-        let handoff_json = row.col_str(1)?;
-        let handoff: neha::record::Handoff = serde_json::from_str(&handoff_json)
-            .map_err(|error| corrupt(format!("invalid message handoff json: {error}")))?;
-        if handoff.path.contains(&bot) {
-            groups.insert(required_id(chat)?);
+        .push("handoff_json IS NOT NULL AND EXISTS (SELECT 1 FROM ");
+    match exec.dialect() {
+        Dialect::Sqlite => {
+            handoff_q
+                .push(
+                    "json_each(messages.handoff_json, '$.path') AS handoff \
+                       WHERE handoff.value = ",
+                )
+                .bind(&bot_id)
+                .push(")");
         }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            handoff_q
+                .push(
+                    "jsonb_array_elements_text(messages.handoff_json::jsonb -> 'path') \
+                       AS handoff(value) WHERE handoff.value = ",
+                )
+                .bind(&bot_id)
+                .push(")");
+        }
+    }
+    for row in exec.fetch_all(handoff_q).await? {
+        groups.insert(required_id(row.col_str(0)?)?);
     }
 
     let mut file_q = exec.sql();

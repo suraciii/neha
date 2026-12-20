@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_bot::memory::{
-    MemorySaveRefusal, MemorySaveWrite, memory_used_json_for_entries, plan_memory_save_with_entries,
+    MemorySaveRefusal, MemorySaveWrite, memory_entries_for_call, memory_used_json_for_entries,
+    plan_memory_save_with_entries,
 };
 use neha_record::state::{BotView, State};
 
@@ -146,10 +147,8 @@ pub(crate) async fn memory_save(
             }
         }
     };
-    let entries = context
-        .store
-        .reader()
-        .bot_memories(bot, false)
+    let reader = context.store.reader();
+    let entries = memory_entries_for_call(&reader, bot, &replaces)
         .await
         .map_err(store_error)?;
     let write = {
