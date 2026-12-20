@@ -51,6 +51,14 @@ pub enum ReadEntity {
     File(super::HistoryKey),
     /// A Page and its versions.
     Page(Id),
+    /// A Page's access-control facts.
+    PageAcl(Id),
+    /// A Task.
+    Task(Id),
+    /// A Run that left Hot state.
+    TerminalRun(Id),
+    /// A Question that left Hot state.
+    Question(Id),
     /// A Standing Work's firing history.
     StandingFirings(Id),
     /// A compaction boundary.
@@ -114,6 +122,26 @@ impl ReadSet {
     /// Allows one Page point read without replacing the set.
     pub fn insert_page(&mut self, page: Id) {
         self.entities.insert(ReadEntity::Page(page));
+    }
+
+    /// Allows one Page ACL point read without replacing the set.
+    pub fn insert_page_acl(&mut self, page: Id) {
+        self.entities.insert(ReadEntity::PageAcl(page));
+    }
+
+    /// Allows one Task point read without replacing the set.
+    pub fn insert_task(&mut self, task: Id) {
+        self.entities.insert(ReadEntity::Task(task));
+    }
+
+    /// Allows one terminal Run point read without replacing the set.
+    pub fn insert_terminal_run(&mut self, run: Id) {
+        self.entities.insert(ReadEntity::TerminalRun(run));
+    }
+
+    /// Allows one historical Question point read without replacing the set.
+    pub fn insert_question(&mut self, question: Id) {
+        self.entities.insert(ReadEntity::Question(question));
     }
 
     /// Allows one Vault request point read without replacing the set.

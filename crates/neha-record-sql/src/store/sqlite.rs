@@ -29,7 +29,6 @@ use neha_record::store::PruneEventsReport;
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
-use super::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 #[cfg(any(test, feature = "test-support"))]
 use super::legacy_marker_fails_for_test;
 #[cfg(any(test, feature = "test-support"))]
@@ -46,6 +45,7 @@ use super::{
     StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, append, auxiliary, billing,
     channel, projection_metadata, reads,
 };
+use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::shared::{
     StoreTx, common_record_backend_methods, common_store_inherent_methods, corrupt, replay_events,
@@ -2283,8 +2283,8 @@ mod cold_read_tests {
     use super::{ReadBackend, SqliteReader};
     use crate::projection::RunScope;
     use crate::schema;
-    use crate::store::cold_read::{COLD_READ_CHUNK, ColdReadError, ColdReadRequest};
     use neha_record::state::ReadSet;
+    use neha_record::state::cold_read::{COLD_READ_CHUNK, ColdReadError, ColdReadRequest};
     use std::collections::BTreeSet;
 
     const _: () = assert!(

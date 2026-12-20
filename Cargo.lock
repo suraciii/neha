@@ -3337,8 +3337,6 @@ dependencies = [
  "futures-util",
  "jiff 1.0.3",
  "neha",
- "neha-bot",
- "neha-loop",
  "neha-record",
  "neha-sql",
  "neha-telemetry",

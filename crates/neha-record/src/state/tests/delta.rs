@@ -2694,27 +2694,52 @@ fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
             "Hot State must not hold the cold collection `{cold}`"
         );
     }
-    for source in [
-        include_str!("../mod.rs"),
-        include_str!("../runs.rs"),
-        include_str!("../questions.rs"),
-        include_str!("../cold.rs"),
-        include_str!("../overlay.rs"),
-        include_str!("../task_chain.rs"),
-        include_str!("../../store/projected.rs"),
-        include_str!("../cold_read.rs"),
-        include_str!("../../commit/plan.rs"),
-        include_str!("../../projection/mutate.rs"),
-        include_str!("../../../../neha-record-sql/src/store/sqlite.rs"),
-        include_str!("../../../../neha-record-sql/src/store/postgres.rs"),
-        include_str!("../../../../neha-record-sql/src/store/reads.rs"),
-        include_str!("../../../../neha-record-sql/src/store/projection_metadata.rs"),
+    // Walk the source trees instead of naming files: a module split must not
+    // be able to hide a post-commit eviction pass from this guard.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest_dir.join("../..");
+    let this_file = std::fs::canonicalize(manifest_dir.join("src/state/tests/delta.rs"))
+        .expect("the guard's own source file");
+    let mut scanned = 0usize;
+    for root in [
+        manifest_dir.join("src"),
+        workspace.join("crates/neha-record-sql/src/store"),
     ] {
-        assert!(
-            !source.contains("evict_cold_history"),
-            "no post-commit cold-history eviction pass may remain"
-        );
+        for path in rust_sources(&root) {
+            if std::fs::canonicalize(&path).expect("source path") == this_file {
+                // The guard itself contains the forbidden identifier.
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("source file is UTF-8");
+            assert!(
+                !source.contains("evict_cold_history"),
+                "no post-commit cold-history eviction pass may remain: {}",
+                path.display()
+            );
+            scanned += 1;
+        }
     }
+    assert!(
+        scanned >= 20,
+        "the cold-history guard must scan the whole source trees, scanned {scanned}"
+    );
+}
+
+fn rust_sources(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("source directory is readable") {
+            let path = entry.expect("source entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 #[test]
@@ -2729,23 +2754,26 @@ fn hot_overlay_has_no_dead_code_allow_or_read_set_overlay_path() {
             && !overlay_source.contains(concat!("use_", "preloaded")),
         "the Hot overlay must read every resident collection without a batch read set"
     );
+    assert!(
+        !overlay_source.contains("NotLoaded") && !overlay_source.contains("Lookup"),
+        "the Hot overlay must not distinguish loaded from unloaded entities"
+    );
 
     let access_source = include_str!("../access.rs");
-    for retired in [
-        concat!("ReadEntity::", "Run"),
-        concat!("ReadEntity::", "Question"),
-    ] {
-        assert!(
-            !access_source.contains(retired),
-            "Hot Runs and Questions are no longer read-set keys"
-        );
-    }
+    assert!(
+        !access_source.contains(concat!("ReadEntity::", "Run")),
+        "Hot Runs are no longer read-set keys; terminal Runs use `TerminalRun`"
+    );
+    let cold_source = include_str!("../cold.rs");
+    assert!(
+        cold_source.contains("ReadEntity::TerminalRun")
+            && cold_source.contains("ReadEntity::Question"),
+        "cold terminal Runs and historical Questions must stay behind the batch read set"
+    );
 
     let cold_read_source = include_str!("../cold_read.rs");
-    for injection in ["read_set.insert_run", "read_set.insert_question"] {
-        assert!(
-            !cold_read_source.contains(injection),
-            "the cold read planner must not populate a Hot read set"
-        );
-    }
+    assert!(
+        !cold_read_source.contains(concat!("read_set.insert_", "run")),
+        "the cold read planner must not populate a Hot read set"
+    );
 }

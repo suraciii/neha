@@ -32,7 +32,8 @@ use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::secrets::{self, SecretsError};
 use neha_crypto::kek;
 use neha_record::projection::{ProjectionTable, ProjectionTrust};
-use neha_record::state::{ColdSnapshot, ReplayState, State, WakeupState};
+use neha_record::state::cold_read::{ColdReadBatch, ColdReadRequest};
+use neha_record::state::{ReplayState, State, WakeupState};
 use neha_record_sql::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use neha_record_sql::postgres::{self, PostgresError};
 use neha_record_sql::schema::{
@@ -750,7 +751,6 @@ async fn projection_oracle(
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     neha_record_sql::schema::migrate(&mut oracle).await?;
     let mut state = State::default();
-    let mut cold = ColdSnapshot::default();
     let mut wakeup = WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let mut cursor = Seq::ZERO;
@@ -766,13 +766,22 @@ async fn projection_oracle(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay_with_snapshot(
+        // Read only this batch's cold rows from the oracle written by earlier
+        // batches; the snapshot is released as soon as the plan is built.
+        let cold_req = ColdReadRequest::for_events(&state, applied_seq, &events);
+        let cold = if cold_req.needs_cold_read() {
+            let mut exec = neha_sql::db::DbExec::Sqlite(&mut oracle);
+            neha_record_sql::store::reads::read_cold_unchecked(&mut exec, cold_req).await?
+        } else {
+            ColdReadBatch::empty_for_request(applied_seq, cold_req)
+        };
+        let plan = CommitPlan::build_replay_with_cold_read(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
-            Some(cold.clone()),
+            Some(cold),
         )
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
@@ -783,11 +792,8 @@ async fn projection_oracle(
         )
         .await?;
         transaction.commit().await?;
-        let cold_delta = plan.cold_delta().clone();
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-        cold_delta.apply_to(&mut cold);
-        cold.watermark = next;
         applied_seq = next;
     }
     if cursor != last {

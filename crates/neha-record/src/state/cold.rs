@@ -15,7 +15,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use thiserror::Error;
 
-use super::access::{EntityKey, EntityKind, Lookup, Questions, ReadEntity, ReadSet, Runs};
+use super::access::{EntityKey, EntityKind, Lookup, ReadEntity, ReadSet};
 use super::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta, Touch};
 use super::{
     ApprovalView, BotUsage, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
@@ -209,46 +209,6 @@ impl<T: HistoryEntity> Default for HistoryLog<T> {
     }
 }
 
-/// Empties a cold collection and returns its allocation once it grew past a
-/// small threshold, so one burst does not pin peak heap memory.
-pub(crate) trait ClearAndShrink {
-    /// Clears the collection and shrinks it when its capacity exceeds `threshold`.
-    fn clear_and_shrink(&mut self, threshold: usize);
-}
-
-impl<K: Eq + Hash, V> ClearAndShrink for HashMap<K, V> {
-    fn clear_and_shrink(&mut self, threshold: usize) {
-        self.clear();
-        if self.capacity() > threshold {
-            self.shrink_to(0);
-        }
-    }
-}
-
-impl<T: Eq + Hash> ClearAndShrink for HashSet<T> {
-    fn clear_and_shrink(&mut self, threshold: usize) {
-        self.clear();
-        if self.capacity() > threshold {
-            self.shrink_to(0);
-        }
-    }
-}
-
-impl<T> ClearAndShrink for Vec<T> {
-    fn clear_and_shrink(&mut self, threshold: usize) {
-        self.clear();
-        if self.capacity() > threshold {
-            self.shrink_to(0);
-        }
-    }
-}
-
-impl<K, V> ClearAndShrink for BTreeMap<K, V> {
-    fn clear_and_shrink(&mut self, _threshold: usize) {
-        self.clear();
-    }
-}
-
 #[allow(private_bounds)]
 impl<T: HistoryEntity> HistoryLog<T> {
     /// Rebuilds a complete log from an entity set.
@@ -270,24 +230,6 @@ impl<T: HistoryEntity> HistoryLog<T> {
         log.complete = false;
         log.complete_cursors = complete_cursors.into_iter().collect();
         log
-    }
-
-    /// Clears all resident entries while keeping log metadata.
-    pub fn clear(&mut self) {
-        self.by_key.clear();
-        self.by_order.clear();
-        self.by_scope.clear();
-        self.by_id.clear();
-        self.by_scope_order.clear();
-    }
-
-    /// Clears all resident entries and releases indexes that outgrew `threshold`.
-    pub fn clear_and_shrink(&mut self, threshold: usize) {
-        self.by_key.clear_and_shrink(threshold);
-        self.by_order.clear_and_shrink(threshold);
-        self.by_scope.clear_and_shrink(threshold);
-        self.by_id.clear_and_shrink(threshold);
-        self.by_scope_order.clear_and_shrink(threshold);
     }
 
     /// Returns the number of retained entities.
@@ -647,16 +589,59 @@ pub struct PageAcls;
 impl EntityKind for PageAcls {
     type Key = Id;
     const NAME: &'static str = "PageAcls";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::PageAcl(*key))
+    }
 }
 
 /// A typed key in the Task collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct Tasks;
 
 impl EntityKind for Tasks {
     type Key = Id;
     const NAME: &'static str = "Tasks";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Task(*key))
+    }
+}
+
+/// A typed key in the terminal Run snapshot.
+///
+/// Kept separate from the Hot `Runs` collection key so Hot active Runs never
+/// require a cold read-set entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalRuns;
+
+impl EntityKind for TerminalRuns {
+    type Key = Id;
+    const NAME: &'static str = "TerminalRuns";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::TerminalRun(*key))
+    }
+}
+
+/// A typed key in the historical Question snapshot.
+///
+/// Kept separate from the Hot `Questions` collection key so active-run and
+/// pending Questions stay readable without a cold read-set entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoricalQuestions;
+
+impl EntityKind for HistoricalQuestions {
+    type Key = Id;
+    const NAME: &'static str = "HistoricalQuestions";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Question(*key))
+    }
 }
 
 /// The cold snapshot one commit batch reads from the projection.
@@ -1122,9 +1107,7 @@ pub trait ColdAccess: Sized {
     fn tasks(&self) -> impl Iterator<Item = &TaskView>;
 
     /// Reads one terminal Run after applying the batch read set.
-    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, Runs>;
-    /// Reads one terminal Run for an in-place update (`delivered`).
-    fn terminal_run_mut(&mut self, id: &Id) -> Lookup<&mut RunView, Runs>;
+    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, TerminalRuns>;
     /// Inserts or replaces one terminal Run.
     fn insert_terminal_run(&mut self, id: Id, value: RunView) -> Option<RunView>;
     /// Removes one terminal Run.
@@ -1137,7 +1120,7 @@ pub trait ColdAccess: Sized {
     fn terminal_run_value(&self, id: &Id) -> Option<&RunView>;
 
     /// Reads one historical Question after applying the batch read set.
-    fn question(&self, id: &Id) -> Lookup<&QuestionView, Questions>;
+    fn question(&self, id: &Id) -> Lookup<&QuestionView, HistoricalQuestions>;
     /// Inserts or replaces one historical Question.
     fn insert_question(&mut self, id: Id, value: QuestionView) -> Option<QuestionView>;
     /// Removes one historical Question.
@@ -2523,7 +2506,24 @@ impl ColdAccess for ColdStore {
     }
 
     fn message(&self, id: Id, chat: Id) -> Lookup<&MessageView, Messages> {
-        if !self.read_set.contains::<Messages>(&(id, chat)) {
+        // A Message this batch wrote or deleted is authoritative regardless of
+        // the snapshot read set, matching every other cold collection.
+        let written = self
+            .writes
+            .messages
+            .changes
+            .iter()
+            .any(|(key, change)| match change {
+                HistoryChange::Upsert(view) | HistoryChange::Recreate(view) => {
+                    view.id == id && view.chat == chat
+                }
+                HistoryChange::Delete => self
+                    .base
+                    .messages
+                    .get_keyed(key)
+                    .is_some_and(|view| view.id == id && view.chat == chat),
+            });
+        if !written && !self.read_set.contains::<Messages>(&(id, chat)) {
             return Lookup::NotLoaded(EntityKey { key: (id, chat) });
         }
         self.message_value(id, chat)
@@ -2848,6 +2848,9 @@ impl ColdAccess for ColdStore {
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
+        if !self.read_set.contains::<PageAcls>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
         self.base
             .page_acls
             .get(id)
@@ -2900,6 +2903,9 @@ impl ColdAccess for ColdStore {
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
+        if !self.read_set.contains::<Tasks>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
         self.base
             .tasks
             .get(id)
@@ -2907,16 +2913,19 @@ impl ColdAccess for ColdStore {
     }
 
     fn task_mut(&mut self, id: &Id) -> Lookup<&mut TaskView, Tasks> {
-        if !self.writes.tasks.contains_key(id)
-            && let Some(value) = self.base.tasks.get(id).cloned()
-        {
-            self.writes.tasks.insert(
-                *id,
-                Change::Upsert(Touch {
-                    value,
-                    seq: self.current_seq,
-                }),
-            );
+        if !self.writes.tasks.contains_key(id) {
+            if !self.read_set.contains::<Tasks>(id) {
+                return Lookup::NotLoaded(EntityKey { key: *id });
+            }
+            if let Some(value) = self.base.tasks.get(id).cloned() {
+                self.writes.tasks.insert(
+                    *id,
+                    Change::Upsert(Touch {
+                        value,
+                        seq: self.current_seq,
+                    }),
+                );
+            }
         }
         match self.writes.tasks.get_mut(id) {
             Some(Change::Upsert(touch)) => {
@@ -2967,38 +2976,20 @@ impl ColdAccess for ColdStore {
         self.task_values().into_iter()
     }
 
-    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, Runs> {
+    fn terminal_run(&self, id: &Id) -> Lookup<&RunView, TerminalRuns> {
         if let Some(change) = self.writes.terminal_runs.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
         }
+        if !self.read_set.contains::<TerminalRuns>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
         self.base
             .terminal_runs
             .get(id)
             .map_or(Lookup::Absent, Lookup::Loaded)
-    }
-
-    fn terminal_run_mut(&mut self, id: &Id) -> Lookup<&mut RunView, Runs> {
-        if !self.writes.terminal_runs.contains_key(id)
-            && let Some(value) = self.base.terminal_runs.get(id).cloned()
-        {
-            self.writes.terminal_runs.insert(
-                *id,
-                Change::Upsert(Touch {
-                    value,
-                    seq: self.current_seq,
-                }),
-            );
-        }
-        match self.writes.terminal_runs.get_mut(id) {
-            Some(Change::Upsert(touch)) => {
-                touch.seq = self.current_seq;
-                Lookup::Loaded(&mut touch.value)
-            }
-            Some(Change::Delete { .. } | Change::Evict(_)) | None => Lookup::Absent,
-        }
     }
 
     fn insert_terminal_run(&mut self, id: Id, value: RunView) -> Option<RunView> {
@@ -3054,12 +3045,15 @@ impl ColdAccess for ColdStore {
         ColdStore::terminal_run_value(self, id)
     }
 
-    fn question(&self, id: &Id) -> Lookup<&QuestionView, Questions> {
+    fn question(&self, id: &Id) -> Lookup<&QuestionView, HistoricalQuestions> {
         if let Some(change) = self.writes.questions.get(id) {
             return match change {
                 Change::Upsert(touch) => Lookup::Loaded(&touch.value),
                 Change::Delete { .. } | Change::Evict(_) => Lookup::Absent,
             };
+        }
+        if !self.read_set.contains::<HistoricalQuestions>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
         }
         self.base
             .questions

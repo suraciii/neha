@@ -3843,6 +3843,17 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
             15,
         ),
         (
+            "notification_mute",
+            serde_json::json!([owner, {"kind": "bot", "bot": bot}]).to_string(),
+            serde_json::json!({
+                "entity": "notification_mute",
+                "user": owner,
+                "scope": {"kind": "bot", "bot": bot},
+                "muted": false,
+            }),
+            15,
+        ),
+        (
             "first_use",
             serde_json::json!([bot, owner, computer]).to_string(),
             serde_json::json!({"entity": "first_use", "bot": bot, "user": owner, "computer": computer}),
@@ -4006,6 +4017,14 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
             "{table} must be backfilled from space_entities"
         );
     }
+    let mutes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_mutes")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        mutes, 1,
+        "the v52 backfill must skip muted=false tombstones"
+    );
     assert!(
         !table_exists(&mut connection, "space_entities").await,
         "schema 53 must drop space_entities after backfilling all 31 Batch 2 kinds"

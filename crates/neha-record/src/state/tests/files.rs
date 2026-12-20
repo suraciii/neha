@@ -371,7 +371,7 @@ fn duplicate_file_added_is_last_wins_and_projects_once() {
 fn file_log_keeps_the_last_value_for_a_repeated_file_id() {
     let owner = Id::new();
     let (chat, file) = (Id::new(), Id::new());
-    let mut files = FileLog::from_complete([
+    let files = FileLog::from_complete([
         FileView {
             id: file,
             chat,
@@ -401,8 +401,6 @@ fn file_log_keeps_the_last_value_for_a_repeated_file_id() {
     let restored = files.get_keyed(&(file, chat)).unwrap();
     assert_eq!(restored.name, "last.csv");
     assert_eq!(restored.seq, Seq::from_i64(5).unwrap());
-    files.clear_and_shrink(64);
-    assert!(files.is_empty());
 }
 
 #[test]

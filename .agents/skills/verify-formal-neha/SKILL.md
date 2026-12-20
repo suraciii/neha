@@ -16,7 +16,7 @@ Pure-Rust exhaustive BFS state-space checkers live in `crates/neha-space/src/for
   - **Model 1 (Cluster Lease / Fencing / Watchdog / Supervisor Epoch & Purge Tombstone)**:
     - `crates/neha-space/src/postgres/lease.rs`
     - `crates/neha-space/src/postgres/cluster.rs`
-    - `crates/neha-supervisor-k8s/src/supervisor.rs`
+    - `crates/neha-supervisor-k8s/src/supervisor/`
   - **Model 2 (Board Task Claim Chain / Subagent Settlement / Cascade)**:
     - `crates/neha-space/src/board/continuation.rs` (invoked directly via `continuation_steps` & `stays_blocked`)
     - `crates/neha-space/src/board/reactor.rs`

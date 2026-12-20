@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
 pub use cold::{
-    ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog, GroupThreads, HistoryChange,
-    HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, PageAcls, Pages,
-    ReplayState, Tasks,
+    ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog, GroupThreads, HistoricalQuestions,
+    HistoryChange, HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, PageAcls,
+    Pages, ReplayState, Tasks, TerminalRuns,
 };
 pub use container::{ContainerKind, HasGrants};
 pub mod view;

@@ -39,7 +39,6 @@ pub mod transfer;
 pub mod transport;
 
 // Tier 2 (subsystems): stateful Space runtime subsystems and external protocol bridges.
-pub mod billing;
 pub use neha_mcp::builtin_plugins;
 pub mod channel;
 pub mod compute_meter;

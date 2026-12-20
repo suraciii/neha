@@ -212,6 +212,7 @@ async fn read_cold_rows(
         for row in exec.fetch_all(q).await? {
             let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
             request.read_set.insert_vault_request(view.request);
+            request.read_set.insert_terminal_run(view.run);
             all_sql_runs.insert(view.run);
             tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
@@ -234,14 +235,17 @@ async fn read_cold_rows(
         for row in exec.fetch_all(q).await? {
             let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
             request.read_set.insert_vault_request(view.request);
+            request.read_set.insert_terminal_run(view.run);
             all_sql_runs.insert(view.run);
             tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
         }
     }
 
-    // Load requested terminal Runs + their Actions, then chase anchor Messages /
-    // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
+    // Load requested terminal Runs (and every Run a chase needs) in the same
+    // repeatable-read snapshot. Replay and catch-up may legally chase an
+    // active Run's anchor Message, Standing Work, or steer Message, so resolve
+    // those chases before dropping active Runs from the terminal snapshot.
     all_sql_runs.extend(request.chase_run_messages.iter().copied());
     all_sql_runs.extend(request.chase_run_standing.iter().copied());
     all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
@@ -259,30 +263,6 @@ async fn read_cold_rows(
         for row in exec.fetch_all(q).await? {
             let view = RunRow::from_db_row(&row)?.into_view()?;
             runs.insert(view.id, view);
-        }
-    }
-    if !runs.is_empty() {
-        let found_runs: Vec<Id> = runs.keys().copied().collect();
-        for chunk in found_runs.chunks(COLD_READ_CHUNK) {
-            let ids = id_strings(chunk);
-            let mut q = exec.sql();
-            q.push("SELECT ")
-                .push(ACTION_COLUMNS)
-                .push(" FROM run_actions WHERE ")
-                .where_space()
-                .push("run_id ")
-                .in_strings(&ids)
-                .push(" ORDER BY step ASC, seq ASC, action_id ASC");
-            for row in exec.fetch_all(q).await? {
-                let action_row = ActionRow::from_db_row(&row)?;
-                let run_id = required_id(action_row.run_id.clone())?;
-                let action = action_row.into_view()?;
-                if let Some(run) = runs.get_mut(&run_id)
-                    && !run.actions.iter().any(|existing| existing.id == action.id)
-                {
-                    run.actions.push(action);
-                }
-            }
         }
     }
 
@@ -313,6 +293,38 @@ async fn read_cold_rows(
         if let Some(run) = runs.get(run_id) {
             message_pairs.insert((*msg_id, run.chat));
             request.read_set.insert_message(*msg_id, run.chat);
+        }
+    }
+
+    // Active Runs are Hot state and never part of the terminal Run snapshot,
+    // even when a Vault request or a message chase named them. Filter them
+    // before loading actions so only terminal Runs pay for their actions.
+    runs.retain(|_, run| !run.status.is_active());
+    for run_id in runs.keys() {
+        request.read_set.insert_terminal_run(*run_id);
+    }
+    if !runs.is_empty() {
+        let found_runs: Vec<Id> = runs.keys().copied().collect();
+        for chunk in found_runs.chunks(COLD_READ_CHUNK) {
+            let ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(ACTION_COLUMNS)
+                .push(" FROM run_actions WHERE ")
+                .where_space()
+                .push("run_id ")
+                .in_strings(&ids)
+                .push(" ORDER BY step ASC, seq ASC, action_id ASC");
+            for row in exec.fetch_all(q).await? {
+                let action_row = ActionRow::from_db_row(&row)?;
+                let run_id = required_id(action_row.run_id.clone())?;
+                let action = action_row.into_view()?;
+                if let Some(run) = runs.get_mut(&run_id)
+                    && !run.actions.iter().any(|existing| existing.id == action.id)
+                {
+                    run.actions.push(action);
+                }
+            }
         }
     }
 
@@ -435,7 +447,6 @@ async fn read_cold_rows(
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
             let view = PageRow::from_db_row(&row)?.into_view()?;
-            request.read_set.insert_page(view.id);
             pages.entry(view.id).or_insert(PageRecord {
                 view,
                 versions: HashMap::new(),
@@ -479,6 +490,10 @@ async fn read_cold_rows(
             )
         })
         .collect();
+    for page in pages.keys() {
+        request.read_set.insert_page(*page);
+        request.read_set.insert_page_acl(*page);
+    }
 
     // Load requested Approvals.
     let mut approvals: HashMap<Id, ApprovalView> = HashMap::new();
@@ -660,6 +675,9 @@ async fn read_cold_rows(
             }
         }
     }
+    for task in tasks.keys() {
+        request.read_set.insert_task(*task);
+    }
 
     // Load requested historical Questions.
     let mut questions: HashMap<Id, QuestionView> = HashMap::new();
@@ -675,6 +693,7 @@ async fn read_cold_rows(
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
             let view = QuestionReadRow::from_db_row(&row)?.into_view()?;
+            request.read_set.insert_question(view.question);
             questions.insert(view.question, view);
         }
     }
@@ -781,8 +800,5 @@ async fn read_cold_rows(
         active_run_ids,
         ..ColdSnapshot::default()
     };
-    Ok(
-        ColdReadBatch::from_projection(watermark, request, BTreeMap::new(), BTreeMap::new())
-            .with_cold(cold),
-    )
+    Ok(ColdReadBatch::from_projection(watermark, request).with_cold(cold))
 }

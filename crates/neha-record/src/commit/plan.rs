@@ -223,28 +223,6 @@ impl CommitPlan {
         Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, None)
     }
 
-    /// Validates a replay batch over a complete Hot State and an optional cold
-    /// snapshot.
-    pub fn build_replay_with_snapshot(
-        base: &State,
-        expected_seq: Seq,
-        events: Vec<Event>,
-        wakeup: &WakeupState,
-        now: Timestamp,
-        snapshot: Option<ColdSnapshot>,
-    ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            true,
-            None,
-            snapshot,
-        )
-    }
-
     /// Validates a contiguous batch over a State that may not carry every
     /// historical File, using the cold rows one projection snapshot read.
     ///
@@ -2878,6 +2856,174 @@ mod tests {
             cold.questions
                 .get(&pending)
                 .is_some_and(|question| question.closed)
+        );
+    }
+
+    #[test]
+    fn same_batch_decide_and_finish_keeps_answer_app_context_on_question_row() {
+        let owner = Id::new();
+        let (computer, home, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (run, question, card, answer) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            computer_created(owner, computer, 2),
+            bot_created(owner, bot, computer, home, 3),
+            chat_created(owner, chat, owner, bot, 4),
+            run_queued(bot, owner, chat, run, 5),
+            run_started(bot, owner, chat, run, 6),
+            acted_event(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                owner,
+                7,
+                serde_json::json!({
+                    "message": card,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            ),
+            acted_event(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                owner,
+                8,
+                serde_json::json!({
+                    "question": question,
+                    "message": card,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "question-call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+            ),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        assert!(replay.hot().questions.contains_key(&question));
+
+        let expected = at(8);
+        let wakeup = WakeupState::from_state(replay.hot(), replay.cold()).unwrap();
+        let decide_events = || {
+            vec![
+                acted_event(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    owner,
+                    9,
+                    serde_json::json!({
+                        "message": answer,
+                        "chat": chat,
+                        "text": "yes",
+                        "run": run,
+                        "app_context": [{
+                            "message": card,
+                            "text": "Edited the diagram.",
+                        }],
+                    }),
+                ),
+                acted_event(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    owner,
+                    10,
+                    serde_json::json!({
+                        "question": question,
+                        "run": run,
+                        "user": owner,
+                        "message": answer,
+                        "decision": {"kind": "answered", "text": "yes"},
+                    }),
+                ),
+            ]
+        };
+        let question_row = |plan: &CommitPlan| {
+            plan.projection_mutations()
+                .iter()
+                .find_map(|mutation| match mutation {
+                    ProjectionMutation::QuestionUpsert(row)
+                        if row.question_id == question.to_string() =>
+                    {
+                        Some((**row).clone())
+                    }
+                    _ => None,
+                })
+                .expect("the decided Question writes a row")
+        };
+
+        let decide_plan = CommitPlan::build_with_snapshot(
+            replay.hot(),
+            expected,
+            decide_events(),
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(replay.cold_snapshot()),
+        )
+        .unwrap();
+        let decide_row = question_row(&decide_plan);
+        assert_eq!(decide_row.answer_app_context_seq, Some(at(9).as_i64()));
+        assert!(
+            decide_row
+                .answer_app_context_json
+                .as_deref()
+                .is_some_and(|json| json.contains("Edited the diagram.")),
+            "the decide batch writes the answer context: {:?}",
+            decide_row.answer_app_context_json
+        );
+
+        // The same decide events followed by RunFinished in one batch carry
+        // the released Run steer context onto the cold Question row.
+        let mut finish_events = decide_events();
+        finish_events.push(run_finished(bot, owner, run, 11));
+        let finish_plan = CommitPlan::build_with_snapshot(
+            replay.hot(),
+            expected,
+            finish_events,
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(replay.cold_snapshot()),
+        )
+        .unwrap();
+        let finish_row = question_row(&finish_plan);
+        assert_eq!(
+            finish_row, decide_row,
+            "decide+finish in one batch must write the same Question row as a decide-only batch"
+        );
+
+        // The answer Message may already be committed before the decide and
+        // finish batch; then the batch's cold snapshot carries the context.
+        let mut events = decide_events();
+        let answer_event = events.remove(0);
+        let mut loaded = replay.clone();
+        loaded.apply(&answer_event).unwrap();
+        let loaded_wakeup = WakeupState::from_state(loaded.hot(), loaded.cold()).unwrap();
+        let mut partial = decide_events();
+        partial.remove(0);
+        partial.push(run_finished(bot, owner, run, 11));
+        let loaded_plan = CommitPlan::build_with_snapshot(
+            loaded.hot(),
+            at(9),
+            partial,
+            &loaded_wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(loaded.cold_snapshot()),
+        )
+        .unwrap();
+        assert_eq!(
+            question_row(&loaded_plan),
+            decide_row,
+            "decide+finish must keep the context of a loaded answer Message"
         );
     }
 }
