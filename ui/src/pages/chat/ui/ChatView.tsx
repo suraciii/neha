@@ -916,9 +916,10 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {
-    if (props.group || !props.bot || unavailable() || props.models === undefined) {
-      return "ready";
-    }
+    if (props.group || !props.bot || unavailable()) return "ready";
+    // The Model list is still loading: the calm Chat stays and no onboarding
+    // card flashes. Only the send gate below treats the Bot as not ready.
+    if (props.models === undefined) return "ready";
     return botModelReadiness(
       props.bot,
       props.models,
@@ -950,9 +951,18 @@ export default function ChatView(props: ChatViewProps) {
     );
   });
 
+  // A Model is unavailable but another one this reader can write is ready:
+  // the composer's capsule becomes the one action, and its send press opens
+  // the chooser. The readiness itself stays model_unavailable, and sending
+  // still travels through the blocked gate and the Space's own refusal.
+  const hasModelChoice = createMemo(
+    () => modelsLoaded() && modelReadiness() === "model_unavailable" && canSwitchModel(),
+  );
+
   const modelBlockedPlaceholder = (): string | undefined => {
     const readiness = modelReadiness();
     if (readiness === "ready" || !props.bot) return undefined;
+    if (hasModelChoice()) return undefined;
     return t(
       readiness === "needs_setup"
         ? "chat.placeholder.needsModel"
@@ -984,12 +994,22 @@ export default function ChatView(props: ChatViewProps) {
     (props.onBotSettings ?? props.onBot)();
   }
 
+  const modelChoice = {
+    needs: () => hasModelChoice(),
+    open: () => switchUnavailableModel(),
+  };
+
   const composer = createComposer(
     props,
     identity,
     timeline.joinFoot,
     sendFromView,
-    () => modelReadiness() !== "ready",
+    // A Bot is not ready to send while its Model list is still loading or its
+    // Model cannot run; only the press opens the chooser in the one case
+    // above. The Space's own admission stays the final guard.
+    () => (modelsLoaded() ? modelReadiness() !== "ready" : true),
+    undefined,
+    modelChoice,
   );
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
@@ -1175,7 +1195,6 @@ export default function ChatView(props: ChatViewProps) {
         allowPersonalProviders={allowPersonalProviders() === true}
         personalModelDisabled={personalModelDisabled()}
         canSwitchModel={canSwitchModel()}
-        onSwitchModel={switchUnavailableModel}
         threadSummaries={summaries()}
         tasks={tasks()}
         titles={taskTitles()}
@@ -1687,6 +1706,7 @@ export default function ChatView(props: ChatViewProps) {
                     status={status}
                     composer={composer}
                     modelPicker={modelPicker}
+                    modelChoice={modelChoice}
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}

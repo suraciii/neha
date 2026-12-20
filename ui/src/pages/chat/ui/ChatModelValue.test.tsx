@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
+import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import ChatModelValue from "./ChatModelValue";
@@ -440,5 +440,180 @@ describe("the Chat's Model value", () => {
     expect(value.textContent).toContain("GPT-5 · Medium");
     expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
     expect(view.queryByRole("button")).toBeNull();
+  });
+
+  it("shows only Choose model when the current Model is unavailable and another one can run", () => {
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: "gone", model_name: "Atlas" } as Bot}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    const trigger = view.getByRole("button", { name: "Choose model" });
+    expect(trigger.classList.contains("bot-model__trigger--choose")).toBe(true);
+    expect(trigger.textContent).toBe("Choose model");
+    expect(view.container.textContent).not.toContain("Atlas");
+    flush(() => fireEvent.click(trigger));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    expect(picker.querySelector(".bot-model__warn")).toBeNull();
+    expect(picker.textContent).toContain("GPT-4o");
+  });
+
+  it("pins the default and returns to following through the immediate switch", async () => {
+    const [current, setCurrent] = createSignal<Bot>({
+      ...bot("u1"),
+      model: null,
+      thinking: null,
+    } as Bot);
+    const onModel = vi.fn(async (model: string | null, thinking: ThinkingLevel | null) => {
+      setCurrent({ ...bot("u1"), model, thinking } as Bot);
+      return true;
+    });
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={current()}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model Follow default/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const follow = picker.querySelector<HTMLInputElement>(".bot-model__setting .switch__input");
+    if (!follow) throw new Error("no follow switch");
+    flush(() => fireEvent.click(follow));
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith("m2", null));
+    await waitFor(() => expect(follow.checked).toBe(false));
+    flush(() => fireEvent.click(follow));
+    await waitFor(() => expect(onModel).toHaveBeenLastCalledWith(null, null));
+    await waitFor(() => expect(follow.checked).toBe(true));
+  });
+
+  it("puts a refused follow switch back and reports the refused save", async () => {
+    const onModel = vi.fn(async () => false);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: null, thinking: null } as Bot}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model Follow default/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const follow = picker.querySelector<HTMLInputElement>(".bot-model__setting .switch__input");
+    if (!follow) throw new Error("no follow switch");
+    flush(() => fireEvent.click(follow));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("did not save"));
+    // The Bot still follows the default; the switch and the one check show it.
+    await waitFor(() => expect(follow.checked).toBe(true));
+    expect(picker.querySelectorAll(".bot-model__check")).toHaveLength(1);
+  });
+
+  it("keeps the nearest supported level, or following, when the Model changes", async () => {
+    const thinking = (id: string, name: string, levels: ThinkingLevel[]): Model => ({
+      ...model(id, name),
+      thinks: true,
+      thinking: { levels: levels.map((level) => ({ level, api: level === "off" ? null : level })) },
+    });
+    const rich = thinking("m-rich", "Rich", ["low", "medium", "high"]);
+    const narrow = thinking("m-narrow", "Narrow", ["low", "high"]);
+    const onModel = vi.fn(async () => true);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: "m-rich", thinking: "medium" } as Bot}
+        models={[rich, narrow]}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model Rich · Medium/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [
+      ...picker.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
+    ].find((entry) => entry.querySelector(".bot-model__name")?.textContent === "Narrow");
+    if (!row) throw new Error("no Narrow row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith("m-narrow", "low"));
+    cleanup();
+
+    // A Bot that follows the Space's level keeps following it across the change.
+    const followOnModel = vi.fn(async () => true);
+    const second = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: "m-rich", thinking: null } as Bot}
+        models={[rich, narrow]}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={followOnModel}
+      />
+    ));
+    flush(() => fireEvent.click(second.getByRole("button", { name: /Model Rich/ })));
+    const picker2 = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker2) throw new Error("picker did not reopen");
+    const row2 = [
+      ...picker2.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
+    ].find((entry) => entry.querySelector(".bot-model__name")?.textContent === "Narrow");
+    if (!row2) throw new Error("no Narrow row");
+    flush(() => fireEvent.click(row2.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(followOnModel).toHaveBeenCalledWith("m-narrow", null));
+  });
+
+  it("puts a refused thinking level back on the value and the segmented bar", async () => {
+    const thinker: Model = {
+      ...model("m-think", "Thinker"),
+      thinks: true,
+      thinking: {
+        levels: (["low", "medium", "high"] as ThinkingLevel[]).map((level) => ({
+          level,
+          api: level,
+        })),
+      },
+    };
+    const onModel = vi.fn(async () => false);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={{ ...bot("u1"), model: "m-think", thinking: "low" } as Bot}
+        models={[thinker]}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model Thinker · Low/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const item = (name: string) =>
+      [
+        ...picker.querySelectorAll<HTMLButtonElement>(".bot-model__segmented .segmented__item"),
+      ].find((button) => button.textContent === name);
+    flush(() => fireEvent.click(item("High") as HTMLButtonElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith("m-think", "high"));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("did not save"));
+    expect(view.container.textContent).toContain("Thinker · Low");
+    expect(item("Low")?.getAttribute("aria-pressed")).toBe("true");
+    expect(item("High")?.getAttribute("aria-pressed")).toBe("false");
   });
 });

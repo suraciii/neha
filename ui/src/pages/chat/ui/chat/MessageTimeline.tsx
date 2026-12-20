@@ -147,7 +147,6 @@ type MessageTimelineProps = Pick<
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
   canSwitchModel?: boolean;
-  onSwitchModel?: () => void;
   onOpenPage: (page: string) => void;
   onSuggest?: (text: string) => void;
   onReply: (message: Message) => void;
@@ -995,7 +994,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               !unavailable() &&
               props.bot &&
               props.modelReadiness !== undefined &&
-              props.modelReadiness !== "ready"
+              props.modelReadiness !== "ready" &&
+              // Another Model is ready to pick: the composer's own capsule is
+              // the one action, so the timeline adds no card above it.
+              !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
                 ? { bot: props.bot, readiness: props.modelReadiness }
                 : null
             }
@@ -1077,7 +1079,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 privateOwnBot={props.privateOwnBot === true}
                 allowPersonalProviders={props.allowPersonalProviders === true}
                 personalModelDisabled={props.personalModelDisabled === true}
-                canSwitchModel={props.canSwitchModel === true}
                 hasMessages={false}
                 vendors={props.vendors ?? []}
                 providerBusy={props.providerBusy === true}
@@ -1090,7 +1091,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 onPreviewProvider={props.onPreviewProvider}
                 onTestProvider={props.onTestProvider}
                 onOpenModelsSettings={props.onOpenModelsSettings}
-                onSwitchModel={props.onSwitchModel}
               />
             )}
           </Show>
@@ -1570,7 +1570,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             !unavailable() &&
             props.bot &&
             props.modelReadiness !== undefined &&
-            props.modelReadiness !== "ready"
+            props.modelReadiness !== "ready" &&
+            !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
               ? { bot: props.bot, readiness: props.modelReadiness }
               : null
           }
@@ -1583,7 +1584,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               privateOwnBot={props.privateOwnBot === true}
               allowPersonalProviders={props.allowPersonalProviders === true}
               personalModelDisabled={props.personalModelDisabled === true}
-              canSwitchModel={props.canSwitchModel === true}
               hasMessages={true}
               vendors={props.vendors ?? []}
               providerBusy={props.providerBusy === true}
@@ -1596,7 +1596,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
               onOpenModelsSettings={props.onOpenModelsSettings}
-              onSwitchModel={props.onSwitchModel}
             />
           )}
         </Show>

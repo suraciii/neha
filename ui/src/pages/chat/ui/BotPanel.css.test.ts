@@ -30,11 +30,11 @@ function ruleFor(selector: string): Rule {
 }
 
 describe("BotPanel stylesheet", () => {
-  it("keeps the focus ring unclipped in the scrolling Model lists", () => {
+  it("keeps the focus ring unclipped in the scrolling Model results", () => {
+    const results = declarationsOf(ruleFor(".bot-model__results"));
+    expect(results.get("overflow-y")).toBe("auto");
     // --sp-1 is 4px, one spare pixel beyond the shared ring's 3.5px spread.
-    const list = declarationsOf(ruleFor(".bot-model__list")).get("padding") ?? "";
-    expect(list.split(/\s+/)[0]).toBe("var(--sp-1)");
-    expect(declarationsOf(ruleFor(".bot-model__levels")).get("padding")).toBe("var(--sp-1)");
+    expect((results.get("padding") ?? "").split(/\s+/)[0]).toBe("var(--sp-1)");
   });
 
   it("leaves the hidden native radio's shape to the shared .sr-only class", () => {

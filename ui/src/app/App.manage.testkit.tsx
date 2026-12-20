@@ -212,7 +212,8 @@ export function ensureModelPicker(view: View): HTMLElement {
   return modelPicker() ?? openModelPicker(view);
 }
 
-// The Model rows, including the follow-default row that comes first.
+// The Model rows the chooser offers. The follow-default setting is a switch
+// beside them, not a row.
 export function pickerRows(picker: HTMLElement): HTMLLabelElement[] {
   return Array.from(
     picker.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
@@ -225,6 +226,18 @@ export function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
   );
   if (!row) throw new Error(`no ${name} row in the Model chooser`);
   return row;
+}
+
+// The follow-default switch in the Model chooser: an immediate setting that
+// pins the effective default when turned off and returns to following when on.
+export function modelFollowSwitch(picker: HTMLElement): HTMLInputElement {
+  const input = picker.querySelector<HTMLInputElement>(".bot-model__setting .switch__input");
+  if (!input) throw new Error("the Model chooser holds no follow switch");
+  return input;
+}
+
+export function toggleModelFollow(view: View) {
+  flush(() => fireEvent.click(modelFollowSwitch(ensureModelPicker(view))));
 }
 
 // The native radio the row's label wraps: a press on it is what chooses the

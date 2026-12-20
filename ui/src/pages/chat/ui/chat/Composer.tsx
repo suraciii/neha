@@ -12,7 +12,7 @@ import ChatModelValue from "../ChatModelValue";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
-import { type ComposerController, isImageFile } from "./useComposer";
+import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
 
 type ComposerProps = Pick<
   ChatViewProps,
@@ -47,6 +47,9 @@ type ComposerProps = Pick<
   defaultThinkingPreference?: ThinkingLevel | null;
   // Lets the Chat view open the composer's Model chooser from its own prompt.
   modelPicker?: ModelPickerHandle;
+  // The Bot's Model cannot run but another can be chosen: the draft stays
+  // editable and pressing send opens the chooser without sending anything.
+  modelChoice?: ComposerModelChoice;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
@@ -323,7 +326,7 @@ export default function Composer(props: ComposerProps) {
             type="submit"
             class="composer__send"
             ariaLabel={t("chat.send")}
-            disabled={!composer.canSend() || !canPost()}
+            disabled={!composer.canSubmit() || !canPost()}
           >
             <Icon name="arrow-up" size="sm" />
           </Button>

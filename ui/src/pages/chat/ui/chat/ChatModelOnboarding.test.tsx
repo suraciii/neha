@@ -15,9 +15,7 @@ function account(isAdmin: boolean): Account {
   };
 }
 
-function renderOnboarding(
-  options: { isAdmin?: boolean; canSwitchModel?: boolean; onOpenModelsSettings?: () => void } = {},
-) {
+function renderOnboarding(options: { isAdmin?: boolean; onOpenModelsSettings?: () => void } = {}) {
   return render(() => (
     <ChatModelOnboarding
       bot={bot}
@@ -26,7 +24,6 @@ function renderOnboarding(
       privateOwnBot
       allowPersonalProviders={false}
       personalModelDisabled
-      canSwitchModel={options.canSwitchModel ?? false}
       hasMessages={false}
       vendors={[]}
       providerBusy={false}
@@ -53,20 +50,16 @@ describe("ChatModelOnboarding when Space policy turned off Personal Models", () 
     expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
   });
 
-  it("keeps the switch prompt when the reader can choose a Space Model", () => {
-    const view = renderOnboarding({ canSwitchModel: true });
-    expect(view.container.textContent).toContain(
-      "Personal models are turned off in this Space. Switch to a Space model to continue.",
-    );
-    expect(view.container.textContent).not.toContain("no Space Model is available yet");
-  });
-
   it("offers the Admin the Models settings exit with the same explanation", () => {
     const onOpenModelsSettings = vi.fn();
     const view = renderOnboarding({ isAdmin: true, onOpenModelsSettings });
     expect(view.container.textContent).toContain(
       "This Space turned off Personal Models, and no Space Model is available yet.",
     );
+    // Choosing another Model lives on the composer's own capsule; the prompt
+    // never adds a second action for it.
+    expect(view.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(view.container.textContent).not.toContain("Switch to a Space model to continue.");
     const open = view.container.querySelector<HTMLButtonElement>("[data-onboarding-open-models]");
     if (!open) throw new Error("no Open Models settings button");
     fireEvent.click(open);

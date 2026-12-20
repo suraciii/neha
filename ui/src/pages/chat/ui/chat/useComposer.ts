@@ -75,6 +75,16 @@ export interface ComposerContext {
 export type ComposerContextField = keyof ComposerContext;
 export type ComposerContextRevisions = Record<ComposerContextField, number>;
 
+// The composer's way out when the Bot's Model cannot run but another usable
+// Model can be chosen: the draft stays editable, and pressing send opens the
+// chooser instead of uploading or writing anything.
+export interface ComposerModelChoice {
+  /** Whether this send must open the Model chooser instead of sending. */
+  needs: () => boolean;
+  /** Opens the Model chooser. */
+  open: () => void;
+}
+
 // The per-Thread context as it currently stands. Each field carries its own
 // revision so an older view's late send cannot replace a newer attachment,
 // mention, or reply while still reconciling a field nobody touched.
@@ -149,6 +159,7 @@ export function createComposer(
   sendMessage: ComposerProps["onSend"] = props.onSend,
   blocked: () => boolean = () => false,
   keep?: ComposerContextKeep,
+  modelChoice?: ComposerModelChoice,
 ) {
   // Seed the initial reply parts once; the effect below tracks later slot updates.
   const initialSlot = untrack(() => keep?.current?.());
@@ -517,14 +528,23 @@ export function createComposer(
     picker?.click();
   }
 
-  const canSend = () =>
-    !blocked() &&
+  const hasContent = () =>
     !props.submitting &&
     (!!props.bot || !!props.group) &&
     (props.draft.trim() !== "" || attachments().length > 0);
+  const choosingModel = () => modelChoice?.needs() === true;
+  // The send gate still refuses a Bot that cannot run, including one whose
+  // Model list has not loaded; only the press is redirected to the chooser.
+  const canSend = () => !blocked() && hasContent();
+  const canSubmit = () => canSend() || (choosingModel() && hasContent());
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
+    if (choosingModel()) {
+      // An empty draft has nothing to send and no reason to open the chooser.
+      if (hasContent()) modelChoice?.open();
+      return;
+    }
     const text = props.draft;
     const sentAttachments = [...attachments()];
     const sentMentions = [...contextState.mentions];
@@ -627,7 +647,7 @@ export function createComposer(
   }
 
   function onPaste(event: ClipboardEvent) {
-    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
+    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
     setDropNotice(null);
     const pasted = Array.from(event.clipboardData?.files ?? []);
     if (pasted.length === 0) return;
@@ -636,7 +656,7 @@ export function createComposer(
   }
 
   function onDragOver(event: DragEvent) {
-    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
+    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
     if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     setDragging(true);
@@ -656,7 +676,7 @@ export function createComposer(
   function onDrop(event: DragEvent) {
     setDragging(false);
     setDropNotice(null);
-    if (blocked() || (!props.bot && !props.group) || props.submitting) return;
+    if ((blocked() && !choosingModel()) || (!props.bot && !props.group) || props.submitting) return;
     const folder = droppedFolder(event);
     if (folder !== null) {
       // A folder is never an attachment, whatever the shell answers later.
@@ -707,6 +727,7 @@ export function createComposer(
     attach,
     replyTo,
     canSend,
+    canSubmit,
     send,
     onKeyDown,
     pick,

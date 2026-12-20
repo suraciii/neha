@@ -10,6 +10,7 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
   if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
 });
@@ -96,6 +97,103 @@ describe("Popover", () => {
       expect(panel.style.minWidth).toBe("296px");
       expect(panel.style.maxWidth).toBe("296px");
       expect(Number.parseFloat(panel.style.minWidth)).toBeLessThanOrEqual(320 - 24);
+    });
+  });
+
+  it("anchors above the composer and caps the panel with the room above, not its own clamp", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 715 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    let anchor = rect(366, 48, 640, 12);
+    // The browser clamps the panel's border box to the inline max-height, so a
+    // placement that reads the box back sees the clamp as the content height.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (!this.classList.contains("popover")) return anchor;
+      const cap = Number.parseFloat(this.style.maxHeight);
+      return rect(300, Number.isFinite(cap) ? Math.min(460, cap) : 460, 0, 0);
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(460);
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
+        constructor(callback: ResizeObserverCallback) {
+          this.entry = { callback, targets: [] };
+          observers.push(this.entry);
+        }
+        observe(target: Element) {
+          this.entry.targets.push(target);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const marker = document.createElement("button");
+    document.body.append(marker);
+    render(() => (
+      <Popover
+        anchor={marker}
+        open={true}
+        onClose={() => undefined}
+        align="end"
+        placement="above"
+        gap={8}
+        maxWidth={336}
+      >
+        <div>Menu</div>
+      </Popover>
+    ));
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      // 640 - 8 - 460: the natural content sits above the anchor at full height.
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(172);
+    });
+    // With a 450px viewport the keyboard-like shrink leaves 390 - 8 - 12 = 370
+    // above: the panel clamps there and the footer stays inside.
+    anchor = rect(366, 48, 390, 12);
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 450 });
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      expect(panel?.style.maxHeight).toBe("370px");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
+      expect(panel?.style.getPropertyValue("--popover-available-height")).toBe("370px");
+    });
+    // The observer watches the content child, not the clamped outer box.
+    const panel = document.querySelector<HTMLElement>(".popover");
+    expect(observers[0]?.targets[0]).toBe(panel?.firstElementChild);
+    // A content-box resize after the clamp must not read the clamp back and
+    // flip the panel out of its clamped position.
+    for (let round = 0; round < 3; round += 1) {
+      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      await Promise.resolve();
+    }
+    expect(panel?.style.maxHeight).toBe("370px");
+    expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
+    // A shorter keyboard viewport caps the panel once more: 300 - 8 - 12 = 280,
+    // with no second height to bounce between.
+    anchor = rect(366, 48, 300, 12);
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => {
+      expect(panel?.style.maxHeight).toBe("280px");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
+    });
+    for (let round = 0; round < 3; round += 1) {
+      for (const observer of observers) observer.callback([], {} as ResizeObserver);
+      await Promise.resolve();
+    }
+    expect(panel?.style.maxHeight).toBe("280px");
+    expect(panel && Number.parseFloat(panel.style.top)).toBe(12);
+    // Growing the viewport again restores the full content height in one step.
+    anchor = rect(366, 48, 640, 12);
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 715 });
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => {
+      expect(panel?.style.maxHeight).toBe("");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(172);
     });
   });
 });

@@ -150,7 +150,7 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(view.container.querySelector("[data-chat-onboarding]")).toBeNull();
   });
 
-  it("preserves history and offers Switch model and Open Models settings when a Bot's Model becomes unavailable", async () => {
+  it("preserves history and shows Choose model on the composer when another Model is ready", async () => {
     seedPreSetupNeha();
     space.providers = [
       {
@@ -218,17 +218,34 @@ describe("In-chat Primary Bot onboarding", () => {
     ];
 
     const view = renderApp();
-    // Message history stays intact above the compact inline prompt.
+    // Message history stays intact, and the timeline adds no card or second
+    // action: the composer's capsule is the one way forward.
     await waitFor(() =>
       expect(view.container.textContent).toContain("Earlier conversation stays readable"),
     );
-    expect(element(view, '[data-chat-onboarding="model_unavailable"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-chat-onboarding="model_unavailable"]')).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(element(view, `[data-bot-row="${space.bot.id}"]`).textContent).toContain(
       "Model unavailable",
     );
-    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
-    expect(element(view, "[data-onboarding-switch-model]")).toBeTruthy();
-    expect(element(view, "[data-onboarding-open-models]")).toBeTruthy();
+    await waitFor(() => {
+      const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+      expect(trigger?.getAttribute("aria-label")).toBe("Choose model");
+    });
+    // The draft stays editable while the Model list is still unusable.
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    expect(input.disabled).toBe(false);
+    // The capsule opens the chooser, which offers the usable Space Model and
+    // leaves out the paused Provider's Model.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".bot-model__trigger")));
+    const picker = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".bot-model__picker");
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(picker.textContent).toContain("Claude Sonnet");
+    expect(picker.textContent).not.toContain("GPT-4o");
   });
 
   it("opens Neha's Chat directly on mobile first run and lets Back return to Roster", async () => {

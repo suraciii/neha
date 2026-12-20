@@ -1,9 +1,18 @@
 // A Bot's Model value and the chooser that opens under it. The chooser is one
-// 420px column: a search field, the Space default first, then the Models the
-// Space offers grouped by Provider, and the thinking levels of the chosen Model
-// as one segmented row at the foot. Choosing a Model or a level saves at once,
-// so the surface has no Done step; Escape or a press outside closes it.
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+// column: the Models the Space offers that this Bot can really use, a separate
+// switch that follows the Space default, and the thinking levels the current
+// Model supports. Choosing a Model or a level saves at once, so the surface has
+// no Done step; Escape steps back one layer or closes, and an outside press
+// closes it.
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
@@ -23,9 +32,12 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
+import ProviderMark from "@/shared/ui/ProviderMark";
 import Radio from "@/shared/ui/Radio";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import Switch from "@/shared/ui/Switch";
+import { nearestLevel } from "../model/botPanel";
 
 const SCOPE_ORDER: ProviderScope[] = ["deployment", "space", "personal"];
 
@@ -38,6 +50,17 @@ function scopeLabel(scope: ProviderScope): string {
   if (scope === "deployment") return t("bot.model.scope.deployment");
   if (scope === "personal") return t("bot.model.scope.personal");
   return t("bot.model.scope.space");
+}
+
+// A touch device raises its software keyboard the moment a text field takes
+// focus, so the chooser opens the panel instead of the search field there and
+// only a press on the field itself (or a hardware `/` on a fine pointer) types.
+function coarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
 }
 
 // The kind of control this value wears: a Settings-style row, or the quiet
@@ -92,45 +115,90 @@ interface BotModelPickerProps {
 export default function BotModelPicker(props: BotModelPickerProps) {
   const [picking, setPicking] = createSignal(false);
   const [query, setQuery] = createSignal("");
+  const [view, setView] = createSignal<"models" | "effort">("models");
+  const [anchor, setAnchor] = createSignal<HTMLElement>();
+  const uid = createUniqueId();
+  const pickerId = `bot-model-picker-${uid}`;
+  const followId = `bot-model-follow-${uid}`;
+  const thinkingFollowId = `bot-model-thinking-follow-${uid}`;
+  const radioName = `bot-model-${uid}`;
   let trigger: HTMLButtonElement | undefined;
   let picker: HTMLDivElement | undefined;
   let search: HTMLInputElement | undefined;
+  let thinkRow: HTMLButtonElement | undefined;
+  let boundSurface: HTMLElement | undefined;
+  const surfaceListener = (event: KeyboardEvent) => onSurfaceKeyDown(event);
+
+  function bindSurface(element: HTMLDivElement) {
+    picker = element;
+    if (boundSurface === element) return;
+    boundSurface?.removeEventListener("keydown", surfaceListener);
+    element.addEventListener("keydown", surfaceListener);
+    boundSurface = element;
+  }
+  onCleanup(() => boundSurface?.removeEventListener("keydown", surfaceListener));
 
   // Closing puts the keyboard back on the value that opened the chooser, the
   // way the chooser's own control does. The popover owns Escape and an outside
-  // press, so both arrive here.
+  // press; both arrive here. An outside press already moved the keyboard to
+  // what the reader pressed, so only a keyboard close takes it back.
   function close(restoreFocus: boolean) {
     if (!picking()) return;
     setPicking(false);
     setQuery("");
+    setView("models");
     if (restoreFocus) queueMicrotask(() => trigger?.focus());
   }
 
-  function openPicker(): boolean {
+  function openPicker(openedByKeyboard = false): boolean {
     if (picking()) return true;
     if (props.busy || props.models.length === 0) return false;
     setQuery("");
+    setView("models");
+    // The composer's chooser sits over the whole input bar, not just over the
+    // small capsule inside it.
+    setAnchor(
+      props.variant === "pill"
+        ? (trigger?.closest<HTMLElement>(".composer__pill") ?? trigger)
+        : trigger,
+    );
     setPicking(true);
-    // Opening lands on the search field, where a keyboard reader can narrow the
-    // list before stepping into it. An empty chooser has no search field, so
-    // the keyboard lands on its exit or the empty state itself.
+    // Opening lands on the panel or the current row, never in the search
+    // field, so a phone raises no keyboard before the reader asks for one.
     queueMicrotask(() => {
       if (!picking()) return;
-      const target = hasChoices()
-        ? search
-        : (picker?.querySelector<HTMLElement>(".bot-model__empty-actions button") ??
-          picker?.querySelector<HTMLElement>(".bot-model__empty"));
-      target?.focus();
+      if (!hasChoices()) {
+        (
+          picker?.querySelector<HTMLElement>(".bot-model__empty-actions button") ??
+          picker?.querySelector<HTMLElement>(".bot-model__empty") ??
+          picker
+        )?.focus();
+        return;
+      }
+      if (openedByKeyboard && !coarsePointer()) {
+        const selected =
+          picker?.querySelector<HTMLElement>(
+            ".bot-model__list--models .bot-model__radio:checked:not(:disabled)",
+          ) ??
+          picker?.querySelector<HTMLElement>(
+            ".bot-model__list--models .bot-model__radio:not(:disabled)",
+          );
+        if (selected) {
+          selected.focus();
+          return;
+        }
+      }
+      picker?.focus();
     });
     return true;
   }
 
-  function toggle() {
+  function toggle(event: MouseEvent) {
     if (picking()) {
       close(true);
       return;
     }
-    openPicker();
+    openPicker(event.detail === 0);
   }
 
   // The Chat view may hand in a different handle object while the picker is
@@ -149,22 +217,37 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   // The Models grouped by scope (when more than one scope is available) and
   // Provider, in catalog order. The search narrows a group to the Models whose
-  // name or identifier holds the typed words; the follow-default row is not a
-  // Model and stays above the list.
+  // name, identifier, display name or Provider holds every typed word.
   const personalPolicyBlocked = (model: Model) =>
     (model.scope ?? "space") === "personal" && props.allowPersonalProviders === false;
 
-  const multiScope = createMemo(() => {
-    const scopes = new Set<ProviderScope>();
-    for (const model of props.models) {
-      if (!modelEnabled(model)) continue;
-      if (personalPolicyBlocked(model)) continue;
-      const provider = props.providers.find((known) => known.id === model.provider);
-      if (provider !== undefined && !providerEnabled(provider)) continue;
-      scopes.add(model.scope ?? "space");
-    }
-    return scopes.size > 1;
-  });
+  const personalBlocked = (model: Model) =>
+    (model.scope ?? "space") === "personal" && props.privateBot === false;
+
+  // A Model that cannot call tools, or a Personal Model this Bot may not use,
+  // is not offered at all. Every path that picks a Model asks this one
+  // question, including Enter on the search field.
+  const selectable = (model: Model) =>
+    model.tools && modelEnabled(model) && !personalBlocked(model) && !personalPolicyBlocked(model);
+
+  // Models this Bot can actually choose: enabled, on an enabled Provider, with
+  // tools, and not a Personal Model blocked for a non-private Bot.
+  const usableModels = createMemo(() =>
+    props.models.filter((model) => selectable(model) && modelUsable(model, props.providers)),
+  );
+
+  const defaultModel = () =>
+    props.models.find((model) => model.is_default && (model.scope ?? "space") !== "personal");
+
+  // The default is usable only when its Provider is enabled, the Model is on,
+  // and it can call tools. A default that exists but cannot run still leaves
+  // the Bot following it; it just offers no switch to turn following on.
+  const effectiveDefault = () => {
+    const model = defaultModel();
+    return model !== undefined && selectable(model) && modelUsable(model, props.providers)
+      ? model
+      : undefined;
+  };
 
   const providerName = (id: string) => {
     const provider = props.providers.find((known) => known.id === id);
@@ -172,8 +255,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     return providerSourceName(provider, props.vendors ?? [], props.providers);
   };
 
+  const providerVendor = (id: string) => {
+    const provider = props.providers.find((known) => known.id === id);
+    return provider?.vendor ?? undefined;
+  };
+
   // The Provider a row names when another Provider offers a Model with the
-  // same label. A unique label keeps the group heading as its only source.
+  // same label. A unique label needs no second line.
   const modelSource = (model: Model) =>
     modelNeedsSource(model, props.models)
       ? modelProviderSource(model, props.models, props.providers, props.vendors ?? [])
@@ -184,23 +272,27 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const sourceLabel = (model: Model) =>
     modelSourceLabel(model, props.models, props.providers, props.vendors ?? []);
 
+  const multiScope = createMemo(() => {
+    const scopes = new Set<ProviderScope>();
+    for (const model of usableModels()) scopes.add(model.scope ?? "space");
+    return scopes.size > 1;
+  });
+
+  const words = () => query().trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+  const matches = (model: Model) => {
+    const parts = words();
+    if (parts.length === 0) return true;
+    const haystack = [model.id, model.name, model.display_name ?? "", providerName(model.provider)]
+      .join(" ")
+      .toLowerCase();
+    return parts.every((part) => haystack.includes(part));
+  };
+
   const groups = createMemo(() => {
-    const needle = query().trim().toLowerCase();
     const grouped: { provider: string; scope: ProviderScope; models: Model[] }[] = [];
-    for (const model of props.models) {
-      if (!modelEnabled(model)) continue;
-      if (personalPolicyBlocked(model)) continue;
-      const provider = props.providers.find((known) => known.id === model.provider);
-      if (provider !== undefined && !providerEnabled(provider)) continue;
-      if (
-        needle !== "" &&
-        !model.name.toLowerCase().includes(needle) &&
-        !model.id.toLowerCase().includes(needle) &&
-        !(model.display_name ?? "").toLowerCase().includes(needle) &&
-        !providerName(model.provider).toLowerCase().includes(needle)
-      ) {
-        continue;
-      }
+    for (const model of usableModels()) {
+      if (!matches(model)) continue;
       const scope: ProviderScope = model.scope ?? "space";
       let group = grouped.find(
         (known) => known.provider === model.provider && known.scope === scope,
@@ -214,50 +306,26 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (multiScope()) {
       grouped.sort((left, right) => scopeRank(left.scope) - scopeRank(right.scope));
     }
-    return grouped.map((group) => ({
-      ...group,
-      heading: group.models.some((model) => !modelNeedsSource(model, props.models))
-        ? providerName(group.provider)
-        : null,
-    }));
+    return grouped;
   });
-
-  const personalBlocked = (model: Model) =>
-    (model.scope ?? "space") === "personal" && props.privateBot === false;
-
-  // A Model that cannot call tools, or a Personal Model this Bot may not use,
-  // stays in the list but cannot be chosen. Every path that picks a Model asks
-  // this one question, including Enter on the search field.
-  const selectable = (model: Model) =>
-    model.tools && modelEnabled(model) && !personalBlocked(model) && !personalPolicyBlocked(model);
 
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 
-  const followsDefault = () =>
-    props.models.some((model) => model.is_default && !personalPolicyBlocked(model));
-  const defaultModel = () =>
-    props.models.find((model) => model.is_default && !personalPolicyBlocked(model));
-  const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
+  // The Space default plus every usable Model, or nothing to offer: with no
+  // usable default and no usable Model the popover shows a plain state and the
+  // one way out instead of a search field and disabled controls.
+  const hasChoices = () => effectiveDefault() !== undefined || usableModels().length > 0;
+
+  const hasSearch = () => usableModels().length > 5;
 
   const chosen = () =>
     props.model === "" ? defaultModel() : props.models.find((known) => known.id === props.model);
 
-  // Models this Bot can actually choose: enabled, on an enabled Provider, with
-  // tools, and not a Personal Model blocked for a non-private Bot.
-  const usableModels = createMemo(() =>
-    props.models.filter((model) => selectable(model) && modelUsable(model, props.providers)),
-  );
-
-  // Whether the chooser has anything to offer: the Space default or at least
-  // one usable Model. With neither, the popover shows a plain state and the
-  // one way out instead of a search field and disabled controls.
-  const hasChoices = createMemo(() => followsDefault() || usableModels().length > 0);
+  const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
 
   type ModelMark = "paused" | "disabled" | "personalDisabled";
 
-  // What is wrong with the pair the Bot holds now. A paused Provider hides its
-  // Models from the list above but the value still names one, so the capsule
-  // and the chooser's head must say why it cannot work.
+  // What is wrong with the pair the Bot holds now.
   const currentMarks = createMemo(() => {
     const model = chosen();
     const marks: ModelMark[] = [];
@@ -323,35 +391,56 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     run();
   }
 
-  // The chooser names effort with short everyday words; the rest of the app
-  // keeps the longer level labels.
+  // The pair the Bot holds cannot run: its Model is missing, switched off, on
+  // a paused Provider, or a Personal Model the Space policy turned off.
+  const unavailable = () => chosen() === undefined || currentMarks().length > 0;
+
+  // With another Model to choose, the composer's one action is to choose it.
+  const unavailableWithChoices = () => unavailable() && hasChoices();
+
+  const chooseState = () => props.variant === "pill" && unavailableWithChoices();
+
+  // The row that carries the check: the Model the Bot really uses, and only
+  // while that Model is one the chooser offers.
+  const currentRowId = () => {
+    if (props.model === "") return effectiveDefault()?.id;
+    return usableModels().some((model) => model.id === props.model) ? props.model : undefined;
+  };
+
+  // The level a following Bot runs at, or the level a fixed thinking Model
+  // resolves to when it names none.
   const levelName = (level: string) => t(`bot.model.thinking.short.${level as ThinkingLevel}`);
 
-  // Follow default plus the levels the chosen Model accepts, cheapest first.
-  // A segmented track holds at most four peers; a longer list degrades to one
-  // compact column of radios instead of squeezing the row.
-  const effortChoices = createMemo(() => [
-    { value: "", label: t("bot.model.thinking.follow") },
-    ...props.levels.map((level) => ({ value: level as string, label: levelName(level) })),
-  ]);
-  const segmentedEffort = () => effortChoices().length <= 4;
+  const resolvedThinking = () => {
+    if (props.thinking !== "") return props.thinking;
+    if (props.defaultThinking) return props.defaultThinking;
+    return nearestLevel(props.levels, "medium") ?? "";
+  };
 
-  // Fold an entirely inherited, usable pair, or a Bot whose Space offers just
-  // one usable Model and holds it without warning. A level can be chosen
-  // independently of the Model and must remain visible too.
-  const compact = () =>
-    props.variant === "pill" &&
-    props.thinking === "" &&
-    currentMarks().length === 0 &&
-    !gone() &&
-    ((props.model === "" && followsDefault()) ||
-      (usableModels().length === 1 && chosen() === usableModels()[0]));
-
-  // Offer effort only when the chosen Model reasons and lists at least one
-  // level beside the inherited default.
+  // Offer effort only when the current Model reasons and lists at least one
+  // level. An unavailable Model has no effort to adjust until one is chosen.
   const offersThinking = () => {
     const model = chosen();
-    return model !== undefined && modelThinks(model) && props.levels.length > 0;
+    if (model === undefined || unavailable()) return false;
+    return modelThinks(model) && props.levels.length > 0;
+  };
+
+  const segmentedThinking = () => props.levels.length <= 3;
+
+  const thinkingChoices = createMemo(() => [
+    { value: "", label: t("bot.model.thinking.default") },
+    ...props.levels.map((level) => ({ value: level as string, label: levelName(level) })),
+  ]);
+
+  const levelLabel = (level: string) =>
+    level === "off" ? t("bot.model.thinking.off") : levelName(level);
+
+  const thinkingRowValue = () => {
+    if (props.thinking !== "") return levelName(props.thinking);
+    const resolved = resolvedThinking();
+    return resolved === ""
+      ? t("bot.model.thinking.default")
+      : t("bot.model.thinking.value", { level: levelName(resolved) });
   };
 
   // The row's value says what the Bot uses. A Bot that follows a Space default
@@ -362,7 +451,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         ? `${props.modelName} · ${t("bot.model.unavailable")}`
         : t("bot.model.unavailable");
     }
-    if (props.model === "" && !followsDefault()) return t("bot.model.none");
+    if (props.model === "" && defaultModel() === undefined) return t("bot.model.none");
     const held = props.models.find((known) => known.id === props.model);
     const model =
       props.model === "" ? t("bot.model.default") : held ? sourceLabel(held) : props.model;
@@ -386,14 +475,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       props.model === "" && !compact ? t("bot.model.follow.current", { model: name }) : name;
     const level = props.thinking !== "" ? props.thinking : (props.defaultThinking ?? "");
     const named = level === "" ? model : `${model} · ${levelName(level)}`;
-    return currentMarks().length === 0
-      ? named
-      : `${named} · ${currentMarks().map(markLabel).join(" · ")}`;
+    const marks = currentMarks();
+    return marks.length === 0 ? named : `${named} · ${marks.map(markLabel).join(" · ")}`;
   }
 
   function chooseModel(model: string) {
     if (!picking() || props.busy) return;
-    if (model !== "") {
+    if (model === "") {
+      if (effectiveDefault() === undefined) return;
+    } else {
       const picked = props.models.find((known) => known.id === model);
       if (picked === undefined || !selectable(picked)) return;
     }
@@ -405,10 +495,73 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     props.onThinking(thinking);
   }
 
+  // Turning following off pins the Model the Bot actually uses (the effective
+  // default); turning it on returns the Bot to following (null). The switch
+  // is an immediate value of its own, never a list option.
+  function toggleFollow(on: boolean) {
+    if (props.busy) return;
+    const pinned = effectiveDefault();
+    if (pinned === undefined) return;
+    chooseModel(on ? "" : pinned.id);
+  }
+
+  function toggleThinkingFollow(on: boolean) {
+    if (props.busy) return;
+    if (on) {
+      chooseThinking("");
+      return;
+    }
+    const level = resolvedThinking();
+    if (level !== "") chooseThinking(level);
+  }
+
+  function clearSearch() {
+    setQuery("");
+    search?.focus();
+  }
+
+  function backToModels() {
+    setView("models");
+    queueMicrotask(() => {
+      if (picking()) thinkRow?.focus();
+    });
+  }
+
+  function openEffort() {
+    if (!offersThinking()) return;
+    setQuery("");
+    setView("effort");
+    queueMicrotask(() => {
+      if (!picking()) return;
+      (
+        picker?.querySelector<HTMLElement>(
+          ".bot-model__list--levels .bot-model__radio:checked:not(:disabled)",
+        ) ??
+        picker?.querySelector<HTMLElement>(
+          ".bot-model__list--levels .bot-model__radio:not(:disabled)",
+        ) ??
+        picker
+      )?.focus();
+    });
+  }
+
+  // Picking a level returns to the Model list and puts the keyboard on the
+  // thinking row it came from; a level chosen in the short segmented bar
+  // stays beside the Models.
+  function chooseLevel(level: string) {
+    if (!picking() || props.busy) return;
+    props.onThinking(level);
+    setView("models");
+    queueMicrotask(() => {
+      if (picking()) thinkRow?.focus();
+    });
+  }
+
   // The browser's own arrow handling checks the next radio, which here would
   // save on every arrow: a keyboard reader could not look at the list. Move the
   // focus instead, and let Space or Enter commit the choice.
   function steppingRadios(event: KeyboardEvent, scope: ParentNode | undefined) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     const step =
       event.key === "ArrowDown" || event.key === "ArrowRight"
         ? 1
@@ -437,21 +590,21 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     target.click();
   }
 
-  function onPickerKeyDown(event: KeyboardEvent) {
+  function onModelListKeyDown(event: KeyboardEvent) {
     steppingRadios(
       event,
       picker?.querySelector<HTMLElement>(".bot-model__list--models") ?? undefined,
     );
   }
 
-  function onEffortKeyDown(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+  function onLevelListKeyDown(event: KeyboardEvent & { currentTarget: HTMLElement }) {
     steppingRadios(event, event.currentTarget);
   }
 
   // Enter on the search field commits the only remaining Model, the way a
   // chooser with one answer behaves everywhere else.
   function onSearchKeyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const radios = Array.from(
         picker?.querySelectorAll<HTMLInputElement>(
@@ -465,33 +618,90 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       return;
     }
     if (event.key !== "Enter") return;
-    const matches = groups()
-      .flatMap((group) => group.models)
-      .filter((model) => selectable(model));
+    const matches = groups().flatMap((group) => group.models);
     const only = matches[0];
     if (matches.length !== 1 || only === undefined) return;
     event.preventDefault();
     chooseModel(only.id);
   }
 
+  // Escape steps back one layer at a time: the effort list returns to the
+  // Model list, a search word clears, and only then does the chooser close.
+  // The listener sits on the panel itself so it answers before the client's
+  // document shortcut layer; a handled press never reaches that layer.
+  function onSurfaceKeyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      if (view() === "effort") {
+        event.preventDefault();
+        event.stopPropagation();
+        backToModels();
+        return;
+      }
+      if (query() !== "") {
+        event.preventDefault();
+        event.stopPropagation();
+        setQuery("");
+        search?.focus();
+      }
+      return;
+    }
+    if (event.key !== "/" || view() !== "models" || !hasSearch() || coarsePointer()) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== "checkbox" &&
+      target.type !== "radio"
+    ) {
+      return;
+    }
+    if (
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    search?.focus();
+  }
+
+  // Fold an entirely inherited, usable pair, or a Bot whose Space offers just
+  // one usable Model and holds it without warning. A level can be chosen
+  // independently of the Model and must remain visible too.
+  const compact = () =>
+    props.variant === "pill" &&
+    props.thinking === "" &&
+    currentMarks().length === 0 &&
+    !gone() &&
+    !unavailableWithChoices() &&
+    ((props.model === "" && effectiveDefault() !== undefined) ||
+      (usableModels().length === 1 && chosen() === usableModels()[0]));
+
+  const triggerText = () =>
+    props.variant === "pill" ? (chooseState() ? t("bot.model.choose") : pillValue(true)) : value();
+
+  const triggerName = () =>
+    props.variant === "pill"
+      ? chooseState()
+        ? t("bot.model.choose")
+        : t("bot.model.pill", { value: pillValue() })
+      : t("bot.model.picker");
+
   return (
     <div class={props.variant === "pill" ? "bot-model bot-model--pill" : "bot-model"}>
       <button
         ref={trigger}
-        class={`bot-model__trigger${props.variant === "pill" ? " bot-model__trigger--capsule" : ""}${compact() ? " bot-model__trigger--compact" : ""}`}
+        class={`bot-model__trigger${props.variant === "pill" ? " bot-model__trigger--capsule" : ""}${compact() ? " bot-model__trigger--compact" : ""}${chooseState() ? " bot-model__trigger--choose" : ""}`}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={picking() ? "true" : "false"}
-        title={props.variant === "pill" ? pillValue() : undefined}
-        aria-label={
-          props.variant === "pill"
-            ? t("bot.model.pill", { value: pillValue() })
-            : t("bot.model.picker")
-        }
+        aria-controls={picking() ? pickerId : undefined}
+        title={props.variant === "pill" && !chooseState() ? pillValue() : undefined}
+        aria-label={triggerName()}
         disabled={props.busy || props.models.length === 0}
         onClick={toggle}
       >
-        <Show when={props.variant === "pill"}>
+        <Show when={props.variant === "pill" && !chooseState()}>
           <Icon
             name={currentMarks().length > 0 || gone() ? "alert" : "cpu"}
             class={
@@ -501,35 +711,39 @@ export default function BotModelPicker(props: BotModelPickerProps) {
             }
           />
         </Show>
-        <span>{props.variant === "pill" ? pillValue(true) : value()}</span>
+        <span>{triggerText()}</span>
         <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
       </button>
       <Popover
-        anchor={trigger}
+        anchor={anchor()}
         open={picking()}
-        onClose={() => close(true)}
-        maxWidth={420}
+        onClose={(reason) => close(reason !== "outside")}
+        align="end"
+        placement={props.variant === "pill" ? "above" : "below"}
+        gap={props.variant === "pill" ? 8 : 6}
+        maxWidth={336}
         role="dialog"
-        label={t("bot.model.picker")}
-        class="bot-model__picker"
+        id={pickerId}
+        label={view() === "effort" ? t("bot.model.thinking") : t("bot.model.picker")}
+        class={`bot-model__picker${hasSearch() ? " bot-model__picker--many" : ""}`}
       >
-        <div ref={picker} class="bot-model__body">
-          <Show when={currentMarks().length > 0 || (gone() && !hasChoices())}>
-            <p class="bot-model__warn" role="status">
-              <Icon name="alert" size="sm" />
-              <span>
-                {currentMarks().length > 0
-                  ? currentMarks()
-                      .map((mark) => markHint(mark, !hasChoices()))
-                      .join(" ")
-                  : t("bot.model.unavailable.hint")}
-              </span>
-            </p>
-          </Show>
+        <div ref={bindSurface} class="bot-model__body" tabindex="-1">
           <Show
             when={hasChoices()}
             fallback={
               <div class="bot-model__empty" tabindex="-1">
+                <Show when={currentMarks().length > 0 || gone()}>
+                  <p class="bot-model__warn" role="status">
+                    <Icon name="alert" size="sm" />
+                    <span>
+                      {currentMarks().length > 0
+                        ? currentMarks()
+                            .map((mark) => markHint(mark, true))
+                            .join(" ")
+                        : t("bot.model.unavailable.hint")}
+                    </span>
+                  </p>
+                </Show>
                 <p class="bot-model__empty-text">{emptyText()}</p>
                 <Show when={emptyAction()}>
                   {(action) => (
@@ -543,185 +757,245 @@ export default function BotModelPicker(props: BotModelPickerProps) {
               </div>
             }
           >
-            <div class="bot-model__search-row">
-              <SearchInput
-                ref={(el) => {
-                  search = el;
-                }}
-                size="sm"
-                class="bot-model__search"
-                name="bot_model_search"
-                ariaLabel={t("bot.model.search")}
-                placeholder={t("bot.model.search")}
-                value={query()}
-                onInput={setQuery}
-                onKeyDown={onSearchKeyDown}
-              />
-            </div>
-
-            <div
-              class="bot-model__list bot-model__list--models"
-              role="radiogroup"
-              aria-label={t("bot.model.picker")}
-              onKeyDown={onPickerKeyDown}
-            >
-              <Radio
-                class="bot-model__row bot-model__row--follow"
-                inputClass="bot-model__radio sr-only"
-                name="bot_model"
-                value=""
-                checked={props.model === ""}
-                disabled={props.busy || !followsDefault()}
-                onChange={() => chooseModel("")}
-              >
-                <span class="bot-model__text">
-                  <span class="bot-model__name">{t("bot.model.follow")}</span>
-                  <Show when={defaultModel()}>
-                    {(model) => <span class="bot-model__meta">{sourceLabel(model())}</span>}
-                  </Show>
-                </span>
-                <Show when={props.model === ""}>
-                  <Icon name="check" size="sm" />
-                </Show>
-              </Radio>
-              <Show when={!followsDefault()}>
-                <p class="bot-model__note">{t("bot.model.noDefault")}</p>
+            <Show when={view() === "models"}>
+              <Show when={hasSearch()}>
+                <div class="bot-model__search-row">
+                  <SearchInput
+                    ref={(el) => {
+                      search = el;
+                    }}
+                    size="sm"
+                    class="bot-model__search"
+                    name="bot_model_search"
+                    shortcut="/"
+                    ariaLabel={t("bot.model.search")}
+                    placeholder={t("bot.model.search")}
+                    value={query()}
+                    onInput={setQuery}
+                    onKeyDown={onSearchKeyDown}
+                  />
+                </div>
               </Show>
 
-              <For each={groups()}>
-                {(group, index) => (
-                  <>
-                    <Show
-                      when={
-                        multiScope() &&
-                        (index() === 0 || groups()[index() - 1]?.scope !== group.scope)
-                      }
-                    >
-                      <p class="bot-model__scope">{scopeLabel(group.scope)}</p>
-                    </Show>
-                    <Show when={group.heading}>
-                      <p class="bot-model__group">{group.heading}</p>
-                    </Show>
-                    <For each={group.models}>
-                      {(model) => (
-                        <Radio
-                          class="bot-model__row"
-                          inputClass="bot-model__radio sr-only"
-                          title={
-                            personalBlocked(model)
-                              ? t("bot.model.personalPrivateOnly")
-                              : model.tools
-                                ? undefined
-                                : t("bot.model.noTools")
-                          }
-                          name="bot_model"
-                          value={model.id}
-                          checked={props.model === model.id}
-                          disabled={props.busy || !selectable(model)}
-                          onChange={() => chooseModel(model.id)}
-                        >
-                          <span class="bot-model__text">
-                            <span class="bot-model__name">{modelLabel(model)}</span>
-                            <Show when={modelSource(model)}>
-                              {(source) => (
-                                <span class={source() === group.heading ? "sr-only" : "caption"}>
-                                  {source()}
-                                </span>
-                              )}
-                            </Show>
-                            <span class="bot-model__meta-line">
-                              <ModelCaps model={model} class="bot-model__meta" compact />
-                              <Show when={metadataUnavailable(model)}>
-                                <span
-                                  class="model-note"
-                                  role="img"
-                                  aria-label={t("model.metadataUnavailable")}
-                                  title={t("model.metadataUnavailable")}
-                                >
-                                  <Icon name="info" size="sm" />
-                                </span>
-                              </Show>
-                            </span>
-                            <Show when={deprecated(model) || personalBlocked(model)}>
-                              <span class="bot-model__marks">
-                                <Show when={deprecated(model)}>
-                                  <Badge tone="warning">{t("model.deprecated")}</Badge>
-                                </Show>
-                                <Show when={personalBlocked(model)}>
-                                  <Badge>{t("bot.model.personalPrivateOnly")}</Badge>
-                                </Show>
-                              </span>
-                            </Show>
-                          </span>
-                          <Show when={props.model === model.id}>
-                            <Icon name="check" size="sm" />
-                          </Show>
-                        </Radio>
-                      )}
-                    </For>
-                  </>
-                )}
-              </For>
-              <Show when={noMatch()}>
-                <p class="bot-model__note" role="status">
-                  {t("search.empty", { query: query().trim() })}
-                </p>
-              </Show>
-            </div>
-
-            <Show when={offersThinking()}>
-              <div class="bot-model__effort">
-                <span class="bot-model__effort-label">{t("bot.model.thinking.levels")}</span>
+              <div class="bot-model__results">
                 <Show
-                  when={segmentedEffort()}
+                  when={groups().length > 0}
                   fallback={
-                    <div
-                      class="bot-model__levels"
-                      role="radiogroup"
-                      aria-label={t("bot.model.thinking.levels")}
-                      onKeyDown={onEffortKeyDown}
-                    >
-                      <For each={effortChoices()}>
-                        {(choice) => (
-                          <Radio
-                            class="bot-model__level-row"
-                            inputClass="bot-model__radio sr-only"
-                            name="bot_thinking"
-                            value={choice.value}
-                            checked={props.thinking === choice.value}
-                            disabled={props.busy}
-                            onChange={() => chooseThinking(choice.value)}
-                          >
-                            <span class="bot-model__level-label">{choice.label}</span>
-                            <Show when={props.thinking === choice.value}>
-                              <Icon name="check" size="sm" />
-                            </Show>
-                          </Radio>
-                        )}
-                      </For>
-                    </div>
+                    <Show when={noMatch()}>
+                      <div class="bot-model__no-match">
+                        <p class="bot-model__no-match-text" role="status">
+                          {t("bot.model.noMatch")}
+                        </p>
+                        <Button variant="quiet" size="sm" onClick={clearSearch}>
+                          {t("common.clearSearch")}
+                        </Button>
+                      </div>
+                    </Show>
                   }
                 >
-                  <SegmentedControl<string>
-                    class="bot-model__segmented"
-                    label={t("bot.model.thinking.levels")}
-                    value={props.thinking}
-                    disabled={props.busy}
-                    items={effortChoices()}
-                    onChange={(next) => chooseThinking(next)}
-                  />
-                </Show>
-                <Show when={props.thinking === "" && props.defaultThinking}>
-                  <span class="bot-model__effort-note">
-                    {t("bot.model.thinking.runsAt", {
-                      level: levelName(props.defaultThinking as string),
-                    })}
-                  </span>
+                  <div
+                    class="bot-model__list bot-model__list--models"
+                    role="radiogroup"
+                    aria-label={t("bot.model.picker")}
+                    onKeyDown={onModelListKeyDown}
+                  >
+                    <For each={groups()}>
+                      {(group) => (
+                        <fieldset
+                          class="bot-model__group"
+                          aria-label={
+                            multiScope()
+                              ? `${scopeLabel(group.scope)} · ${providerName(group.provider)}`
+                              : providerName(group.provider)
+                          }
+                        >
+                          <For each={group.models}>
+                            {(model) => (
+                              <Radio
+                                class="bot-model__row"
+                                inputClass="bot-model__radio sr-only"
+                                title={`${modelLabel(model)} · ${providerName(model.provider)}`}
+                                name={radioName}
+                                value={model.id}
+                                checked={currentRowId() === model.id}
+                                disabled={props.busy}
+                                onChange={() => chooseModel(model.id)}
+                              >
+                                <ProviderMark
+                                  name={providerName(model.provider)}
+                                  vendor={providerVendor(model.provider)}
+                                  size="sm"
+                                  bare
+                                />
+                                <span class="bot-model__text">
+                                  <span class="bot-model__name">{modelLabel(model)}</span>
+                                  <Show when={modelSource(model)}>
+                                    {(source) => <span class="bot-model__source">{source()}</span>}
+                                  </Show>
+                                  <span class="sr-only">
+                                    <ModelCaps model={model} compact />
+                                    <Show when={deprecated(model)}>
+                                      <Badge tone="warning">{t("model.deprecated")}</Badge>
+                                    </Show>
+                                    <Show when={metadataUnavailable(model)}>
+                                      <span
+                                        class="model-note"
+                                        role="img"
+                                        aria-label={t("model.metadataUnavailable")}
+                                        title={t("model.metadataUnavailable")}
+                                      >
+                                        <Icon name="info" size="sm" />
+                                      </span>
+                                    </Show>
+                                  </span>
+                                </span>
+                                <Show when={props.model !== "" && model.id === defaultModel()?.id}>
+                                  <span class="bot-model__default">{t("bot.model.default")}</span>
+                                </Show>
+                                <Show when={currentRowId() === model.id}>
+                                  <span class="bot-model__check">
+                                    <Icon name="check" size="sm" />
+                                  </span>
+                                </Show>
+                              </Radio>
+                            )}
+                          </For>
+                        </fieldset>
+                      )}
+                    </For>
+                  </div>
                 </Show>
               </div>
+
+              <Show when={effectiveDefault() || offersThinking()}>
+                <hr class="bot-model__sep" />
+                <div class="bot-model__prefs">
+                  <Show when={effectiveDefault()}>
+                    <label class="bot-model__setting" for={followId}>
+                      <Icon name="repeat" size="sm" />
+                      <span class="bot-model__setting-label">{t("bot.model.follow")}</span>
+                      <Switch
+                        id={followId}
+                        embedded
+                        checked={props.model === ""}
+                        disabled={props.busy}
+                        ariaLabel={t("bot.model.follow")}
+                        onChange={(on) => toggleFollow(on)}
+                      />
+                    </label>
+                  </Show>
+                  <Show when={offersThinking()}>
+                    <Show
+                      when={segmentedThinking()}
+                      fallback={
+                        <button
+                          ref={thinkRow}
+                          class="bot-model__think"
+                          type="button"
+                          onClick={openEffort}
+                        >
+                          <Icon name="sparkles" size="sm" />
+                          <span class="bot-model__setting-label">{t("bot.model.thinking")}</span>
+                          <span class="bot-model__muted">{thinkingRowValue()}</span>
+                          <Icon name="chevron-right" size="sm" />
+                        </button>
+                      }
+                    >
+                      <div class="bot-model__thinking">
+                        <div class="bot-model__thinking-head">
+                          <Icon name="sparkles" size="sm" />
+                          <span class="bot-model__setting-label">{t("bot.model.thinking")}</span>
+                          <Show when={props.thinking === "" && resolvedThinking() !== ""}>
+                            <span class="bot-model__muted">{levelName(resolvedThinking())}</span>
+                          </Show>
+                        </div>
+                        <SegmentedControl<string>
+                          class="bot-model__segmented"
+                          label={t("bot.model.thinking.levels")}
+                          value={props.thinking}
+                          disabled={props.busy}
+                          items={thinkingChoices()}
+                          onChange={(next) => chooseThinking(next)}
+                        />
+                      </div>
+                    </Show>
+                  </Show>
+                </div>
+              </Show>
             </Show>
-            <Show when={!chosen() && props.model !== ""}>
-              <p class="bot-model__note">{gone() ? t("bot.model.unavailable.hint") : null}</p>
+
+            <Show when={view() === "effort"}>
+              <button
+                class="bot-model__back"
+                type="button"
+                aria-label={t("bot.model.thinking.back")}
+                onClick={backToModels}
+              >
+                <Icon name="chevron-left" size="sm" />
+                <span class="bot-model__back-title">{t("bot.model.thinking")}</span>
+                <span class="bot-model__back-model">
+                  {chosen() === undefined ? "" : sourceLabel(chosen() as Model)}
+                </span>
+              </button>
+              <hr class="bot-model__sep" />
+              <div class="bot-model__results bot-model__results--levels">
+                <div
+                  class="bot-model__list bot-model__list--levels"
+                  role="radiogroup"
+                  aria-label={t("bot.model.thinking.levels")}
+                  onKeyDown={onLevelListKeyDown}
+                >
+                  <For each={props.levels}>
+                    {(level) => (
+                      <Radio
+                        class="bot-model__row bot-model__row--level"
+                        inputClass="bot-model__radio sr-only"
+                        name={`${radioName}-thinking`}
+                        value={level}
+                        checked={resolvedThinking() === level}
+                        disabled={props.busy}
+                        onChange={() => chooseLevel(level)}
+                        onClick={() => {
+                          // A checked radio fires no change, so a press on the
+                          // level the default currently resolves to is the
+                          // explicit choice the click itself carries. The
+                          // label's forwarded click lands here once, on the
+                          // input, which keeps the press from counting twice.
+                          if (props.thinking === "" && resolvedThinking() === level) {
+                            chooseLevel(level);
+                          }
+                        }}
+                      >
+                        <span class="bot-model__text">
+                          <span class="bot-model__name">{levelLabel(level)}</span>
+                        </span>
+                        <Show when={resolvedThinking() === level}>
+                          <span class="bot-model__check">
+                            <Icon name="check" size="sm" />
+                          </span>
+                        </Show>
+                      </Radio>
+                    )}
+                  </For>
+                </div>
+              </div>
+              <hr class="bot-model__sep" />
+              <div class="bot-model__prefs">
+                <label class="bot-model__setting" for={thinkingFollowId}>
+                  <Icon name="repeat" size="sm" />
+                  <span class="bot-model__setting-label">
+                    {t("bot.model.thinking.followSwitch")}
+                  </span>
+                  <Switch
+                    id={thinkingFollowId}
+                    embedded
+                    checked={props.thinking === ""}
+                    disabled={props.busy}
+                    ariaLabel={t("bot.model.thinking.followSwitch")}
+                    onChange={(on) => toggleThinkingFollow(on)}
+                  />
+                </label>
+              </div>
             </Show>
           </Show>
         </div>

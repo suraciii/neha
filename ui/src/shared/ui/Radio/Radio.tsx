@@ -14,6 +14,8 @@ export interface RadioProps {
   /** Tooltip for the label row. */
   title?: string;
   ariaLabel?: string;
+  /** Presses on the radio itself, including one on an already-checked radio. */
+  onClick?: JSX.EventHandlerUnion<HTMLInputElement, MouseEvent>;
   children?: JSX.Element;
 }
 
@@ -29,6 +31,7 @@ export default function Radio(props: RadioProps) {
         checked={props.checked}
         disabled={props.disabled}
         aria-label={props.ariaLabel}
+        onClick={props.onClick}
         onChange={() => props.onChange(props.value)}
       />
       {props.children}

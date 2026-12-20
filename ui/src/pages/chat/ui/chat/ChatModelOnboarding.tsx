@@ -20,8 +20,6 @@ export interface ChatModelOnboardingProps {
   allowPersonalProviders: boolean;
   /** Whether the unavailable Model is a Personal Model the Space turned off. */
   personalModelDisabled?: boolean;
-  /** Whether the Bot owner has another enabled Model they can switch to right away. */
-  canSwitchModel: boolean;
   /** Whether the Chat already holds recorded Messages above this prompt. */
   hasMessages: boolean;
   vendors: CatalogVendor[];
@@ -35,7 +33,6 @@ export interface ChatModelOnboardingProps {
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
   onTestProvider?: ProviderConnectFormProps["onTestProvider"];
   onOpenModelsSettings?: () => void;
-  onSwitchModel?: () => void;
 }
 
 // Non-persisted in-chat onboarding turn shown when the open Chat's Bot lacks a
@@ -75,9 +72,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             <p class="chat-onboarding__greeting">
               {props.readiness === "model_unavailable"
                 ? props.personalModelDisabled
-                  ? props.canSwitchModel
-                    ? t("chat.onboarding.personalDisabled")
-                    : t("chat.onboarding.personalDisabledNoSpace")
+                  ? t("chat.onboarding.personalDisabledNoSpace")
                   : t("chat.onboarding.unavailable", { name: props.bot.name })
                 : props.account.is_admin
                   ? t("chat.onboarding.admin", { name: props.bot.name })
@@ -164,10 +159,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
 
           <Show when={props.readiness === "model_unavailable"}>
             <Show
-              when={
-                (props.canSwitchModel && props.onSwitchModel) ||
-                (props.account.is_admin && props.onOpenModelsSettings)
-              }
+              when={props.account.is_admin && props.onOpenModelsSettings}
               fallback={
                 <Show when={!props.account.is_admin}>
                   <p class="chat-onboarding__note" role="status">
@@ -177,15 +169,6 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               }
             >
               <div class="chat-onboarding__actions">
-                <Show when={props.canSwitchModel && props.onSwitchModel}>
-                  <Button
-                    variant="primary"
-                    data-onboarding-switch-model
-                    onClick={props.onSwitchModel}
-                  >
-                    {t("chat.onboarding.switchModel")}
-                  </Button>
-                </Show>
                 <Show when={props.account.is_admin && props.onOpenModelsSettings}>
                   <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
                     {t("chat.onboarding.openModels")}
