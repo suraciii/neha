@@ -1,0 +1,1036 @@
+//! Computer updates: geometry, Workspace changes, rename, execution policy,
+//! and permission requests.
+
+use super::*;
+
+#[cfg(test)]
+static GEOMETRY_PRECHECK_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses one Computer update after its read-only precheck and before it takes
+/// the geometry gate, so a test can interleave a concurrent change.
+#[cfg(test)]
+pub(crate) fn pause_geometry_precheck_for_test(command: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    GEOMETRY_PRECHECK_PAUSES
+        .lock()
+        .expect("geometry precheck pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_geometry_precheck(command: Id) {
+    let pause = GEOMETRY_PRECHECK_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// How long a Local Computer's daemon has to acknowledge a working-directory
+/// change.
+const WORKSPACE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Closes a Computer's channel unless the size change it carried was recorded.
+///
+/// A size change that ends without a committed `ComputerUpdated` may have
+/// resized the Computer while the record and generations still name the old
+/// tier, or may have left a resized desktop behind. Closing the channel makes
+/// the Computer reconnect, and the handshake restates the recorded size before
+/// the new link can carry an action. The guard is disarmed only after the
+/// event is committed and the new generations are queued.
+struct GeometryLinkGuard<'a> {
+    links: &'a crate::computer_link::ComputerLinks,
+    link: Arc<ComputerLink>,
+    armed: bool,
+}
+
+impl GeometryLinkGuard<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for GeometryLinkGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.links.disconnect(&self.link);
+        }
+    }
+}
+
+/// Validates one Computer update against the projection and returns its current
+/// view and the screen-size change it requests, if any.
+///
+/// A Local Computer's update changes only its working directory; an SSH
+/// Computer changes only its default remote directory here (its connection
+/// settings have their own command); a Hosted Computer changes sharing and
+/// screen size. The caller runs this read-only pass before taking any lock, so
+/// an unknown, foreign, unsupported, or no-change update cannot create or
+/// contend a per-Computer screen-geometry gate. It runs the same pass again
+/// under the locks, where concurrent changes are handled.
+fn validate_computer_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    state: &State,
+    arguments: &ComputerUpdate,
+) -> Result<(ComputerView, Option<ScreenGeometry>), ApiError> {
+    let view = state
+        .computers
+        .get(&arguments.computer)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+    if view.owner != account.id {
+        return Err(ApiError::not_found("no such Computer"));
+    }
+    let sharing = arguments.sharing.unwrap_or(view.sharing);
+    match view.kind.as_str() {
+        "local" => {
+            if arguments.screen_geometry.is_some() {
+                return Err(ApiError::invalid_argument(
+                    "only a Hosted Computer has a screen resolution",
+                ));
+            }
+            if sharing != ComputerSharing::Shared {
+                return Err(ApiError::invalid_argument(
+                    "a Local Computer's sharing cannot change; its owner changes only its working directory",
+                ));
+            }
+            if arguments.workspace.is_none() {
+                return Err(ApiError::invalid_argument(
+                    "a Local Computer update needs a working directory change",
+                ));
+            }
+            return Ok((view, None));
+        }
+        "ssh" => {
+            if arguments.workspace.is_none()
+                || arguments.sharing.is_some()
+                || arguments.screen_geometry.is_some()
+            {
+                return Err(ApiError::invalid_argument(
+                    "only a Hosted Computer changes its sharing or screen size; an SSH Computer changes its working directory here and its connection settings through its own command",
+                ));
+            }
+            return Ok((view, None));
+        }
+        "hosted" => {}
+        _ => {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer changes its sharing or screen size, and only a Local or SSH Computer changes its working directory",
+            ));
+        }
+    }
+    if arguments.workspace.is_some() {
+        return Err(ApiError::invalid_argument(
+            "only a Local or SSH Computer changes its working directory",
+        ));
+    }
+    if arguments.screen_geometry.is_some() && !context.links.offers_screen(view.id, &view.kind) {
+        return Err(ApiError::invalid_argument(
+            "this Computer has no screen to resize",
+        ));
+    }
+    if view.space && sharing == ComputerSharing::Exclusive {
+        return Err(ApiError::invalid_argument(
+            "the Space Computer is shared and stays shared",
+        ));
+    }
+    let geometry_changed = arguments
+        .screen_geometry
+        .is_some_and(|geometry| geometry != view.screen_geometry.unwrap_or_default());
+    if view.sharing == sharing && !geometry_changed {
+        return Err(ApiError::invalid_argument(
+            if arguments.screen_geometry.is_some() {
+                "the Computer already has that screen resolution"
+            } else {
+                "the Computer already has that sharing"
+            },
+        ));
+    }
+    if sharing == ComputerSharing::Exclusive && computer_users(state, view.id).len() > 1 {
+        return Err(ApiError::invalid_argument(
+            "a shared Computer with more than one Bot cannot become exclusive",
+        ));
+    }
+    let geometry_change = if geometry_changed {
+        arguments.screen_geometry
+    } else {
+        None
+    };
+    Ok((view, geometry_change))
+}
+
+/// Changes who may use one of the caller's Hosted Computers or the size of its
+/// Bot desktops, a Local Computer's working directory, or an SSH Computer's
+/// default remote directory.
+pub(crate) async fn computer_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Read-only precheck before any lock. An unknown, foreign, unsupported, or
+    // no-change update is refused here, so it never creates a per-Computer
+    // gate entry or contends a real Computer's gate, and sharing-only or
+    // equal-tier updates never take the geometry gate.
+    let precheck = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)
+    };
+    let (precheck_view, geometry_change) = match precheck {
+        Ok(found) => found,
+        Err(error) => {
+            // A duplicate of a command that committed while that read ran is
+            // answered with its recorded outcome instead of the stale refusal.
+            if let Some(outcome) =
+                replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+            {
+                return Ok(outcome);
+            }
+            return Err(error);
+        }
+    };
+    // A Local Computer's working-directory change goes through its daemon on
+    // the machine; an SSH Computer's default remote directory is recorded
+    // directly, like its own settings command.
+    if precheck_view.kind == "local" {
+        return local_workspace_update(
+            WorkspaceUpdate {
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            },
+            precheck_view,
+        )
+        .await;
+    }
+    if precheck_view.kind == "ssh" {
+        return ssh_workspace_update(WorkspaceUpdate {
+            context,
+            account,
+            command_id,
+            fingerprint,
+            arguments,
+        })
+        .await;
+    }
+    #[cfg(test)]
+    pause_geometry_precheck(command_id).await;
+    // Only a real geometry change on an authorized Hosted Computer with a
+    // screen takes the per-Computer gate. A screen action takes the same gate,
+    // so an in-flight action finishes before the resize starts and a waiting
+    // action observes the new generation after this update commits. The gate
+    // ranks below the Computer-assignment lock, which is taken only after the
+    // resize's network acknowledgement: the ten-second RPC must not block every
+    // Computer assignment in the Space.
+    let _geometry = if geometry_change.is_some() {
+        Some(context.locks.screen_geometry(arguments.computer).await)
+    } else {
+        None
+    };
+    let mut geometry_guard = None;
+    let mut resized_geometry = None;
+    if _geometry.is_some() {
+        // Validate under the per-Computer gate before the RPC. The assignment
+        // lock is deliberately not held yet.
+        if let Some(outcome) =
+            replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
+        let (current, pending_geometry) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            validate_computer_update(context, account, &state, &arguments)?
+        };
+        // The change is recorded only after the Computer acknowledges that it
+        // applied the size: an offline Computer, an older channel that cannot
+        // decode the request, a refused resize, or a lost answer all leave the
+        // record and every screen's generation as they were.
+        if let Some(geometry) = pending_geometry {
+            let link = context.links.link(current.id).ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "this Computer is offline; wake the Computer, then try again to change its screen size",
+                )
+            })?;
+            if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
+                return Err(ApiError::invalid_argument(
+                    "this Computer speaks an older channel version and cannot change its screen resolution; update the Computer, then try again",
+                ));
+            }
+            let link_guard = GeometryLinkGuard {
+                links: context.links,
+                link: Arc::clone(&link),
+                armed: true,
+            };
+            let request = context.links.next_id();
+            let answer = match tokio::time::timeout(
+                SCREEN_GEOMETRY_TIMEOUT,
+                link.set_screen_geometry(request, geometry),
+            )
+            .await
+            {
+                Ok(answer) => answer,
+                Err(_) => {
+                    return Err(ApiError::unavailable(
+                        "the Computer did not answer the screen size change in time; wake the Computer, then try again",
+                    ));
+                }
+            };
+            match answer {
+                Answer::ScreenGeometryApplied { error: None } => {}
+                Answer::ScreenGeometryApplied {
+                    error: Some(reason),
+                } => {
+                    return Err(ApiError::conflict(format!(
+                        "the Computer could not change its screen size: {reason}"
+                    )));
+                }
+                Answer::Gone(_) => {
+                    return Err(ApiError::invalid_argument(
+                        "the Computer went offline before it changed its screen size; wake the Computer, then try again",
+                    ));
+                }
+                Answer::Failed(reason) => {
+                    return Err(ApiError::conflict(format!(
+                        "the Computer refused the screen size change: {reason}"
+                    )));
+                }
+                _ => {
+                    return Err(ApiError::internal(
+                        "the Computer answered the screen size change with an unexpected frame",
+                    ));
+                }
+            }
+            resized_geometry = Some(geometry);
+            geometry_guard = Some(link_guard);
+        }
+    }
+    // The network RPC is done. Briefly take the global assignment lock to
+    // validate ownership and any conflict against the current projection, then
+    // append the event; the lock never covers the RPC.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (current, geometry_change) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    let sharing = arguments.sharing.unwrap_or(current.sharing);
+    // A concurrent change between the precheck and the locks can turn an
+    // equal-tier request into a real change after this call skipped the gate.
+    // Refuse it so the retry takes the gate rather than changing geometry
+    // ungated.
+    if geometry_change.is_some() && _geometry.is_none() {
+        return Err(ApiError::conflict(
+            "the Computer's screen size changed while this update was waiting; try again",
+        ));
+    }
+    // The acknowledgement names the geometry this update asked for. If the
+    // final validation sees a different pending change, refuse rather than
+    // record a size the Computer did not acknowledge.
+    if let Some(resized) = resized_geometry
+        && geometry_change != Some(resized)
+    {
+        return Err(ApiError::conflict(
+            "the Computer's screen size changed while this update was waiting; try again",
+        ));
+    }
+    let mut updated = current.clone();
+    updated.sharing = sharing;
+    if geometry_change.is_some() {
+        updated.screen_geometry = arguments.screen_geometry;
+    }
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let mut data = json!({"computer": arguments.computer, "sharing": sharing});
+    if let Some(geometry) = geometry_change {
+        data["screen_geometry"] = json!(geometry);
+    }
+    // A size update carries the newer payload; a sharing-only update keeps the
+    // event at version 1 so an older reader still replays it.
+    let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
+    let draft = if geometry_change.is_some() {
+        draft.at_version(2)
+    } else {
+        draft
+    };
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        if let Some(guard) = geometry_guard.take() {
+            guard.disarm();
+        }
+        return recorded_outcome(context.store, command_id).await;
+    }
+    if geometry_change.is_some() {
+        crate::screens::control::notify_screen_generation(
+            context.screens,
+            context.links,
+            context.state,
+            current.id,
+        )
+        .await;
+    }
+    if let Some(guard) = geometry_guard.take() {
+        guard.disarm();
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// The command, account, and arguments one Workspace change carries.
+struct WorkspaceUpdate<'a, 'ctx> {
+    context: &'a CommandContext<'ctx>,
+    account: &'a Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerUpdate,
+}
+
+/// Changes a Local Computer's working directory through its daemon.
+///
+/// The owner's chosen path is checked against the Local Computer's path style
+/// first, then the daemon on the machine validates, creates, and persists the
+/// directory and answers with its canonical path. The Space records the change
+/// only after that answer, so a refusal or a lost answer leaves the record
+/// untouched. The Computer-assignment lock is held across the bounded
+/// ten-second request, so two concurrent updates cannot record different
+/// directories.
+async fn local_workspace_update(
+    update: WorkspaceUpdate<'_, '_>,
+    current: ComputerView,
+) -> Result<Outcome, ApiError> {
+    let WorkspaceUpdate {
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+    } = update;
+    let path = arguments
+        .workspace
+        .as_deref()
+        .ok_or_else(|| ApiError::internal("a Local Computer update names a working directory"))?;
+    let style = neha_bot::computer_access::computer_path_style(
+        &current,
+        None,
+        context.links.declared_path_style(current.id),
+    );
+    let normalized = neha::folder::normalize_workspace_for(path, style).map_err(|error| {
+        ApiError::invalid_argument(format!("a working directory {}", error.reason()))
+    })?;
+    // One Local Computer changes its working directory at a time. The gate is
+    // per Computer, so the slow daemon round trip never blocks another
+    // Computer's changes or assignments; the global assignment lock is taken
+    // only after the acknowledgement for the final check and append.
+    let _change = context.locks.workspace_change(current.id).await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Re-validate under the per-Computer gate: ownership, kind, and any
+    // concurrent workspace change.
+    let (current, _) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    let old_workspace = current.workspace.clone();
+    let link = context.links.link(current.id).ok_or_else(|| {
+        ApiError::invalid_argument(
+            "This computer is offline. Connect it before changing its working directory.",
+        )
+    })?;
+    if link.channel_version() < neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION {
+        return Err(ApiError::invalid_argument(
+            "This computer speaks an older channel version and cannot change its working directory; update the Computer, then try again",
+        ));
+    }
+    let request = context.links.next_id();
+    let answer = match tokio::time::timeout(
+        WORKSPACE_CHANGE_TIMEOUT,
+        link.set_workspace(request, normalized),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            return Err(ApiError::unavailable(
+                "the Computer did not answer the working directory change in time; check that it is still connected, then try again",
+            ));
+        }
+    };
+    let canonical = match answer {
+        Answer::WorkspaceUpdated { workspace, error } => match (workspace, error) {
+            (Some(canonical), None) => canonical,
+            (_, Some(reason)) => return Err(ApiError::invalid_argument(reason)),
+            _ => {
+                return Err(ApiError::internal(
+                    "the Computer answered the working directory change with neither a directory nor a reason",
+                ));
+            }
+        },
+        Answer::Gone(_) => {
+            return Err(ApiError::invalid_argument(
+                "This computer went offline before it changed its working directory. Connect it, then try again.",
+            ));
+        }
+        Answer::Failed(reason) => {
+            return Err(ApiError::internal(format!(
+                "the Computer refused the working directory change: {reason}"
+            )));
+        }
+        _ => {
+            return Err(ApiError::internal(
+                "the Computer answered the working directory change with an unexpected frame",
+            ));
+        }
+    };
+    if canonical.trim().is_empty() {
+        return Err(ApiError::internal(
+            "the Computer named an empty working directory",
+        ));
+    }
+    let mut canonical = canonical;
+    if style == neha::folder::PathStyle::Windows
+        && let Some(stripped) = canonical.strip_prefix(r"\\?\")
+    {
+        canonical = stripped.to_owned();
+    }
+    // The daemon acknowledged a path; only a canonical recorded workspace may
+    // reach the record. Refuse an unusable answer and put the daemon back on
+    // the recorded directory (or drop its channel) rather than publish it.
+    let canonical = match neha::folder::normalize_recorded_workspace_for(&canonical, style) {
+        Ok(canonical) => canonical,
+        Err(error) => {
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(ApiError::invalid_argument(format!(
+                "the Computer named an unusable working directory: {}",
+                error.reason()
+            )));
+        }
+    };
+
+    // Record the change under the short global lock. The daemon already
+    // serves `canonical`; if the record cannot follow, put the daemon back on
+    // the recorded directory (or close its channel) before answering an error,
+    // and publish the new reported directory only after the record commits.
+    let _assignment = context.locks.computer_assignments().await;
+    let replayed =
+        match replay_owned_computer(context.store, command_id, &fingerprint, account).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                drop(_assignment);
+                rollback_workspace_change(context, &link, &old_workspace).await;
+                return Err(error);
+            }
+        };
+    if let Some(outcome) = replayed {
+        drop(_assignment);
+        rollback_workspace_change(context, &link, &old_workspace).await;
+        return Ok(outcome);
+    }
+    let validated = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)
+    };
+    let (current, _) = match validated {
+        Ok(found) => found,
+        Err(error) => {
+            drop(_assignment);
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(error);
+        }
+    };
+    let mut updated = current.clone();
+    updated.workspace = canonical.clone();
+    let mut result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    // `viewed_computer` overlays a Local Computer's last reported directory,
+    // which is still the old one until the record commits; this outcome names
+    // the canonical directory the daemon acknowledged.
+    result["workspace"] = json!(canonical);
+    let data = json!({
+        "computer": current.id,
+        "sharing": current.sharing,
+        "workspace": canonical,
+    });
+    let draft =
+        EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data).at_version(2);
+    let appended = match append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            drop(_assignment);
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(error);
+        }
+    };
+    if appended.existing {
+        drop(_assignment);
+        rollback_workspace_change(context, &link, &old_workspace).await;
+        return recorded_outcome(context.store, command_id).await;
+    }
+    link.set_reported_workspace(Some(canonical));
+    drop(_assignment);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Tries to put the daemon back on the directory the record kept after the
+/// Space failed to record a change the daemon already applied.
+///
+/// A record with no directory has no old path to restore, and a daemon that
+/// refuses the restore may still serve the refused change: closing its channel
+/// makes the next greeting and bind use the record again.
+async fn rollback_workspace_change(
+    context: &CommandContext<'_>,
+    link: &Arc<crate::computer_link::ComputerLink>,
+    old_workspace: &str,
+) {
+    if old_workspace.trim().is_empty() {
+        context.links.disconnect(link);
+        return;
+    }
+    let request = context.links.next_id();
+    let restored = matches!(
+        tokio::time::timeout(
+            WORKSPACE_CHANGE_TIMEOUT,
+            link.set_workspace(request, old_workspace.to_owned()),
+        )
+        .await,
+        Ok(Answer::WorkspaceUpdated {
+            workspace: Some(ref workspace),
+            error: None,
+        }) if workspace == old_workspace
+    );
+    if !restored {
+        context.links.disconnect(link);
+    }
+}
+
+/// Changes an SSH Computer's default remote directory.
+///
+/// An SSH Computer is dialed by the Space itself, so no daemon round trip is
+/// needed; the path follows the same rules as `computer ssh update`, and the
+/// cached connection is evicted so the next action dials with the new base
+/// directory.
+async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome, ApiError> {
+    let WorkspaceUpdate {
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+    } = update;
+    let raw = arguments
+        .workspace
+        .as_deref()
+        .ok_or_else(|| ApiError::internal("an SSH Computer update names a working directory"))?;
+    let workspace = normalize_ssh_workspace(raw)?;
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (current, _) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    if workspace == current.workspace {
+        return Err(ApiError::invalid_argument(
+            "the Computer already has that working directory",
+        ));
+    }
+    let mut updated = current.clone();
+    updated.workspace = workspace.clone();
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let data = json!({
+        "computer": current.id,
+        "sharing": current.sharing,
+        "workspace": workspace,
+    });
+    // The change barrier is held from before the eviction until the append has
+    // landed, so a runtime snapshot never pairs the old connection with the
+    // new directory.
+    let _changing = context.ssh.changing(current.id).await;
+    context.ssh.evict(current.id);
+    let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.links.notify_change(current.id);
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Renames one of the caller's Computers.
+pub(crate) async fn computer_rename(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    name: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Computer name is at most 64 characters",
+        ));
+    }
+    let current = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if !matches!(view.kind.as_str(), "hosted" | "local") {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted or Local Computer can be renamed",
+            ));
+        }
+        if view.space && view.kind == "hosted" {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer cannot be renamed",
+            ));
+        }
+        view
+    };
+    let mut updated = current.clone();
+    updated.name = name.clone();
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let draft = EventDraft::new(
+        EventKind::ComputerRenamed,
+        Author::User(account.id),
+        json!({"computer": computer, "name": name}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Chooses how much a Local Computer's owner lets their Bots do there.
+///
+/// The machine runs actions natively as its own user, so the policy is the
+/// owner's standing consent for it. Only the owner records one, and only for a
+/// Local Computer: a Hosted Computer is fenced by its container, and an SSH
+/// Computer has no Neha runtime whose conduct a policy could describe.
+pub(crate) async fn computer_execution_policy_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    policy: neha::record::LocalExecutionPolicy,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    if policy == neha::record::LocalExecutionPolicy::Disabled {
+        return Err(ApiError::invalid_argument(
+            "the Paused execution policy was removed; use allow, ask_first, or ask_every",
+        ));
+    }
+    let current = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer has an execution policy",
+            ));
+        }
+        view
+    };
+    let mut updated = current;
+    updated.execution_policy = Some(policy);
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let draft = EventDraft::new(
+        EventKind::LocalExecutionPolicySet,
+        Author::User(account.id),
+        json!({"computer": computer, "policy": policy}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Asks one Local Computer's daemon to show the native permission guide or
+/// open the operating system's permission settings for one denied permission.
+///
+/// The command is owner-only and takes effect on the connected daemon only;
+/// it appends no record event. An offline Computer, an older daemon that
+/// cannot decode the frame, or a driver without a permission guide answers a
+/// clear refusal instead of silently doing nothing.
+pub(crate) async fn computer_permission_request(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+    permission: String,
+    open_settings: bool,
+) -> Result<Outcome, ApiError> {
+    if !matches!(permission.as_str(), "accessibility" | "screen_recording") {
+        return Err(ApiError::invalid_argument(
+            "a permission guide covers accessibility or screen_recording",
+        ));
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer has a native permission guide",
+            ));
+        }
+    }
+    let link = context.links.link(computer).ok_or_else(|| {
+        ApiError::unavailable(
+            "this Local Computer is offline; open it on the machine, keep it connected, then try again",
+        )
+    })?;
+    if link.channel_version() < neha_computer::channel::PERMISSION_REQUEST_VERSION {
+        return Err(ApiError::invalid_argument(format!(
+            "this Local Computer speaks channel version {}; update it to channel version {} and reconnect it to use the permission guide",
+            link.channel_version(),
+            neha_computer::channel::PERMISSION_REQUEST_VERSION
+        )));
+    }
+    let id = context.links.next_id();
+    let answer = match tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        link.request(
+            id,
+            neha_computer::HostFrame::PermissionRequest {
+                id,
+                permission,
+                open_settings,
+            },
+        ),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            return Err(ApiError::unavailable(
+                "the Local Computer did not answer the permission request in time; check that it is still connected, then try again",
+            ));
+        }
+    };
+    let message = match answer {
+        Answer::ActionResult { result, .. }
+            if result.status == neha::computer::ActionStatus::Succeeded =>
+        {
+            let message = result.output.text.trim().to_owned();
+            if message.is_empty() {
+                "the Local Computer opened its permission guidance".to_owned()
+            } else {
+                message
+            }
+        }
+        Answer::ActionResult { result, .. } => {
+            let reason = result
+                .error
+                .or_else(|| {
+                    let text = result.output.text.trim().to_owned();
+                    (!text.is_empty()).then_some(text)
+                })
+                .unwrap_or_else(|| "the Local Computer refused the permission request".to_owned());
+            return Err(ApiError::invalid_argument(reason));
+        }
+        Answer::Failed(reason) => return Err(ApiError::invalid_argument(reason)),
+        Answer::Gone(reason) => {
+            return Err(ApiError::unavailable(format!(
+                "the Local Computer went offline before answering the permission request: {reason}"
+            )));
+        }
+        _ => {
+            return Err(ApiError::internal(
+                "the Local Computer answered the permission request unexpectedly",
+            ));
+        }
+    };
+    Ok(Outcome {
+        committed: None,
+        result: json!({ "message": message }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}

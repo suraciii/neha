@@ -1,0 +1,2091 @@
+use super::delivery::*;
+use super::keepalive::*;
+use super::media::*;
+use super::run_result::*;
+use super::terminal::*;
+use super::waiting::*;
+use super::*;
+use neha_record::state::{
+    BoardView, ChatView, ColdAccess as _, ColdSnapshot, GroupView, ReplayState, State,
+};
+
+fn smart() -> DeliveryInput {
+    DeliveryInput {
+        origin: false,
+        kind: DeliveryKind::Result {
+            long_run: true,
+            automation: false,
+        },
+        suppressed: false,
+        muted: false,
+        mode: SyncMode::Smart,
+        window_open: true,
+        active: true,
+    }
+}
+
+fn short_result(automation: bool) -> DeliveryInput {
+    DeliveryInput {
+        kind: DeliveryKind::Result {
+            long_run: false,
+            automation,
+        },
+        ..smart()
+    }
+}
+
+#[test]
+fn the_delivery_matrix_answers_every_row() {
+    // A channel-started Run always answers, even against every
+    // suppression at once.
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            origin: true,
+            ..smart()
+        }),
+        Delivery::Origin
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            origin: true,
+            suppressed: true,
+            muted: true,
+            mode: SyncMode::WechatOnly,
+            window_open: false,
+            active: false,
+            ..smart()
+        }),
+        Delivery::Origin
+    );
+    // A short desktop result never reaches the phone.
+    assert_eq!(delivery_decision(short_result(false)), Delivery::Skip);
+    // A long one does, while every precondition holds.
+    assert_eq!(delivery_decision(smart()), Delivery::Proactive);
+    // Each precondition alone skips it.
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            suppressed: true,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            muted: true,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            mode: SyncMode::WechatOnly,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            window_open: false,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            active: false,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+    // A waiting card reaches the phone without the two-minute rule.
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            kind: DeliveryKind::Waiting,
+            ..smart()
+        }),
+        Delivery::Proactive
+    );
+    assert_eq!(
+        delivery_decision(DeliveryInput {
+            kind: DeliveryKind::Waiting,
+            mode: SyncMode::WechatOnly,
+            ..smart()
+        }),
+        Delivery::Skip
+    );
+}
+
+#[test]
+fn a_short_automation_result_reaches_the_phone() {
+    // Standing Work may finish in seconds; the User was not at the desk,
+    // so it is pushed without the two-minute rule.
+    assert_eq!(delivery_decision(short_result(true)), Delivery::Proactive);
+    // The other smart rules still decide it.
+    for input in [
+        DeliveryInput {
+            suppressed: true,
+            ..short_result(true)
+        },
+        DeliveryInput {
+            muted: true,
+            ..short_result(true)
+        },
+        DeliveryInput {
+            window_open: false,
+            ..short_result(true)
+        },
+        DeliveryInput {
+            active: false,
+            ..short_result(true)
+        },
+        DeliveryInput {
+            mode: SyncMode::WechatOnly,
+            ..short_result(true)
+        },
+    ] {
+        assert_eq!(delivery_decision(input), Delivery::Skip);
+    }
+}
+
+#[test]
+fn a_proactive_notice_only_uses_a_connection_bound_to_its_bot() {
+    let acting = Id::new();
+    let origin = Id::new();
+    let bot = Id::new();
+    let other = Id::new();
+    // A Run this channel started answers through its origin connection,
+    // even after the target Bot changed.
+    assert_eq!(
+        reply_connection_id(Some(origin), Some((acting, Some(bot))), bot),
+        Some(origin)
+    );
+    assert_eq!(
+        reply_connection_id(Some(origin), Some((acting, Some(other))), bot),
+        Some(origin)
+    );
+    // A Run it did not start needs a connection that targets its Bot.
+    assert_eq!(
+        reply_connection_id(None, Some((acting, Some(bot))), bot),
+        Some(acting)
+    );
+    assert_eq!(
+        reply_connection_id(None, Some((acting, Some(other))), bot),
+        None
+    );
+    assert_eq!(reply_connection_id(None, Some((acting, None)), bot), None);
+    assert_eq!(reply_connection_id(None, None, bot), None);
+}
+
+#[test]
+fn a_cross_bot_reply_is_prefixed_with_the_bots_name() {
+    assert_eq!(cross_bot_prefix(Some("Ada")), "[Ada] ");
+    assert_eq!(cross_bot_prefix(None), "[Bot] ");
+}
+
+#[test]
+fn typing_follows_a_running_run_that_came_from_the_channel() {
+    let connection = Id::new();
+    assert_eq!(
+        typing_due(RunStatus::Running, Some(connection)),
+        Some(connection)
+    );
+    assert_eq!(typing_due(RunStatus::Running, None), None);
+    assert_eq!(typing_due(RunStatus::Queued, Some(connection)), None);
+    assert_eq!(typing_due(RunStatus::Waiting, Some(connection)), None);
+    assert_eq!(typing_due(RunStatus::Succeeded, Some(connection)), None);
+    assert_eq!(typing_due(RunStatus::Failed, Some(connection)), None);
+}
+
+fn approval_card(lasting_scope: Option<&str>, pending: usize) -> WaitingCard {
+    WaitingCard::Approval {
+        source: "Ada".to_owned(),
+        tag: "#A2".to_owned(),
+        tool: "shell".to_owned(),
+        summary: "run git status".to_owned(),
+        cwd: Some("/work/neha".to_owned()),
+        cautions: vec![Caution::NotUndoable],
+        lasting_scope: lasting_scope.map(str::to_owned),
+        pending,
+        single: pending == 1,
+        cross_bot: false,
+        shared: false,
+    }
+}
+
+#[test]
+fn a_cross_bot_or_mixed_approval_never_invites_a_bare_number() {
+    let mut cross = approval_card(Some("以“git”开头的 shell 命令"), 1);
+    if let WaitingCard::Approval {
+        single, cross_bot, ..
+    } = &mut cross
+    {
+        *single = false;
+        *cross_bot = true;
+    }
+    let text = waiting_text(&cross);
+    assert!(text.contains("另一个 Bot"));
+    assert!(text.contains("1 #A2"));
+    assert!(!text.contains("一次性允许全部"));
+    assert!(!text.contains("\n回复 1 允许一次、2"));
+
+    let mut mixed = approval_card(Some("以“git”开头的 shell 命令"), 1);
+    if let WaitingCard::Approval { single, .. } = &mut mixed {
+        *single = false;
+    }
+    let text = waiting_text(&mixed);
+    assert!(text.contains("其它待处理事项"));
+    assert!(text.contains("1 #A2"));
+    assert!(!text.contains("\n回复 1 允许一次、2"));
+}
+
+#[test]
+fn an_approval_card_shows_its_fields_and_the_right_answers() {
+    let text = waiting_text(&approval_card(Some("以“git”开头的 shell 命令"), 1));
+    assert!(text.contains("[Ada] 审批请求 (#A2)"));
+    assert!(text.contains("工具：shell"));
+    assert!(text.contains("内容：run git status"));
+    assert!(text.contains("运行于 /work/neha"));
+    assert!(text.contains("注意：此操作无法撤销"));
+    assert!(
+        text.contains("回复 1 允许一次、2 总是允许（涵盖：以“git”开头的 shell 命令）、0 拒绝。")
+    );
+
+    // An Approval that cannot become a lasting rule never offers option 2.
+    let text = waiting_text(&approval_card(None, 1));
+    assert!(text.contains("回复 1 允许一次、0 拒绝。"));
+    assert!(!text.contains("2 总是允许"));
+    assert!(!text.contains("总是允许"));
+
+    // Several cards wait, so the reply names the tag or allows all.
+    let text = waiting_text(&approval_card(Some("以“git”开头的 shell 命令"), 2));
+    assert!(text.contains("本 Chat 有 2 条待批操作。"));
+    assert!(text.contains("1 #A2 允许一次"));
+    assert!(text.contains("2 #A2 总是允许（涵盖：以“git”开头的 shell 命令）"));
+    assert!(text.contains("0 #A2 拒绝"));
+    assert!(text.contains("全部允许"));
+}
+
+#[test]
+fn a_summary_stops_at_the_card_limit() {
+    let long = "审".repeat(600);
+    let truncated = truncate_summary(&long);
+    assert_eq!(truncated.chars().count(), SUMMARY_TEXT_LIMIT);
+    assert!(long.starts_with(&truncated));
+    assert_eq!(truncate_summary("run git status"), "run git status");
+}
+
+#[test]
+fn a_lasting_scope_is_worded_for_the_user() {
+    assert_eq!(
+        scope_text(&ApprovalScope::Shell {
+            prefix: "git".to_owned()
+        }),
+        "以“git”开头的 shell 命令"
+    );
+    assert_eq!(
+        scope_text(&ApprovalScope::Files {
+            path: "logs".to_owned()
+        }),
+        "“logs”下的文件"
+    );
+    assert_eq!(
+        scope_text(&ApprovalScope::Root {}),
+        "Workspace 根目录下的文件"
+    );
+    assert_eq!(
+        scope_text(&ApprovalScope::Script {
+            skill: "ops".to_owned(),
+            script: "deploy.sh".to_owned()
+        }),
+        "技能“ops”的脚本“deploy.sh”"
+    );
+    assert_eq!(
+        scope_text(&ApprovalScope::Grant {
+            folder: "/work".to_owned()
+        }),
+        "写入 /work"
+    );
+    assert_eq!(
+        scope_text(&ApprovalScope::Legacy("anything old".to_owned())),
+        "anything old"
+    );
+    // Cautions mirror the client's Chinese copy.
+    assert_eq!(caution_text(Caution::NotUndoable), "此操作无法撤销");
+    assert_eq!(
+        caution_text(Caution::ChangesSecurity),
+        "这会更改登录或安全设置"
+    );
+    assert_eq!(
+        caution_text(Caution::SharesData),
+        "这会把数据发到这个聊天之外"
+    );
+}
+
+#[test]
+fn waiting_cards_number_every_question_option_and_detail() {
+    let question = waiting_text(&WaitingCard::Question {
+        source: "Ada".to_owned(),
+        tag: None,
+        text: "Which one?".to_owned(),
+        options: vec!["First".to_owned(), "Second".to_owned()],
+        detail: Some("The deploy target".to_owned()),
+    });
+    assert!(question.contains("提问（2 个选项）"));
+    assert!(question.contains("Which one?"));
+    assert!(question.contains("说明：The deploy target"));
+    assert!(question.contains("1. First"));
+    assert!(question.contains("2. Second"));
+    assert!(question.contains("回复编号或文字；/skip 跳过。"));
+
+    let open = waiting_text(&WaitingCard::Question {
+        source: "Ada".to_owned(),
+        tag: None,
+        text: "Say something".to_owned(),
+        options: Vec::new(),
+        detail: None,
+    });
+    assert!(open.contains("提问\nSay something"));
+    assert!(open.contains("回复文字；/skip 跳过。"));
+
+    // A Credential card names what is asked for and why.
+    assert_eq!(
+        waiting_text(&WaitingCard::Credential {
+            label: "GitHub token".to_owned(),
+            purpose: "push the release branch".to_owned(),
+        }),
+        "凭据请求：GitHub token（push the release branch）\n\
+         请打开 Neha 客户端安全填写；回复 0 拒绝。"
+    );
+    assert_eq!(
+        waiting_text(&WaitingCard::Credential {
+            label: String::new(),
+            purpose: String::new(),
+        }),
+        "凭据请求\n请打开 Neha 客户端安全填写；回复 0 拒绝。"
+    );
+    assert_eq!(
+        waiting_text(&WaitingCard::Takeover {
+            text: "请接管桌面".to_owned()
+        }),
+        "请求接管运行：请接管桌面\n回复 0 暂不。"
+    );
+    assert_eq!(
+        waiting_text(&WaitingCard::Takeover {
+            text: String::new()
+        }),
+        "请求接管运行：回复 0 暂不。"
+    );
+}
+
+#[test]
+fn only_an_https_public_origin_reaches_the_phone() {
+    assert_eq!(
+        phone_origin("https://neha.example.com"),
+        Some("https://neha.example.com".to_owned())
+    );
+    assert_eq!(phone_origin("http://neha.example.com"), None);
+    assert_eq!(phone_origin("https://localhost"), None);
+    assert_eq!(phone_origin("https://localhost:8443"), None);
+    assert_eq!(phone_origin("https://space.localhost"), None);
+    assert_eq!(phone_origin("https://127.0.0.1"), None);
+    assert_eq!(phone_origin("https://127.0.1.1:8443"), None);
+    assert_eq!(phone_origin("https://[::1]"), None);
+    assert_eq!(phone_origin("https://[::1]:8443"), None);
+    assert_eq!(phone_origin("https://[::ffff:127.0.0.1]:8443"), None);
+    assert_eq!(phone_origin("https://user@neha.example.com"), None);
+    assert_eq!(
+        phone_origin("https://neha.example.com/path"),
+        Some("https://neha.example.com/path".to_owned())
+    );
+    assert_eq!(
+        phone_origin("https://[2001:db8::1]:8443"),
+        Some("https://[2001:db8::1]:8443".to_owned())
+    );
+}
+
+#[test]
+fn takeover_wait_pending_ignores_answered_or_control_waits() {
+    use neha::record::TakeoverAnswer;
+    use neha_record::state::RunWaitView;
+
+    let answered = RunWaitView {
+        reason: RunWaitReason::Takeover,
+        request: Some(Id::new()),
+        text: Some("help".to_owned()),
+        answer: Some(TakeoverAnswer::NotNow),
+        computer: None,
+    };
+    let control = RunWaitView {
+        reason: RunWaitReason::Takeover,
+        request: None,
+        text: None,
+        answer: None,
+        computer: None,
+    };
+    let pending = RunWaitView {
+        reason: RunWaitReason::Takeover,
+        request: Some(Id::new()),
+        text: Some("help".to_owned()),
+        answer: None,
+        computer: None,
+    };
+    assert!(!takeover_wait_pending(&answered));
+    assert!(!takeover_wait_pending(&control));
+    assert!(takeover_wait_pending(&pending));
+}
+
+#[test]
+fn a_failure_text_stops_at_the_channel_limit() {
+    assert_eq!(truncate_error("backend exploded"), "backend exploded");
+    assert_eq!(truncate_error("   "), "未知原因");
+    let long = "错".repeat(600);
+    let truncated = truncate_error(&long);
+    assert_eq!(truncated.chars().count(), ERROR_TEXT_LIMIT);
+    assert!(long.starts_with(&truncated));
+}
+
+#[test]
+fn a_media_type_picks_the_channel_kind() {
+    assert_eq!(media_kind("image/png"), MediaKind::Image);
+    assert_eq!(media_kind("audio/silk"), MediaKind::Voice);
+    assert_eq!(media_kind("video/mp4"), MediaKind::Video);
+    assert_eq!(media_kind("application/pdf"), MediaKind::File);
+    assert_eq!(media_kind("IMAGE/JPEG"), MediaKind::Image);
+}
+
+#[test]
+fn only_a_private_chat_reaches_the_channel() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let board = Id::new();
+    let mut state = State::default();
+    state.chats.insert(
+        chat,
+        ChatView {
+            id: chat,
+            owner,
+            bot,
+            status: neha_record::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+            last_message_preview: None,
+        },
+    );
+    state.groups.insert(
+        group,
+        GroupView {
+            description: None,
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: Vec::new(),
+            everyone: None,
+            status: neha_record::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+            canvas: None,
+            canvas_present: None,
+            last_message_preview: None,
+        },
+    );
+    state.boards.insert(
+        board,
+        BoardView {
+            description: None,
+            board,
+            owner,
+            name: "Launch".to_owned(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            created: Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: Vec::new(),
+            everyone: None,
+            archived: false,
+            canvas: None,
+            canvas_present: Some(false),
+            deleted_bots: Vec::new(),
+        },
+    );
+    assert!(private_chat(&state, chat));
+    assert!(
+        !private_chat(&state, group),
+        "a Group never reaches the phone"
+    );
+    assert!(
+        !private_chat(&state, board),
+        "a Board never reaches the phone"
+    );
+    assert!(!private_chat(&state, Id::new()));
+}
+
+fn card_approval(shared: bool, lasting_scope: Option<&str>) -> WaitingCard {
+    WaitingCard::Approval {
+        source: if shared {
+            "Launch · ship it".to_owned()
+        } else {
+            "Ada".to_owned()
+        },
+        tag: "#A2".to_owned(),
+        tool: "shell".to_owned(),
+        summary: "run git status".to_owned(),
+        cwd: Some("/work/neha".to_owned()),
+        cautions: vec![Caution::NotUndoable],
+        lasting_scope: lasting_scope.map(str::to_owned),
+        pending: 1,
+        single: !shared,
+        cross_bot: false,
+        shared,
+    }
+}
+
+#[test]
+fn a_board_or_group_approval_always_requires_its_tag() {
+    let text = waiting_text(&card_approval(true, Some("以“git”开头的 shell 命令")));
+    assert!(text.contains("[Launch · ship it] 审批请求 (#A2)"));
+    assert!(text.contains("1 #A2 允许一次"));
+    assert!(text.contains("0 #A2 拒绝"));
+    assert!(!text.contains("本 Chat"));
+    assert!(!text.contains("总是允许"));
+    assert!(!text.contains("全部允许"));
+    assert!(!text.contains("回复 1 允许一次"));
+}
+
+#[test]
+fn a_board_or_group_question_shows_its_deterministic_tag() {
+    let text = waiting_text(&WaitingCard::Question {
+        source: "Launch · ship it".to_owned(),
+        tag: Some("#Q1a2b3c4d".to_owned()),
+        text: "Which region?".to_owned(),
+        options: vec!["EU".to_owned(), "US".to_owned()],
+        detail: None,
+    });
+    assert!(text.contains("[Launch · ship it] 提问 (#Q1a2b3c4d)"));
+    assert!(text.contains("回复编号或回答内容 #Q1a2b3c4d；/skip #Q1a2b3c4d 跳过。"));
+    assert!(!text.contains("提问（2 个选项）"));
+}
+
+#[test]
+fn a_merged_batch_lists_every_card_and_one_reply_guide() {
+    let text = batch_waiting_text(&[
+        BatchCard::Approval {
+            source: "Launch · ship it".to_owned(),
+            tag: "#A1".to_owned(),
+            tool: "shell".to_owned(),
+            summary: "run git status".to_owned(),
+            cautions: vec![Caution::NotUndoable],
+            cross_bot: false,
+        },
+        BatchCard::Question {
+            source: "Team · deploy".to_owned(),
+            tag: "#Q1a2b3c4d".to_owned(),
+            text: "Which region?".to_owned(),
+            cross_bot: false,
+        },
+        BatchCard::Approval {
+            source: "Ada".to_owned(),
+            tag: "#A9".to_owned(),
+            tool: "write_file".to_owned(),
+            summary: "x".repeat(200),
+            cautions: Vec::new(),
+            cross_bot: true,
+        },
+    ]);
+    assert!(text.starts_with("有 3 条待处理请求："));
+    assert!(text.contains("[Launch · ship it] 审批 (#A1) 工具：shell 摘要：run git status"));
+    assert!(
+        text.contains("注意：不可撤销"),
+        "a merged approval keeps its cautions"
+    );
+    assert!(text.contains("[Team · deploy] 提问 (#Q1a2b3c4d) Which region?"));
+    assert!(text.contains("[Ada] 审批 (#A9)"));
+    // Long summaries are capped in a batch line.
+    assert!(text.chars().count() < 700);
+    assert!(text.contains("审批：1 #A1 允许一次，0 #A1 拒绝"));
+    assert!(text.contains("审批：1 #A9 允许一次，0 #A9 拒绝"));
+    assert!(text.contains("提问：回答内容 #Q1a2b3c4d，或 /skip #Q1a2b3c4d 跳过"));
+    assert!(!text.contains("全部允许"));
+    assert!(!text.contains("本 Chat"));
+}
+
+#[test]
+fn a_large_waiting_burst_stays_one_bounded_message() {
+    let cards = (0..20)
+        .map(|index| BatchCard::Approval {
+            source: format!("Board · Task {index}"),
+            tag: format!("#A{}", index + 1),
+            tool: "shell".to_owned(),
+            summary: "run a command".to_owned(),
+            cautions: vec![Caution::NotUndoable],
+            cross_bot: false,
+        })
+        .collect::<Vec<_>>();
+    let text = batch_waiting_text(&cards);
+    assert!(text.starts_with("有 20 条待处理请求（先列前 8 条）："));
+    assert!(text.contains("另有 12 项待处理，请发送 /status 查看。"));
+    assert!(text.chars().count() <= TERMINAL_FALLBACK_LIMIT);
+    assert!(!text.contains("#A9"));
+    assert!(text.contains("#A8"));
+}
+
+struct PermissionFixture {
+    state: ReplayState,
+    owner: Id,
+    post: Id,
+    read: Id,
+    outsider: Id,
+    bot: Id,
+    board: Id,
+    group: Id,
+    board_run: Id,
+    board_approval: Id,
+    group_run: Id,
+    group_approval: Id,
+    question_run: Id,
+    question: Id,
+}
+
+fn group_member(
+    id: Id,
+    role: neha::record::GroupRole,
+    bot: bool,
+) -> neha_record::state::GroupMemberView {
+    neha_record::state::GroupMemberView {
+        member: if bot {
+            neha::record::GroupMemberRef::Bot { id }
+        } else {
+            neha::record::GroupMemberRef::User { id }
+        },
+        added_by: None,
+        role,
+        subscription: None,
+    }
+}
+
+fn approval_view(
+    approval: Id,
+    run: Id,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    summary: &str,
+) -> neha_record::state::ApprovalView {
+    neha_record::state::ApprovalView {
+        approval,
+        run,
+        bot,
+        computer: Id::new(),
+        transfer_from: None,
+        chat,
+        thread: None,
+        subagent_title: None,
+        acting,
+        action: Id::new(),
+        index: 0,
+        step: 1,
+        call: "call-1".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: serde_json::json!({"command": "ls"}),
+        summary: summary.to_owned(),
+        reason: ApprovalReason::Rule,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: Some(ApprovalScope::Shell {
+            prefix: "git".to_owned(),
+        }),
+        lasting_scope_display: Some(ApprovalScope::Shell {
+            prefix: "git".to_owned(),
+        }),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        grant_folder: None,
+        read_grant_folder: None,
+        cwd: Some("/secret/board".to_owned()),
+        path_style: Some(neha::folder::PathStyle::Posix),
+        ssh_settings: None,
+        transfer_from_settings: None,
+        ssh_host_key_fingerprint: None,
+        cautions: vec![Caution::NotUndoable],
+        decided: None,
+        expires_at: None,
+        review_reason: None,
+        outgoing_draft: None,
+        decided_outgoing_draft: None,
+        expired: false,
+        handoff: false,
+        seq: Seq::from_i64(1).unwrap(),
+    }
+}
+
+fn permission_fixture() -> PermissionFixture {
+    use crate::commands::fixtures::{bot_view, run_view};
+    use neha::record::QuestionInput;
+    use neha_record::state::{QuestionView, UserView};
+    let owner = Id::new();
+    let post = Id::new();
+    let read = Id::new();
+    let outsider = Id::new();
+    let bot = Id::new();
+    let board = Id::new();
+    let group = Id::new();
+    let board_run = Id::new();
+    let board_approval = Id::new();
+    let group_run = Id::new();
+    let group_approval = Id::new();
+    let question_run = Id::new();
+    let question = Id::new();
+    let mut state = State::default();
+    let mut cold = ColdSnapshot::default();
+    for user in [owner, post, read, outsider] {
+        state.users.insert(
+            user,
+            UserView {
+                id: user,
+                display_name: format!("User {user}"),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    let mut bot_view = bot_view();
+    bot_view.id = bot;
+    bot_view.owner = owner;
+    bot_view.name = "Scout".to_owned();
+    state.bots.insert(bot, bot_view);
+    let members = vec![
+        group_member(post, neha::record::GroupRole::Post, false),
+        group_member(read, neha::record::GroupRole::Read, false),
+        group_member(bot, neha::record::GroupRole::Post, true),
+    ];
+    state.boards.insert(
+        board,
+        BoardView {
+            description: None,
+            board,
+            owner,
+            name: "Launch".to_owned(),
+            claimants: vec![bot],
+            tags: Vec::new(),
+            created: Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: members.clone(),
+            everyone: None,
+            archived: false,
+            canvas: None,
+            canvas_present: Some(false),
+            deleted_bots: Vec::new(),
+        },
+    );
+    state.groups.insert(
+        group,
+        GroupView {
+            description: None,
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members,
+            everyone: None,
+            status: neha_record::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+            canvas: None,
+            canvas_present: None,
+            last_message_preview: None,
+        },
+    );
+    for (run, chat, approval) in [
+        (board_run, board, Some(board_approval)),
+        (group_run, group, Some(group_approval)),
+        (question_run, board, None),
+    ] {
+        let mut view = run_view(None);
+        view.id = run;
+        view.chat = chat;
+        view.bot = bot;
+        view.acting = owner;
+        view.status = RunStatus::Waiting;
+        view.approval = approval;
+        view.question = (run == question_run).then_some(question);
+        state.runs.insert(run, view);
+    }
+    cold.approvals.insert(
+        board_approval,
+        approval_view(
+            board_approval,
+            board_run,
+            board,
+            bot,
+            owner,
+            "shell: cd /secret/board",
+        ),
+    );
+    cold.approvals.insert(
+        group_approval,
+        approval_view(
+            group_approval,
+            group_run,
+            group,
+            bot,
+            owner,
+            "shell: cd /secret/board",
+        ),
+    );
+    state.questions.insert(
+        question,
+        QuestionView {
+            question,
+            message: Id::new(),
+            run: question_run,
+            chat: board,
+            bot,
+            acting: owner,
+            step: 1,
+            index: 0,
+            call: "call-q".to_owned(),
+            input: QuestionInput {
+                text: "Which region?".to_owned(),
+                options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+                detail: None,
+            },
+            decision: None,
+            answer: None,
+            expired: false,
+            closed: false,
+            expires_at: None,
+            seq: Seq::from_i64(2).unwrap(),
+        },
+    );
+    PermissionFixture {
+        state: ReplayState::from_snapshot(state, cold),
+        owner,
+        post,
+        read,
+        outsider,
+        bot,
+        board,
+        group,
+        board_run,
+        board_approval,
+        group_run,
+        group_approval,
+        question_run,
+        question,
+    }
+}
+
+fn approval_payload(run: Id, chat: Id, bot: Id, acting: Id, approval: Id) -> WaitingPayload {
+    WaitingPayload {
+        run,
+        chat,
+        bot,
+        acting,
+        source: "Launch · ship it".to_owned(),
+        card: PendingCard::Approval {
+            approval,
+            tool: "shell".to_owned(),
+            summary: "shell: cd /secret/board".to_owned(),
+            cwd: Some("/secret/board".to_owned()),
+            cautions: vec![Caution::NotUndoable],
+            lasting_scope: Some("以“git”开头的 shell 命令".to_owned()),
+        },
+    }
+}
+
+fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> WaitingPayload {
+    WaitingPayload {
+        run,
+        chat,
+        bot,
+        acting,
+        source: "Launch · ship it".to_owned(),
+        card: PendingCard::Question {
+            question,
+            text: "Which region?".to_owned(),
+            options: vec!["EU".to_owned(), "US".to_owned()],
+            detail: None,
+        },
+    }
+}
+
+#[test]
+fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
+    let fixture = permission_fixture();
+    let board_payload = approval_payload(
+        fixture.board_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.board_approval,
+    );
+    let board = waiting_recipients(&fixture.state, &board_payload)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    assert_eq!(board, HashSet::from([fixture.owner, fixture.post]));
+    assert!(!board.contains(&fixture.read));
+    assert!(!board.contains(&fixture.outsider));
+
+    let group_payload = approval_payload(
+        fixture.group_run,
+        fixture.group,
+        fixture.bot,
+        fixture.owner,
+        fixture.group_approval,
+    );
+    let group = waiting_recipients(&fixture.state, &group_payload)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    assert_eq!(group, HashSet::from([fixture.owner, fixture.post]));
+    assert!(!group.contains(&fixture.read));
+    assert!(!group.contains(&fixture.outsider));
+}
+
+#[test]
+fn a_board_question_reaches_post_members_and_hides_from_readers() {
+    let fixture = permission_fixture();
+    let payload = question_payload(
+        fixture.question_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.question,
+    );
+    let recipients = waiting_recipients(&fixture.state, &payload)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    assert_eq!(recipients, HashSet::from([fixture.owner, fixture.post]));
+    assert!(!recipients.contains(&fixture.read));
+    assert!(!recipients.contains(&fixture.outsider));
+}
+
+#[test]
+fn an_answered_or_expired_card_drops_from_the_permission_gate() {
+    let mut fixture = permission_fixture();
+    let payload = approval_payload(
+        fixture.board_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.board_approval,
+    );
+    assert!(!waiting_recipients(&fixture.state, &payload).is_empty());
+    {
+        if let neha_record::state::Lookup::Loaded(view) = fixture
+            .state
+            .cold_mut()
+            .approval_mut(&fixture.board_approval)
+        {
+            view.decided = Some(true);
+        }
+    }
+    assert!(waiting_recipients(&fixture.state, &payload).is_empty());
+    assert!(
+        ready_waiting(
+            &fixture.state,
+            &payload,
+            fixture.owner,
+            ContainerKind::Board,
+            Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &payload.card),
+        )
+        .is_none(),
+        "a flush drops a card decided while it waited"
+    );
+    {
+        if let neha_record::state::Lookup::Loaded(view) = fixture
+            .state
+            .cold_mut()
+            .approval_mut(&fixture.board_approval)
+        {
+            view.decided = None;
+            view.expired = true;
+        }
+    }
+    assert!(waiting_recipients(&fixture.state, &payload).is_empty());
+
+    let question = question_payload(
+        fixture.question_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.question,
+    );
+    assert!(!waiting_recipients(&fixture.state, &question).is_empty());
+    fixture
+        .state
+        .questions
+        .get_mut(&fixture.question)
+        .unwrap()
+        .decision = Some(neha::record::QuestionDecision::Skipped);
+    assert!(waiting_recipients(&fixture.state, &question).is_empty());
+    assert!(
+        ready_waiting(
+            &fixture.state,
+            &question,
+            fixture.owner,
+            ContainerKind::Board,
+            Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &question.card),
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
+    let fixture = permission_fixture();
+    let payload = approval_payload(
+        fixture.board_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.board_approval,
+    );
+    let post_card = ready_waiting(
+        &fixture.state,
+        &payload,
+        fixture.post,
+        ContainerKind::Board,
+        Some(fixture.bot),
+        &card_facts_from_state(&fixture.state, &payload.card),
+    )
+    .expect("a Post member is a recipient");
+    let PendingCard::Approval {
+        summary,
+        cwd,
+        lasting_scope,
+        ..
+    } = post_card.card
+    else {
+        panic!("an approval card");
+    };
+    assert!(!summary.contains("/secret/board"));
+    assert_eq!(summary, "shell: ls");
+    assert_eq!(cwd, None);
+    assert_eq!(lasting_scope, None);
+
+    let owner_card = ready_waiting(
+        &fixture.state,
+        &payload,
+        fixture.owner,
+        ContainerKind::Board,
+        Some(fixture.bot),
+        &card_facts_from_state(&fixture.state, &payload.card),
+    )
+    .expect("the owner is a recipient");
+    let PendingCard::Approval { lasting_scope, .. } = owner_card.card else {
+        panic!("an approval card");
+    };
+    assert_eq!(
+        lasting_scope, None,
+        "a Board card never offers a lasting answer"
+    );
+}
+
+#[test]
+fn credential_and_takeover_cards_never_extend_to_shared_containers() {
+    let fixture = permission_fixture();
+    for (chat, run) in [
+        (fixture.board, fixture.board_run),
+        (fixture.group, fixture.group_run),
+    ] {
+        let credential = WaitingPayload {
+            run,
+            chat,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            source: String::new(),
+            card: PendingCard::Credential {
+                request: Id::new(),
+                label: "Deploy key".to_owned(),
+                purpose: "release".to_owned(),
+            },
+        };
+        assert!(waiting_recipients(&fixture.state, &credential).is_empty());
+        let takeover = WaitingPayload {
+            run,
+            chat,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            source: String::new(),
+            card: PendingCard::Takeover {
+                request: Id::new(),
+                text: "Sign in".to_owned(),
+            },
+        };
+        assert!(waiting_recipients(&fixture.state, &takeover).is_empty());
+    }
+}
+
+#[test]
+fn a_chat_card_reaches_only_its_acting_user() {
+    use crate::commands::fixtures::{bot_view, run_view};
+    let owner = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let question = Id::new();
+    let mut state = ReplayState::default();
+    for user in [owner, other] {
+        state.users.insert(
+            user,
+            neha_record::state::UserView {
+                id: user,
+                display_name: format!("User {user}"),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    let mut bot_view = bot_view();
+    bot_view.id = bot;
+    bot_view.owner = owner;
+    state.bots.insert(bot, bot_view);
+    state.chats.insert(
+        chat,
+        ChatView {
+            id: chat,
+            owner,
+            bot,
+            status: neha_record::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+            last_message_preview: None,
+        },
+    );
+    let mut view = run_view(None);
+    view.id = run;
+    view.chat = chat;
+    view.bot = bot;
+    view.acting = owner;
+    view.status = RunStatus::Waiting;
+    view.question = Some(question);
+    state.runs.insert(run, view);
+    state.questions.insert(
+        question,
+        neha_record::state::QuestionView {
+            question,
+            message: Id::new(),
+            run,
+            chat,
+            bot,
+            acting: owner,
+            step: 1,
+            index: 0,
+            call: "call-q".to_owned(),
+            input: neha::record::QuestionInput {
+                text: "Approve?".to_owned(),
+                options: None,
+                detail: None,
+            },
+            decision: None,
+            answer: None,
+            expired: false,
+            closed: false,
+            expires_at: None,
+            seq: Seq::from_i64(3).unwrap(),
+        },
+    );
+    let payload = question_payload(run, chat, bot, owner, question);
+    assert_eq!(waiting_recipients(&state, &payload), vec![owner]);
+}
+
+#[test]
+fn a_terminal_result_text_names_the_outcome_and_reason() {
+    let entry = |outcome, reason: Option<&str>| TerminalEntry {
+        board: Id::new(),
+        board_name: "Launch".to_owned(),
+        task: Id::new(),
+        title: "Ship v1".to_owned(),
+        outcome,
+        reason: reason.map(str::to_owned),
+        bot: None,
+        transition_seq: 0,
+    };
+    assert_eq!(
+        terminal_single_text(&entry(TerminalOutcome::Completed, None)),
+        "「完成」Launch · Ship v1"
+    );
+    assert_eq!(
+        terminal_single_text(&entry(TerminalOutcome::Failed, Some("tests failed"))),
+        "「失败」Launch · Ship v1：tests failed"
+    );
+    assert_eq!(
+        terminal_single_text(&entry(TerminalOutcome::Failed, None)),
+        "「失败」Launch · Ship v1"
+    );
+}
+
+#[test]
+fn the_terminal_assist_input_carries_only_redacted_task_fields() {
+    let entries = vec![
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v1".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: None,
+            transition_seq: 0,
+        },
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v2".to_owned(),
+            outcome: TerminalOutcome::Failed,
+            reason: Some("tests failed".to_owned()),
+            bot: None,
+            transition_seq: 0,
+        },
+    ];
+    let input: serde_json::Value = serde_json::from_str(&terminal_assist_input(&entries)).unwrap();
+    let items = input.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["board"], "Launch");
+    assert_eq!(items[0]["task"], "Ship v1");
+    assert_eq!(items[0]["state"], "completed");
+    assert!(items[0].get("reason").is_none());
+    assert_eq!(items[1]["state"], "failed");
+    assert!(
+        items[1].get("reason").is_none(),
+        "a free-text failure reason never reaches the assist Model"
+    );
+    assert!(!input.to_string().contains("tests failed"));
+    for item in items {
+        let keys = item
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
+        assert!(
+            keys.iter()
+                .all(|key| matches!(key.as_str(), "board" | "task" | "state"))
+        );
+    }
+}
+
+#[test]
+fn a_merged_summary_is_attributed_only_when_one_bot_owns_every_entry() {
+    let entry = |bot: Option<Id>| TerminalEntry {
+        board: Id::new(),
+        board_name: "Launch".to_owned(),
+        task: Id::new(),
+        title: "Ship v1".to_owned(),
+        outcome: TerminalOutcome::Completed,
+        reason: None,
+        bot,
+        transition_seq: 0,
+    };
+    let first = Id::new();
+    let second = Id::new();
+    assert_eq!(
+        terminal_attribution_bot(&[entry(Some(first)), entry(Some(first))]),
+        Some(first),
+        "one Bot owns every named entry"
+    );
+    assert_eq!(
+        terminal_attribution_bot(&[entry(Some(first)), entry(Some(second))]),
+        None,
+        "a mixed batch keeps the default attribution"
+    );
+    assert_eq!(terminal_attribution_bot(&[entry(None), entry(None)]), None);
+    assert_eq!(
+        terminal_attribution_bot(&[entry(Some(first)), entry(None)]),
+        None,
+        "an entry with an unknown Bot keeps the default attribution"
+    );
+}
+
+#[test]
+fn a_generated_terminal_summary_must_be_plain_and_short() {
+    assert_eq!(
+        valid_terminal_summary("  看板任务都已完成。 "),
+        Some("看板任务都已完成。".to_owned())
+    );
+    assert_eq!(valid_terminal_summary("   "), None);
+    assert_eq!(valid_terminal_summary("```\ncode\n```"), None);
+    assert_eq!(valid_terminal_summary(&"字".repeat(501)), None);
+    assert!(valid_terminal_summary(&"字".repeat(500)).is_some());
+}
+
+#[test]
+fn a_merged_terminal_batch_uses_a_valid_summary_or_the_fallback_list() {
+    let entries = vec![
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v1".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: None,
+            transition_seq: 0,
+        },
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Ops".to_owned(),
+            task: Id::new(),
+            title: "Rotate key".to_owned(),
+            outcome: TerminalOutcome::Failed,
+            reason: Some("denied".to_owned()),
+            bot: None,
+            transition_seq: 0,
+        },
+    ];
+    assert_eq!(
+        terminal_summary_result(Some("两个看板任务已有结果。"), &entries),
+        "两个看板任务已有结果。"
+    );
+    let fallback = "Launch：Ship v1（完成）\nOps：Rotate key（失败）";
+    assert_eq!(terminal_summary_result(None, &entries), fallback);
+    assert_eq!(terminal_summary_result(Some(""), &entries), fallback);
+    assert_eq!(
+        terminal_summary_result(Some("```\ncode\n```"), &entries),
+        fallback
+    );
+}
+
+#[test]
+fn the_terminal_fallback_groups_by_board_and_stays_bounded() {
+    let entries = vec![
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v1".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: None,
+            transition_seq: 0,
+        },
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Ops".to_owned(),
+            task: Id::new(),
+            title: "Rotate key".to_owned(),
+            outcome: TerminalOutcome::Failed,
+            reason: Some("denied".to_owned()),
+            bot: None,
+            transition_seq: 0,
+        },
+        TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v2".to_owned(),
+            outcome: TerminalOutcome::Failed,
+            reason: None,
+            bot: None,
+            transition_seq: 0,
+        },
+    ];
+    let text = terminal_fallback_text(&entries);
+    assert_eq!(
+        text,
+        "Launch：Ship v1（完成）\nLaunch：Ship v2（失败）\nOps：Rotate key（失败）"
+    );
+    let many = (0..300)
+        .map(|index| TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: format!("Task {index} {}", "x".repeat(20)),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: None,
+            transition_seq: 0,
+        })
+        .collect::<Vec<_>>();
+    let bounded = terminal_fallback_text(&many);
+    assert!(bounded.chars().count() <= TERMINAL_FALLBACK_LIMIT);
+    assert!(
+        bounded.contains("另有 ") && bounded.contains(" 项未列出"),
+        "the fallback tells the User how many Tasks it could not list"
+    );
+}
+
+#[test]
+fn a_window_reminder_is_due_only_in_the_last_two_hours() {
+    let last = 1_000_000_000_000_i64;
+    let deadline = last + PROACTIVE_WINDOW_US;
+    assert!(!keepalive_window_due(
+        deadline - 150 * 60 * 1_000_000 - 1,
+        Some(last)
+    ));
+    assert!(keepalive_window_due(
+        deadline - 150 * 60 * 1_000_000,
+        Some(last)
+    ));
+    assert!(keepalive_window_due(
+        deadline - 90 * 60 * 1_000_000,
+        Some(last)
+    ));
+    assert!(!keepalive_window_due(
+        deadline - 90 * 60 * 1_000_000 + 1,
+        Some(last)
+    ));
+    assert!(!keepalive_window_due(deadline + 1, Some(last)));
+    assert!(!keepalive_window_due(last, None));
+    let text = KEEPALIVE_TEXT;
+    assert!(text.contains("约 2 小时"));
+    assert!(text.contains("回复任意消息"));
+    assert!(!text.contains('!'));
+    assert!(!text.contains('！'));
+}
+
+#[test]
+fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
+    let fixture = permission_fixture();
+    let clock = crate::presence::ManualClock::default();
+    let presence = crate::presence::Presence::with_clock(Box::new(clock));
+    let connection = Id::new();
+    presence.connect(fixture.owner, Id::new(), connection, None);
+    let board_task = Id::new();
+    let group_task = Id::new();
+    let transition = 7_i64;
+    let mut state = fixture.state;
+    for (task, group) in [(board_task, fixture.board), (group_task, fixture.group)] {
+        state.cold_mut().insert_task(
+            task,
+            neha_record::state::TaskView {
+                task,
+                group,
+                root_message: Id::new(),
+                thread: Id::new(),
+                owner: fixture.owner,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: TaskState::Completed,
+                active_run: None,
+                claimed_by: None,
+                created: Timestamp::UNIX_EPOCH,
+                // A later non-state edit advances changed_seq; the notice
+                // must still follow the Task's current terminal state.
+                changed_seq: Seq::from_i64(transition + 1).unwrap(),
+            },
+        );
+    }
+    let entry = |board: Id, board_name: &str, task: Id| TerminalEntry {
+        board,
+        board_name: board_name.to_owned(),
+        task,
+        title: "Ship".to_owned(),
+        outcome: TerminalOutcome::Completed,
+        reason: None,
+        bot: Some(fixture.bot),
+        transition_seq: transition,
+    };
+    let entries = || {
+        vec![
+            entry(fixture.board, "Launch", board_task),
+            entry(fixture.group, "Team", group_task),
+        ]
+    };
+    // Viewing a Board suppresses every entry of that Board.
+    presence.report(fixture.owner, connection, true, Some(fixture.board));
+    let live = live_terminal_entries(&state, &presence, fixture.owner, entries());
+    assert_eq!(
+        live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
+        vec![fixture.group]
+    );
+
+    // A Board mute suppresses its entries even without a viewing lease.
+    presence.report(fixture.owner, connection, false, None);
+    let mut muted = state;
+    muted.notification_mutes.insert(
+        (
+            fixture.owner,
+            NotificationScope::Board {
+                board: fixture.board,
+            },
+        ),
+        true,
+    );
+    let live = live_terminal_entries(&muted, &presence, fixture.owner, entries());
+    assert_eq!(
+        live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
+        vec![fixture.group]
+    );
+}
+
+#[test]
+fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_transition() {
+    let fixture = permission_fixture();
+    let mut state = fixture.state;
+    let task = Id::new();
+    state.cold_mut().insert_task(
+        task,
+        neha_record::state::TaskView {
+            task,
+            group: fixture.board,
+            root_message: Id::new(),
+            thread: Id::new(),
+            owner: fixture.owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: TaskState::Completed,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::from_i64(50).unwrap(),
+        },
+    );
+    let presence = crate::presence::Presence::default();
+    let entry = |transition_seq: i64| TerminalEntry {
+        board: fixture.board,
+        board_name: "Launch".to_owned(),
+        task,
+        title: "Ship".to_owned(),
+        outcome: TerminalOutcome::Completed,
+        reason: None,
+        bot: Some(fixture.bot),
+        transition_seq,
+    };
+    // changed_seq is 50 while the completion is 7: a title/tag edit after
+    // completion must not suppress the notice.
+    assert_eq!(
+        live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7)]).len(),
+        1
+    );
+    // If the Task completed twice, only the newest terminal transition is
+    // reported.
+    let live = live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7), entry(10)]);
+    assert_eq!(
+        live.iter()
+            .map(|entry| entry.transition_seq)
+            .collect::<Vec<_>>(),
+        vec![10]
+    );
+    // A reopened Task suppresses both stale terminal transitions.
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = TaskState::Claimed;
+    assert!(
+        live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7), entry(10)],)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_reminder_is_sent_once_per_twenty_four_hour_window() {
+    let connection = Id::new();
+    let last = 42;
+    let mut reminded = HashMap::new();
+    assert!(!keepalive_already_reminded(&reminded, connection, last));
+    reminded.insert(connection, last);
+    assert!(keepalive_already_reminded(&reminded, connection, last));
+    // A new inbound Message starts a new window and may remind again.
+    assert!(!keepalive_already_reminded(&reminded, connection, last + 1));
+    // A different connection is independent.
+    assert!(!keepalive_already_reminded(&reminded, Id::new(), last));
+}
+
+#[test]
+fn a_reminder_needs_the_users_own_active_or_scheduled_work() {
+    let fixture = permission_fixture();
+    let now = 1_700_000_000_000_000;
+    assert!(keepalive_has_work(&fixture.state, fixture.owner, now));
+    assert!(!keepalive_has_work(&fixture.state, fixture.outsider, now));
+}
+
+#[test]
+fn a_reminder_needs_an_active_run_or_an_upcoming_schedule() {
+    let now = 1_000_000_000;
+    assert!(keepalive_run_qualifies(
+        RunStatus::Running,
+        Some(now - LONG_RUN_US - 1),
+        false,
+        now
+    ));
+    assert!(!keepalive_run_qualifies(
+        RunStatus::Running,
+        Some(now - LONG_RUN_US),
+        false,
+        now
+    ));
+    assert!(keepalive_run_qualifies(
+        RunStatus::Queued,
+        Some(now),
+        true,
+        now
+    ));
+    assert!(keepalive_run_qualifies(
+        RunStatus::Waiting,
+        Some(now),
+        true,
+        now
+    ));
+    assert!(!keepalive_run_qualifies(
+        RunStatus::Succeeded,
+        Some(now - LONG_RUN_US - 1),
+        true,
+        now
+    ));
+    assert!(keepalive_schedule_qualifies(
+        true,
+        false,
+        false,
+        true,
+        Some(now),
+        now
+    ));
+    assert!(keepalive_schedule_qualifies(
+        true,
+        false,
+        false,
+        true,
+        Some(now + PROACTIVE_WINDOW_US),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        true,
+        false,
+        false,
+        true,
+        Some(now - 1),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        true,
+        false,
+        false,
+        true,
+        Some(now + PROACTIVE_WINDOW_US + 1),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        true,
+        true,
+        false,
+        true,
+        Some(now),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        true,
+        false,
+        true,
+        true,
+        Some(now),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        true,
+        false,
+        false,
+        false,
+        Some(now),
+        now
+    ));
+    assert!(!keepalive_schedule_qualifies(
+        false,
+        false,
+        false,
+        true,
+        Some(now),
+        now
+    ));
+}
+
+#[test]
+fn a_html_page_summary_strips_tags_scripts_and_styles() {
+    let html = "<html><head><style>body { color: red; }</style>\
+        <script>alert('x')</script></head>\
+        <body><h1>Deploy &amp; report</h1><p>All   green   today.</p>\
+        <!-- secret comment --></body></html>";
+    assert_eq!(
+        html_summary(html, 80),
+        Some("Deploy & report All green today.".to_owned())
+    );
+    assert!(!html_summary(html, 80).unwrap().contains("alert"));
+    assert!(!html_summary(html, 80).unwrap().contains("color"));
+    assert!(!html_summary(html, 80).unwrap().contains("secret"));
+    assert_eq!(html_summary("<style>only style</style>", 80), None);
+    // A closing `</script>` tag never starts a second script scan that
+    // would swallow every word after the script body.
+    assert_eq!(
+        html_summary("<p>before</p><script>alert(1)</script><p>after</p>", 80),
+        Some("before after".to_owned())
+    );
+    let long = format!("<p>{}</p>", "字".repeat(100));
+    assert_eq!(html_summary(&long, 80).unwrap().chars().count(), 80);
+}
+
+#[test]
+fn a_page_link_and_fallback_line_name_the_title_and_version() {
+    let page = FinishedRunPage {
+        page: Id::from_deterministic(1, &[b"page"]),
+        title: "Weekly report".to_owned(),
+        version: 3,
+    };
+    let link = page_link_text("https://neha.example.com/", &page);
+    assert!(link.starts_with("页面：Weekly report\nhttps://neha.example.com/api/pages/"));
+    assert!(link.ends_with("/content?v=3"));
+    assert_eq!(
+        page_fallback_text("Weekly report", Some("All green")),
+        "已生成页面：Weekly report（All green），请打开 Neha 客户端查看。"
+    );
+    assert_eq!(
+        page_fallback_text("Weekly report", None),
+        "已生成页面：Weekly report，请打开 Neha 客户端查看。"
+    );
+}
+
+#[test]
+fn only_a_page_card_yields_a_page_reference() {
+    let page = Id::new();
+    let message = |kind: &str, input| MessageView {
+        id: Id::new(),
+        chat: Id::new(),
+        author: neha::record::Author::Bot(Id::new()),
+        acting: Some(Id::new()),
+        text: String::new(),
+        file: None,
+        files: Vec::new(),
+        card: Some(neha::record::CardData {
+            kind: kind.to_owned(),
+            file: None,
+            input: Some(input),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        }),
+        app_context: Vec::new(),
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(1).unwrap(),
+        run: None,
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: None,
+        reply_to: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+    };
+    assert_eq!(
+        page_card_reference(&message(
+            PAGE_CARD_KIND,
+            serde_json::json!({"page": page, "version": 4})
+        )),
+        Some(PageCardReference { page, version: 4 })
+    );
+    assert_eq!(
+        page_card_reference(&message("app", serde_json::json!({"x": 1}))),
+        None
+    );
+    assert_eq!(
+        page_card_reference(&message(PAGE_CARD_KIND, serde_json::json!({"page": page}))),
+        None
+    );
+}
+
+#[test]
+fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
+    let models = ActionTarget::Settings {
+        section: SettingsSection::Models,
+        add: false,
+    };
+    assert_eq!(
+        action_delivery_text(Some("https://neha.example.com/"), &models),
+        "点开可在 Neha 中打开对应入口：https://neha.example.com/?action=settings%3Amodels"
+    );
+    assert_eq!(
+        action_guidance_text(&models),
+        "请在电脑上的 Neha 中打开「设置 → 模型」"
+    );
+    assert_eq!(
+        action_delivery_text(None, &models),
+        "请在电脑上的 Neha 中打开「设置 → 模型」",
+        "without a public HTTPS origin the phone never claims a direct link"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::Settings {
+            section: SettingsSection::Computers,
+            add: true,
+        }),
+        "请在电脑上的 Neha 中打开「设置 → 个人电脑 → 添加电脑」"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::Settings {
+            section: SettingsSection::Account,
+            add: false,
+        }),
+        "请在电脑上的 Neha 中打开「设置 → 账号与安全」"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::RemoteAccess),
+        "请在电脑上的 Neha 桌面端中打开「远程访问」设置"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::PluginsTab {
+            tab: PluginsTab::Discover,
+        }),
+        "请在电脑上的 Neha 中打开「插件 → 发现」"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::Plugin {
+            plugin: "linear".to_owned(),
+        }),
+        "请在电脑上的 Neha 中打开「插件 → linear」"
+    );
+    assert_eq!(
+        action_guidance_text(&ActionTarget::Automations),
+        "请在电脑上的 Neha 中打开「自动化」"
+    );
+    let board = Id::new();
+    let group = Id::new();
+    assert!(
+        action_guidance_text(&ActionTarget::Board {
+            board_id: board,
+            open: BoardOpen::Share,
+        })
+        .contains("看板设置")
+    );
+    assert!(
+        action_guidance_text(&ActionTarget::Group {
+            group_id: group,
+            open: GroupOpen::Members,
+        })
+        .contains("成员")
+    );
+    let link = action_link_text(
+        "https://origin.example/",
+        &ActionTarget::Board {
+            board_id: board,
+            open: BoardOpen::Share,
+        },
+    );
+    assert!(
+        link.contains(&format!(
+            "https://origin.example/?action=board%3A{board}%3Ashare"
+        )),
+        "{link}"
+    );
+    let plugin = action_link_text(
+        "https://origin.example",
+        &ActionTarget::Plugin {
+            plugin: "linear".to_owned(),
+        },
+    );
+    assert!(plugin.ends_with("/?action=plugin%3Alinear"), "{plugin}");
+}
+
+#[test]
+fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
+    let invitation = Id::new();
+    let mut delivery = ResultDelivery {
+        origin: None,
+        acting: Id::new(),
+        bot: Id::new(),
+        chat: Id::new(),
+        long_run: false,
+        automation: false,
+        text: String::new(),
+        file: None,
+        page: None,
+        invitation: Some(invitation),
+    };
+    assert_eq!(take_invitation_id(&mut delivery), Some(invitation));
+    assert_eq!(
+        take_invitation_id(&mut delivery),
+        None,
+        "one finished Run's delivery sends its invitation link at most once"
+    );
+    assert_eq!(
+        invitation_delivery_text("https://neha.example/space-invite#secret"),
+        "空间邀请链接：https://neha.example/space-invite#secret"
+    );
+}
+
+/// A minimal directory seam returning one fixed invitation link.
+struct LinkDirectory {
+    url: String,
+}
+
+impl crate::seam::SpaceDirectory for LinkDirectory {
+    fn space_members<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> crate::seam::BoxFuture<
+        'a,
+        Result<
+            Vec<neha_space_api::directory::SpaceDirectoryMember>,
+            crate::seam::SpaceDirectoryError,
+        >,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn remove_impact<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _local_user_id: Id,
+    ) -> crate::seam::BoxFuture<
+        'a,
+        Result<neha_space_api::directory::DepartureImpact, crate::seam::SpaceDirectoryError>,
+    > {
+        Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+    }
+
+    fn remove_member<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _local_user_id: Id,
+    ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn leave_impact<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> crate::seam::BoxFuture<
+        'a,
+        Result<neha_space_api::directory::DepartureImpact, crate::seam::SpaceDirectoryError>,
+    > {
+        Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+    }
+
+    fn leave_space<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn invitations<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> crate::seam::BoxFuture<
+        'a,
+        Result<
+            Vec<neha_space_api::directory::SpaceDirectoryInvitation>,
+            crate::seam::SpaceDirectoryError,
+        >,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_invitation<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _label: Option<&'a str>,
+        _max_uses: u32,
+        _recipient: Option<&'a str>,
+        _landing_kind: Option<&'a str>,
+        _landing_id: Option<Id>,
+        _request_id: Option<&'a str>,
+    ) -> crate::seam::BoxFuture<
+        'a,
+        Result<
+            neha_space_api::directory::SpaceDirectoryInvitationCreated,
+            crate::seam::SpaceDirectoryError,
+        >,
+    > {
+        Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+    }
+
+    fn invitation_url_for_subject<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_subject: &'a str,
+        _invitation_id: Id,
+    ) -> crate::seam::BoxFuture<'a, Result<String, crate::seam::SpaceDirectoryError>> {
+        let url = self.url.clone();
+        Box::pin(async move {
+            if _caller_subject == "subject-1" {
+                Ok(url)
+            } else {
+                Err(crate::seam::SpaceDirectoryError::forbidden(
+                    "unexpected subject",
+                ))
+            }
+        })
+    }
+
+    fn revoke_invitation<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _invitation_id: Id,
+    ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn sync_record_directory<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_url_resolves_through_the_acting_subject() {
+    use neha::role::Role;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let identity = crate::identity::Identity::open(&home).await.unwrap();
+    let account = identity
+        .create_delegated_account(
+            crate::seam::DELEGATED_ISSUER,
+            "subject-1",
+            "Ada",
+            Role::Owner,
+        )
+        .await
+        .unwrap();
+    let directory_seam = LinkDirectory {
+        url: "https://neha.example/space-invite#secret".to_owned(),
+    };
+    let invitation = Id::new();
+    assert_eq!(
+        resolve_invitation_url(
+            &identity,
+            &directory_seam,
+            "space-1",
+            account.id,
+            invitation,
+        )
+        .await
+        .as_deref(),
+        Some("https://neha.example/space-invite#secret")
+    );
+    assert!(
+        resolve_invitation_url(&identity, &directory_seam, "space-1", Id::new(), invitation,)
+            .await
+            .is_none(),
+        "an acting User with no delegated subject resolves no link"
+    );
+}
