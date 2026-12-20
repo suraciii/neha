@@ -3,7 +3,7 @@
 // name the same Computer, so one rule names its kind, its sharing and its
 // label wherever it appears.
 
-import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
+import type { Computer, ComputerSharing } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   computerCanControl,

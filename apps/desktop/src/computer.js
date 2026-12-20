@@ -93,7 +93,7 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
  * @param {import("./shell-context").ShellDeps} deps
  */
 function createComputer({ ctx, electron, lib }) {
-  const { app, dialog, protocol, session } = electron;
+  const { app, dialog, session } = electron;
   const {
     AbortController,
     ACTION_TARGET,
@@ -110,7 +110,6 @@ function createComputer({ ctx, electron, lib }) {
     fetch,
     findPairing,
     fs,
-    isLocalComputerAction,
     localComputerActionPhase,
     localComputerConnectFailure,
     localComputerStatus,
@@ -129,7 +128,6 @@ function createComputer({ ctx, electron, lib }) {
     refreshPairing,
     removePairing,
     selection,
-    send,
     sendSpaceRequest,
     setTimeout,
     spaceKey,
@@ -1259,27 +1257,22 @@ function createComputer({ ctx, electron, lib }) {
       fs.mkdirSync(workspace, { recursive: true });
       args.push("--workspace", workspace);
     }
-    let child;
-    try {
-      const invocation = cliInvocation(ctx.binaryPath(), args);
-      child = spawn(invocation.command, invocation.args, {
-        env: {
-          ...ctx.computerEnv(),
-          NEHA_DESKTOP_PID: String(process.pid),
-          NEHA_DESKTOP_SPACE_URL: spaceUrl,
-          NEHA_DESKTOP_STOP_ON_EOF: "1",
-          NEHA_LOG_FORMAT: "json",
-          NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug,${ACTION_TARGET}=debug`,
-          ...invocation.env,
-        },
-        // Give the managed daemon its own Unix process group for forced teardown.
-        detached: process.platform !== "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      });
-    } catch (error) {
-      throw error;
-    }
+    const invocation = cliInvocation(ctx.binaryPath(), args);
+    const child = spawn(invocation.command, invocation.args, {
+      env: {
+        ...ctx.computerEnv(),
+        NEHA_DESKTOP_PID: String(process.pid),
+        NEHA_DESKTOP_SPACE_URL: spaceUrl,
+        NEHA_DESKTOP_STOP_ON_EOF: "1",
+        NEHA_LOG_FORMAT: "json",
+        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug,${ACTION_TARGET}=debug`,
+        ...invocation.env,
+      },
+      // Give the managed daemon its own Unix process group for forced teardown.
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     controller.daemon = child;
     controller.phase = "starting";
     controller.status = "Offline";
@@ -1287,7 +1280,6 @@ function createComputer({ ctx, electron, lib }) {
     // generation, so this child's close is not treated as a crash to restart.
     const startedGeneration = controller.generation;
     ctx.markLocalServiceStarted();
-    let settled = false;
     let started = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let connectTimer = null;
@@ -1295,13 +1287,6 @@ function createComputer({ ctx, electron, lib }) {
     let resolve;
     /** @type {((reason?: any) => void) | undefined} */
     let reject;
-    /** @param {unknown} error @param {any} [value] */
-    const settle = (error, value) => {
-      if (settled) return;
-      settled = true;
-      if (error) reject?.(error);
-      else resolve?.(value);
-    };
     const promise = new Promise((resolvePromise, rejectPromise) => {
       resolve = resolvePromise;
       reject = rejectPromise;

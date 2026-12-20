@@ -15,7 +15,6 @@ import type {
   Model,
   Provider,
   RecordEvent,
-  User,
 } from "@/shared/api";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/browser";
 import type { Screen as ChatRouteScreen } from "./route";

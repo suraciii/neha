@@ -3,7 +3,7 @@
 // panel's rows, history, and the generations that keep a stale answer out.
 
 import { type StoreSetter, untrack } from "solid-js";
-import type { Commands, RecordEvent, StandingWorkFireView, StandingWorkView } from "@/shared/api";
+import type { Commands, RecordEvent } from "@/shared/api";
 import {
   applyStandingWorkEvent,
   emptyStandingWork,

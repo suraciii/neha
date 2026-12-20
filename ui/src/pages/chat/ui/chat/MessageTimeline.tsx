@@ -27,13 +27,7 @@ import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import {
-  dayLabel,
-  isToday,
-  markdownToClipboard,
-  plainPreview,
-  timeOfDay,
-} from "@/shared/lib/format";
+import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";
@@ -54,7 +48,7 @@ import {
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import Markdown from "@/shared/ui/Markdown";
+import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import MessageFiles from "@/shared/ui/MessageFiles";
 import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";

@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
-import { useReducedMotion } from "@/shared/ui/BotAvatar";
+import { useReducedMotion } from "@/shared/lib/interaction";
 
 const ROLL_SRC = "/icons/welcome-roll.webp";
 const REST_SRC = "/icons/welcome-rest.png";

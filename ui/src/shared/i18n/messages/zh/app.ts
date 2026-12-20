@@ -853,6 +853,7 @@ const app: Record<AppKey, string> = {
   "chat.credential.grant.persistent.hint":
     "{name} 以后也可以使用这个条目，直到你在凭证库撤销。值不会进入聊天。",
   "chat.credential.granted": "已授权",
+  "chat.credential.hostMismatch": "这个请求还写有 {host}。请确认地址是你预期的站点。",
   "chat.credential.open": "打开",
   "chat.credential.openFor": "打开 {label}",
   "chat.credential.provideOnce": "仅本次提供",

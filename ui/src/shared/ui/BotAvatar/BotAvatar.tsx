@@ -1,9 +1,9 @@
 import { Dynamic } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 
+import { useReducedMotion } from "@/shared/lib/interaction";
 import { resolvePicture } from "./engines";
 import { pictureColour } from "./palette";
-import { useReducedMotion } from "./reducedMotion";
 import type { BotAvatarProps } from "./types";
 
 import "./BotAvatar.css";

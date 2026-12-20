@@ -336,8 +336,8 @@ export function CredentialDialog(props: CredentialDialogProps) {
       }}
     >
       {/* Who asks, where the credential goes, and why. The full address
-          unfolds from the line that names the site; it is folded until the
-          reader asks, because the host already says where the site is. */}
+          unfolds from the line that names the site; it stays folded until the
+          reader asks, unless the request's host field names another site. */}
       <div class="credential__request">
         <BotAvatar
           name={props.botName}
@@ -356,8 +356,16 @@ export function CredentialDialog(props: CredentialDialogProps) {
                 class="credential__address"
                 summaryClass="credential__requester"
                 summary={requesterLine()}
+                defaultOpen={target()?.declaredHost != null}
               >
                 <p class="credential__address-url">{url()}</p>
+                <Show when={target()?.declaredHost}>
+                  {(host) => (
+                    <p class="credential__address-note" role="note">
+                      {t("chat.credential.hostMismatch", { host: host() })}
+                    </p>
+                  )}
+                </Show>
               </Disclosure>
             )}
           </Show>

@@ -1,6 +1,6 @@
 import type { Accessor, StoreSetter } from "solid-js";
 import { onCleanup, untrack } from "solid-js";
-import type { Account, AuthenticatorSetup, Commands, Session } from "@/shared/api";
+import type { Account, AuthenticatorSetup, Commands } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
 import type { SettingsState } from "../store";
 

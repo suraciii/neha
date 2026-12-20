@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { VaultEntry, VaultRequest } from "@/shared/api";
+import type { VaultEntry, VaultRequest, VaultSchema } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   structuredRequest,
@@ -182,10 +182,48 @@ describe("CredentialCard", () => {
     const trigger = control<HTMLElement>(dialog, ".credential__address summary");
     expect(fold.open).toBe(false);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(dialog.querySelector(".credential__address-note")).toBeNull();
     flush(() => fireEvent.click(trigger));
     expect(fold.open).toBe(true);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(control<HTMLElement>(dialog, ".credential__address-url").textContent).toBe(address);
+  });
+
+  it("unfolds the address and notes a host field that names another site", () => {
+    const schema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "url", title: "Site", type: "string", format: "uri" },
+        { key: "host", title: "Host", type: "string", format: null },
+        { key: "username", title: "Username", type: "string", format: null },
+        { key: "password", title: "Password", type: "string", format: null, "x-secret": true },
+      ],
+      required: ["username", "password"],
+    };
+    const address = "https://cloud.example.com/login";
+    const request = structuredRequest({
+      request: "v-conflict",
+      name: "cloud-login",
+      label: "Customer portal",
+      template: "login",
+      schema,
+      defaults: { url: address, host: "cloud.evil.example", username: "" },
+    });
+    const dialog = openDialog(card(request));
+
+    // The address names the site; the mismatched host field unfolds it right
+    // away and says why both names are shown.
+    expect(control<HTMLElement>(dialog, ".credential__requester").textContent).toBe(
+      "Scout wants to sign in to cloud.example.com",
+    );
+    const fold = control<HTMLDetailsElement>(dialog, "details.credential__address");
+    expect(fold.open).toBe(true);
+    expect(control<HTMLElement>(dialog, ".credential__address-url").textContent).toBe(address);
+    const note = control<HTMLElement>(dialog, ".credential__address-note");
+    expect(note.getAttribute("role")).toBe("note");
+    expect(note.textContent).toBe(
+      "This request also names cloud.evil.example. Make sure the address is the one you expect.",
+    );
   });
 
   it("shows only the Bot and its purpose when the request names no site", () => {

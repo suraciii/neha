@@ -6,21 +6,21 @@ disable-model-invocation: true
 
 # Formal Verification (Neha)
 
-Pure-Rust exhaustive BFS state-space checkers live in `crates/neha-space/src/formal_models.rs` and run inside `just test` with zero external solver dependencies.
+Pure-Rust exhaustive BFS state-space checkers live in [`crates/neha-space/src/formal_models.rs`](../../../crates/neha-space/src/formal_models.rs) and run inside `just test` with zero external solver dependencies.
 
 ## Sync metadata
 
 - `sync_commit`: `a7b36ffb8414c507a245030e42067275c9b2c3b5`
-- Model implementation: `crates/neha-space/src/formal_models.rs`
+- Model implementation: [`crates/neha-space/src/formal_models.rs`](../../../crates/neha-space/src/formal_models.rs)
 - Covered production sources:
   - **Model 1 (Cluster Lease / Fencing / Watchdog / Supervisor Epoch & Purge Tombstone)**:
-    - `crates/neha-space/src/postgres/lease.rs`
-    - `crates/neha-space/src/postgres/cluster.rs`
-    - `crates/neha-supervisor-k8s/src/supervisor/`
+    - [`crates/neha-record-sql/src/postgres/lease.rs`](../../../crates/neha-record-sql/src/postgres/lease.rs)
+    - [`crates/neha-record-sql/src/postgres/cluster.rs`](../../../crates/neha-record-sql/src/postgres/cluster.rs)
+    - [`crates/neha-supervisor-k8s/src/supervisor/`](../../../crates/neha-supervisor-k8s/src/supervisor/)
   - **Model 2 (Board Task Claim Chain / Subagent Settlement / Cascade)**:
-    - `crates/neha-space/src/board/continuation.rs` (invoked directly via `continuation_steps` & `stays_blocked`)
-    - `crates/neha-space/src/board/reactor.rs`
-    - `crates/neha-space/src/state/task_chain.rs`
+    - [`crates/neha-space/src/board/continuation.rs`](../../../crates/neha-space/src/board/continuation.rs) (invoked directly via `continuation_steps` & `stays_blocked`)
+    - [`crates/neha-space/src/board/reactor.rs`](../../../crates/neha-space/src/board/reactor.rs)
+    - [`crates/neha-record/src/state/task_chain.rs`](../../../crates/neha-record/src/state/task_chain.rs)
 
 Before editing any covered file, check `git diff <sync_commit>..HEAD -- <covered files>`. When a covered contract changes, update `formal_models.rs` and bump `sync_commit` in the same PR.
 
@@ -49,5 +49,5 @@ cargo test --locked --all-features -p neha-space --lib formal_models -- --nocapt
 
 Whenever you modify a model or its covered production code, prove the checker still catches real bugs before trusting a green pass:
 
-1. **Falsify Model 1**: Temporarily weaken the `FOR SHARE` guard (`pg_guard_ok`) or `sup_purged` guard in `formal_models.rs`, run the command above, confirm it panics with a concrete step-by-step counterexample trace, then revert.
-2. **Falsify Model 2**: Temporarily comment out the `if snapshot.active_children > 0` guard in `crates/neha-space/src/board/continuation.rs`, run the command above, confirm `board_claim_chain_settlement_exhaustive_bfs` panics with a premature `Completed` counterexample trace, then revert cleanly.
+1. **Falsify Model 1**: Temporarily weaken the `FOR SHARE` guard (`pg_guard_ok`) or `sup_purged` guard in [`formal_models.rs`](../../../crates/neha-space/src/formal_models.rs), run the command above, confirm it panics with a concrete step-by-step counterexample trace, then revert.
+2. **Falsify Model 2**: Temporarily comment out the `if snapshot.active_children > 0` guard in [`crates/neha-space/src/board/continuation.rs`](../../../crates/neha-space/src/board/continuation.rs), run the command above, confirm `board_claim_chain_settlement_exhaustive_bfs` panics with a premature `Completed` counterexample trace, then revert cleanly.

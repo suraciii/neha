@@ -258,7 +258,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   // when it is still visible, otherwise on the list.
   createEffect(
     () => props.tasks,
-    (tasks, previous) => {
+    (_tasks, previous) => {
       if (previous === undefined || pendingFocus === null) return;
       const wanted = pendingFocus;
       pendingFocus = null;

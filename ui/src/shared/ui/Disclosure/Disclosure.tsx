@@ -34,7 +34,9 @@ export default function Disclosure(props: DisclosureProps) {
   const generatedId = createUniqueId();
   const rootId = () => props.id ?? generatedId;
   const contentId = () => `${rootId()}-content`;
-  const [innerOpen, setInnerOpen] = createSignal(props.defaultOpen ?? false);
+  // A writable memo: the disclosure follows its default until the reader
+  // toggles it, and a changed default resets it.
+  const [innerOpen, setInnerOpen] = createSignal(() => props.defaultOpen ?? false);
   const isOpen = () => props.open ?? innerOpen();
   let details: HTMLDetailsElement | undefined;
 

@@ -525,7 +525,7 @@ function isPathInside(parent, child) {
  * @param {import("./shell-context").ShellDeps} deps
  */
 function createIpc({ ctx, electron, lib }) {
-  const { dialog, ipcMain, protocol, session, shell, Notification } = electron;
+  const { dialog, ipcMain, session, shell, Notification } = electron;
   const { URL, fs, localComputerId, pairingWorkspace, path, randomBytes, selection } = lib;
   // Notifications the User has not dismissed yet; the operating system may
   // collect an object the main process no longer holds. The set is bounded so

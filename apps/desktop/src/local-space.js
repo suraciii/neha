@@ -245,7 +245,6 @@ function parseSessionCookie(header) {
  */
 function createLocalSpace({ ctx, electron, lib }) {
   const {
-    AbortSignal,
     URL,
     clearTimeout,
     cliInvocation,

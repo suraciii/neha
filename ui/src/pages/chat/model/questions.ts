@@ -1,7 +1,7 @@
 // Question Cards and their Space-recorded outcomes. The record owns expiry;
 // this page never starts a timer of its own.
 
-import type { QuestionDecision, QuestionInput, QuestionView, RecordEvent } from "@/shared/api";
+import type { QuestionDecision, QuestionView, RecordEvent } from "@/shared/api";
 import { compareSeq } from "@/shared/lib/primitives";
 
 export function questionRequested(event: RecordEvent): QuestionView | null {

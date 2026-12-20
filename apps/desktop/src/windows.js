@@ -21,18 +21,9 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * @param {import("./shell-context").ShellDeps} deps
  */
 module.exports = function createWindows({ ctx, electron, lib }) {
-  const {
-    BrowserWindow,
-    Notification,
-    WebContentsView,
-    app,
-    nativeTheme,
-    protocol,
-    session,
-    shell,
-  } = electron;
-  const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection, send, spaceKey } =
-    lib;
+  const { BrowserWindow, Notification, WebContentsView, app, nativeTheme, session, shell } =
+    electron;
+  const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
 
