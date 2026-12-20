@@ -159,6 +159,7 @@ export interface ShellContext {
   rootOrigin: string | null;
   rootActive: boolean;
   rootReturnKey: string | null;
+  launcherReturnKey: string | null;
   localOrigin: string | null | undefined;
   localUrl: string | null;
   localListening: string | null | undefined;

@@ -129,6 +129,7 @@ ctx.rootView = undefined;
 ctx.rootOrigin = null;
 ctx.rootActive = false;
 ctx.rootReturnKey = null;
+ctx.launcherReturnKey = null;
 ctx.localOrigin = undefined;
 ctx.localUrl = null;
 ctx.localListening = undefined;

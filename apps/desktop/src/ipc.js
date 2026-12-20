@@ -936,6 +936,29 @@ function createIpc({ ctx, electron, lib }) {
     return /** @type {{ message?: string }} */ (error)?.message || String(error);
   }
 
+  /**
+   * Starts the system-browser sign-in when the deployment asks for one, then
+   * saves the Space. Shared by the launcher and the Spaces picker so both wait
+   * on the same remote-login flow.
+   * @param {string} target
+   */
+  async function connectRemoteSpace(target) {
+    try {
+      const began = await ctx.beginRemoteConnect(target);
+      if (began.status === "waiting") {
+        return { ok: false, waiting: true, host: began.host };
+      }
+      if (began.status === "failed") {
+        return { ok: false, message: "the browser did not open" };
+      }
+      await ctx.addRemoteSpace(target, began.bootstrap);
+      return { ok: true };
+    } catch (error) {
+      ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
+      return { ok: false, message: messageOf(error) };
+    }
+  }
+
   function registerIpc() {
     ipcMain.handle(CHANNELS.hostedRoot, async (/** @type {IpcInvokeEvent} */ event) => {
       return ctx.rootForSender(event.sender)?.root ?? null;
@@ -993,23 +1016,9 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.connectRemote,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
         if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-        const target = String(url);
-        try {
-          // A Space whose root has no session signs in through the browser: the
-          // shell's own view cannot finish a cross-origin provider redirect.
-          const began = await ctx.beginRemoteConnect(target);
-          if (began.status === "waiting") {
-            return { ok: false, waiting: true, host: began.host };
-          }
-          if (began.status === "failed") {
-            return { ok: false, message: "the browser did not open" };
-          }
-          await ctx.addRemoteSpace(target, began.bootstrap);
-          return { ok: true };
-        } catch (error) {
-          ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
-          return { ok: false, message: messageOf(error) };
-        }
+        // A Space whose root has no session signs in through the browser: the
+        // shell's own view cannot finish a cross-origin provider redirect.
+        return connectRemoteSpace(String(url));
       },
     );
 
@@ -1100,14 +1109,12 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.spacesAdd,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
         if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-        try {
-          await ctx.addRemoteSpace(String(url));
+        const result = await connectRemoteSpace(String(url));
+        if (result.ok) {
           ctx.closePicker();
           ctx.installMenu();
-          return { ok: true };
-        } catch (error) {
-          return { ok: false, message: messageOf(error) };
         }
+        return result;
       },
     );
 

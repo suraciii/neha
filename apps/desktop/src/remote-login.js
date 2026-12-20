@@ -212,6 +212,10 @@ module.exports = function createRemoteLogin({
     if (state.status !== "waiting") return;
     try {
       await ctx.addRemoteSpace(state.target, state.bootstrap);
+      // A picker opened over a Space stays on top while it is open; closing it
+      // here shows the Space the browser sign-in just added.
+      ctx.closePicker?.();
+      ctx.installMenu?.();
       settle(state, { status: "approved" });
     } catch (error) {
       settle(state, {

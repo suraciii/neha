@@ -1870,6 +1870,48 @@ describe("DesktopLauncher", () => {
     }
   });
 
+  it("returns to the Space that opened Remote Access without flashing the chooser", async () => {
+    history.replaceState({}, "", "/?remote-access=1&return=https%3A%2F%2Facme.example");
+    const shell = remoteBridges({}, [local, acme]);
+    let resolveOpen!: () => void;
+    shell.open.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, t("common.back"))));
+    expect(shell.open).toHaveBeenCalledWith("https://acme.example");
+    // The chooser stays out of the way while the shell switches views.
+    expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy();
+    expect(view.container.querySelector(".desktop__nav-row")).toBeNull();
+
+    resolveOpen();
+    await Promise.resolve();
+    expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy();
+  });
+
+  it("falls back to the chooser when the Space that opened Remote Access cannot open", async () => {
+    history.replaceState({}, "", "/?remote-access=1&return=local");
+    const shell = remoteBridges({}, [local]);
+    shell.open.mockRejectedValueOnce(new Error("that Space is gone"));
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, t("common.back"))));
+    await waitFor(() => expect(view.container.querySelector(".desktop__remote-access")).toBeNull());
+    expect(shell.open).toHaveBeenCalledWith("local");
+    expect(window.location.search).toBe("");
+    await waitFor(() => expect(view.container.querySelector(".desktop__nav-row")).toBeTruthy());
+  });
+
   it("disables Remote Access even when an invalid draft port was typed before toggling off", async () => {
     const shell = remoteBridges({
       enabled: true,

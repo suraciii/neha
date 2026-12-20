@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
+import type { DesktopUpdaterBridge, RemoteLoginOutcome, SpaceEntry } from "@/shared/desktop";
 import { setLocale, t } from "@/shared/i18n";
 import SpacesMenu from "./SpacesMenu";
 
@@ -56,6 +56,22 @@ function picker(listed: SpaceEntry[] = spaces) {
   return api;
 }
 
+// The trusted launcher bridge the picker shares with the launcher page.
+function launcher() {
+  const waitRemoteLogin = vi.fn<() => Promise<RemoteLoginOutcome>>();
+  const cancelRemoteLogin = vi.fn<() => Promise<RemoteLoginOutcome>>();
+  waitRemoteLogin.mockResolvedValue({ status: "approved" });
+  cancelRemoteLogin.mockResolvedValue({ status: "cancelled" });
+  (window as Window).nehaDesktop = {
+    chooseLocal: vi.fn().mockResolvedValue({ ok: true }),
+    connectRemote: vi.fn().mockResolvedValue({ ok: true }),
+    waitRemoteLogin,
+    cancelRemoteLogin,
+    platform: "linux",
+  };
+  return { waitRemoteLogin, cancelRemoteLogin };
+}
+
 function rows(view: ReturnType<typeof render>): HTMLButtonElement[] {
   return Array.from(view.container.querySelectorAll<HTMLButtonElement>(".spacelist__open"));
 }
@@ -77,6 +93,7 @@ function button(view: ReturnType<typeof render>, text: string): HTMLButtonElemen
 afterEach(() => {
   cleanup();
   delete (window as { nehaSpaces?: unknown }).nehaSpaces;
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   delete window.nehaUpdater;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
@@ -349,6 +366,122 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(button(view, "Connect")));
 
     await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
+  });
+
+  it("waits in the browser for a remote Space sign-in and keeps the address on Escape", async () => {
+    const api = picker();
+    api.add.mockResolvedValue({ ok: false, waiting: true, host: "acme.example" });
+    let resolveWait!: (outcome: RemoteLoginOutcome) => void;
+    const wait = new Promise<RemoteLoginOutcome>((resolve) => {
+      resolveWait = resolve;
+    });
+    const shell = launcher();
+    shell.waitRemoteLogin.mockImplementation(() => wait);
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__waiting")?.textContent).toBe(
+        "Continue in your browser",
+      ),
+    );
+    expect(view.container.querySelector(".spaces__waiting-host")?.textContent).toBe("acme.example");
+    expect(view.container.querySelector(".spaces__waiting-hint")?.textContent).toBe(
+      t("spaces.add.waitingHint"),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Cancel")));
+    expect(api.add).toHaveBeenCalledWith("https://acme.example");
+    expect(api.close).not.toHaveBeenCalled();
+
+    // The first Escape cancels only the browser wait and keeps the address.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".spaces__waiting")).toBeNull());
+    expect(shell.cancelRemoteLogin).toHaveBeenCalledTimes(1);
+    expect(api.close).not.toHaveBeenCalled();
+    expect(view.container.querySelector<HTMLInputElement>('input[name="space_url"]')?.value).toBe(
+      "https://acme.example",
+    );
+
+    // A late refusal from the cancelled wait must not return as an error.
+    resolveWait({ status: "denied" });
+    await waitFor(() => expect(shell.waitRemoteLogin).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("reports a refused browser sign-in in the picker", async () => {
+    const api = picker();
+    api.add.mockResolvedValue({ ok: false, waiting: true, host: "acme.example" });
+    const shell = launcher();
+    shell.waitRemoteLogin.mockResolvedValue({ status: "denied" });
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "That sign-in was declined. Connect again to retry.",
+      ),
+    );
+    expect(view.container.querySelector(".spaces__waiting")).toBeNull();
+    expect(view.container.querySelector<HTMLInputElement>('input[name="space_url"]')?.value).toBe(
+      "https://acme.example",
+    );
+  });
+
+  it("leaves an approved browser sign-in for the shell to open", async () => {
+    const api = picker();
+    api.add.mockResolvedValue({ ok: false, waiting: true, host: "acme.example" });
+    const shell = launcher();
+    shell.waitRemoteLogin.mockResolvedValue({ status: "approved" });
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__waiting")?.textContent).toBe(
+        "Continue in your browser",
+      ),
+    );
+    await Promise.resolve();
+    expect(shell.cancelRemoteLogin).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("cancels an open browser wait when the picker closes", async () => {
+    const api = picker();
+    api.add.mockResolvedValue({ ok: false, waiting: true, host: "acme.example" });
+    const shell = launcher();
+    shell.waitRemoteLogin.mockImplementation(() => new Promise(() => {}));
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__waiting")?.textContent).toBe(
+        "Continue in your browser",
+      ),
+    );
+
+    flush(() => fireEvent.click(action(view, t("spaces.close"))));
+    expect(api.close).toHaveBeenCalledTimes(1);
+    expect(shell.cancelRemoteLogin).toHaveBeenCalledTimes(1);
   });
 
   it("shares the desktop update foot on the trusted picker", async () => {
