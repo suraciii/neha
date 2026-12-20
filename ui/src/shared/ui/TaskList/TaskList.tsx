@@ -7,7 +7,6 @@ import {
   taskFilterAssignees,
   taskFilterTags,
   taskMatchesFilter,
-  taskTitle,
 } from "@/shared/lib/domain";
 import Badge from "@/shared/ui/Badge";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -42,6 +41,12 @@ export default function TaskList(props: TaskListProps) {
       taskMatchesFilter(task, { tags: selectedTags(), assignee: assignee() }),
     ),
   );
+  // A missing Thread preview keeps a neutral name; the internal Task ID is
+  // never shown as a title or an accessible name.
+  const titleOf = (task: TaskView): string => {
+    const preview = titles()[task.root_message] ?? titles()[task.thread];
+    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+  };
   const grouped = createMemo(() =>
     TASK_STATES.map((state) => ({
       state,
@@ -130,14 +135,14 @@ export default function TaskList(props: TaskListProps) {
                       <button
                         class="task-list__row"
                         type="button"
-                        aria-label={t("task.open", { title: taskTitle(task, titles()) })}
+                        aria-label={t("task.open", { title: titleOf(task) })}
                         onClick={() => props.onOpen(task)}
                       >
                         <span class="task-list__row-heading">
                           <span
                             class={`task-list__state-mark task-list__state-mark--${task.state}`}
                           />
-                          <span class="task-list__title">{taskTitle(task, titles())}</span>
+                          <span class="task-list__title">{titleOf(task)}</span>
                         </span>
                         <span class="task-list__meta">
                           <span>

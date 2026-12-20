@@ -1,0 +1,1393 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
+import type {
+  BoardView,
+  BotTombstone,
+  FileSummary,
+  Group,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
+import { locale, t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computers";
+import {
+  canReadBoard,
+  type TaskSourceKind,
+  type TaskTarget,
+  taskExecutor,
+} from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
+import { plainPreview } from "@/shared/lib/format";
+import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import PageViewer from "@/shared/ui/PageViewer";
+import { LoadingState } from "@/shared/ui/Spinner";
+import StatePill, { type PillState } from "@/shared/ui/StatePill";
+import TaskFormSheet from "@/shared/ui/TaskFormSheet";
+import { boardCommandError } from "../model/errors";
+import type { TaskDialogProps } from "../model/taskDialog";
+import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
+import TaskThread from "./TaskThread";
+import "./TaskDialog.css";
+
+interface TrailEntry {
+  target: TaskTarget;
+  // Where the reader was reading in this Target before following a relation.
+  scroll: number;
+  // The Task link the reader followed out of this Target, to focus on return.
+  focusTask?: string;
+}
+
+// One Task card over whichever list the reader came from. The dialog owns its
+// own related-Task trail, page layer, reply drafts, and action controls; the
+// shell owns opening, closing, and the one history step for the root Task.
+export default function TaskDialog(props: TaskDialogProps) {
+  const titleId = createUniqueId();
+  const menuId = createUniqueId();
+
+  const [trail, setTrail] = createSignal<TrailEntry[]>([{ target: props.target, scroll: 0 }]);
+  const [tasks, setTasks] = createSignal<TaskView[]>([]);
+  const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
+  const [tasksError, setTasksError] = createSignal<string | null>(null);
+  const [task, setTask] = createSignal<TaskView | null>(initialSnapshot());
+  const [readError, setReadError] = createSignal<string | null>(null);
+  const [containerLost, setContainerLost] = createSignal(false);
+  const [verifiedBoard, setVerifiedBoard] = createSignal<{
+    container: string;
+    board: BoardView;
+  } | null>(null);
+  const [verificationError, setVerificationError] = createSignal<{
+    container: string;
+    message: string;
+  } | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [taskBusy, setTaskBusy] = createSignal(false);
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [cancelArmed, setCancelArmed] = createSignal(false);
+  const [page, setPage] = createSignal<string | null>(null);
+  const [refreshTick, setRefreshTick] = createSignal(0);
+  const [threadRefresh, setThreadRefresh] = createSignal(0);
+  const [retryNonce, setRetryNonce] = createSignal(0);
+
+  // Plain reply drafts live per account, source, and Thread for this dialog's
+  // lifetime. They never hold Card answers or credentials.
+  const drafts = new Map<string, string>();
+  const [draftVersion, setDraftVersion] = createSignal(0);
+  const [sendingKeys, setSendingKeys] = createSignal<Record<string, boolean>>({});
+  const [sendErrors, setSendErrors] = createSignal<Record<string, string>>({});
+
+  let taskGeneration = 0;
+  let tasksGeneration = 0;
+  let titlesGeneration = 0;
+  let filesGeneration = 0;
+  let verificationGeneration = 0;
+  let shownTaskKey = "";
+  let shownContainerKey = "";
+  let lastRootKey = taskTargetKey(props.target);
+  let initialTaskConsumed = false;
+  let suppressBackdrop = false;
+  let panelEl: HTMLDivElement | undefined;
+  let scrollEl: HTMLDivElement | undefined;
+  let moreTrigger: HTMLButtonElement | undefined;
+  let replyInput: HTMLTextAreaElement | undefined;
+  let pageTrigger: HTMLElement | null = null;
+  let pendingRestore: { targetKey: string; taskId: string; scroll: number } | null = null;
+  let suppressCloseClick = false;
+
+  const currentEntry = () => trail().at(-1) ?? { target: props.target, scroll: 0 };
+  const currentTarget = () => currentEntry().target;
+  const containerId = () => currentTarget().container;
+  const currentContainer = createMemo(() => currentTarget().container);
+
+  const listedBoard = () => props.boards.find((known) => known.board === containerId()) ?? null;
+  const listedGroup = () => props.groups.find((known) => known.id === containerId()) ?? null;
+  const fetchedBoard = () => {
+    const known = verifiedBoard();
+    return known !== null && known.container === containerId() ? known.board : null;
+  };
+
+  // A Task's source list may not be loaded yet (for example All Tasks opened
+  // while board_list failed). Resolve the container from the live lists first,
+  // then from a verified board_show answer, and never trust the initial kind.
+  const resolveContainer = ():
+    | { kind: "board"; board: BoardView }
+    | { kind: "group"; group: Group }
+    | { kind: "verifying" }
+    | { kind: "missing"; error: string } => {
+    const boardNow = listedBoard();
+    if (boardNow !== null) return { kind: "board", board: boardNow };
+    const groupNow = listedGroup();
+    if (groupNow !== null) return { kind: "group", group: groupNow };
+    const fetched = fetchedBoard();
+    if (fetched !== null) return { kind: "board", board: fetched };
+    const failed = verificationError();
+    if (failed !== null && failed.container === containerId()) {
+      return { kind: "missing", error: failed.message };
+    }
+    return { kind: "verifying" };
+  };
+  const board = (): BoardView | null => {
+    const resolved = resolveContainer();
+    return resolved.kind === "board" ? resolved.board : null;
+  };
+  const group = (): Group | null => {
+    const resolved = resolveContainer();
+    return resolved.kind === "group" ? resolved.group : null;
+  };
+  const resolvedKind = (): TaskSourceKind | null => {
+    const resolved = resolveContainer();
+    return resolved.kind === "board" || resolved.kind === "group" ? resolved.kind : null;
+  };
+  const kind = (): TaskSourceKind => resolvedKind() ?? currentTarget().kind;
+  const resolvedTarget = (): TaskTarget => {
+    const target = currentTarget();
+    const kindNow = resolvedKind();
+    return kindNow === null || kindNow === target.kind ? target : { ...target, kind: kindNow };
+  };
+  const containerReady = () => {
+    const resolved = resolveContainer();
+    if (resolved.kind === "board") return canReadBoard(resolved.board, props.account);
+    return resolved.kind === "group";
+  };
+  const containerName = () => {
+    const resolved = resolveContainer();
+    if (resolved.kind === "board") return resolved.board.name;
+    if (resolved.kind === "group") return resolved.group.name;
+    return "";
+  };
+  const containerArchived = () => {
+    const resolved = resolveContainer();
+    return resolved.kind === "board" && resolved.board.archived === true;
+  };
+  const deletedBots = (): BotTombstone[] => {
+    const resolved = resolveContainer();
+    if (resolved.kind === "board") return resolved.board.deleted_bots ?? [];
+    if (resolved.kind === "group") return resolved.group.deleted_bots ?? [];
+    return [];
+  };
+  const containerError = () => {
+    const resolved = resolveContainer();
+    if (resolved.kind === "board") {
+      return canReadBoard(resolved.board, props.account) ? null : t("boards.dialog.unavailable");
+    }
+    if (resolved.kind === "group") return null;
+    if (resolved.kind === "missing") return resolved.error;
+    return null;
+  };
+  const boardsForPages = () => {
+    const resolved = resolveContainer();
+    if (resolved.kind !== "board") return props.boards;
+    if (props.boards.some((known) => known.board === resolved.board.board)) return props.boards;
+    return [...props.boards, resolved.board];
+  };
+  const blockingError = () => {
+    const missing = containerError();
+    if (missing !== null) return missing;
+    if (readError() !== null) return readError();
+    if (containerLost()) return t("boards.dialog.unavailable");
+    return null;
+  };
+
+  const shownTask = () => {
+    if (!containerReady() || readError() !== null || containerLost()) return null;
+    const current = task();
+    const target = currentTarget();
+    if (current !== null && current.task === target.task && current.group === target.container) {
+      return current;
+    }
+    return snapshotFor(target);
+  };
+  const permissions = createMemo(() => {
+    const current = shownTask();
+    const kindNow = resolvedKind();
+    if (current === null || kindNow === null || !containerReady()) return null;
+    const executor = taskExecutor(current);
+    const activeBot = executor === null ? undefined : props.bots.find((bot) => bot.id === executor);
+    return taskPermissions({
+      kind: kindNow,
+      board: board(),
+      group: group(),
+      task: current,
+      account: props.account,
+      botOwner: activeBot?.owner ?? null,
+    });
+  });
+
+  function initialSnapshot(): TaskView | null {
+    const initial = props.initialTask;
+    if (
+      initial !== null &&
+      initial !== undefined &&
+      initial.task === props.target.task &&
+      initial.group === props.target.container
+    ) {
+      return initial;
+    }
+    return null;
+  }
+
+  function snapshotFor(target: TaskTarget): TaskView | null {
+    const initial = props.initialTask;
+    if (
+      !initialTaskConsumed &&
+      initial !== null &&
+      initial !== undefined &&
+      initial.task === target.task &&
+      initial.group === target.container
+    ) {
+      return initial;
+    }
+    return (
+      tasks().find((known) => known.task === target.task && known.group === target.container) ??
+      null
+    );
+  }
+
+  function titleForTarget(target: TaskTarget): string {
+    const current = shownTask();
+    const list = titles();
+    if (current !== null && current.task === target.task && current.group === target.container) {
+      const preview = list[current.root_message] ?? list[current.thread];
+      if (preview !== undefined && preview.trim() !== "") return preview;
+    }
+    const known = tasks().find(
+      (entry) => entry.task === target.task && entry.group === target.container,
+    );
+    const preview = list[known?.root_message ?? target.thread] ?? list[target.thread];
+    if (preview !== undefined && preview.trim() !== "") return preview;
+    if (taskTargetKey(target) === taskTargetKey(props.target)) {
+      const initial = props.initialTitle?.trim();
+      if (initial !== undefined && initial !== "") return initial;
+    }
+    return "";
+  }
+  const heroTitle = () => titleForTarget(currentTarget()) || t("boards.task.untitled");
+
+  function userName(id: string | null | undefined): string {
+    if (id === null || id === undefined) return t("group.member");
+    return props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
+  }
+
+  function botIdentity() {
+    const current = shownTask();
+    if (current === null) return null;
+    const id = taskExecutor(current);
+    if (id === null) return { name: t("task.unassigned"), picture: null, known: false };
+    const known = props.bots.find((bot) => bot.id === id);
+    if (known !== undefined) {
+      return {
+        name: botDisplayName(known, props.bots, []),
+        picture: known.picture,
+        known: true,
+      };
+    }
+    const deleted = deletedBots().find((bot) => bot.bot === id);
+    return {
+      name: deleted
+        ? t("group.botDeleted", { name: deleted.name })
+        : t("boards.task.botUnavailable"),
+      picture: null,
+      known: false,
+    };
+  }
+
+  function taskPillState(state: TaskView["state"]): PillState {
+    switch (state) {
+      case "blocked":
+        return "attention";
+      case "claimed":
+      case "completed":
+        return "connected";
+      case "failed":
+        return "failed";
+      default:
+        return "idle";
+    }
+  }
+
+  async function loadTask(target: TaskTarget, current: number, commands = props.commands) {
+    initialTaskConsumed = true;
+    try {
+      const answer = await commands.command("task_show", { task: target.task });
+      if (current !== taskGeneration) return;
+      if (untrack(() => taskTargetKey(currentTarget())) !== taskTargetKey(target)) return;
+      if (
+        !untrack(() => containerReady()) ||
+        answer.task !== target.task ||
+        answer.group !== target.container
+      ) {
+        setTask(null);
+        setReadError(t("boards.dialog.unavailable"));
+        return;
+      }
+      setTask(answer);
+      setReadError(null);
+      setContainerLost(false);
+    } catch (reason) {
+      if (current !== taskGeneration) return;
+      if (untrack(() => taskTargetKey(currentTarget())) !== taskTargetKey(target)) return;
+      setTask(null);
+      setReadError(messageFor(reason));
+    }
+  }
+
+  async function loadTasks(kindNow: TaskSourceKind, id: string, commands = props.commands) {
+    const current = ++tasksGeneration;
+    try {
+      const answer =
+        kindNow === "board"
+          ? await commands.command("task_list", { board: id })
+          : await commands.command("task_list", { group: id });
+      if (current !== tasksGeneration) return;
+      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return;
+      setTasks(Array.isArray(answer) ? (answer as TaskView[]) : []);
+      setTasksError(null);
+    } catch {
+      if (current !== tasksGeneration) return;
+      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return;
+      setTasks([]);
+      setTasksError(t("boards.dialog.tasksUnavailable"));
+    }
+  }
+
+  async function loadTitles(id: string, commands = props.commands) {
+    const current = ++titlesGeneration;
+    try {
+      const rows = await commands.command("group_threads_list", { group: id });
+      if (current !== titlesGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      const next: Record<string, string> = {};
+      for (const summary of Array.isArray(rows) ? (rows as ThreadSummary[]) : []) {
+        const preview = plainPreview(summary.thread.preview ?? "");
+        if (preview.trim() !== "") next[summary.thread.id] = preview;
+      }
+      setTitles(next);
+    } catch {
+      // Thread previews only name Tasks; the card keeps its neutral fallback.
+    }
+  }
+
+  async function loadFiles(id: string, commands = props.commands) {
+    const current = ++filesGeneration;
+    try {
+      const rows = await commands.command("file_list", { chat: id });
+      if (current !== filesGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      setFiles(
+        Object.fromEntries(
+          (Array.isArray(rows) ? rows : []).map((file) => [file.id, file] as const),
+        ),
+      );
+    } catch {
+      if (current !== filesGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      setFiles({});
+    }
+  }
+
+  // A different root Task (a new open while the dialog stays mounted) resets
+  // the internal reading state, page layer, menu, and edit form.
+  createEffect(
+    () => ({ key: taskTargetKey(props.target), target: props.target }),
+    ({ key, target }) => {
+      if (key === lastRootKey) return;
+      lastRootKey = key;
+      pendingRestore = null;
+      taskGeneration += 1;
+      tasksGeneration += 1;
+      titlesGeneration += 1;
+      filesGeneration += 1;
+      shownTaskKey = "";
+      shownContainerKey = "";
+      initialTaskConsumed = false;
+      setTrail([{ target, scroll: 0 }]);
+      setPage(null);
+      pageTrigger = null;
+      setMenuOpen(false);
+      setEditing(false);
+      setCancelArmed(false);
+      setTask(null);
+      setReadError(null);
+      setContainerLost(false);
+      setActionError(null);
+      setTaskBusy(false);
+      setTasks([]);
+      setTitles({});
+      setFiles({});
+      setTasksError(null);
+      drafts.clear();
+      setDraftVersion((value) => value + 1);
+      setSendingKeys({});
+      setSendErrors({});
+      setRefreshTick((value) => value + 1);
+      setThreadRefresh((value) => value + 1);
+      queueMicrotask(() => {
+        if (scrollEl) scrollEl.scrollTop = 0;
+        focusPanel();
+      });
+    },
+  );
+
+  // The container's readable Task list, previews, and Files. They are read
+  // once per container and refreshed with the record, never per Task.
+  createEffect(
+    () => ({
+      ready: containerReady(),
+      kindNow: kind(),
+      id: containerId(),
+      events: props.events(),
+      refresh: refreshTick(),
+      retry: retryNonce(),
+      commands: props.commands,
+    }),
+    ({ ready, kindNow, id, commands }) => {
+      if (!ready) {
+        tasksGeneration += 1;
+        titlesGeneration += 1;
+        filesGeneration += 1;
+        shownContainerKey = "";
+        setTasks([]);
+        setTitles({});
+        setFiles({});
+        setTasksError(null);
+        return;
+      }
+      const key = `${kindNow}\u0000${id}`;
+      if (key !== shownContainerKey) {
+        shownContainerKey = key;
+        setTasks([]);
+        setTitles({});
+        setFiles({});
+        setTasksError(null);
+      }
+      void loadTasks(kindNow, id, commands);
+      void loadTitles(id, commands);
+      void loadFiles(id, commands);
+    },
+  );
+
+  // The authoritative Task snapshot. A snapshot paints the first frame; the
+  // read that lands after it always wins, and a failed read clears the card
+  // rather than keeping stale content.
+  createEffect(
+    () => ({
+      target: currentTarget(),
+      ready: containerReady(),
+      unavailable: containerError() !== null,
+      events: props.events(),
+      refresh: refreshTick(),
+      retry: retryNonce(),
+      commands: props.commands,
+    }),
+    ({ target, ready, unavailable, commands }) => {
+      const key = taskTargetKey(target);
+      if (!ready) {
+        taskGeneration += 1;
+        setTask(null);
+        setReadError(null);
+        if (unavailable) setContainerLost(true);
+        return;
+      }
+      if (key !== shownTaskKey) {
+        shownTaskKey = key;
+        setTask(untrack(() => snapshotFor(target)));
+        setReadError(null);
+      }
+      const current = ++taskGeneration;
+      void loadTask(target, current, commands);
+    },
+  );
+
+  // When neither list knows the container yet, ask the Space whether it is a
+  // readable Board instead of trusting the initial TaskTarget.kind. The result
+  // is live state: late lists, record events, and Retry all resolve it again.
+  createEffect(
+    () => {
+      const container = currentContainer();
+      const boardNow = props.boards.find((known) => known.board === container) ?? null;
+      const groupNow = props.groups.find((known) => known.id === container) ?? null;
+      const account = props.account;
+      props.events();
+      retryNonce();
+      const commands = props.commands;
+      return {
+        container,
+        listedBoardNow: boardNow,
+        listedGroupNow: groupNow,
+        account,
+        commands,
+      };
+    },
+    ({ container, listedBoardNow, listedGroupNow, account, commands }) => {
+      const current = ++verificationGeneration;
+      if (listedBoardNow !== null || listedGroupNow !== null) {
+        setVerificationError(null);
+        setVerifiedBoard(null);
+        return;
+      }
+      setVerificationError(null);
+      void commands
+        .command("board_show", { board: container })
+        .then((answer) => {
+          if (current !== verificationGeneration) return;
+          const known = answer as BoardView | null | undefined;
+          if (
+            known === null ||
+            known === undefined ||
+            typeof known !== "object" ||
+            known.board !== container ||
+            !canReadBoard(known, account)
+          ) {
+            setVerifiedBoard(null);
+            setVerificationError({ container, message: t("boards.dialog.unavailable") });
+            return;
+          }
+          setVerifiedBoard({ container, board: known });
+          setVerificationError(null);
+        })
+        .catch(() => {
+          if (current !== verificationGeneration) return;
+          setVerifiedBoard(null);
+          setVerificationError({ container, message: t("boards.dialog.unavailable") });
+        });
+    },
+  );
+
+  onCleanup(() => {
+    taskGeneration += 1;
+    tasksGeneration += 1;
+    titlesGeneration += 1;
+    filesGeneration += 1;
+    verificationGeneration += 1;
+  });
+
+  function focusPanel() {
+    queueMicrotask(() => {
+      if (panelEl?.isConnected) panelEl.focus({ preventScroll: true });
+    });
+  }
+
+  function findTaskLink(taskId: string): HTMLButtonElement | null {
+    if (panelEl === undefined) return null;
+    for (const link of panelEl.querySelectorAll<HTMLButtonElement>(".task-dialog__task-link")) {
+      if (link.dataset.taskId === taskId) return link;
+    }
+    return null;
+  }
+
+  function handleThreadReady() {
+    const pending = pendingRestore;
+    if (pending === null) return;
+    if (untrack(() => taskTargetKey(currentTarget())) !== pending.targetKey) return;
+    pendingRestore = null;
+    if (scrollEl !== undefined) scrollEl.scrollTop = pending.scroll;
+    const row = findTaskLink(pending.taskId);
+    if (row !== null) row.focus({ preventScroll: true });
+    else focusPanel();
+  }
+
+  function openRelated(related: TaskView) {
+    const source = currentTarget();
+    if (related.task === source.task || related.group !== source.container) return;
+    const leavingKey = taskTargetKey(source);
+    const scroll = scrollEl?.scrollTop ?? 0;
+    pendingRestore = null;
+    setTrail((entries) => {
+      const last = entries.at(-1);
+      if (last === undefined || taskTargetKey(last.target) !== leavingKey) return entries;
+      return [
+        ...entries.slice(0, -1),
+        { ...last, scroll, focusTask: related.task },
+        {
+          target: {
+            container: source.container,
+            kind: resolvedKind() ?? source.kind,
+            task: related.task,
+            thread: related.thread,
+          },
+          scroll: 0,
+        },
+      ];
+    });
+    setPage(null);
+    pageTrigger = null;
+    setMenuOpen(false);
+    setEditing(false);
+    setCancelArmed(false);
+    setActionError(null);
+    setReadError(null);
+    setContainerLost(false);
+    setTaskBusy(false);
+    focusPanel();
+    queueMicrotask(() => {
+      if (scrollEl) scrollEl.scrollTop = 0;
+      focusPanel();
+    });
+  }
+
+  function popTrail() {
+    const entries = trail();
+    if (entries.length <= 1) return;
+    const leaving = entries[entries.length - 1];
+    const previous = entries[entries.length - 2];
+    if (leaving === undefined || previous === undefined) return;
+    pendingRestore = {
+      targetKey: taskTargetKey(previous.target),
+      taskId: leaving.target.task,
+      scroll: previous.scroll,
+    };
+    setTrail(entries.slice(0, -1));
+    setPage(null);
+    pageTrigger = null;
+    setMenuOpen(false);
+    setEditing(false);
+    setCancelArmed(false);
+    setActionError(null);
+    setReadError(null);
+    setContainerLost(false);
+    setTaskBusy(false);
+    focusPanel();
+  }
+
+  function openPage(pageId: string, trigger?: HTMLElement) {
+    if (page() !== null) {
+      setPage(pageId);
+      return;
+    }
+    const active = document.activeElement;
+    pageTrigger =
+      trigger ?? (active instanceof HTMLElement && panelEl?.contains(active) ? active : null);
+    setMenuOpen(false);
+    setPage(pageId);
+  }
+
+  function closePage() {
+    if (page() === null) return;
+    setPage(null);
+    const trigger = pageTrigger;
+    pageTrigger = null;
+    queueMicrotask(() => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      else if (panelEl?.isConnected) panelEl.focus({ preventScroll: true });
+    });
+  }
+
+  function closeMenu(reason: MenuCloseReason) {
+    if (reason === "outside" || reason === "select" || reason === "tab") {
+      suppressBackdrop = true;
+      queueMicrotask(() => {
+        suppressBackdrop = false;
+      });
+    }
+    setMenuOpen(false);
+  }
+
+  function handleBackdrop(): boolean {
+    if (suppressBackdrop) {
+      suppressBackdrop = false;
+      return false;
+    }
+    if (page() !== null) {
+      closePage();
+      return false;
+    }
+    if (menuOpen()) {
+      setMenuOpen(false);
+      return false;
+    }
+    return true;
+  }
+
+  function handleEscape(): boolean {
+    if (page() !== null) {
+      closePage();
+      return false;
+    }
+    if (menuOpen()) {
+      setMenuOpen(false);
+      return false;
+    }
+    return true;
+  }
+
+  function requestClose() {
+    if (page() !== null) {
+      closePage();
+      return;
+    }
+    if (menuOpen()) {
+      setMenuOpen(false);
+      return;
+    }
+    props.onClose();
+  }
+
+  function closeControl() {
+    if (suppressCloseClick) {
+      suppressCloseClick = false;
+      if (menuOpen()) setMenuOpen(false);
+      return;
+    }
+    if (page() !== null) {
+      closePage();
+      return;
+    }
+    if (menuOpen()) {
+      setMenuOpen(false);
+      return;
+    }
+    props.onClose();
+  }
+
+  function handleBack(): boolean {
+    if (menuOpen()) {
+      setMenuOpen(false);
+      return true;
+    }
+    if (page() !== null) {
+      closePage();
+      return true;
+    }
+    if (editing()) {
+      setEditing(false);
+      return true;
+    }
+    if (trail().length > 1) {
+      popTrail();
+      return true;
+    }
+    return false;
+  }
+
+  createEffect(
+    () => props.onRegisterBack,
+    (register) => {
+      if (register) register(handleBack);
+    },
+  );
+
+  // A press on the close control while the More menu is open closes only the
+  // menu. The listener sits at the capture phase before the menu's own
+  // outside-press dismiss, so the following click can tell which press it was.
+  onSettled(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        menuOpen() &&
+        target instanceof Element &&
+        target.closest(".task-dialog__close") !== null
+      ) {
+        suppressCloseClick = true;
+        return;
+      }
+      suppressCloseClick = false;
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  });
+
+  function transactionError(reason: unknown): string {
+    return kind() === "board" ? boardCommandError(reason) : messageFor(reason);
+  }
+
+  function refreshAfterAction(target: TaskTarget) {
+    setThreadRefresh((value) => value + 1);
+    setRefreshTick((value) => value + 1);
+    props.onTaskChanged?.(target);
+  }
+
+  async function stopRun(): Promise<void> {
+    const current = shownTask();
+    if (current === null || current.active_run === null || taskBusy()) return;
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
+    const run = current.active_run;
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("run_stop", { run });
+      if (taskTargetKey(currentTarget()) !== key) return;
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function cancelTask(): Promise<void> {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("task_cancel", { task: current.task });
+      if (taskTargetKey(currentTarget()) !== key) return;
+      setCancelArmed(false);
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function reopenTask(): Promise<void> {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("task_reopen", { task: current.task });
+      if (taskTargetKey(currentTarget()) !== key) return;
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  function handleThreadChanged() {
+    setRefreshTick((value) => value + 1);
+    props.onTaskChanged?.(resolvedTarget());
+  }
+
+  function onFormSaved() {
+    setEditing(false);
+    refreshAfterAction(resolvedTarget());
+  }
+
+  const draftKey = () => taskDraftKey(props.account.id, currentTarget());
+  const draftValue = () => {
+    draftVersion();
+    return drafts.get(draftKey()) ?? "";
+  };
+  const sending = () => sendingKeys()[draftKey()] === true;
+  const sendError = () => sendErrors()[draftKey()] ?? null;
+
+  function writeDraft(value: string) {
+    const key = draftKey();
+    drafts.set(key, value);
+    setDraftVersion((version) => version + 1);
+    if (sendErrors()[key] !== undefined) {
+      const next = { ...sendErrors() };
+      delete next[key];
+      setSendErrors(next);
+    }
+  }
+
+  function usePrompt(text: string) {
+    if (permissions()?.canPost !== true || sending()) return;
+    const current = drafts.get(draftKey()) ?? "";
+    const next = current.trim() === "" ? text : `${current.trimEnd()}\n${text}`;
+    writeDraft(next);
+    replyInput?.focus();
+    queueMicrotask(() => {
+      if (!replyInput) return;
+      const end = next.length;
+      replyInput.setSelectionRange(end, end);
+    });
+  }
+
+  const promptAction = () =>
+    permissions()?.canPost === true && !sending() ? usePrompt : undefined;
+
+  async function sendReply(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const target = resolvedTarget();
+    const key = taskDraftKey(props.account.id, currentTarget());
+    const raw = drafts.get(key) ?? "";
+    const text = raw.trim();
+    if (
+      text === "" ||
+      sendingKeys()[key] === true ||
+      permissions()?.canPost !== true ||
+      shownTask() === null
+    ) {
+      return;
+    }
+    setSendingKeys((keys) => ({ ...keys, [key]: true }));
+    if (sendErrors()[key] !== undefined) {
+      const next = { ...sendErrors() };
+      delete next[key];
+      setSendErrors(next);
+    }
+    try {
+      await props.commands.command("message_send", {
+        chat: target.container,
+        text,
+        reply_to: target.thread,
+        locale: locale(),
+      });
+      // Only the sent draft goes; a reply receipt that lands after the reader
+      // opened another Task never clears that Task's input.
+      if ((drafts.get(key) ?? "") === raw) {
+        drafts.delete(key);
+        setDraftVersion((version) => version + 1);
+      }
+      if (taskDraftKey(props.account.id, currentTarget()) === key) {
+        setThreadRefresh((value) => value + 1);
+        setRefreshTick((value) => value + 1);
+      }
+      props.onTaskChanged?.(target);
+    } catch (reason) {
+      setSendErrors((errors) => ({ ...errors, [key]: messageFor(reason) }));
+    } finally {
+      setSendingKeys((keys) => {
+        if (keys[key] !== true) return keys;
+        const next = { ...keys };
+        delete next[key];
+        return next;
+      });
+    }
+  }
+
+  const backLabel = () => {
+    const entries = trail();
+    if (entries.length < 2) return t("boards.dialog.back");
+    if (blockingError() !== null) return t("boards.dialog.back");
+    const previousTarget = entries[entries.length - 2]?.target;
+    if (previousTarget === undefined) return t("boards.dialog.back");
+    const previous = titleForTarget(previousTarget);
+    return previous === ""
+      ? t("boards.dialog.back")
+      : t("boards.dialog.backTo", { title: previous });
+  };
+
+  function menuItems(): Array<{
+    id: string;
+    label: string;
+    icon: IconName;
+    danger?: boolean;
+    disabled?: boolean;
+    onSelect: () => void;
+  }> {
+    const current = shownTask();
+    const policy = permissions();
+    const items: Array<{
+      id: string;
+      label: string;
+      icon: IconName;
+      danger?: boolean;
+      disabled?: boolean;
+      onSelect: () => void;
+    }> = [
+      {
+        id: "open-source",
+        label:
+          kind() === "board" ? t("boards.dialog.viewInBoard") : t("boards.dialog.openGroupThread"),
+        icon: kind() === "board" ? "kanban" : "users",
+        onSelect: () => props.onOpenSource(resolvedTarget()),
+      },
+    ];
+    if (current === null || policy === null) return items;
+    if (policy.canManageTask) {
+      items.push({
+        id: "edit",
+        label: t("task.edit"),
+        icon: "edit",
+        disabled: taskBusy(),
+        onSelect: () => setEditing(true),
+      });
+    }
+    if (policy.canStop) {
+      items.push({
+        id: "stop",
+        label: t("chat.stop"),
+        icon: "stop",
+        disabled: taskBusy(),
+        onSelect: () => void stopRun(),
+      });
+    }
+    if (policy.canReopen) {
+      items.push({
+        id: current.state === "failed" ? "retry" : "reopen",
+        label: current.state === "failed" ? t("task.retry") : t("task.reopen"),
+        icon: "repeat",
+        disabled: taskBusy(),
+        onSelect: () => void reopenTask(),
+      });
+    }
+    if (policy.canCancel) {
+      items.push({
+        id: "cancel",
+        label: t("task.cancel"),
+        icon: "trash",
+        danger: true,
+        disabled: taskBusy(),
+        onSelect: () => setCancelArmed(true),
+      });
+    }
+    return items;
+  }
+
+  const canCompose = () =>
+    shownTask() !== null && permissions() !== null && blockingError() === null;
+
+  const moreLabel = () =>
+    t("boards.more", {
+      name: blockingError() !== null ? t("boards.dialog.unavailableTitle") : heroTitle(),
+    });
+
+  const outsideFilter = () => {
+    if (blockingError() !== null || shownTask() === null) return false;
+    return props.outsideFilter?.(currentTarget().task) === true;
+  };
+
+  function retryBlocking() {
+    setRetryNonce((value) => value + 1);
+  }
+
+  function retryTasks() {
+    setTasksError(null);
+    setRefreshTick((value) => value + 1);
+  }
+
+  const byline = () => (
+    <Show when={shownTask()}>
+      {(current) => (
+        <div class="task-dialog__byline">
+          <span class="task-dialog__who">
+            <Show when={botIdentity()}>
+              {(bot) => (
+                <Show when={bot().known}>
+                  <BotAvatar
+                    name={bot().name}
+                    picture={bot().picture}
+                    state="idle"
+                    size="sm"
+                    showDot={false}
+                  />
+                </Show>
+              )}
+            </Show>
+            <span class="task-dialog__bot">{botIdentity()?.name ?? t("task.unassigned")}</span>
+          </span>
+          <StatePill
+            state={taskPillState(current().state)}
+            label={t(`task.state.${current().state}`)}
+          />
+          <For each={current().tags}>{(tag) => <Badge class="task-dialog__tag">{tag}</Badge>}</For>
+          <Show when={!props.soloLocal}>
+            <span class="task-dialog__meta">
+              {t("boards.threadOwner", { name: userName(current().owner) })}
+            </span>
+          </Show>
+          <BackgroundProcessesPill
+            commands={props.commands}
+            chat={containerId()}
+            thread={current().thread}
+            onStopped={() => setRefreshTick((value) => value + 1)}
+          />
+        </div>
+      )}
+    </Show>
+  );
+
+  return (
+    <DialogShell
+      size="xl"
+      class="task-dialog"
+      layerClass="task-dialog-layer"
+      data-task={currentTarget().task}
+      data-source-kind={kind()}
+      rawBody
+      hideClose
+      closeLabel={t("boards.dialog.close")}
+      headerContent={() => null}
+      labelledBy={titleId}
+      inertSiblings
+      initialFocus={() => panelEl}
+      panelRef={(element) => {
+        panelEl = element;
+      }}
+      onClose={requestClose}
+      onEscape={handleEscape}
+      onBackdrop={handleBackdrop}
+      headerStart={
+        <div class="task-dialog__head-start">
+          <Show when={trail().length > 1}>
+            <IconButton
+              icon="chevron-left"
+              shape="circle"
+              class="task-dialog__back"
+              label={backLabel()}
+              onClick={popTrail}
+            />
+          </Show>
+          <div class="task-dialog__source" data-source-kind={kind()}>
+            <Icon name={kind() === "board" ? "kanban" : "users"} size="sm" />
+            <Show when={blockingError() === null && containerName() !== ""}>
+              <span class="task-dialog__source-name">{containerName()}</span>
+            </Show>
+          </div>
+        </div>
+      }
+      headerActions={
+        <div class="task-dialog__head-actions">
+          <IconButton
+            ref={(element) => {
+              moreTrigger = element;
+            }}
+            icon="more"
+            shape="circle"
+            class="task-dialog__more"
+            label={moreLabel()}
+            ariaHasPopup="menu"
+            ariaExpanded={menuOpen()}
+            ariaControls={menuOpen() ? menuId : undefined}
+            onClick={() => setMenuOpen((open) => !open)}
+          />
+          <MenuPanel
+            anchor={moreTrigger}
+            open={menuOpen()}
+            label={moreLabel()}
+            align="end"
+            minWidth={176}
+            maxWidth={280}
+            class="task-dialog__menu"
+            panelRef={(element) => {
+              element.id = menuId;
+            }}
+            onClose={closeMenu}
+          >
+            <For each={menuItems()}>
+              {(item) => (
+                <MenuItem
+                  label={item.label}
+                  icon={item.icon}
+                  danger={item.danger}
+                  disabled={item.disabled}
+                  data-task-action={item.id}
+                  onSelect={item.onSelect}
+                />
+              )}
+            </For>
+          </MenuPanel>
+          <IconButton
+            icon="x"
+            shape="circle"
+            class="task-dialog__close"
+            label={t("boards.dialog.close")}
+            onClick={closeControl}
+          />
+        </div>
+      }
+    >
+      <div class="task-dialog__confirm" hidden={!cancelArmed()}>
+        <InlineConfirm
+          armed={cancelArmed()}
+          hiddenTrigger
+          label={t("task.cancel")}
+          confirmLabel={t("task.cancel")}
+          hint={t("approval.caution.notUndoable")}
+          disabled={taskBusy()}
+          fallback={() => moreTrigger}
+          onArm={() => setCancelArmed(true)}
+          onCancel={() => setCancelArmed(false)}
+          onConfirm={cancelTask}
+        />
+      </div>
+      <Show when={actionError()}>
+        {(said) => (
+          <Banner tone="error" class="task-dialog__banner">
+            {said()}
+          </Banner>
+        )}
+      </Show>
+      <div
+        class="task-dialog__scroll"
+        ref={(element) => {
+          scrollEl = element;
+        }}
+      >
+        <Show
+          when={blockingError() === null}
+          fallback={
+            <div class="task-dialog__error task-dialog__error-state">
+              <h1 id={titleId} class="task-dialog__title">
+                {t("boards.dialog.unavailableTitle")}
+              </h1>
+              <p class="task-dialog__error-text">{blockingError()}</p>
+              <Button variant="quiet" class="task-dialog__retry" onClick={retryBlocking}>
+                {t("boards.retry")}
+              </Button>
+            </div>
+          }
+        >
+          <div class="task-dialog__hero">
+            <h1 id={titleId} class="task-dialog__title">
+              {heroTitle()}
+            </h1>
+            {byline()}
+            <Show when={outsideFilter()}>
+              <p class="task-dialog__outside-filter" data-outside-filter="true" role="note">
+                <Icon name="filter" size="sm" />
+                <span>{t("boards.dialog.outsideFilter")}</span>
+              </p>
+            </Show>
+          </div>
+          <Show
+            when={shownTask()}
+            fallback={
+              <div class="task-dialog__loading">
+                <LoadingState label={t("common.loading")} />
+              </div>
+            }
+          >
+            {(current) => (
+              <Show when={currentTarget()} keyed>
+                {(target) => (
+                  <TaskThread
+                    kind={kind()}
+                    containerId={target.container}
+                    task={current()}
+                    account={props.account}
+                    users={props.users}
+                    bots={props.bots}
+                    computers={props.computers}
+                    deletedBots={deletedBots()}
+                    files={files()}
+                    credentials={props.credentials}
+                    vaultEntries={props.vaultEntries}
+                    approvalDecisions={props.approvalDecisions}
+                    commands={props.commands}
+                    events={props.events}
+                    pageEvents={props.pageEvents}
+                    peopleEvents={props.peopleEvents}
+                    soloLocal={props.soloLocal}
+                    soloOwner={permissions()?.soloOwner ?? false}
+                    archived={containerArchived()}
+                    canPost={permissions()?.canPost ?? false}
+                    tasks={tasks()}
+                    titles={titles()}
+                    tasksError={tasksError()}
+                    onRetryTasks={retryTasks}
+                    refreshKey={threadRefresh()}
+                    onVaultChanged={props.onVaultChanged}
+                    onOpenBotChat={props.onOpenBotChat}
+                    onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+                    onOpenAction={props.onOpenAction}
+                    onOpenPage={openPage}
+                    onOpenTask={openRelated}
+                    onUsePrompt={promptAction()}
+                    scrollContainer={() => scrollEl}
+                    onChanged={handleThreadChanged}
+                    onReady={handleThreadReady}
+                    nextRequest={props.nextRequest}
+                  />
+                )}
+              </Show>
+            )}
+          </Show>
+        </Show>
+      </div>
+      <Show when={canCompose()}>
+        <Show
+          when={permissions()?.canPost === true}
+          fallback={
+            <footer class="task-dialog__readonly">
+              <Icon name="lock" size="sm" />
+              <span>
+                {containerArchived() ? t("boards.threadArchived") : t("boards.threadReadOnly")}
+              </span>
+            </footer>
+          }
+        >
+          <form class="task-dialog__composer" onSubmit={(event) => void sendReply(event)}>
+            <Show when={sendError()}>
+              {(said) => (
+                <Banner tone="error" class="task-dialog__send-error">
+                  {said()}
+                </Banner>
+              )}
+            </Show>
+            <div class="task-dialog__type">
+              <textarea
+                ref={(element) => {
+                  replyInput = element;
+                }}
+                class="task-dialog__input"
+                name="task_reply"
+                rows={1}
+                maxlength={800}
+                value={draftValue()}
+                placeholder={
+                  kind() === "group" ? t("group.threads.reply") : t("boards.threadPlaceholder")
+                }
+                aria-label={t("boards.threadReply")}
+                disabled={sending()}
+                onInput={(event) => writeDraft(event.currentTarget.value)}
+              />
+              <IconButton
+                class="task-dialog__send"
+                type="submit"
+                icon="arrow-up"
+                shape="circle"
+                variant="primary"
+                label={sending() ? t("boards.threadSending") : t("boards.threadSend")}
+                disabled={
+                  !(permissions()?.canPost === true) || sending() || draftValue().trim() === ""
+                }
+              />
+            </div>
+          </form>
+        </Show>
+      </Show>
+      <Show when={page()}>
+        {(pageId) => (
+          <div class="task-dialog__page">
+            <PageViewer
+              page={pageId()}
+              commands={props.commands}
+              account={props.account}
+              users={props.users}
+              boards={boardsForPages()}
+              soloLocal={props.soloLocal}
+              publicPagesEnabled={props.publicPagesEnabled}
+              pageEvents={props.pageEvents}
+              onClose={closePage}
+            />
+          </div>
+        )}
+      </Show>
+      <Show when={editing() && shownTask() !== null && containerReady()}>
+        <TaskFormSheet
+          mode="edit"
+          group={(kind() === "board" ? board() : group()) as BoardView | Group}
+          task={shownTask() ?? undefined}
+          tasks={tasks()}
+          titles={titles()}
+          bots={props.bots}
+          commands={props.commands}
+          onClose={() => setEditing(false)}
+          onSaved={onFormSaved}
+        />
+      </Show>
+    </DialogShell>
+  );
+}

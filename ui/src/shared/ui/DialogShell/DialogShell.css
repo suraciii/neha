@@ -122,6 +122,15 @@
     height: min(100%, 720px);
   }
 
+  /* The task card: a 680px reading dialog that fits short records and caps a
+     long one inside the viewport, keeping the composer at its foot. */
+  .dialog--xl {
+    width: min(100%, 680px);
+    height: auto;
+    min-height: min(414px, 100%);
+    max-height: min(716px, 100%);
+  }
+
   /* An expandable dialog takes the whole layer: full width and height of the
      open dialog surface, after the size measures so the choice wins. Below the
      phone breakpoint the sheet rules keep their own height and corners. */
@@ -217,6 +226,18 @@
       max-height: 100%;
       align-self: end;
       border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    }
+
+    /* The task card rises as a near-full sheet: only a strip of scrim stays
+       above it, and the sheet keeps its own reading height on the phone. */
+    .dialog--xl {
+      width: 100%;
+      height: calc(100% - clamp(22px, 6.6%, 58px));
+      min-height: 0;
+      max-height: none;
+      align-self: end;
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+      box-shadow: var(--elev-dialog);
     }
 
     .dialog__body {

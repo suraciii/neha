@@ -62,31 +62,44 @@ export function boardRequestSummary(entry: AttentionEntry): string {
   return entry.detail;
 }
 
-// Locate the Task whose Thread holds a request only from an explicit relation.
-// A caller may pass the Board messages it read on demand; the list view passes
-// none and never reads every Thread to fill a card.
-export function locateBoardRequestTask(
+export type TaskRequestKind = "question" | "approval" | "credential" | "takeover";
+
+// One answerable request as a Task card reads it: its own identity, the kind
+// that decides 等你回应 versus 等你审批, and the safe summary line.
+export interface TaskRequestItem {
+  id: string;
+  kind: TaskRequestKind;
+  summary: string;
+}
+
+// Locate the Task whose Thread holds a request only from an explicit relation
+// inside the request's own Group or Board: a Thread it names, or the one
+// active Run it names. A caller may pass the messages it read on demand; a
+// list view passes none and never reads every Thread to fill a card. A
+// missing or ambiguous relation returns null rather than guessing.
+export function locateRequestTask(
   entry: AttentionEntry,
-  boardId: string,
   tasks: readonly TaskView[],
   messages: readonly Message[] = [],
 ): TaskView | null {
-  if (boardRequestBoard(entry) !== boardId) return null;
+  const container = boardRequestBoard(entry);
+  if (container === null) return null;
   const byThread = (thread: string | null | undefined): TaskView | null => {
     if (thread === null || thread === undefined || thread === "") return null;
     const found = tasks.find(
-      (task) => task.group === boardId && (task.thread === thread || task.root_message === thread),
+      (task) =>
+        task.group === container && (task.thread === thread || task.root_message === thread),
     );
     return found ?? null;
   };
   const byRun = (run: string | null | undefined): TaskView | null => {
     if (run === null || run === undefined || run === "") return null;
-    const matching = tasks.filter((task) => task.group === boardId && task.active_run === run);
+    const matching = tasks.filter((task) => task.group === container && task.active_run === run);
     return matching.length === 1 ? (matching[0] ?? null) : null;
   };
 
   if (entry.kind === "approval") {
-    const thread = "thread" in entry.approval ? entry.approval.thread : entry.approval.thread;
+    const thread = entry.approval.thread;
     const run = "run" in entry.approval ? entry.approval.run : null;
     return byThread(thread) ?? byRun(run);
   }
@@ -94,10 +107,47 @@ export function locateBoardRequestTask(
     const direct = byThread(entry.question.message);
     if (direct) return direct;
     const message = messages.find(
-      (known) => known.id === entry.question.message && known.chat === boardId,
+      (known) => known.id === entry.question.message && known.chat === container,
     );
     return byThread(message?.thread_id ?? message?.id) ?? byRun(entry.question.run);
   }
   if (entry.kind === "credential") return byRun(entry.request.run);
   return byRun(entry.run);
+}
+
+// Locate a Board's request Task from its own Board and an explicit relation.
+export function locateBoardRequestTask(
+  entry: AttentionEntry,
+  boardId: string,
+  tasks: readonly TaskView[],
+  messages: readonly Message[] = [],
+): TaskView | null {
+  if (boardRequestBoard(entry) !== boardId) return null;
+  return locateRequestTask(entry, tasks, messages);
+}
+
+// Project the reader's answerable requests onto the Tasks they name. One
+// request identity appears once, and a Task may hold several requests: the
+// lane still counts the Task once while its card carries every item.
+export function taskRequestEntries(
+  entries: readonly AttentionEntry[],
+  tasks: readonly TaskView[],
+  messages: readonly Message[] = [],
+): Record<string, TaskRequestItem[]> {
+  const grouped: Record<string, TaskRequestItem[]> = {};
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const id = attentionId(entry);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const task = locateRequestTask(entry, tasks, messages);
+    if (task === null) continue;
+    let items = grouped[task.task];
+    if (items === undefined) {
+      items = [];
+      grouped[task.task] = items;
+    }
+    items.push({ id, kind: entry.kind, summary: boardRequestSummary(entry) });
+  }
+  return grouped;
 }

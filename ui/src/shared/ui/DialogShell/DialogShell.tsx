@@ -3,19 +3,27 @@ import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
-import { firstFocusable, holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
+import {
+  dataAttrs,
+  firstFocusable,
+  holdFocusIn,
+  openShortcutLayer,
+} from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import "./DialogShell.css";
 
-// The one modal shell: a compact (440px), medium (520px), or wide (1000x720)
-// dialog with a 52px head and a foot whose Cancel stays left of the primary or
-// destructive action. Compact and medium size to their content.
-export type DialogSize = "sm" | "md" | "lg";
+// The one modal shell: a compact (440px), medium (520px), extra-wide (680px),
+// or wide (1000x720) dialog with a 52px head and a foot whose Cancel stays left
+// of the primary or destructive action. Compact, medium, and extra-wide size to
+// their content; extra-wide caps its height and becomes a near-full phone sheet.
+export type DialogSize = "sm" | "md" | "lg" | "xl";
 
 export interface DialogShellProps {
   title?: string;
   titleId?: string;
+  /** The heading outside the shell that names this dialog, when the caller draws it in the body. */
+  labelledBy?: string;
   ariaLabel?: string;
   closeLabel: string;
   /** Hide the corner Close: a surface that draws its own close control in the header (a palette's Cancel beside its field). */
@@ -56,8 +64,11 @@ export interface DialogShellProps {
   initialFocus?: () => HTMLElement | undefined;
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onClose: () => void;
+  [key: `data-${string}`]: string | boolean | undefined;
   /** Decide whether Escape closes the whole dialog; returning false keeps it open (a step back inside it). */
   onEscape?: () => boolean;
+  /** Decide whether a press on the open scrim closes the dialog; returning false keeps it open (a step back inside it). */
+  onBackdrop?: () => boolean;
   onSubmit?: (event: SubmitEvent) => void;
   children?: JSX.Element;
   footer?: {
@@ -181,11 +192,14 @@ export default function DialogShell(props: DialogShellProps) {
         ref={layer}
         class={["dialog-layer", props.layerClass ?? ""].filter(Boolean).join(" ")}
         onPointerDown={(event) => {
-          if (event.target === event.currentTarget && !props.busy) close();
+          if (event.target !== event.currentTarget || props.busy) return;
+          if (props.onBackdrop?.() === false) return;
+          close();
         }}
       >
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is the caller's (dialog or alertdialog), and both support aria-modal, aria-labelledby and aria-describedby. */}
         <div
+          {...dataAttrs(props)}
           ref={(element) => {
             panel = element;
             props.panelRef?.(element);
@@ -202,8 +216,14 @@ export default function DialogShell(props: DialogShellProps) {
           tabindex={-1}
           aria-modal="true"
           aria-busy={props.busy === undefined ? undefined : props.busy ? "true" : "false"}
-          aria-labelledby={props.headerContent ? undefined : titleId()}
-          aria-label={props.headerContent ? (props.ariaLabel ?? props.title) : props.ariaLabel}
+          aria-labelledby={props.labelledBy ?? (props.headerContent ? undefined : titleId())}
+          aria-label={
+            props.labelledBy !== undefined
+              ? undefined
+              : props.headerContent
+                ? (props.ariaLabel ?? props.title)
+                : props.ariaLabel
+          }
           aria-describedby={props.describedBy}
           data-focus-owner={titleId()}
         >

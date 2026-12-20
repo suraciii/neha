@@ -172,11 +172,9 @@
   }
 
   .board-view__body > .task-list,
-  .board-view__body > .board-lanes,
   .board-view__body > .boards-page__empty,
   .board-view__body > .board-canvas,
-  .board-view__body > .board-library,
-  .board-view__body > .board-thread {
+  .board-view__body > .board-library {
     width: min(100%, var(--measure-wide));
     margin-inline: auto;
   }
@@ -361,13 +359,18 @@
   }
 
   /* The open Board reads as one work surface: a quiet desk under white Task
-     cards, a compact head, and an optional docked Thread on a wide screen. */
+     cards and a compact head. The Task card opens above whichever list the
+     reader is on, never beside the lanes. */
   .board-view[data-tab="tasks"] {
     background: var(--accent-wash);
   }
 
   :root[data-theme="dark"] .board-view[data-tab="tasks"] {
     background: var(--bg);
+  }
+
+  .board-view[data-tab="tasks"] .board-view__body {
+    background: var(--accent-wash);
   }
 
   .board-view[data-tab="tasks"] .board-view__head,
@@ -381,87 +384,6 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-  }
-
-  .board-view--docked {
-    flex-direction: row;
-  }
-
-  .board-view--docked .board-view__mainpane {
-    min-width: 0;
-  }
-
-  .board-view__detailpane {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--sp-4) var(--gutter-page) var(--sp-7);
-  }
-
-  .board-view__detailpane--docked {
-    flex: 0 0 clamp(400px, 31vw, 520px);
-    width: clamp(400px, 31vw, 520px);
-    padding: var(--sp-4) var(--sp-5) var(--sp-6);
-    border-left: 1px solid var(--line);
-    background: var(--bg);
-  }
-
-  .board-view__detailpane .board-thread {
-    max-width: none;
-    width: 100%;
-  }
-
-  /* The pane supplies the horizontal gutter; the Thread head joins the body
-     column instead of adding a second inset. The docked pane cancels its own
-     padding for the full-bleed head below. */
-  .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head {
-    padding-inline: 0;
-  }
-
-  .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head-inner {
-    width: 100%;
-  }
-
-  .board-view__detailpane--docked .board-thread .page__head {
-    margin: calc(var(--sp-4) * -1) calc(var(--sp-5) * -1) var(--sp-4);
-    padding-inline: var(--sp-5);
-  }
-
-  .board-view__detailpane--docked .board-thread .page__head-inner {
-    flex-wrap: wrap;
-    align-items: flex-start;
-    row-gap: var(--sp-2);
-  }
-
-  .board-view__detailpane--docked .board-thread .page__titles {
-    flex: 1 1 0;
-  }
-
-  .board-view__detailpane--docked .board-thread .page__titles h1 {
-    overflow: visible;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .board-view__detailpane--docked .board-thread .page__actions,
-  .board-view__detailpane--docked .board-thread__head-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    min-width: 0;
-  }
-
-  .board-view__detailpane--docked .board-thread .page__actions {
-    flex: 1 1 100%;
-  }
-
-  .board-view__detailpane--docked .board-thread__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1) var(--sp-3);
   }
 
   .board-view__request-callout {
@@ -633,20 +555,6 @@
 
     .board-view .page__head-inner:has(.board-view__request-callout) .page__back {
       margin-top: 3px;
-    }
-
-    .board-view__detailpane {
-      padding: 0;
-    }
-
-    /* The full-screen pane gives the Thread body the page gutter, while the
-       head reads the base page-head gutter. */
-    .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head {
-      padding-inline: var(--gutter-page);
-    }
-
-    .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread__body {
-      padding-inline: var(--gutter-page);
     }
 
     .board-view__request-callout {

@@ -27,9 +27,6 @@ function renderBoards(soloLocal?: boolean) {
       section={() => "boards"}
       soloLocal={soloLocal === undefined ? undefined : () => soloLocal === true}
       boardId={() => null}
-      boardTask={null}
-      onOpenBoardTask={() => {}}
-      onCloseBoardTask={() => {}}
       focus={null}
       account={() => account}
       commands={{ command: vi.fn(async () => []) } as unknown as Commands}
@@ -44,12 +41,7 @@ function renderBoards(soloLocal?: boolean) {
       users={() => [{ ...account, authenticator: false } as User]}
       bots={() => []}
       computers={() => []}
-      credentials={() => []}
       attention={() => []}
-      approvalDecisions={() => ({})}
-      vaultEntries={() => []}
-      onVaultChanged={() => {}}
-      onOpenBotChat={() => {}}
       groups={() => []}
       notificationMuted={() => false}
       notificationBusy={() => false}

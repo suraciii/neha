@@ -73,8 +73,6 @@ export interface Screen {
   // The Board the main area shows when the view is the Board's. A pre-Board
   // entry names none, so it is read as no open Board rather than as an error.
   board?: string | null;
-  // The Board Task whose Thread is open, as its own phone history step.
-  boardTask?: string | null;
 }
 
 // The one surface of the Space page the address bar can name: a Console card's
@@ -105,7 +103,6 @@ function rootScreen(): Screen {
     section: null,
     bot: null,
     board: null,
-    boardTask: null,
   };
 }
 
@@ -185,7 +182,6 @@ export function createRoute(deps: RouteDeps) {
   // The Board the Board view shows. It is set when a Board opens, restored from
   // the phone's history entry, and cleared by any other surface.
   const [board, setBoard] = createSignal<string | null>(null);
-  const [boardTask, setBoardTask] = createSignal<string | null>(null);
   const [pluginsTab, setPluginsTab] = createSignal<PluginsTab>("discover");
   // Whether the Settings dialog is open over the client.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -226,6 +222,14 @@ export function createRoute(deps: RouteDeps) {
   // The place one Search result names inside the Board it opened.
   const [boardFocus, setBoardFocus] = createSignal<BoardFocusRequest | null>(null);
   let boardFocusRequests = 0;
+  // A Task the reader asked to see in its Board after closing a Task card.
+  // BoardView locates and focuses that card once the Board's Tasks are in.
+  const [boardReveal, setBoardReveal] = createSignal<{
+    board: string;
+    task: string;
+    request: number;
+  } | null>(null);
+  let boardRevealRequests = 0;
   const [threadRequest, setThreadRequest] = createSignal<{
     group: string;
     thread: string;
@@ -263,7 +267,7 @@ export function createRoute(deps: RouteDeps) {
     // Every shell surface but the Board's own view leaves the open Board.
     if (next !== "board") {
       setBoard(null);
-      setBoardTask(null);
+      setBoardReveal(null);
     }
     remember({
       chat: openId(),
@@ -291,7 +295,7 @@ export function createRoute(deps: RouteDeps) {
     noteNavigation();
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setBoard(id);
-    setBoardTask(options.focus?.task ?? null);
+    setBoardReveal(null);
     if (options.focus === undefined || options.focus === null) {
       setBoardFocus(null);
     } else {
@@ -307,7 +311,6 @@ export function createRoute(deps: RouteDeps) {
       section: null,
       bot: null,
       board: id,
-      boardTask: options.focus?.task ?? null,
     };
     // A search result takes Search's step instead of stacking one over it, so
     // Back never reopens a blank search.
@@ -321,39 +324,27 @@ export function createRoute(deps: RouteDeps) {
   function closeBoard() {
     noteNavigation();
     setBoard(null);
-    setBoardTask(null);
+    setBoardReveal(null);
     setBoardFocus(null);
     selectView("boards");
   }
 
-  // Opens a Task's Thread inside the Board as its own phone history step, so
-  // the system Back returns to the Board rather than to the roster.
   // BoardView consumes a focus request it has applied, so a later remount
   // never reopens the sheet the request asked for.
   function clearBoardFocus() {
     setBoardFocus(null);
   }
 
-  function openBoardTask(task: string, options: { replace?: boolean } = {}) {
-    noteNavigation();
-    clearStrayPage();
-    setBoardTask(task);
-    if (isMobile()) {
-      const next = { ...screen(), boardTask: task };
-      if (options.replace === true) history.replaceState(next, "");
-      else history.pushState(next, "");
-    }
+  // Asks the open Board to locate and focus one Task's card, after a Task card
+  // closed for its source jump. The request is consumed once BoardView applied
+  // it, so a later Board remount never replays it.
+  function requestBoardReveal(boardId: string, task: string) {
+    boardRevealRequests += 1;
+    setBoardReveal({ board: boardId, task, request: boardRevealRequests });
   }
 
-  function closeBoardTask() {
-    noteNavigation();
-    clearStrayPage();
-    if (boardTask() === null) return;
-    if (isMobile() && onPhoneStep()) {
-      history.back();
-      return;
-    }
-    setBoardTask(null);
+  function clearBoardReveal() {
+    setBoardReveal(null);
   }
 
   // The Bot panel's quiet management link lands on Added, not the directory's
@@ -430,7 +421,6 @@ export function createRoute(deps: RouteDeps) {
       section: settingsOpen() ? settingsSection() : null,
       bot: chat().pageBotId(),
       board: board(),
-      boardTask: board() === null ? null : boardTask(),
     };
   }
 
@@ -450,7 +440,6 @@ export function createRoute(deps: RouteDeps) {
     const search = entry.search === true;
     const bot = typeof entry.bot === "string" ? entry.bot : null;
     const board = typeof entry.board === "string" ? entry.board : null;
-    const boardTask = typeof entry.boardTask === "string" ? entry.boardTask : null;
     // The Bots view is a Bot's details panel, never a list of Bots: an entry
     // that names it without a Bot to show (another client's step, or a panel
     // whose Bot is gone) lands on the Chats the panel was opened from, so the
@@ -496,7 +485,6 @@ export function createRoute(deps: RouteDeps) {
       section: legacyVault ? "vault" : normalizeSettingsSection(entry.section),
       bot,
       board: surface === "board" ? board : null,
-      boardTask: surface === "board" ? boardTask : null,
     };
   }
 
@@ -510,8 +498,7 @@ export function createRoute(deps: RouteDeps) {
       left.search === right.search &&
       left.section === right.section &&
       left.bot === right.bot &&
-      (left.board ?? null) === (right.board ?? null) &&
-      (left.boardTask ?? null) === (right.boardTask ?? null)
+      (left.board ?? null) === (right.board ?? null)
     );
   }
 
@@ -579,8 +566,8 @@ export function createRoute(deps: RouteDeps) {
     // A restored history step names no Search place; an old focus must not
     // reopen a Thread the reader already left.
     setBoardFocus(null);
+    setBoardReveal(null);
     setBoard(shown.view === "board" ? (shown.board ?? null) : null);
-    setBoardTask(shown.view === "board" ? (shown.boardTask ?? null) : null);
     setPluginsTab(shown.pluginsTab ?? "discover");
     // The Settings dialog reads what it connects from when an entry opens it,
     // the way opening the dialog does.
@@ -615,7 +602,8 @@ export function createRoute(deps: RouteDeps) {
     returnToOverview = false;
     setView("chats");
     setBoard(null);
-    setBoardTask(null);
+    setBoardReveal(null);
+    setBoardFocus(null);
     setPluginsTab("discover");
     setSettingsOpen(false);
     setSettingsSection(null);
@@ -639,7 +627,6 @@ export function createRoute(deps: RouteDeps) {
       section: settingsSection(),
       bot: chat().pageBotId(),
       board: board(),
-      boardTask: board() === null ? null : boardTask(),
     });
   }
 
@@ -987,7 +974,6 @@ export function createRoute(deps: RouteDeps) {
           section: next,
           bot: chat().pageBotId(),
           board: board(),
-          boardTask: board() === null ? null : boardTask(),
         },
         "",
       );
@@ -1229,15 +1215,15 @@ export function createRoute(deps: RouteDeps) {
       noteNavigation();
     },
     navigationRevision,
+    noteNavigation,
     board,
     setBoard,
-    boardTask,
-    setBoardTask,
     boardFocus,
+    boardReveal,
     openBoard,
-    openBoardTask,
+    requestBoardReveal,
     closeBoard,
-    closeBoardTask,
+    clearBoardReveal,
     settingsOpen,
     setSettingsOpen,
     searchOpen,

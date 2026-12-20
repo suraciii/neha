@@ -197,4 +197,42 @@ describe("DialogShell", () => {
     closeShortcutLayer();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("offers an extra-wide task size and names itself from a heading in the body", () => {
+    const onClose = vi.fn();
+    render(() => (
+      <DialogShell
+        size="xl"
+        labelledBy="task-heading"
+        title="Fallback"
+        closeLabel="Close"
+        headerContent={() => null}
+        onClose={onClose}
+      >
+        <h1 id="task-heading">Print hello</h1>
+      </DialogShell>
+    ));
+    const dialog = document.querySelector<HTMLElement>(".dialog");
+    if (!dialog) throw new Error("no dialog");
+    expect(dialog.className).toContain("dialog--xl");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("task-heading");
+    expect(dialog.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("lets the caller keep the dialog open on a scrim press", () => {
+    const onClose = vi.fn();
+    let allow = false;
+    render(() => (
+      <DialogShell title="Task" closeLabel="Close" onClose={onClose} onBackdrop={() => allow}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    const layer = document.querySelector<HTMLElement>(".dialog-layer");
+    if (!layer) throw new Error("no dialog layer");
+    flush(() => fireEvent.pointerDown(layer));
+    expect(onClose).not.toHaveBeenCalled();
+    allow = true;
+    flush(() => fireEvent.pointerDown(layer));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
