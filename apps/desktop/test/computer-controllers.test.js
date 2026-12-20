@@ -2250,3 +2250,59 @@ test("a cancelled Action's pending restart lets the next Action start first", as
     "the daemon restarts after the new Action finishes",
   );
 });
+
+test("an Online report does not bypass a cancelled Action's idle restart window", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await publish(spawned.children[0], "computer.connected");
+  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 100;", main.context);
+  const bot = computerId("p-acme");
+  const line = (target, fields) =>
+    `${JSON.stringify({ service: "neha-computer", target, ...fields })}\n`;
+
+  await publishAction(spawned.children[0], bot, "running", "started");
+  vm.runInContext(
+    `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), { deferIfBusy: true })`,
+    main.context,
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+
+  // The daemon cancels the Action and reports the screen back to Online in the
+  // same turn: the idle window must still guard the following Action.
+  spawned.children[0].stderr.write(
+    line("neha::computer", {
+      event: "computer.action",
+      phase: "cancelled",
+      bot_id: bot,
+      status: "cancelled",
+    }) +
+      line("neha::computer::status", {
+        event: "computer.control.changed",
+        viewers: 0,
+        controlled: false,
+      }),
+  );
+  await flush();
+  await flush();
+
+  assert.equal(controllerState(main, ACME, "activeActions"), 0);
+  assert.equal(controllerState(main, ACME, "status"), "Online");
+  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+  assert.equal(controllerState(main, ACME, "restartRequested"), false);
+  assert.notEqual(controllerState(main, ACME, "idleRestartTimer"), undefined);
+  assert.equal(controllerState(main, ACME, "daemon"), spawned.children[0]);
+  assert.equal(spawned.calls.length, 1);
+
+  await until(
+    () => controllerState(main, ACME, "restartRequested") === true,
+    "the idle window still restarts the daemon after the Online report",
+  );
+  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+  assert.equal(controllerState(main, ACME, "idleRestartTimer"), undefined);
+  spawned.children[0].emit("close", 0, null);
+  await until(() => spawned.calls.length === 2, "the replacement daemon starts");
+});
