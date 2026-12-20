@@ -2940,7 +2940,6 @@ describe("the stylesheet invariants", () => {
         .dialog__stack { gap: 2px; }
         .dialog__head { gap: var(--sp-4); }
         .auth .form { gap: var(--sp-3); }
-        .roster__launcher { gap: 4px; padding: 6px; }
         .process-dialog__body { padding: 12px 16px 16px; gap: 8px; }
         .credential-dialog__body { gap: 14px; }
       }

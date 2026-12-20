@@ -1082,6 +1082,7 @@
   }
 
   .roster__row:active,
+  .roster__apps:active,
   .roster__search:active,
   .roster__new:active,
   .roster__account:active {

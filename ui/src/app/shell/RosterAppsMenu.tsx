@@ -7,8 +7,10 @@ import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 // single-column menu it opens for the views beside the Chat. The trigger wears
 // the stacked-layers mark, which no destination shares, so the entry and the
 // Plugins row never read as one thing. The menu is the shared one, so the arrow
-// keys walk its rows one by one, and Escape, Tab, or a press elsewhere closes
-// it and hands the keyboard back to the trigger.
+// keys walk its rows one by one. Escape, or a chosen row, closes it and hands
+// the keyboard back to the trigger; Tab closes it and walks on from the
+// trigger; a press elsewhere closes it and leaves the keyboard where the
+// reader pressed.
 export default function RosterAppsMenu(props: {
   boardsOpen: boolean;
   allTasksOpen: boolean;

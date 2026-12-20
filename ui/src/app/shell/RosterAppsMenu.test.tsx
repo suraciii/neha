@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
@@ -80,13 +80,45 @@ describe("RosterAppsMenu", () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenLastCalledWith(false));
   });
 
-  it("marks the view on screen on its row and on the entry", async () => {
+  it("closes on a press outside it and leaves the keyboard where the reader pressed", async () => {
     const view = render(() => (
       <RosterAppsMenu
         boardsOpen={false}
-        allTasksOpen
+        allTasksOpen={false}
         automationsOpen={false}
         libraryOpen={false}
+        onBoards={() => {}}
+        onAllTasks={() => {}}
+        onAutomations={() => {}}
+        onPlugins={() => {}}
+      />
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__apps");
+    if (!trigger) throw new Error("no Workspace trigger");
+    const rows = await openMenu(view);
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
+
+    // A press on another control closes the menu; the keyboard follows the
+    // press instead of jumping back to the trigger.
+    const elsewhere = document.createElement("button");
+    elsewhere.type = "button";
+    document.body.append(elsewhere);
+    fireEvent.pointerDown(elsewhere);
+    elsewhere.focus();
+    await waitFor(() => expect(document.querySelector(".roster__launcher")).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("marks the view on screen on its row and on the entry", async () => {
+    const [onScreen, setOnScreen] = createSignal<"all-tasks" | "plugins">("all-tasks");
+    const view = render(() => (
+      <RosterAppsMenu
+        boardsOpen={false}
+        allTasksOpen={onScreen() === "all-tasks"}
+        automationsOpen={false}
+        libraryOpen={onScreen() === "plugins"}
         onPlugins={() => {}}
       />
     ));
@@ -109,6 +141,18 @@ describe("RosterAppsMenu", () => {
       "all-tasks",
       "automations",
       "plugins",
+    ]);
+
+    // The Plugins page takes the mark the moment it is the view on screen,
+    // while the menu stays open and keeps the keyboard where it was.
+    flush(() => setOnScreen("plugins"));
+    expect(trigger?.getAttribute("aria-current")).toBe("page");
+    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, null, null, "page"]);
+    expect(rows.map((row) => row.classList.contains("is-active"))).toEqual([
+      false,
+      false,
+      false,
+      true,
     ]);
   });
 });
