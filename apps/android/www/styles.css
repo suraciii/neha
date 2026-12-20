@@ -74,8 +74,20 @@ body {
   text-align: center;
 }
 
+/* A booting page stays hidden while its script writes the reader's language.
+   The bundled error page is itself the fallback for a failed Space load, so if
+   its script is missing or fails the static copy still has to appear instead
+   of leaving a blank screen. A normal script removes `booting` long before the
+   delay passes and cancels this reveal. */
+@keyframes booting-fallback-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
 body.booting .screen {
   visibility: hidden;
+  animation: booting-fallback-reveal 0s linear 3s forwards;
 }
 
 .mark {
