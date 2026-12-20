@@ -105,6 +105,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -265,9 +266,14 @@ pub(crate) async fn run_stop(
             "the run already finished; there is nothing to stop",
         )),
         // A Run that waits in the queue has not started, so it has no work to
-        // stop: it starts or joins the queue when its turn comes.
+        // stop: it starts or joins the queue when its turn comes. A Subagent
+        // Run is the exception: its lane can wait behind a parent that already
+        // ended, and the Chat's Stop ends it without touching another branch.
         RunStatus::Queued
-            if target.origin != neha::record::RunOrigin::BoardTask && !target.board =>
+            if target.origin != neha::record::RunOrigin::BoardTask
+                && !target.board
+                && target.origin != neha::record::RunOrigin::Subagent
+                && target.origin != neha::record::RunOrigin::SubagentDelivery =>
         {
             Err(ApiError::invalid_argument(
                 "the run is queued; it has not started",
@@ -283,10 +289,33 @@ pub(crate) async fn run_stop(
             // whole claim first, or the Run would end with its Task still
             // bound to it.
             refuse_unreadable_claim(context, run).await?;
-            let (drafts, confirmation) = stop_end_events(context, active).await?;
+            let descendants = stop_descendants(context, active).await?;
+            let descendant_ids: Vec<Id> = descendants.iter().map(|run| run.id).collect();
+            let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+                &context.store.reader(),
+                context.state,
+                &descendant_ids,
+            )
+            .await
+            .map_err(store_error)?;
+            let (mut drafts, confirmation) = stop_end_events(context, active).await?;
+            {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                for descendant in &descendants {
+                    drafts.extend(neha_bot::run::drafts::stop_run_drafts_with(
+                        &state,
+                        descendant,
+                        pending_approvals.get(&descendant.id),
+                    ));
+                }
+            }
             // The commit reactor settles the Task from this Run end and ends
             // every other live participant of its claim in the same batch, so
-            // this writer records only the Run it was asked to stop.
+            // this writer records the Run it was asked to stop and the live
+            // descendants that no Task claim owns.
             let appended = crate::commit::append(
                 context.store,
                 command_id,
@@ -303,7 +332,15 @@ pub(crate) async fn run_stop(
             if appended.existing {
                 return crate::commands::recorded_outcome(context.store, command_id).await;
             }
-            context.runs.release_first_use_for_run(run);
+            // The end is recorded: release the in-flight executions now so a
+            // Model request or Action stops promptly instead of holding the
+            // lane, and let any first-use claim the Run owned move on.
+            let mut ended = vec![run];
+            ended.extend(descendant_ids);
+            for ended_run in ended {
+                context.runs.cancel_run(ended_run);
+                context.runs.release_first_use_for_run(ended_run);
+            }
             Ok(Outcome {
                 committed: Some(appended.last_seq),
                 result,
@@ -421,6 +458,7 @@ async fn settle_bound_task(
         .filter(|event| event.kind == EventKind::RunFinished)
         .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
     {
+        context.runs.cancel_run(child);
         context.runs.release_first_use_for_run(child);
     }
     Ok(Outcome {
@@ -595,6 +633,75 @@ pub(crate) async fn stop_end_events(
     });
 
     Ok((drafts, confirmation))
+}
+
+/// The live Subagent Runs one stopped Run owns, oldest first.
+///
+/// A Subagent Run names the Run that spawned it in `subagent_parent`; a
+/// delivery Run continuing a Task claim names its predecessor there too. The
+/// walk follows those links from the target and keeps every descendant whose
+/// state is active (`Queued`, `Running`, or `Waiting`). It walks through a
+/// descendant that already ended so a live grandchild under an ended parent is
+/// still found, and it never visits a sibling or another branch of the parent
+/// tree.
+///
+/// Every active Run is resident in Hot state, so the Hot scan finds the live
+/// descendants together with their threading facts; the projection's child
+/// read catches a descendant whose parent already left Hot state. The caller
+/// holds the Bot's gate from this read through the append that ends them.
+async fn stop_descendants(
+    context: &CommandContext<'_>,
+    root: &neha_record::state::RunView,
+) -> Result<Vec<neha_record::state::RunView>, ApiError> {
+    /// The projection's per-parent child bound; a live child is also found
+    /// through Hot state, so this only has to cover the walk through ended
+    /// ancestors.
+    const CHILD_LIMIT: usize = 1000;
+
+    let mut known: HashSet<Id> = HashSet::from([root.id]);
+    let mut frontier = vec![root.clone()];
+    let mut live = Vec::new();
+    while !frontier.is_empty() {
+        let parents: HashSet<Id> = frontier.iter().map(|run| run.id).collect();
+        let mut children = Vec::new();
+        {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            for run in state.runs.values() {
+                if run
+                    .subagent_parent
+                    .is_some_and(|parent| parents.contains(&parent))
+                    && known.insert(run.id)
+                {
+                    children.push(run.clone());
+                }
+            }
+        }
+        for parent in &frontier {
+            let batch = context
+                .store
+                .run_children(parent.id, parent.acting, parent.chat, CHILD_LIMIT)
+                .await
+                .map_err(store_error)?;
+            for snapshot in batch.runs {
+                if known.insert(snapshot.run.id) {
+                    children.push(snapshot.run);
+                }
+            }
+        }
+        let mut next = Vec::new();
+        for child in children {
+            if child.status.is_active() {
+                live.push(child.clone());
+            }
+            next.push(child);
+        }
+        frontier = next;
+    }
+    live.sort_by_key(|run| run.seq);
+    Ok(live)
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;

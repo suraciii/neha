@@ -238,6 +238,14 @@ export default function Composer(props: ComposerProps) {
             <p class="composer__pending" role="status">
               {t("chat.attachments.imagesIgnored")}
             </p>
+            <Button
+              variant="link"
+              size="sm"
+              class="composer__switch-model"
+              onClick={() => props.modelPicker?.open?.()}
+            >
+              {t("chat.attachments.switchModel")}
+            </Button>
           </Show>
         </div>
       </Show>

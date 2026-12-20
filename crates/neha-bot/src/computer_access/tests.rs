@@ -100,6 +100,7 @@ fn run_view(access: Option<AccessView>) -> RunView {
         plan: Vec::new(),
         waiting: None,
         allow_silent: false,
+        locale: None,
     }
 }
 

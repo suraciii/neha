@@ -899,9 +899,15 @@ async fn read_anthropic_stream(
     if let Some(reason) = stop_reason {
         match reason.as_str() {
             "max_tokens" => {
+                let text: String = blocks
+                    .values()
+                    .filter(|block| block.kind == "text")
+                    .map(|block| block.text.as_str())
+                    .collect();
                 return Err(ModelError::Truncated {
                     usage,
                     reported_cost_micro_usd,
+                    partial_text: super::partial_text(text),
                 });
             }
             "refusal" => {

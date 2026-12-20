@@ -368,6 +368,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -427,6 +428,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -476,6 +478,7 @@ async fn a_message_send_replay_changes_nothing() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
 
     let first = command(&mut socket, send, message.clone()).await;
@@ -550,6 +553,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -577,6 +581,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             })
             .unwrap()
@@ -1070,6 +1075,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1111,6 +1117,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1181,6 +1188,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await
@@ -1209,6 +1217,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await
@@ -1236,6 +1245,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await
@@ -1310,6 +1320,7 @@ async fn a_group_send_requires_every_file_to_belong_to_the_group() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1377,6 +1388,7 @@ async fn a_group_send_requires_every_file_to_belong_to_the_group() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

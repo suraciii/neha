@@ -968,6 +968,8 @@ pub(crate) async fn finish_run_with(
                         text: format!("I could not start my Computer: {error}."),
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
+                        error_code: None,
+                        error: None,
                     };
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None, None,
@@ -984,6 +986,8 @@ pub(crate) async fn finish_run_with(
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
+                    error_code: None,
+                    error: None,
                 };
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None, None,
@@ -1036,6 +1040,8 @@ pub(crate) async fn finish_run_with(
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
+                    error_code: None,
+                    error: None,
                 };
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None, None,
@@ -1052,6 +1058,8 @@ pub(crate) async fn finish_run_with(
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
+                    error_code: None,
+                    error: None,
                 };
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None, None,
@@ -1093,6 +1101,8 @@ pub(crate) async fn finish_run_with(
                         text: format!("I could not start my Computer: {error}"),
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
+                        error_code: None,
+                        error: None,
                     };
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None, None,

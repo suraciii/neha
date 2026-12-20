@@ -902,6 +902,7 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
             plan: Vec::new(),
             waiting: None,
             allow_silent: false,
+            locale: None,
         };
         state.runs.insert(run.id, run);
     }
@@ -1100,6 +1101,7 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
             plan: Vec::new(),
             waiting: None,
             allow_silent: false,
+            locale: None,
         };
         state.runs.insert(run.id, run);
     }

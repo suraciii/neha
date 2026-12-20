@@ -1040,6 +1040,7 @@ async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -1134,6 +1135,7 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -1243,6 +1245,7 @@ async fn a_canvas_read_does_not_taint_a_run_across_a_restart() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -2341,6 +2344,7 @@ async fn never_ask_keeps_a_tainted_local_write_in_a_shared_group() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,

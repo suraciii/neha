@@ -1846,6 +1846,7 @@ mod tests {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             })
         };
         let several = send(vec![first, second]);

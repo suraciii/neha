@@ -21,7 +21,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import {
   isAudienceApproval,
   mergeApprovals,
@@ -460,6 +460,7 @@ export default function BoardThread(props: BoardThreadProps) {
         chat: props.board.board,
         text,
         reply_to: props.task.thread,
+        locale: locale(),
       });
       setDraft("");
       props.onTaskChanged();

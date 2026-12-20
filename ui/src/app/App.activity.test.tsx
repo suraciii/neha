@@ -4,7 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { emitComputerChanged, runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, useView, type View } from "@/test/view";
 
@@ -31,7 +31,12 @@ function workingChat() {
 }
 
 // The record ends a Run, with the Bot's failure Message and why it failed.
-function failRun(run: string, reply: { id: string; text: string }, error: string) {
+function failRun(
+  run: string,
+  reply: { id: string; text: string },
+  error: string,
+  errorCode?: string,
+) {
   space.runs[run] = { status: "failed" };
   space.messages.push({
     id: reply.id,
@@ -51,7 +56,14 @@ function failRun(run: string, reply: { id: string; text: string }, error: string
     file: null,
     run,
   });
-  record("neha.run.finished", { run, status: "failed", reply: reply.id, usage: null, error });
+  record("neha.run.finished", {
+    run,
+    status: "failed",
+    reply: reply.id,
+    usage: null,
+    error,
+    ...(errorCode ? { error_code: errorCode } : {}),
+  });
 }
 
 function cardText(view: View): string {
@@ -409,6 +421,68 @@ describe("App run activity", () => {
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false),
     );
+  });
+
+  it("keeps a truncated reply's generated text and shows the continue hint", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    failRun(
+      "r1",
+      { id: "m2", text: "partial answer" },
+      "I could not answer: the Provider cut the reply at its output limit",
+      "truncated",
+    );
+    await waitFor(() => expect(title(view)).toBe("Failed"));
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
+    const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
+      (node) => node.textContent ?? "",
+    );
+    expect(texts).toEqual(["please work", "partial answer"]);
+    await waitFor(() =>
+      expect(element(view, ".activity__reason").textContent).toContain(
+        "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+      ),
+    );
+    expect(element(view, ".activity__reason").textContent).not.toContain("I could not answer");
+  });
+
+  it("does not claim a truncated reply kept text when only the failure sentence is there", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    failRun("r1", { id: "m2", text: raw }, raw, "truncated");
+    await waitFor(() => expect(title(view)).toBe("Failed"));
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(element(view, ".activity__reason").textContent).toContain(t("chat.failure.truncated")),
+    );
+    expect(element(view, ".activity__reason").textContent).not.toContain(
+      t("chat.failure.truncated.partial"),
+    );
+  });
+
+  it("explains a failed reply in the reader's language instead of the raw English error", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    const raw =
+      "I could not answer: the Provider rejected the credential (HTTP 401): invalid API key";
+    failRun("r1", { id: "m2", text: raw }, raw);
+    await waitFor(() => expect(title(view)).toBe("Failed"));
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
+    const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
+      (node) => node.textContent ?? "",
+    );
+    expect(texts).toEqual(["please work", t("chat.failure.auth_failed")]);
+    expect(element(view, ".activity__reason").textContent).toContain(t("chat.failure.auth_failed"));
+    expect(element(view, ".activity__reason").textContent).not.toContain("HTTP 401");
   });
 
   it("keeps an open L1 panel completed instead of closing it", async () => {

@@ -2709,6 +2709,7 @@ async fn minimal_prompts_skips_a_solo_groups_first_local_use_and_keeps_a_shared_
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         })
     };
     // A private Group whose only human is the owner carries the same trust as

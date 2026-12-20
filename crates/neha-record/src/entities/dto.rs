@@ -616,6 +616,9 @@ pub struct ActiveRunDto {
     pub standing_instruction: Option<String>,
     #[serde(default)]
     pub session_time_zone: Option<String>,
+    /// The UI locale the User reads, when the Run was queued from a Client.
+    #[serde(default)]
+    pub locale: Option<String>,
     #[serde(default)]
     pub budget_deadline: Option<Timestamp>,
     #[serde(default)]
@@ -737,6 +740,7 @@ impl From<&RunView> for ActiveRunDto {
             standing_manual: source.standing_manual,
             standing_instruction: source.standing_instruction.clone(),
             session_time_zone: source.session_time_zone.clone(),
+            locale: source.locale.clone(),
             budget_deadline: source.budget_deadline,
             message: source.message,
             thread_id: source.thread_id,

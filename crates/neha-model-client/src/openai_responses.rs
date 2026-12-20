@@ -528,6 +528,7 @@ async fn read_responses_stream(
             "max_output_tokens" => ModelError::Truncated {
                 usage,
                 reported_cost_micro_usd,
+                partial_text: super::partial_text(text),
             },
             "content_filter" => ModelError::Filtered {
                 usage,

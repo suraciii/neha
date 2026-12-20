@@ -457,12 +457,19 @@ export function forgetAttention(setChat: ChatSetter, approval: string | null) {
 }
 
 // Every approval and credential request one Run waited for ends with it: a
-// request ends when its run does, so its Card takes no answer.
-export function forgetRunAttention(setChat: ChatSetter, run: string) {
+// request ends when its run does, so its Card takes no answer. `cascade` names
+// the Subagent Runs a stopped parent also ended in the same record batch, so
+// their Cards leave with the parent instead of waiting for their end events.
+export function forgetRunAttention(
+  setChat: ChatSetter,
+  run: string,
+  cascade: readonly string[] = [],
+) {
   setChat((draft) => {
+    const ended = new Set([run, ...cascade]);
     const approvals = new Set<string>();
     for (const [id, waiting] of Object.entries(draft.pending)) {
-      if (waiting.run !== run) continue;
+      if (!ended.has(waiting.run)) continue;
       delete draft.pending[id];
       approvals.add(id);
     }
@@ -470,11 +477,11 @@ export function forgetRunAttention(setChat: ChatSetter, run: string) {
     // full Card in a Group map can, and an answered one keeps its result.
     for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
       const kept = cards.filter(
-        (card) => isAudienceApproval(card) || card.run !== run || card.decided !== undefined,
+        (card) => isAudienceApproval(card) || !ended.has(card.run) || card.decided !== undefined,
       );
       if (kept.length === cards.length) continue;
       for (const card of cards) {
-        if (!isAudienceApproval(card) && card.run === run && card.decided === undefined) {
+        if (!isAudienceApproval(card) && ended.has(card.run) && card.decided === undefined) {
           approvals.add(card.approval);
         }
       }
@@ -482,20 +489,20 @@ export function forgetRunAttention(setChat: ChatSetter, run: string) {
     }
     for (const id of approvals) delete draft.attention.approvals[id];
     for (const [id, question] of Object.entries(draft.questions)) {
-      if (question.run === run) delete draft.attention.questions[id];
+      if (ended.has(question.run)) delete draft.attention.questions[id];
     }
     for (const [id, request] of Object.entries(draft.requests)) {
-      if (request.run === run) delete draft.attention.requests[id];
+      if (ended.has(request.run)) delete draft.attention.requests[id];
     }
-    delete draft.attention.takeovers[run];
+    for (const endedRun of ended) delete draft.attention.takeovers[endedRun];
     draft.approvals = draft.approvals.filter(
-      (card) => card.run !== run || card.decided !== undefined,
+      (card) => !ended.has(card.run) || card.decided !== undefined,
     );
     draft.credentials = draft.credentials.filter(
-      (card) => card.run !== run || isRequestAnswered(card),
+      (card) => !ended.has(card.run) || isRequestAnswered(card),
     );
     for (const [id, request] of Object.entries(draft.requests)) {
-      if (request.run === run) delete draft.requests[id];
+      if (ended.has(request.run)) delete draft.requests[id];
     }
   });
 }

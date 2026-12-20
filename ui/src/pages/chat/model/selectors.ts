@@ -154,6 +154,72 @@ export interface FollowedRun {
   step: RunStep;
 }
 
+// A Subagent Run a Conversation still shows as live.
+const LIVE_SUBAGENT_STATUSES = new Set(["queued", "running", "waiting"]);
+
+function liveSubagentRank(status: string): number {
+  if (status === "waiting") return 2;
+  return status === "running" ? 1 : status === "queued" ? 0 : -1;
+}
+
+// The Run the Chat's Stop control ends.
+//
+// The followed Run is the target while it works or waits; a queued follow
+// targets the main-lane predecessor ahead of it. When the main Run already
+// ended or failed, a live Waiting Run or Subagent the Chat still holds is a
+// stop target in its own right, so the Stop control never disappears while
+// work remains. A Group only offers this reader's own Subagent, which the
+// record marks `can_stop`.
+export function stopTargetRun(input: {
+  chatId: string | null;
+  activeChat: Chat | null;
+  activeGroup: Group | null;
+  runs: ChatState["runs"];
+  followed: FollowedRun | null;
+  isSubagentRun: (run: string) => boolean;
+  workingPredecessor: string | null;
+}): string | null {
+  const active = input.chatId ? input.runs[input.chatId]?.active : undefined;
+  const followed = input.followed;
+  if (followed) {
+    const step = active?.[followed.run];
+    if (step === "running" || step === "waiting") return followed.run;
+    if (input.workingPredecessor !== null) return input.workingPredecessor;
+  }
+  if (!input.chatId) return null;
+  const grouped = input.activeGroup?.id === input.chatId;
+  // A main-lane Working or Waiting Run still holds the Chat when the page
+  // follows nothing for it, as after a failed main Run left a sibling behind.
+  if (!grouped) {
+    let waiting: string | null = null;
+    let running: string | null = null;
+    for (const [run, step] of Object.entries(active ?? {})) {
+      if (input.isSubagentRun(run)) continue;
+      if (step === "waiting") {
+        waiting = run;
+        break;
+      }
+      if (step === "running" && running === null) running = run;
+    }
+    if (waiting !== null) return waiting;
+    if (running !== null) return running;
+  }
+  const conversation =
+    input.activeChat?.id === input.chatId
+      ? input.activeChat
+      : input.activeGroup?.id === input.chatId
+        ? input.activeGroup
+        : null;
+  let best: { run: string; rank: number } | null = null;
+  for (const item of conversation?.background ?? []) {
+    if (!LIVE_SUBAGENT_STATUSES.has(item.status)) continue;
+    if (grouped ? item.can_stop !== true : item.can_stop === false) continue;
+    const rank = liveSubagentRank(item.status);
+    if (best === null || rank > best.rank) best = { run: item.run, rank };
+  }
+  return best?.run ?? null;
+}
+
 export interface ChatSelectorInputs {
   account: Accessor<Account | null>;
   activeConversation: Accessor<Conversation | null>;
@@ -477,15 +543,16 @@ export function createChatSelectors({
 
   // The working or waiting target can be stopped. A queue with no predecessor
   // still working has nothing to stop.
-  const canStop = () => {
-    const following = followed()?.run;
-    // Stop ends the Chat's own work only; a Subagent is never its target.
-    if (following && isSubagentRun(following)) return false;
-    const live = activity();
-    const step = followedStep();
-    if (live && (step === "running" || step === "waiting")) return true;
-    return step === "queued" && workingPredecessor() !== null;
-  };
+  const canStop = () =>
+    stopTargetRun({
+      chatId: activeId(),
+      activeChat: chatState.activeChat,
+      activeGroup: chatState.activeGroup,
+      runs: chatState.runs,
+      followed: followed(),
+      isSubagentRun,
+      workingPredecessor: workingPredecessor(),
+    }) !== null;
 
   return {
     attentionEntries,

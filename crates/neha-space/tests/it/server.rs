@@ -1544,6 +1544,7 @@ async fn submit_mode(
             reply_to: None,
             in_flight_mode,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await
@@ -1609,6 +1610,7 @@ async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Valu
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

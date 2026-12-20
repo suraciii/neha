@@ -30,7 +30,14 @@ import { actionStatusOf, ended, failActivity, outcomeOf, rank, stopActivity } fr
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
 import { screenIntentOf } from "./screenIntent";
-import { historyRun, isUnfinished, newestRequestRun, ownGroupRun, projectRuns } from "./selectors";
+import {
+  historyRun,
+  isUnfinished,
+  newestRequestRun,
+  ownGroupRun,
+  projectRuns,
+  stopTargetRun,
+} from "./selectors";
 import type { ChatState } from "./store";
 import {
   adoptChatCredentials,
@@ -179,6 +186,50 @@ export function createRunRuntime(deps: RunDeps) {
     return waiting;
   }
 
+  // The live Subagent Runs of the active Conversation that a stop of one main
+  // Run ends with it. A Group shows other Bots' Subagents too, so their Cards
+  // clear only when the recorded Bot matches the stopped Run's.
+  function liveBackgroundRuns(chat: string | null, bot: string | null): string[] {
+    if (!chat) return [];
+    const conversation =
+      deps.chat.activeChat?.id === chat
+        ? deps.chat.activeChat
+        : deps.chat.activeGroup?.id === chat
+          ? deps.chat.activeGroup
+          : null;
+    const grouped =
+      deps.chat.activeGroup?.id === chat || deps.chat.groups.some((group) => group.id === chat);
+    const runs: string[] = [];
+    for (const item of conversation?.background ?? []) {
+      if (item.status !== "queued" && item.status !== "running" && item.status !== "waiting") {
+        continue;
+      }
+      if (grouped) {
+        const itemBot = deps.registry.botOf(item.run);
+        if (itemBot === undefined || bot === null || itemBot !== bot) continue;
+      }
+      runs.push(item.run);
+    }
+    return runs;
+  }
+
+  // The Subagent Runs the backend also ends when this Run stops.
+  function cascadeSubagents(run: string, chat: string | null): string[] {
+    if (deps.isSubagentRun(run)) return [];
+    // Only a main Run that is the Conversation's one live main Run owns every
+    // background Subagent here; with another main Run in flight a preclear
+    // could wipe a Card the backend is not ending.
+    const activeMain = Object.keys(deps.chat.runs[chat ?? ""]?.active ?? {}).filter(
+      (candidate) => !deps.isSubagentRun(candidate),
+    );
+    if (activeMain.length > 1) return [];
+    const bot =
+      deps.registry.botOf(run) ??
+      deps.activity()?.bot ??
+      (deps.chat.activeChat?.id === chat ? deps.chat.activeChat?.bot : null);
+    return liveBackgroundRuns(chat, bot ?? null);
+  }
+
   function keepsRun(run: string): boolean {
     if (deps.isSubagentRun(run)) return false;
     if (isFollowing(run)) return true;
@@ -254,7 +305,15 @@ export function createRunRuntime(deps: RunDeps) {
   function resumeRun(run: string) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run) || followed?.run !== run || followed.step !== "waiting") return;
-    followRun(run, "running");
+    // The elapsed clock counts active time, not the wait for an Approval or
+    // Question: a Run resumed after a minute of reading its card starts again
+    // from the resume instead of showing the whole wait as thinking.
+    const resumedAt = new Date().toISOString();
+    const restamp = (current: RunActivity | null): RunActivity | null =>
+      current && current.run === run ? { ...current, startedAt: resumedAt } : current;
+    deps.setActivity(restamp);
+    deps.updateGroupActivity(run, restamp);
+    followRun(run, "running", undefined, resumedAt);
   }
 
   function clearFollowed() {
@@ -329,9 +388,15 @@ export function createRunRuntime(deps: RunDeps) {
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.
     if (outcome.failed) {
-      deps.setActivity(attachState(failActivity(current, run, outcome.error, plan, usage)));
+      deps.setActivity(
+        attachState(
+          failActivity(current, run, outcome.error, plan, usage, outcome.errorCode ?? null),
+        ),
+      );
       deps.updateGroupActivity(run, (known) =>
-        attachState(failActivity(known, run, outcome.error, plan, usage)),
+        attachState(
+          failActivity(known, run, outcome.error, plan, usage, outcome.errorCode ?? null),
+        ),
       );
     } else if (outcome.stopped) {
       deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
@@ -540,32 +605,59 @@ export function createRunRuntime(deps: RunDeps) {
       projectRuns(deps.chat, chat, deps.isSubagentRun) === "failed"
     ) {
       deps.setActivity((current) =>
-        attachState(failActivity(current, run, outcome.error, deps.planOf(run), usage)),
+        attachState(
+          failActivity(
+            current,
+            run,
+            outcome.error,
+            deps.planOf(run),
+            usage,
+            outcome.errorCode ?? null,
+          ),
+        ),
       );
       deps.updateGroupActivity(run, (current) =>
-        attachState(failActivity(current, run, outcome.error, deps.planOf(run), usage)),
+        attachState(
+          failActivity(
+            current,
+            run,
+            outcome.error,
+            deps.planOf(run),
+            usage,
+            outcome.errorCode ?? null,
+          ),
+        ),
       );
     }
   }
 
   function stopTarget(): string | null {
-    if (!followed || deps.isSubagentRun(followed.run)) return null;
-    const currentChat = deps.activeId();
-    const step = currentChat ? deps.chat.runs[currentChat]?.active[followed.run] : undefined;
-    if (step === "running" || step === "waiting") return followed.run;
-    return workingPredecessor();
+    return stopTargetRun({
+      chatId: deps.activeId(),
+      activeChat: deps.chat.activeChat,
+      activeGroup: deps.chat.activeGroup,
+      runs: deps.chat.runs,
+      followed,
+      isSubagentRun: deps.isSubagentRun,
+      workingPredecessor: workingPredecessor(),
+    });
   }
 
   async function stopRun() {
     const run = stopTarget();
     if (!run || deps.chat.stopping) return;
     const generation = deps.epochs.run();
+    // Snapshot the Subagents the record also ends with this stop before the
+    // command lands, so their waiting Cards clear with the answer instead of
+    // lingering until their end events arrive.
+    const cascade = cascadeSubagents(run, deps.registry.chatOf(run) ?? deps.activeId());
     deps.updateChat({ stopping: true });
     deps.updateShell({ error: null });
     try {
       await deps.commands.command("run_stop", { run });
       if (generation !== deps.epochs.run() || settledRuns.has(run)) return;
       const usage = deps.acceptedUsage(run);
+      forgetRunAttention(deps.setChatState, run, cascade);
       // The event that carries the end may land after this answer; settling the
       // Run here keeps the row visible either way. A followed Run still holds
       // the live card; a predecessor the queued Run waits behind is settled on

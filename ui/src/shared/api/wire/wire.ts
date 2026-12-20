@@ -825,6 +825,9 @@ export interface RunActivity {
   files: string[];
   // Why the Run failed, when it did.
   error: string | null;
+  // The stable class of the failure, for the reader's language and next
+  // step; older records and events carry none and read the error text alone.
+  errorCode?: string | null;
   // Whether the Run failed. A failed Run can carry no error text, and its
   // kept action rows may still say "running"; this client-only marker lets
   // the Screen stop naming a gesture once the Run is over.

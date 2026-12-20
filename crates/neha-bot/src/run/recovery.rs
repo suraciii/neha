@@ -2070,6 +2070,7 @@ mod tests {
             actions: Vec::new(),
             plan: Vec::new(),
             waiting: None,
+            locale: None,
         }
     }
 

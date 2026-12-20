@@ -175,6 +175,13 @@ pub struct RunQueued {
     /// it here because no User Message names the delegated work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// The UI locale the User reads, when the send that queued the Run named
+    /// one.
+    ///
+    /// Only a supported locale is recorded; the Space normalizes the Client's
+    /// tag. Older records and Runs without a UI sender have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
 }
 
 /// The default for record fields written before command snapshots existed.
@@ -610,6 +617,13 @@ pub struct RunFinished {
     /// The failure.
     #[serde(default)]
     pub error: Option<String>,
+    /// The stable class of the failure, for clients to explain and suggest
+    /// a next step in the reader's language.
+    ///
+    /// A record written before the field existed carries none; the client
+    /// then reads the failure text alone. A successful Run carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     /// Whether the Run read text it did not write (the aggregate level).
     ///
     /// `true` covers both its own Computer's shell, file, screen, and Computer

@@ -1,5 +1,6 @@
 import { createMemo } from "solid-js";
 import { t } from "@/shared/i18n";
+import { VENDOR_ALIASES } from "@/shared/lib/domain";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 
 export interface VendorOption {
@@ -27,11 +28,14 @@ export default function VendorPicker(props: {
       list.push({ value: "", label: props.emptyLabel });
     }
     for (const option of props.options) {
+      const keywords = [option.meta, ...(VENDOR_ALIASES[option.value] ?? [])]
+        .filter((part): part is string => Boolean(part))
+        .join(" ");
       list.push({
         value: option.value,
         label: option.label,
         description: option.meta,
-        keywords: option.meta,
+        keywords,
       });
     }
     return list;

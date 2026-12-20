@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_model_client::catalog::{
-    Catalog, CatalogProvider, DefaultModelCandidate, compare_default_models,
+    Catalog, CatalogModel, DefaultModelCandidate, compare_default_models,
 };
 use neha_model_client::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
@@ -71,6 +71,248 @@ impl ResolvedModel {
     fn thinks(&self) -> bool {
         self.thinking.as_ref().is_some_and(Thinking::is_thinking)
     }
+}
+
+/// The catalog metadata one Model resolution reads.
+///
+/// An exact entry keeps its vendor and values. A conservative fallback (a
+/// normalized id in the preferred vendor or another vendor's entry for the
+/// same normalized Model id) carries only values the matching entries agree
+/// on, so a conflicting catalog never invents capability or limits.
+#[derive(Clone, Debug)]
+struct CatalogMetadata {
+    vendor: String,
+    model: String,
+    display_name: Option<String>,
+    /// Only stated limits are Some; `None` lets discovery or the conservative
+    /// fallback supply the value.
+    context_limit: Option<u32>,
+    max_output: Option<u32>,
+    reads_images: bool,
+    tools: bool,
+    thinking: Option<Thinking>,
+    status: Option<String>,
+    release_date: Option<String>,
+    pricing: Option<ModelPricing>,
+    /// Whether the preferred vendor names this exact id.
+    exact: bool,
+}
+
+impl CatalogMetadata {
+    fn exact(vendor: &str, model: &CatalogModel, protocol: ProviderProtocol) -> Self {
+        Self {
+            vendor: vendor.to_owned(),
+            model: model.id.clone(),
+            display_name: Some(model.name.clone()),
+            context_limit: model.context_limit_stated.then_some(model.context_limit),
+            max_output: model.max_output_stated.then_some(model.max_output),
+            reads_images: model.reads_images,
+            tools: model.tool_call,
+            thinking: model.thinking_for(protocol),
+            status: model.status.clone(),
+            release_date: model.release_date.clone(),
+            pricing: model.pricing.clone(),
+            exact: true,
+        }
+    }
+
+    fn fallback(
+        vendor: &str,
+        name: &str,
+        candidates: &[&CatalogModel],
+        protocol: ProviderProtocol,
+    ) -> Option<Self> {
+        if candidates.is_empty() {
+            return None;
+        }
+        // Capability flags decide what the Model can do, so a tie or a weak
+        // plurality refuses the fallback entirely instead of guessing.
+        let reads_images = strict_majority(candidates.iter().map(|model| model.reads_images))?;
+        let tools = strict_majority(candidates.iter().map(|model| model.tool_call))?;
+        let context_limit = strict_majority(
+            candidates
+                .iter()
+                .filter(|model| model.context_limit_stated)
+                .map(|model| model.context_limit),
+        );
+        let max_output = strict_majority(
+            candidates
+                .iter()
+                .filter(|model| model.max_output_stated)
+                .map(|model| model.max_output),
+        );
+        let thinking =
+            unanimous(candidates.iter().map(|model| model.thinking_for(protocol))).flatten();
+        let status = unanimous(candidates.iter().map(|model| model.status.clone())).flatten();
+        let release_date =
+            unanimous(candidates.iter().map(|model| model.release_date.clone())).flatten();
+        let pricing = unanimous(candidates.iter().map(|model| model.pricing.clone())).flatten();
+        Some(Self {
+            vendor: vendor.to_owned(),
+            model: name.to_owned(),
+            display_name: None,
+            context_limit,
+            max_output,
+            reads_images,
+            tools,
+            thinking,
+            status,
+            release_date,
+            pricing,
+            exact: false,
+        })
+    }
+}
+
+/// Returns the value a strict majority of the inputs agree on.
+fn strict_majority<T: Eq + Clone>(values: impl IntoIterator<Item = T>) -> Option<T> {
+    let mut counts: Vec<(T, usize)> = Vec::new();
+    let mut total = 0_usize;
+    for value in values {
+        total += 1;
+        if let Some((_, count)) = counts.iter_mut().find(|(known, _)| *known == value) {
+            *count += 1;
+        } else {
+            counts.push((value, 1));
+        }
+    }
+    let (value, count) = counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .filter(|(_, count)| *count * 2 > total)?;
+    debug_assert!(count > 0);
+    Some(value)
+}
+
+/// Returns the one value every input carries, or `None` when any differs.
+fn unanimous<T: PartialEq>(values: impl IntoIterator<Item = T>) -> Option<T> {
+    let mut values = values.into_iter();
+    let first = values.next()?;
+    values.all(|value| value == first).then_some(first)
+}
+
+/// Lowercases a Model id and folds dots and underscores to single dashes.
+fn normalized_model_id(id: &str) -> String {
+    let mut normalized = String::with_capacity(id.len());
+    for character in id.trim().to_ascii_lowercase().chars() {
+        let mapped = match character {
+            '.' | '_' => '-',
+            other => other,
+        };
+        if mapped == '-' {
+            if !normalized.is_empty() && !normalized.ends_with('-') {
+                normalized.push('-');
+            }
+        } else {
+            normalized.push(mapped);
+        }
+    }
+    while normalized.ends_with('-') {
+        normalized.pop();
+    }
+    normalized
+}
+
+/// Removes a trailing date suffix from a normalized Model id.
+///
+/// Catalog ids carry release dates as `-MMDD`, `-YYMMDD`, `-YYYYMMDD`, or
+/// `-YYYY-MM-DD`; treating the dated and undated spellings as one Model lets
+/// the fallback match an endpoint's dated id to the catalog's undated entry
+/// and the reverse.
+fn base_model_id(id: &str) -> String {
+    let normalized = normalized_model_id(id);
+    let tokens: Vec<&str> = normalized.split('-').collect();
+    let digits = |token: &str| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit());
+    let year = |token: &str| {
+        digits(token)
+            && token.len() == 4
+            && (token.starts_with("19") || token.starts_with("20") || token.starts_with("21"))
+    };
+    let month = |token: &str| {
+        digits(token) && token.len() == 2 && (1..=12).contains(&token.parse::<u8>().unwrap_or(0))
+    };
+    let day = |token: &str| {
+        digits(token) && token.len() == 2 && (1..=31).contains(&token.parse::<u8>().unwrap_or(0))
+    };
+    let month_day =
+        |token: &str| digits(token) && token.len() == 4 && month(&token[..2]) && day(&token[2..]);
+    let mut keep = tokens.len();
+    if keep >= 4 && year(tokens[keep - 3]) && month(tokens[keep - 2]) && day(tokens[keep - 1]) {
+        keep -= 3;
+    } else if keep >= 2 {
+        let last = tokens[keep - 1];
+        let date_like = match last.len() {
+            4 => year(last) || month_day(last),
+            6 => digits(last),
+            8 => digits(last) && year(&last[..4]),
+            _ => false,
+        };
+        if date_like {
+            keep -= 1;
+        }
+    }
+    tokens[..keep].join("-")
+}
+
+/// Finds the catalog metadata for one Model id.
+///
+/// The preferred vendor's exact id wins. When only that vendor's catalog is
+/// missing the id (for example `deepseek-v4.1-flash` before `deepseek` lists
+/// it), a normalized spelling in the vendor is tried next, then the same
+/// normalized id across the catalog, and finally the undated base id. A
+/// fallback adopts only values a strict majority of matches agree on and
+/// refuses capability conflicts.
+fn lookup_catalog_model(
+    catalog: Option<&Catalog>,
+    vendor: Option<&str>,
+    name: &str,
+    protocol: ProviderProtocol,
+) -> Option<CatalogMetadata> {
+    let catalog = catalog?;
+    let vendor = vendor?;
+    if let Some(model) = catalog
+        .provider(vendor)
+        .and_then(|provider| provider.models.get(name))
+    {
+        return Some(CatalogMetadata::exact(vendor, model, protocol));
+    }
+    let wanted = normalized_model_id(name);
+    let base = base_model_id(name);
+    if let Some(provider) = catalog.provider(vendor) {
+        let normalized: Vec<&CatalogModel> = provider
+            .models
+            .values()
+            .filter(|model| normalized_model_id(&model.id) == wanted)
+            .collect();
+        if !normalized.is_empty() {
+            return CatalogMetadata::fallback(vendor, name, &normalized, protocol);
+        }
+        let undated: Vec<&CatalogModel> = provider
+            .models
+            .values()
+            .filter(|model| base_model_id(&model.id) == base)
+            .collect();
+        if !undated.is_empty() {
+            return CatalogMetadata::fallback(vendor, name, &undated, protocol);
+        }
+    }
+    let normalized: Vec<&CatalogModel> = catalog
+        .providers()
+        .flat_map(|provider| provider.models.values())
+        .filter(|model| normalized_model_id(&model.id) == wanted)
+        .collect();
+    if !normalized.is_empty() {
+        return CatalogMetadata::fallback(vendor, name, &normalized, protocol);
+    }
+    let undated: Vec<&CatalogModel> = catalog
+        .providers()
+        .flat_map(|provider| provider.models.values())
+        .filter(|model| base_model_id(&model.id) == base)
+        .collect();
+    if !undated.is_empty() {
+        return CatalogMetadata::fallback(vendor, name, &undated, protocol);
+    }
+    None
 }
 
 /// What one Provider write will record.
@@ -407,7 +649,7 @@ fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
 /// Resolves one Model from the four layers.
 fn resolve_model(
     name: &str,
-    catalog: Option<(&str, &neha_model_client::catalog::CatalogModel)>,
+    catalog: Option<&CatalogMetadata>,
     discovered: Option<&DiscoveredModel>,
     overrides: &ModelOverrides,
     protocol: ProviderProtocol,
@@ -422,56 +664,85 @@ fn resolve_model(
             "a Model's largest reply must be positive",
         ));
     }
-    let context_limit = overrides
-        .context_limit
-        .or_else(|| {
-            catalog.and_then(|(_, model)| model.context_limit_stated.then_some(model.context_limit))
-        })
-        .or_else(|| discovered.and_then(|model| model.context_limit))
-        .unwrap_or(FALLBACK_CONTEXT_LIMIT);
-    let max_output = overrides
-        .max_output
-        .or_else(|| {
-            catalog.and_then(|(_, model)| model.max_output_stated.then_some(model.max_output))
-        })
-        .or_else(|| discovered.and_then(|model| model.max_output))
-        .unwrap_or(FALLBACK_MAX_OUTPUT);
+    let fallback_catalog = catalog.is_some_and(|metadata| !metadata.exact);
+    let catalog_context = catalog.and_then(|metadata| metadata.context_limit);
+    let discovered_context = discovered.and_then(|model| model.context_limit);
+    let catalog_output = catalog.and_then(|metadata| metadata.max_output);
+    let discovered_output = discovered.and_then(|model| model.max_output);
+    // An exact catalog entry leads discovery, as it always has. A normalized or
+    // cross-vendor fallback is less authoritative, so the endpoint's stated
+    // value leads it and the fallback only fills what discovery omits.
+    let (context_limit, context_source) = if let Some(overridden) = overrides.context_limit {
+        (overridden, None)
+    } else if fallback_catalog {
+        match (discovered_context, catalog_context) {
+            (Some(value), _) => (value, Some("discovered")),
+            (None, Some(value)) => (value, Some("catalog")),
+            (None, None) => (FALLBACK_CONTEXT_LIMIT, None),
+        }
+    } else if let Some(value) = catalog_context {
+        (value, Some("catalog"))
+    } else if let Some(value) = discovered_context {
+        (value, Some("discovered"))
+    } else {
+        (FALLBACK_CONTEXT_LIMIT, None)
+    };
+    let (max_output, output_source) = if let Some(overridden) = overrides.max_output {
+        (overridden, None)
+    } else if fallback_catalog {
+        match (discovered_output, catalog_output) {
+            (Some(value), _) => (value, Some("discovered")),
+            (None, Some(value)) => (value, Some("catalog")),
+            (None, None) => (FALLBACK_MAX_OUTPUT, None),
+        }
+    } else if let Some(value) = catalog_output {
+        (value, Some("catalog"))
+    } else if let Some(value) = discovered_output {
+        (value, Some("discovered"))
+    } else {
+        (FALLBACK_MAX_OUTPUT, None)
+    };
     let reads_images = overrides
         .reads_images
-        .or_else(|| catalog.map(|(_, model)| model.reads_images))
+        .or_else(|| catalog.map(|metadata| metadata.reads_images))
         .unwrap_or(false);
     let tools = overrides
         .tools
-        .or_else(|| catalog.map(|(_, model)| model.tool_call))
+        .or_else(|| catalog.map(|metadata| metadata.tools))
         .unwrap_or(true);
     let thinking = match &overrides.thinking {
         Some(ThinkingOverride::Disabled) => None,
         Some(ThinkingOverride::Mapping(mapping)) => {
             Some(checked_thinking(mapping.levels.clone(), protocol)?)
         }
-        None => catalog.and_then(|(_, model)| model.thinking_for(protocol)),
+        None => catalog.and_then(|metadata| metadata.thinking.clone()),
     };
-    let display_name = catalog
-        .map(|(_, model)| model.name.clone())
-        .or_else(|| discovered.and_then(|model| model.display_name.clone()))
+    let catalog_display = catalog
+        .and_then(|metadata| metadata.display_name.clone())
         .filter(|display| display != name);
-    let (status, release_date) = catalog
-        .map(|(_, model)| (model.status.clone(), model.release_date.clone()))
-        .unwrap_or((None, None));
+    let discovered_display = discovered
+        .and_then(|model| model.display_name.clone())
+        .filter(|display| display != name);
+    let display_name = if fallback_catalog {
+        discovered_display.or(catalog_display)
+    } else {
+        catalog_display.or(discovered_display)
+    };
+    let status = catalog.and_then(|metadata| metadata.status.clone());
+    let release_date = catalog.and_then(|metadata| metadata.release_date.clone());
     let source = match catalog {
-        Some((vendor, model)) => ModelSource::Catalog {
-            vendor: vendor.to_owned(),
-            model: model.id.clone(),
+        Some(metadata) => ModelSource::Catalog {
+            vendor: metadata.vendor.clone(),
+            model: metadata.model.clone(),
         },
         None if discovered.is_some() => ModelSource::Discovered,
         None => ModelSource::Fallback,
     };
     let context_fallback = overrides.context_limit.is_none()
-        && !catalog.is_some_and(|(_, model)| model.context_limit_stated)
-        && discovered.and_then(|model| model.context_limit).is_none();
-    let output_fallback = overrides.max_output.is_none()
-        && !catalog.is_some_and(|(_, model)| model.max_output_stated)
-        && discovered.and_then(|model| model.max_output).is_none();
+        && catalog_context.is_none()
+        && discovered_context.is_none();
+    let output_fallback =
+        overrides.max_output.is_none() && catalog_output.is_none() && discovered_output.is_none();
     let capability_fallback = catalog.is_none()
         && (overrides.reads_images.is_none()
             || overrides.tools.is_none()
@@ -485,30 +756,14 @@ fn resolve_model(
             "fallback".to_owned()
         }
     };
-    let context_source = catalog
-        .filter(|(_, model)| model.context_limit_stated)
-        .map(|_| "catalog")
-        .or_else(|| {
-            discovered
-                .and_then(|model| model.context_limit)
-                .map(|_| "discovered")
-        });
-    let output_source = catalog
-        .filter(|(_, model)| model.max_output_stated)
-        .map(|_| "catalog")
-        .or_else(|| {
-            discovered
-                .and_then(|model| model.max_output)
-                .map(|_| "discovered")
-        });
     let catalog_capabilities = catalog.map(|_| "catalog");
     let pricing = overrides
         .pricing
         .clone()
-        .or_else(|| catalog.and_then(|(_, model)| model.pricing.clone()));
+        .or_else(|| catalog.and_then(|metadata| metadata.pricing.clone()));
     let pricing_source = if overrides.pricing.is_some() {
         Some("custom".to_owned())
-    } else if catalog.is_some_and(|(_, model)| model.pricing.is_some()) {
+    } else if catalog.is_some_and(|metadata| metadata.pricing.is_some()) {
         Some("catalog".to_owned())
     } else {
         Some("unpriced".to_owned())
@@ -547,7 +802,9 @@ fn resolve_model(
 /// original list so discovery never turns a non-empty response empty.
 fn filter_discovered_chat_models(
     discovered: Vec<DiscoveredModel>,
-    catalog_provider: Option<&CatalogProvider>,
+    catalog: Option<&Catalog>,
+    metadata_vendor: Option<&str>,
+    protocol: ProviderProtocol,
 ) -> Vec<DiscoveredModel> {
     if discovered.is_empty() {
         return discovered;
@@ -555,9 +812,9 @@ fn filter_discovered_chat_models(
     let filtered: Vec<DiscoveredModel> = discovered
         .iter()
         .filter(|model| {
-            let catalog_supports_tools = catalog_provider
-                .and_then(|provider| provider.models.get(&model.name))
-                .is_some_and(|entry| entry.tool_call);
+            let catalog_supports_tools =
+                lookup_catalog_model(catalog, metadata_vendor, &model.name, protocol)
+                    .is_some_and(|metadata| metadata.tools);
             catalog_supports_tools || is_likely_chat_model(&model.name)
         })
         .cloned()
@@ -723,7 +980,7 @@ async fn vendor_plan(
             .map(|model| {
                 resolve_model(
                     &model.id,
-                    Some((vendor, model)),
+                    Some(&CatalogMetadata::exact(vendor, model, protocol)),
                     None,
                     &ModelOverrides::default(),
                     protocol,
@@ -743,17 +1000,24 @@ async fn vendor_plan(
         .await
         {
             Ok((discovered, suggested)) => {
-                let discovered = filter_discovered_chat_models(discovered, Some(provider));
+                let discovered = filter_discovered_chat_models(
+                    discovered,
+                    Some(catalog.as_ref()),
+                    Some(vendor),
+                    protocol,
+                );
                 let resolved = discovered
                     .iter()
                     .map(|model| {
-                        let catalog_model = provider
-                            .models
-                            .get(&model.name)
-                            .map(|entry| (vendor, entry));
+                        let catalog_model = lookup_catalog_model(
+                            Some(catalog.as_ref()),
+                            Some(vendor),
+                            &model.name,
+                            protocol,
+                        );
                         resolve_model(
                             &model.name,
-                            catalog_model,
+                            catalog_model.as_ref(),
                             Some(model),
                             &ModelOverrides::default(),
                             protocol,
@@ -840,11 +1104,6 @@ async fn custom_plan(
         None
     };
 
-    let catalog_provider = input
-        .metadata_vendor
-        .as_deref()
-        .and_then(|vendor| catalog.as_deref().and_then(|cat| cat.provider(vendor)));
-
     let legacy_compat =
         !input.discover && input.declarations.is_empty() && !input.legacy_models.is_empty();
     let (declarations, discovered, discovery_mode, suggested_base_url) = if input.discover {
@@ -857,7 +1116,12 @@ async fn custom_plan(
         )
         .await
         .map_err(discovery_error)?;
-        let mut discovered = filter_discovered_chat_models(discovered, catalog_provider);
+        let mut discovered = filter_discovered_chat_models(
+            discovered,
+            catalog.as_deref(),
+            input.metadata_vendor.as_deref(),
+            input.protocol,
+        );
         if !input.selected_models.is_empty() {
             let selected: HashSet<&str> =
                 input.selected_models.iter().map(String::as_str).collect();
@@ -935,14 +1199,15 @@ async fn custom_plan(
     let mut models = declarations
         .iter()
         .map(|declaration| {
-            let catalog_model = input.metadata_vendor.as_deref().and_then(|vendor| {
-                catalog_provider
-                    .and_then(|provider| provider.models.get(&declaration.name))
-                    .map(|model| (vendor, model))
-            });
+            let catalog_model = lookup_catalog_model(
+                catalog.as_deref(),
+                input.metadata_vendor.as_deref(),
+                &declaration.name,
+                input.protocol,
+            );
             resolve_model(
                 &declaration.name,
-                catalog_model,
+                catalog_model.as_ref(),
                 discovered_by_name.get(declaration.name.as_str()).copied(),
                 &declaration.overrides,
                 input.protocol,
@@ -1356,14 +1621,18 @@ pub(super) async fn provider_refresh(
                         .get(model.id.as_str())
                         .and_then(|old| old.overrides.clone())
                         .unwrap_or_default();
-                    resolve_model(&model.id, Some((vendor, model)), None, &overrides, protocol)
+                    resolve_model(
+                        &model.id,
+                        Some(&CatalogMetadata::exact(vendor, model, protocol)),
+                        None,
+                        &overrides,
+                        protocol,
+                    )
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?
         }
         ProviderDiscoveryMode::Discover => {
             let metadata_vendor = view.metadata_vendor.as_deref().or(view.vendor.as_deref());
-            let catalog_provider = metadata_vendor
-                .and_then(|vendor| catalog.as_deref().and_then(|cat| cat.provider(vendor)));
             let discovered = discover_models(
                 &view.base_url,
                 &api_key,
@@ -1372,7 +1641,12 @@ pub(super) async fn provider_refresh(
             )
             .await
             .map_err(discovery_error)?;
-            let discovered = filter_discovered_chat_models(discovered, catalog_provider);
+            let discovered = filter_discovered_chat_models(
+                discovered,
+                catalog.as_deref(),
+                metadata_vendor,
+                protocol,
+            );
             let mut models = discovered
                 .iter()
                 .map(|model| {
@@ -1385,14 +1659,15 @@ pub(super) async fn provider_refresh(
                         .get(model.name.as_str())
                         .and_then(|old| old.overrides.clone())
                         .unwrap_or_default();
-                    let catalog_model = metadata_vendor.and_then(|vendor| {
-                        catalog_provider
-                            .and_then(|provider| provider.models.get(&model.name))
-                            .map(|entry| (vendor, entry))
-                    });
+                    let catalog_model = lookup_catalog_model(
+                        catalog.as_deref(),
+                        metadata_vendor,
+                        &model.name,
+                        protocol,
+                    );
                     resolve_model(
                         &model.name,
-                        catalog_model,
+                        catalog_model.as_ref(),
                         Some(model),
                         &overrides,
                         protocol,
@@ -1523,15 +1798,16 @@ fn refresh_named(
         .metadata_vendor
         .clone()
         .or_else(|| provider.vendor.clone());
-    let catalog_model = vendor.as_deref().and_then(|vendor| {
-        catalog
-            .and_then(|catalog| catalog.provider(vendor))
-            .and_then(|provider| provider.models.get(&old.name))
-            .map(|model| (vendor, model))
-    });
+    let catalog_model = lookup_catalog_model(catalog, vendor.as_deref(), &old.name, protocol);
     let matched_catalog = catalog_model.is_some();
     let overrides = old.overrides.clone().unwrap_or_default();
-    let mut resolved = resolve_model(&old.name, catalog_model, None, &overrides, protocol)?;
+    let mut resolved = resolve_model(
+        &old.name,
+        catalog_model.as_ref(),
+        None,
+        &overrides,
+        protocol,
+    )?;
     if !matched_catalog {
         // A removed catalog entry falls back to the conservative values; a
         // Model that was discovered keeps that label, but a stale Catalog
@@ -1702,19 +1978,16 @@ fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> Mode
 fn reset_legacy_fields(
     resolved: &mut ResolvedModel,
     fields: &[ModelOverrideField],
-    entry: Option<(&str, &neha_model_client::catalog::CatalogModel)>,
-    protocol: ProviderProtocol,
+    entry: Option<&CatalogMetadata>,
 ) {
     for field in fields {
         match field {
             ModelOverrideField::ContextLimit => {
                 resolved.context_limit = entry
-                    .and_then(|(_, model)| {
-                        model.context_limit_stated.then_some(model.context_limit)
-                    })
+                    .and_then(|metadata| metadata.context_limit)
                     .unwrap_or(FALLBACK_CONTEXT_LIMIT);
                 resolved.field_sources.context_limit =
-                    if entry.is_some_and(|(_, model)| model.context_limit_stated) {
+                    if entry.is_some_and(|metadata| metadata.context_limit.is_some()) {
                         "catalog".to_owned()
                     } else {
                         "fallback".to_owned()
@@ -1722,17 +1995,17 @@ fn reset_legacy_fields(
             }
             ModelOverrideField::MaxOutput => {
                 resolved.max_output = entry
-                    .and_then(|(_, model)| model.max_output_stated.then_some(model.max_output))
+                    .and_then(|metadata| metadata.max_output)
                     .unwrap_or(FALLBACK_MAX_OUTPUT);
                 resolved.field_sources.max_output =
-                    if entry.is_some_and(|(_, model)| model.max_output_stated) {
+                    if entry.is_some_and(|metadata| metadata.max_output.is_some()) {
                         "catalog".to_owned()
                     } else {
                         "fallback".to_owned()
                     };
             }
             ModelOverrideField::ReadsImages => {
-                resolved.reads_images = entry.is_some_and(|(_, model)| model.reads_images);
+                resolved.reads_images = entry.is_some_and(|metadata| metadata.reads_images);
                 resolved.field_sources.reads_images = if entry.is_some() {
                     "catalog"
                 } else {
@@ -1741,7 +2014,7 @@ fn reset_legacy_fields(
                 .to_owned();
             }
             ModelOverrideField::Tools => {
-                resolved.tools = entry.is_none_or(|(_, model)| model.tool_call);
+                resolved.tools = entry.is_none_or(|metadata| metadata.tools);
                 resolved.field_sources.tools = if entry.is_some() {
                     "catalog"
                 } else {
@@ -1750,7 +2023,7 @@ fn reset_legacy_fields(
                 .to_owned();
             }
             ModelOverrideField::Thinking => {
-                resolved.thinking = entry.and_then(|(_, model)| model.thinking_for(protocol));
+                resolved.thinking = entry.and_then(|metadata| metadata.thinking.clone());
                 resolved.field_sources.thinking = if entry.is_some() {
                     "catalog"
                 } else {
@@ -1759,7 +2032,7 @@ fn reset_legacy_fields(
                 .to_owned();
             }
             ModelOverrideField::Pricing => {
-                resolved.pricing = entry.and_then(|(_, model)| model.pricing.clone());
+                resolved.pricing = entry.and_then(|metadata| metadata.pricing.clone());
                 resolved.field_sources.pricing = Some(
                     if resolved.pricing.is_some() {
                         "catalog"
@@ -2066,16 +2339,15 @@ pub(super) async fn edit_provider_models(
                 "the Provider already offers {name:?}"
             )));
         }
-        let catalog_model = provider.metadata_vendor.as_deref().and_then(|vendor| {
-            catalog
-                .as_deref()
-                .and_then(|catalog| catalog.provider(vendor))
-                .and_then(|entry| entry.models.get(name))
-                .map(|model| (vendor, model))
-        });
+        let catalog_model = lookup_catalog_model(
+            catalog.as_deref(),
+            provider.metadata_vendor.as_deref(),
+            name,
+            protocol,
+        );
         let resolved = resolve_model(
             name,
-            catalog_model,
+            catalog_model.as_ref(),
             discovered_by_name.get(name).copied(),
             &declaration.overrides,
             protocol,
@@ -2271,11 +2543,11 @@ async fn edit_model(
 
     let protocol = provider_protocol(&provider_view)?;
     let catalog = catalog_for(context, &provider_view).await?;
-    let catalog_entry = catalog_model(&selected, &provider_view, catalog.as_deref());
+    let catalog_entry = catalog_model(&selected, &provider_view, catalog.as_deref(), protocol);
     let partial_catalog = matches!(selected.source, Some(ModelSource::Catalog { .. }))
-        && catalog_entry
-            .as_ref()
-            .is_none_or(|(_, model)| !model.context_limit_stated || !model.max_output_stated);
+        && catalog_entry.as_ref().is_none_or(|metadata| {
+            metadata.context_limit.is_none() || metadata.max_output.is_none()
+        });
     let mode = provider_view.discovery_mode.unwrap_or_else(|| {
         if provider_view.vendor.is_some() {
             ProviderDiscoveryMode::Catalog
@@ -2326,14 +2598,11 @@ async fn edit_model(
             && overrides.is_empty_except_enabled()
             && reset_all
         {
-            resolved = match catalog_model(&selected, &provider_view, catalog.as_deref()) {
-                Some((vendor, entry)) => resolve_model(
-                    &selected.name,
-                    Some((&vendor, entry)),
-                    None,
-                    &overrides,
-                    protocol,
-                )?,
+            resolved = match catalog_model(&selected, &provider_view, catalog.as_deref(), protocol)
+            {
+                Some(metadata) => {
+                    resolve_model(&selected.name, Some(&metadata), None, &overrides, protocol)?
+                }
                 None => resolve_model(&selected.name, None, None, &overrides, protocol)?,
             };
         }
@@ -2341,15 +2610,8 @@ async fn edit_model(
             && !fields.is_empty()
             && matches!(selected.source, Some(ModelSource::Legacy))
         {
-            let entry = catalog_model(&selected, &provider_view, catalog.as_deref());
-            reset_legacy_fields(
-                &mut resolved,
-                fields,
-                entry
-                    .as_ref()
-                    .map(|(vendor, model)| (vendor.as_str(), *model)),
-                protocol,
-            );
+            let entry = catalog_model(&selected, &provider_view, catalog.as_deref(), protocol);
+            reset_legacy_fields(&mut resolved, fields, entry.as_ref());
         }
         let edited = resolved_view(
             selected.id,
@@ -2414,10 +2676,10 @@ fn resolve_edit(
     overrides: &ModelOverrides,
     protocol: ProviderProtocol,
 ) -> Result<ResolvedModel, ApiError> {
-    if let Some((vendor, model)) = catalog_model(selected, provider, catalog) {
+    if let Some(metadata) = catalog_model(selected, provider, catalog, protocol) {
         return resolve_model(
             &selected.name,
-            Some((&vendor, model)),
+            Some(&metadata),
             discovered,
             overrides,
             protocol,
@@ -2496,11 +2758,12 @@ async fn discovered_base(
     .find(|model| model.name == name)
 }
 
-fn catalog_model<'a>(
+fn catalog_model(
     selected: &ModelView,
     provider: &ProviderView,
-    catalog: Option<&'a Catalog>,
-) -> Option<(String, &'a neha_model_client::catalog::CatalogModel)> {
+    catalog: Option<&Catalog>,
+    protocol: ProviderProtocol,
+) -> Option<CatalogMetadata> {
     let catalog = catalog?;
     let vendor = match &selected.source {
         Some(ModelSource::Catalog { vendor, .. }) => vendor.clone(),
@@ -2510,9 +2773,7 @@ fn catalog_model<'a>(
             .or(provider.vendor.as_deref())?
             .to_owned(),
     };
-    let provider = catalog.provider(&vendor)?;
-    let model = provider.models.get(&selected.name)?;
-    Some((vendor, model))
+    lookup_catalog_model(Some(catalog), Some(&vendor), &selected.name, protocol)
 }
 
 pub(super) async fn model_thinking_set(
@@ -2633,7 +2894,7 @@ pub(super) async fn catalog_show(
         .map(|model| {
             resolve_model(
                 &model.id,
-                Some((&vendor, model)),
+                Some(&CatalogMetadata::exact(&vendor, model, protocol)),
                 None,
                 &ModelOverrides::default(),
                 protocol,
@@ -3143,8 +3404,98 @@ pub(super) fn ensure_event_fits(data: &Value) -> Result<(), ApiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FALLBACK_CONTEXT_LIMIT, FALLBACK_MAX_OUTPUT, ResolvedModel, choose_default};
-    use neha::surface::{ModelFieldSources, ModelOverrides, ModelSource};
+    use super::{
+        FALLBACK_CONTEXT_LIMIT, FALLBACK_MAX_OUTPUT, ResolvedModel, base_model_id, choose_default,
+        lookup_catalog_model, normalized_model_id, strict_majority,
+    };
+    use crate::catalog::CatalogStore;
+    use crate::config::{CatalogConfig, SecurityPolicy};
+    use neha::surface::{ModelFieldSources, ModelOverrides, ModelSource, ProviderProtocol};
+
+    #[test]
+    fn normalized_model_ids_fold_dots_dashes_and_dates() {
+        assert_eq!(
+            normalized_model_id("DeepSeek-V4.1_Flash"),
+            "deepseek-v4-1-flash"
+        );
+        assert_eq!(
+            base_model_id("deepseek-v4.1-flash-1017"),
+            "deepseek-v4-1-flash"
+        );
+        assert_eq!(
+            base_model_id("deepseek-v4-1-flash-261017"),
+            "deepseek-v4-1-flash"
+        );
+        assert_eq!(base_model_id("gpt-4o-2024-05-13"), "gpt-4o");
+        assert_eq!(base_model_id("deepseek-v4.1-flash"), "deepseek-v4-1-flash");
+    }
+
+    #[test]
+    fn strict_majority_requires_more_than_half() {
+        assert_eq!(strict_majority([true, true, false]), Some(true));
+        assert_eq!(strict_majority([true, false]), None);
+        assert_eq!(strict_majority([true]), Some(true));
+        assert_eq!(strict_majority([false, false, true]), Some(false));
+        let empty: [bool; 0] = [];
+        assert_eq!(strict_majority(empty), None);
+    }
+
+    #[tokio::test]
+    async fn the_metadata_reference_finds_deepseek_v4_1_flash_across_the_catalog() {
+        neha_model_client::catalog::force_full_seed_for_test();
+        let directory = tempfile::tempdir().unwrap();
+        let store = CatalogStore::open(
+            directory.path(),
+            &CatalogConfig::default(),
+            SecurityPolicy::default(),
+        );
+        let catalog = store.catalog().await.unwrap();
+
+        let exact = lookup_catalog_model(
+            Some(&catalog),
+            Some("deepseek"),
+            "deepseek-v4-flash",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the exact deepseek Model");
+        assert!(exact.exact);
+        assert!(exact.reads_images);
+
+        let fallback = lookup_catalog_model(
+            Some(&catalog),
+            Some("deepseek"),
+            "deepseek-v4.1-flash",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the cross-vendor metadata reference");
+        assert!(!fallback.exact);
+        assert!(fallback.reads_images, "the fallback keeps the vision flag");
+        assert!(fallback.tools);
+        assert_eq!(fallback.vendor, "deepseek");
+        assert_eq!(fallback.model, "deepseek-v4.1-flash");
+        assert_eq!(fallback.context_limit, Some(1_000_000));
+        assert_eq!(fallback.max_output, Some(384_000));
+
+        let dated = lookup_catalog_model(
+            Some(&catalog),
+            Some("deepseek"),
+            "deepseek-v4-flash-1017",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the dated variant of the vendor's own Model");
+        assert!(!dated.exact);
+        assert!(dated.reads_images);
+
+        assert!(
+            lookup_catalog_model(
+                Some(&catalog),
+                Some("deepseek"),
+                "no-such-model-xyz",
+                ProviderProtocol::ChatCompletions,
+            )
+            .is_none()
+        );
+    }
 
     fn model(name: &str, release_date: Option<&str>) -> ResolvedModel {
         ResolvedModel {

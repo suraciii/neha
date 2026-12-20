@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{
     Authorization, BudgetExceeded, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall,
     Recorder, Resume, RunOutcome, RunRequest, Runtime, Steer, VaultAnswer, Waiting,
-    WaitingApproval, WaitingCredential, Yield, call_id, run,
+    WaitingApproval, WaitingCredential, Yield, call_id, context_threshold, retain_tokens, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
@@ -39,10 +39,17 @@ async fn an_exhausted_run_budget_stops_before_the_model() {
     .unwrap();
     match outcome {
         RunOutcome::Reply {
-            text, succeeded, ..
+            text,
+            succeeded,
+            error_code,
+            ..
         } => {
             assert!(!succeeded);
             assert!(text.contains("safe point"));
+            assert_eq!(
+                error_code,
+                Some(neha::model::RunFailureCode::BudgetExceeded)
+            );
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
@@ -681,6 +688,8 @@ struct TestRecorder {
     compacted: Vec<(u32, Vec<Message>)>,
     /// The tool table `compact` was asked about.
     compacted_tools: Vec<Vec<ToolSpec>>,
+    /// The retained-tail token budget `compact` was asked about.
+    compacted_retention: Vec<u32>,
     /// The instructions `instruction` returns, in order; `None` once it
     /// runs out.
     instructions: VecDeque<Option<String>>,
@@ -953,10 +962,12 @@ impl Recorder for TestRecorder {
         step: u32,
         messages: &[Message],
         tools: &[ToolSpec],
+        retain_tokens: u32,
     ) -> Result<Option<Compaction>, LoopError> {
         self.record("compact")?;
         self.compacted.push((step, messages.to_vec()));
         self.compacted_tools.push(tools.to_vec());
+        self.compacted_retention.push(retain_tokens);
 
         Ok(self.compactions.pop_front().unwrap_or(None))
     }
@@ -969,6 +980,7 @@ fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool
             text,
             usage,
             succeeded,
+            ..
         } => (text, usage, succeeded),
         RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
@@ -2304,6 +2316,8 @@ async fn a_model_failure_becomes_a_failure_message() {
     let model = FakeModel::with(vec![Err(ModelFailure {
         code: neha::error::ErrorCode::Unavailable,
         detail: "down".to_owned(),
+        partial_text: None,
+        error_code: None,
         usage: Usage {
             uncached_input: 40,
             output: 12,
@@ -2329,6 +2343,49 @@ async fn a_model_failure_becomes_a_failure_message() {
     assert!(text.contains("down"));
     assert_eq!(usage.budgeted(), 52);
     assert!(recorder.steps.is_empty());
+}
+
+#[tokio::test]
+async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
+    let model = FakeModel::with(vec![Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider cut the reply at its output limit".to_owned(),
+        partial_text: Some("partial answer".to_owned()),
+        error_code: Some(neha::model::RunFailureCode::Truncated),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            text,
+            succeeded,
+            error_code,
+            error,
+            ..
+        } => {
+            assert_eq!(text, "partial answer");
+            assert!(!succeeded);
+            assert_eq!(error_code, Some(neha::model::RunFailureCode::Truncated));
+            assert_eq!(
+                error.as_deref(),
+                Some("I could not answer: the Provider cut the reply at its output limit")
+            );
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -2857,6 +2914,8 @@ fn too_large() -> Result<ModelReply, ModelFailure> {
     Err(ModelFailure {
         code: neha::error::ErrorCode::InvalidArgument,
         detail: "the request is larger than the Model's context".to_owned(),
+        partial_text: None,
+        error_code: Some(neha::model::RunFailureCode::ContextTooLong),
         usage: Usage::default(),
         context_too_large: true,
         budget_exceeded: false,
@@ -3049,6 +3108,8 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
     let model = FakeModel::with(vec![Err(ModelFailure {
         code: neha::error::ErrorCode::InvalidArgument,
         detail: "unused".to_owned(),
+        partial_text: None,
+        error_code: None,
         usage: Usage::default(),
         context_too_large: false,
         budget_exceeded: false,
@@ -3095,55 +3156,109 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
 }
 
 #[tokio::test]
-async fn the_projection_prunes_at_the_input_budget_not_the_threshold() {
-    // The window leaves 70,000 tokens for input but compacts at 4,464, so
-    // the projection fits its input budget and is sent whole.
+async fn old_tool_results_prune_before_a_summary_when_the_threshold_is_reached() {
+    // The window prunes at 8,625 tokens: clipping the oldest result's middle
+    // to 4,096 + 1,024 characters brings the projection under the threshold,
+    // so the request is sent without a summary.
     let history = vec![
         Message::user("go"),
-        Message::tool_result("a", "a".repeat(4_000)),
-        Message::tool_result("b", "b".repeat(4_000)),
-        Message::tool_result("c", "c".repeat(4_000)),
-        Message::tool_result("d", "d".repeat(4_000)),
+        Message::tool_result("call-a", "A".repeat(9_000)),
+        Message::tool_result("call-b", "B".repeat(9_000)),
+        Message::tool_result("call-c", "C".repeat(9_000)),
+        Message::tool_result("call-d", "D".repeat(9_000)),
     ];
     let model = FakeModel::with(vec![reply("done")]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
-    let request = RunRequest::new("system", history, 0).with_context_window(70_000);
+    assert_eq!(context_threshold(11_000, 1_000), Some(8_625));
+    let request = RunRequest::new("system", history, 1_000)
+        .with_context_window(11_000)
+        .with_tools(Vec::new());
 
     let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
 
     assert!(succeeded);
+    assert!(
+        recorder.compacted.is_empty(),
+        "clipping old tool results below the threshold needs no summary"
+    );
     let requests = model.requests.lock().unwrap();
-    for (_, content) in tool_messages(&requests[0]) {
-        assert!(
-            !content.starts_with("[tool result removed"),
-            "the input budget had room, so nothing was pruned"
-        );
+    let results = tool_messages(&requests[0]);
+    assert_eq!(results.len(), 4, "every result still answers its call");
+    assert!(results[0].1.starts_with(&"A".repeat(4_096)));
+    assert!(results[0].1.ends_with(&"A".repeat(1_024)));
+    assert!(results[0].1.contains("[... tool result middle pruned ...]"));
+    for (id, content) in &results[1..] {
+        assert_eq!(content.len(), 9_000, "{id} stays raw");
     }
+}
+
+#[tokio::test]
+async fn a_summary_is_asked_only_when_pruning_still_reaches_the_threshold() {
+    // The window prunes at 6,400 tokens. Clipping the oldest result still
+    // leaves 8,047, and replacing it with a placeholder still leaves 6,784:
+    // only then does the loop ask for a summary.
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result("call-a", "A".repeat(9_000)),
+        Message::tool_result("call-b", "B".repeat(9_000)),
+        Message::tool_result("call-c", "C".repeat(9_000)),
+        Message::tool_result("call-d", "D".repeat(9_000)),
+    ];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    assert_eq!(context_threshold(8_000, 100), Some(6_400));
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(8_000)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
     assert_eq!(
         recorder.compacted.len(),
         1,
-        "the compaction threshold is smaller than the input budget"
+        "a projection that still reaches the threshold asks for a summary"
     );
     assert_eq!(
-        recorder.compacted_tools[0],
-        tools::specs(),
-        "the compaction reuses the request's tools"
+        recorder.compacted_retention,
+        vec![retain_tokens(8_000, 100).unwrap()],
+        "pressure compaction keeps the input budget's retention share"
     );
+    assert!(
+        recorder.compacted_tools[0].is_empty(),
+        "the compaction reuses the request's empty tool table"
+    );
+    assert_eq!(
+        recorder.compacted[0].1.len(),
+        6,
+        "the summary reads the raw Messages, not the pruned projection"
+    );
+    assert_eq!(
+        recorder.compacted[0].1[2].content.as_deref(),
+        Some("A".repeat(9_000).as_str())
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests[0].messages.len(), 2);
+    assert_eq!(requests[0].messages[1], Message::user("summary"));
 }
 
 #[tokio::test]
 async fn a_too_large_failure_in_a_window_with_no_input_space_does_not_compact() {
-    // A window smaller than the Model's own output leaves no input space:
-    // a Provider error ends the run instead of trying to compact into it.
+    // A one-token window cannot hold input and output: a Provider error ends
+    // the run instead of trying to compact into it.
     let model = FakeModel::with(vec![too_large()]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder {
         compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
         ..TestRecorder::default()
     };
-    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 200)
-        .with_context_window(100);
+    let request =
+        RunRequest::new("system", vec![Message::user("x".repeat(400))], 1).with_context_window(1);
 
     let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
 
@@ -3151,9 +3266,64 @@ async fn a_too_large_failure_in_a_window_with_no_input_space_does_not_compact() 
     assert!(text.contains("larger than the Model's context"), "{text}");
     assert!(
         recorder.compacted.is_empty(),
-        "a window with no input space is not compacted"
+        "a one-token window has no input space to compact into"
     );
     assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_window_smaller_than_the_models_output_still_compacts() {
+    // The output reserve is capped at a quarter of the window, so a Model that
+    // declares more output than its window still leaves three quarters for
+    // input and can compact.
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("s")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(400))], 200)
+        .with_context_window(100)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1, "the window still compacts");
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![retain_tokens(100, 200).unwrap()]
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests[0].messages[1], Message::user("s"));
+}
+
+#[tokio::test]
+async fn a_pressure_compaction_passes_the_retained_tail_budget() {
+    // A large system prompt pushes this short Chat past the 775-token
+    // threshold; the loop still hands the recorder a 144-token retained-tail
+    // budget, and a recorder with no span to cut leaves the Chat whole.
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let system = "s".repeat(4_000);
+    assert_eq!(context_threshold(1_000, 100), Some(775));
+    let request = RunRequest::new(system.clone(), vec![Message::user("hi")], 100)
+        .with_context_window(1_000)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1, "the threshold was reached");
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![retain_tokens(1_000, 100).unwrap()]
+    );
+    assert_eq!(recorder.compacted_retention, vec![144]);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests[0].messages[0], Message::system(system));
+    assert_eq!(requests[0].messages[1], Message::user("hi"));
 }
 
 #[tokio::test]
@@ -3175,6 +3345,10 @@ async fn an_over_budget_projection_compacts_once_with_a_new_prompt() {
     assert!(succeeded);
     assert_eq!(recorder.compacted.len(), 1, "the step compacted once");
     assert_eq!(recorder.compacted[0].0, 1);
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![retain_tokens(100, 10).unwrap()]
+    );
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 1, "the compacted step asked the Model once");
     assert_eq!(
@@ -3201,6 +3375,11 @@ async fn a_context_too_large_failure_retries_a_strictly_shorter_projection() {
     assert_eq!(text, "done");
     assert!(succeeded);
     assert_eq!(recorder.compacted.len(), 1, "the failure compacted once");
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![0],
+        "context-too-long recovery compacts with no retained tail"
+    );
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 2, "the request was retried once");
     assert_eq!(requests[1].messages[1], Message::user("s"));
@@ -3223,6 +3402,11 @@ async fn an_unknown_window_still_retries_a_shorter_projection() {
     assert_eq!(text, "done");
     assert!(succeeded);
     assert_eq!(recorder.compacted.len(), 1);
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![0],
+        "an unknown window's overflow recovery also retains no tail"
+    );
     assert_eq!(model.requests.lock().unwrap().len(), 2);
 }
 
@@ -3242,6 +3426,7 @@ async fn a_context_too_large_failure_with_a_longer_projection_is_not_retried() {
     assert!(!succeeded);
     assert!(text.contains("larger than the Model's context"), "{text}");
     assert_eq!(recorder.compacted.len(), 1, "the loop asked once");
+    assert_eq!(recorder.compacted_retention, vec![0]);
     assert_eq!(
         model.requests.lock().unwrap().len(),
         1,
@@ -3262,6 +3447,7 @@ async fn a_context_too_large_failure_without_a_cut_ends_the_run() {
     assert!(!succeeded);
     assert!(text.contains("larger than the Model's context"), "{text}");
     assert_eq!(recorder.compacted.len(), 1, "the loop asked once");
+    assert_eq!(recorder.compacted_retention, vec![0]);
     assert_eq!(model.requests.lock().unwrap().len(), 1);
 }
 
@@ -3280,6 +3466,7 @@ async fn a_second_context_too_large_failure_ends_the_run() {
 
     assert!(!succeeded);
     assert_eq!(recorder.compacted.len(), 1, "only one compaction and retry");
+    assert_eq!(recorder.compacted_retention, vec![0]);
     assert_eq!(model.requests.lock().unwrap().len(), 2);
 }
 
@@ -3288,6 +3475,8 @@ async fn a_provider_error_that_is_not_context_length_does_not_compact() {
     let model = FakeModel::with(vec![Err(ModelFailure {
         code: neha::error::ErrorCode::InvalidArgument,
         detail: "the Provider rejected the request: unsupported context parameter".to_owned(),
+        partial_text: None,
+        error_code: Some(neha::model::RunFailureCode::RequestRejected),
         usage: Usage::default(),
         context_too_large: false,
         budget_exceeded: false,

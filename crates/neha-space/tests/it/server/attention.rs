@@ -46,6 +46,7 @@ async fn send_to_group(socket: &mut Socket, group: Id, bot: Id, text: &str) -> I
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

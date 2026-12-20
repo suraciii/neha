@@ -76,6 +76,7 @@ fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state
         subagent_title: None,
         subagent_parent: None,
         input: None,
+        locale: None,
     }
 }
 

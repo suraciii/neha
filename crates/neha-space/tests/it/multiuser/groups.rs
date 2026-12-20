@@ -1226,6 +1226,7 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
             reply_to: Some(root),
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         },
     )
     .await;

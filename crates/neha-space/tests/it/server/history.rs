@@ -167,7 +167,9 @@ async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 9_300, 100),
+        // 13,000 tokens with a 100-token output prunes at 10,400, so the
+        // conversation compacts before the third run reads the history tools.
+        provider_add_limits(base, 13_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

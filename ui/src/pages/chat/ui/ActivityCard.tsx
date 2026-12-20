@@ -19,6 +19,8 @@ import type {
 import { t } from "@/shared/i18n";
 import { computerNameOf, hostedWorkerState } from "@/shared/lib/computers";
 import {
+  failureCodeOf,
+  failureKey,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
@@ -56,6 +58,9 @@ export interface ActivityCardProps {
   // The acting User stopped the Run. The row says so and takes no answer: a
   // stop is a recorded end, not a silent reset.
   stopped: boolean;
+  // The Run's final Bot reply is in the stream. A truncated reply keeps its
+  // generated portion as that Message, so the failure can point above it.
+  hasReply?: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
   // The single Chat's live jobline: the leading mark is the work's state, and
@@ -291,20 +296,29 @@ export default function ActivityCard(props: ActivityCardProps) {
   // working, completed, or stopped Run belongs to that action row, not the Run.
   // A Local Computer that is offline answers with a server sentence meant for
   // the Model; the reader gets the same fact in their own language instead.
-  const reason = () => {
+  const failure = () => {
     if (observer() || !props.failed) return null;
-    const why = runFailure(props.activity);
+    return runFailure(props.activity);
+  };
+  const reason = () => {
+    const why = failure();
     if (!why) return null;
     const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
-    return props.thisComputerOffline &&
+    if (
+      props.thisComputerOffline &&
       offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
       failureLooksLikeOfflineComputer(why)
-      ? t("chat.computerOfflineReason")
-      : why;
+    ) {
+      return t("chat.computerOfflineReason");
+    }
+    const code = failureCodeOf(props.activity.errorCode, why);
+    if (code === null) return why;
+    if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
+    return t(failureKey(code));
   };
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
-  const needsModelsSettings = () => failureLooksLikeModel(reason());
+  const needsModelsSettings = () => failureLooksLikeModel(failure());
 
   // The Run is still working: a normal completion or a stop ends the live
   // state, and the panel then freezes what the record holds.
@@ -425,7 +439,9 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
 
   // The elapsed clock runs only while the Run works, and only after 30s does
-  // it take any room beside the phrase.
+  // it take any room beside the phrase. Its start is the active segment the
+  // runtime names: a Run resumed after waiting for an approval or Question
+  // restarts `startedAt`, so the wait is never counted as thinking time.
   const startedMs = (): number | null => {
     const value = props.activity.startedAt;
     if (typeof value !== "string" || value.trim() === "") return null;

@@ -717,6 +717,7 @@ fn a_message_send_round_trips() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
     let text = serde_json::to_string(&plain).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), plain);
@@ -727,6 +728,10 @@ fn a_message_send_round_trips() {
     assert!(
         !text.contains("cwd_writable"),
         "a Message without a directory omits its authorization"
+    );
+    assert!(
+        !text.contains("\"locale\""),
+        "a Message without a UI locale omits it"
     );
 
     let file = CommandCall::MessageSend(MessageSend {
@@ -741,6 +746,7 @@ fn a_message_send_round_trips() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
     let text = serde_json::to_string(&file).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), file);
@@ -758,6 +764,7 @@ fn a_message_send_round_trips() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
     let text = serde_json::to_string(&directory).unwrap();
     assert_eq!(
@@ -782,6 +789,33 @@ fn a_message_send_round_trips() {
     assert!(sent.mentions.is_empty());
     assert!(!sent.all_bots);
     assert_eq!(sent.reply_to, None);
+    assert_eq!(
+        sent.locale, None,
+        "a Client written before locale existed decodes without one"
+    );
+
+    // A Client that knows its UI language sends it beside the Message; an
+    // older Space ignores the additive field, and this one records it.
+    let localized = CommandCall::MessageSend(MessageSend {
+        chat,
+        text: "hi".to_owned(),
+        file: None,
+        files: Vec::new(),
+        cwd: None,
+        cwd_writable: None,
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        in_flight_mode: None,
+        app_context: Vec::new(),
+        locale: Some("zh-CN".to_owned()),
+    });
+    let text = serde_json::to_string(&localized).unwrap();
+    assert!(text.contains("\"locale\":\"zh-CN\""), "{text}");
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&text).unwrap(),
+        localized
+    );
 
     let addressed = CommandCall::MessageSend(MessageSend {
         chat,
@@ -795,6 +829,7 @@ fn a_message_send_round_trips() {
         reply_to: Some(Id::new()),
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
     let text = serde_json::to_string(&addressed).unwrap();
     assert_eq!(

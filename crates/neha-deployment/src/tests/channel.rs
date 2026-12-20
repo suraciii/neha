@@ -1159,6 +1159,7 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

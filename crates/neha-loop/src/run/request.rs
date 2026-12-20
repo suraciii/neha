@@ -4,12 +4,14 @@ use neha::id::Id;
 use neha::surface::ThinkingLevel;
 use neha::usage::Usage;
 
-use crate::model::{Continuation, Message, Model, ModelFailure, ModelRequest, ToolSpec};
+use crate::model::{
+    Continuation, Message, Model, ModelFailure, ModelRequest, RunFailureCode, ToolSpec,
+};
 
 use super::calls::{model_calls, step_calls};
 use super::projection::{
-    Anchor, chars_of, context_threshold, fingerprinted, may_compact, project, prompt_tokens,
-    with_system,
+    Anchor, chars_of, context_threshold, fingerprinted, may_compact, project_for_request,
+    prompt_tokens, retain_tokens, with_system,
 };
 use super::resume::PreparedStep;
 use super::{LoopError, Recorder, RunOutcome, Runtime};
@@ -105,19 +107,27 @@ where
     if let Some(system) = recorder.instruction().await? {
         messages[0] = Message::system(system);
     }
-    // The request is a projection: old tool results become placeholders, and a
-    // conversation that still does not fit is compacted once. The loop's own
-    // Messages keep the original text; only the copy sent to the Model is
-    // trimmed.
-    let mut projection = project(messages, tools, anchor.as_ref(), context_window, max_output);
+    // The request is a projection: at its pressure point, old tool results are
+    // pruned without a Model call first, and only a projection that still
+    // reaches the threshold is compacted once. The loop's own Messages keep the
+    // original text; only the copy sent to the Model is trimmed.
+    let mut projection =
+        project_for_request(messages, tools, anchor.as_ref(), context_window, max_output);
     if !*compacted
         && context_threshold(context_window, max_output)
             .is_some_and(|threshold| projection.estimate >= threshold)
-        && let Some(compaction) = recorder.compact(step, messages, tools).await?
+        && let Some(compaction) = recorder
+            .compact(
+                step,
+                messages,
+                tools,
+                retain_tokens(context_window, max_output).unwrap_or(0),
+            )
+            .await?
     {
         *compacted = true;
         *messages = with_system(messages, compaction);
-        projection = project(messages, tools, None, context_window, max_output);
+        projection = project_for_request(messages, tools, None, context_window, max_output);
     }
     // A one-shot sentence a resumed Run owes this request rides the projection
     // only: it is not a Message of the history, and the next request does not
@@ -164,25 +174,33 @@ where
                 if recorder.draining().await {
                     return Ok(RequestStep::Finished(RunOutcome::Draining));
                 }
+                // A stop that aborted the in-flight attempt (or its retry)
+                // ends the Run without reporting the interruption as a reply.
+                if recorder.cancelled().await {
+                    return Ok(RequestStep::Finished(RunOutcome::Cancelled));
+                }
                 if failure.budget_exceeded {
                     return Ok(RequestStep::Finished(RunOutcome::Reply {
-                        text: failure.detail,
+                        text: failure.detail.clone(),
                         usage: *usage + failure.usage,
                         succeeded: false,
+                        error_code: failure.error_code,
+                        error: Some(failure.detail),
                     }));
                 }
                 // A Provider that reports the input as too long gets one
-                // compaction and one retry, and only a projection strictly
-                // shorter than the refused one is retried: the same text would
-                // be refused again.
+                // compaction with no retained tail and one retry, and only a
+                // projection strictly shorter than the refused one is retried:
+                // the same text would be refused again.
                 if failure.context_too_large
                     && !*compacted
                     && may_compact(context_window, max_output)
-                    && let Some(compaction) = recorder.compact(step, messages, tools).await?
+                    && let Some(compaction) = recorder.compact(step, messages, tools, 0).await?
                 {
                     *compacted = true;
                     *messages = with_system(messages, compaction);
-                    let mut candidate = project(messages, tools, None, context_window, max_output);
+                    let mut candidate =
+                        project_for_request(messages, tools, None, context_window, max_output);
                     if let Some(note) = note.as_deref() {
                         candidate.messages.push(Message::user(note));
                     }
@@ -276,6 +294,8 @@ where
         text: budget.message(),
         usage,
         succeeded: false,
+        error_code: Some(RunFailureCode::BudgetExceeded),
+        error: None,
     })
 }
 
@@ -287,20 +307,33 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
             text: "The Model returned an empty reply.".to_owned(),
             usage,
             succeeded: false,
+            error_code: Some(RunFailureCode::EmptyReply),
+            error: None,
         }
     } else {
         RunOutcome::Reply {
             text,
             usage,
             succeeded: true,
+            error_code: None,
+            error: None,
         }
     }
 }
 
 fn failure_outcome(failure: &ModelFailure, usage: Usage) -> RunOutcome {
+    let partial = failure
+        .partial_text
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
     RunOutcome::Reply {
-        text: format!("I could not answer: {}", failure.detail),
+        text: partial.map_or_else(
+            || format!("I could not answer: {}", failure.detail),
+            str::to_owned,
+        ),
         usage: usage + failure.usage,
         succeeded: false,
+        error_code: failure.error_code,
+        error: Some(format!("I could not answer: {}", failure.detail)),
     }
 }

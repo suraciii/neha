@@ -5094,6 +5094,7 @@ mod lifecycle {
         PendingRun {
             subagent: None,
             input: None,
+            locale: None,
             run: Id::new(),
             chat: ConversationView::Chat(ChatView {
                 id: chat,

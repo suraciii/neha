@@ -4,7 +4,7 @@
 import { For, Show } from "solid-js";
 import type { CatalogVendor } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { vendorDisplayName } from "@/shared/lib/domain";
+import { vendorDisplayName, vendorMatchedAlias } from "@/shared/lib/domain";
 import Button from "@/shared/ui/Button";
 import { Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -18,8 +18,14 @@ import { LEVELS, type ProviderConnectModel } from "./createProviderConnectModel"
 function VendorCard(props: {
   vendor: CatalogVendor;
   quick?: boolean;
+  query?: string;
   onPick: (vendor: CatalogVendor) => void;
 }) {
+  const name = () => {
+    const display = vendorDisplayName(props.vendor, locale());
+    const alias = vendorMatchedAlias(props.vendor, props.query ?? "", locale());
+    return alias === null ? display : t("settings.models.quick.alias", { name: display, alias });
+  };
   return (
     <button
       class={`provider-catalog__card${props.quick ? " provider-catalog__card--quick" : ""}`}
@@ -28,7 +34,7 @@ function VendorCard(props: {
       onClick={() => props.onPick(props.vendor)}
     >
       <ProviderMark name={props.vendor.name} vendor={props.vendor.id} size="sm" bare />
-      <span class="provider-catalog__card-name">{vendorDisplayName(props.vendor, locale())}</span>
+      <span class="provider-catalog__card-name">{name()}</span>
     </button>
   );
 }
@@ -86,7 +92,7 @@ export default function VendorCatalogStep(props: { model: ProviderConnectModel }
               size="sm"
               name="vendor_search"
               ariaLabel={t("settings.models.quick.search")}
-              placeholder={t("settings.models.quick.search")}
+              placeholder={t("settings.models.quick.searchPlaceholder")}
               value={m.vendorQuery()}
               onInput={(value) => {
                 m.setVendorQuery(value);
@@ -102,10 +108,17 @@ export default function VendorCatalogStep(props: { model: ProviderConnectModel }
                       <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
                     </Show>
                     <div class="provider-catalog__grid">
-                      <For each={m.allVendors()}>
+                      <For each={m.extendedVendors()}>
                         {(entry) => <VendorCard vendor={entry} onPick={m.pickVendor} />}
                       </For>
                     </div>
+                    <Show when={m.remainingVendorCount() > 0}>
+                      <p class="caption">
+                        {t("settings.models.quick.remaining", {
+                          count: m.remainingVendorCount(),
+                        })}
+                      </p>
+                    </Show>
                     <Show when={!m.props.onboarding}>
                       <Button variant="link" onClick={() => m.browseVendors(false)}>
                         {t("settings.models.quick.browsePopular")}
@@ -131,7 +144,9 @@ export default function VendorCatalogStep(props: { model: ProviderConnectModel }
               <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
               <div class="provider-catalog__grid">
                 <For each={m.filteredVendors()}>
-                  {(entry) => <VendorCard vendor={entry} onPick={m.pickVendor} />}
+                  {(entry) => (
+                    <VendorCard vendor={entry} query={m.vendorQuery()} onPick={m.pickVendor} />
+                  )}
                 </For>
               </div>
             </Show>

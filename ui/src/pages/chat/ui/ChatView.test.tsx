@@ -1037,6 +1037,27 @@ describe("ChatView", () => {
     expect(screen.container.textContent).not.toContain("This model works with text only");
   });
 
+  it("opens the Model chooser from the text-only image note", () => {
+    const screen = view({
+      bot: { ...bot, model: "m1" },
+      models: modelChoices,
+      providers: modelProviders,
+      onBotModel: vi.fn(async () => true),
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+      }),
+    );
+    const switchModel = element<HTMLButtonElement>(screen.container, ".composer__switch-model");
+    expect(switchModel.textContent).toBe("Switch model");
+    flush(() => fireEvent.click(switchModel));
+    const modelPicker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!modelPicker) throw new Error("the Model chooser did not open");
+    expect(modelPicker.textContent).toContain("GPT-4o");
+  });
+
   it("ties the visually hidden keyboard hint to the field", () => {
     const screen = view();
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");

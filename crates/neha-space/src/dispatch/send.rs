@@ -1003,6 +1003,9 @@ async fn plan_send(
         intended_thread,
         files,
     } = *input;
+    // Only a supported UI locale is recorded; an unknown or malformed tag is
+    // ignored instead of reaching a Run or its prompt.
+    let locale = admission::normalize_locale(arguments.locale.as_deref()).map(str::to_owned);
     let answer_bots: HashSet<Id> = question_candidates
         .iter()
         .map(|(question, _)| question.bot)
@@ -1130,6 +1133,7 @@ async fn plan_send(
                 acting: account,
                 settles_command: false,
                 session_time_zone: session_time_zone.clone(),
+                locale: locale.clone(),
             },
             allow_silent,
         ));
@@ -1388,7 +1392,7 @@ pub(crate) async fn bot_handoff_message(
             .remove(&message_id),
         None => None,
     };
-    let (message, target_run, handoff, thread) = {
+    let (message, target_run, handoff, thread, locale) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -1454,7 +1458,7 @@ pub(crate) async fn bot_handoff_message(
             path,
             command,
         };
-        (message, target_run, handoff, thread)
+        (message, target_run, handoff, thread, run.locale.clone())
     };
     let position = store
         .reader()
@@ -1503,6 +1507,7 @@ pub(crate) async fn bot_handoff_message(
                 acting: token.acting,
                 settles_command: false,
                 session_time_zone: None,
+                locale,
             },
             allow_silent,
         ),

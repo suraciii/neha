@@ -22,7 +22,9 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-function renderOnboarding(options: { isAdmin?: boolean; onOpenModelsSettings?: () => void } = {}) {
+function renderOnboarding(
+  options: { isAdmin?: boolean; hasMessages?: boolean; onOpenModelsSettings?: () => void } = {},
+) {
   return render(() => (
     <ChatModelOnboarding
       bot={bot}
@@ -31,7 +33,7 @@ function renderOnboarding(options: { isAdmin?: boolean; onOpenModelsSettings?: (
       privateOwnBot
       allowPersonalProviders={false}
       personalModelDisabled
-      hasMessages={false}
+      hasMessages={options.hasMessages ?? false}
       vendors={[]}
       providerBusy={false}
       providerError={null}
@@ -250,5 +252,37 @@ describe("ChatModelOnboarding for a first missing Model", () => {
       ),
     );
     expect(view.container.querySelector('[data-chat-onboarding="model_unavailable"]')).toBeTruthy();
+  });
+});
+
+describe("ChatModelOnboarding language switch", () => {
+  it("shows the switch at the first-run screen corner and switches the prompt to Chinese", () => {
+    const view = renderOnboarding();
+    const zone = view.container.querySelector(".chat-onboarding__locale");
+    expect(zone).not.toBeNull();
+    const select = zone?.querySelector<HTMLSelectElement>("select.locale-switch__select");
+    if (!select) throw new Error("no locale select");
+    expect(select.getAttribute("aria-label")).toBe("Language");
+    expect(select.value).toBe("en-US");
+
+    flush(() => fireEvent.change(select, { target: { value: "zh-CN" } }));
+    expect(select.value).toBe("zh-CN");
+    expect(view.container.textContent).toContain("当前 Space 已停用个人模型");
+  });
+
+  it("leaves the inline onboarding turn above existing messages without a switch", () => {
+    const view = renderOnboarding({ hasMessages: true });
+    expect(view.container.querySelector("[data-chat-onboarding]")).not.toBeNull();
+    expect(view.container.querySelector(".chat-onboarding__locale")).toBeNull();
+  });
+});
+
+describe("ChatModelOnboarding first-run language switch", () => {
+  it("shows the switch on the needs_setup welcome card", () => {
+    const view = renderNeedsSetup({ isAdmin: true });
+    expect(view.container.querySelector(".chat-onboarding--welcome")).toBeTruthy();
+    const zone = view.container.querySelector(".chat-onboarding__locale");
+    expect(zone).not.toBeNull();
+    expect(zone?.querySelector("select.locale-switch__select")).not.toBeNull();
   });
 });

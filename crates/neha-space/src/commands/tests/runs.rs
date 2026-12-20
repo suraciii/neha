@@ -533,7 +533,7 @@ fn a_compaction_waits_for_a_bot_reply_after_the_previous_summary() {
             9,
         ))
         .unwrap();
-    assert!(compaction_span(&state, chat, bot, cutoff, None).is_none());
+    assert!(compaction_span(&state, chat, bot, cutoff, None, 1).is_none());
 
     // A Bot reply since the previous summary makes the Chat compactable
     // again, and the boundary advances past the previous one.
@@ -555,7 +555,7 @@ fn a_compaction_waits_for_a_bot_reply_after_the_previous_summary() {
             11,
         ))
         .unwrap();
-    let span = compaction_span(&state, chat, bot, cutoff, None).expect("a span to summarize");
+    let span = compaction_span(&state, chat, bot, cutoff, None, 1).expect("a span to summarize");
     assert!(span.up_to_seq > boundary);
 }
 
@@ -4095,7 +4095,12 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
         LoopMessage::user("second long message ".repeat(20)),
         LoopMessage::user("third message"),
     ];
-    let compacted = recorder.compact(1, &messages, &[]).await.unwrap();
+    let tools = vec![neha_loop::model::ToolSpec {
+        name: "read_file".to_owned(),
+        description: "Read a file.".to_owned(),
+        parameters: json!({"type": "object"}),
+    }];
+    let compacted = recorder.compact(1, &messages, &tools, 0).await.unwrap();
     assert!(compacted.is_some(), "compaction itself still succeeds");
     {
         let bodies = recorded.lock().unwrap();
@@ -4106,8 +4111,34 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
         );
         assert_eq!(
             bodies[0]["messages"].as_array().map(Vec::len),
-            Some(2),
-            "the single model call must be the two-Message summary request, not flush: {}",
+            Some(4),
+            "the summary replays the system and the two Messages before the cut, then the instruction: {}",
+            bodies[0]
+        );
+        let summary = bodies[0]["messages"].as_array().unwrap();
+        assert_eq!(summary[0]["role"], "system");
+        assert_eq!(summary[0]["content"], "system");
+        assert_eq!(
+            summary.last().unwrap()["role"],
+            "user",
+            "the summary instruction is the final User turn"
+        );
+        assert!(
+            summary.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("Output only the summary; do not call any tool."),
+            "the final turn is the summary instruction: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            bodies[0]["tools"][0]["function"]["name"], "read_file",
+            "the Run's tool table is replayed for the cached prefix: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            bodies[0]["tool_choice"], "none",
+            "the summary keeps the tools off so it cannot call one: {}",
             bodies[0]
         );
     }
@@ -4130,6 +4161,15 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .locale = Some("zh-CN".to_owned());
     let model = crate::commands::bot_ports::BareModelClient(
         neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
@@ -4163,6 +4203,11 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
     assert_eq!(children[0].subagent_title.as_deref(), Some("Research"));
     assert_eq!(children[0].subagent_parent, Some(run));
     assert_eq!(children[0].input.as_deref(), Some("Find X"));
+    assert_eq!(
+        children[0].locale.as_deref(),
+        Some("zh-CN"),
+        "a Subagent inherits the parent Run's UI locale"
+    );
 }
 
 #[tokio::test]
@@ -4652,6 +4697,15 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&parent)
+        .unwrap()
+        .locale = Some("zh-CN".to_owned());
     let model = crate::commands::bot_ports::BareModelClient(
         neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
@@ -4723,6 +4777,11 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
             .cloned()
             .collect();
         assert_eq!(runs.len(), 2, "one spawn and one send");
+        assert!(
+            runs.iter()
+                .all(|run| run.locale.as_deref() == Some("zh-CN")),
+            "each Subagent turn inherits the parent Run's UI locale: {runs:?}"
+        );
         let first = state.runs.get_mut(&first).unwrap();
         first.status = RunStatus::Succeeded;
         first.result = Some("X is 42.".to_owned());
@@ -9527,4 +9586,486 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
             .approvals_pending,
         0
     );
+}
+
+/// Builds the drafts that queue and start one Subagent Run under `parent`.
+fn subagent_run_drafts(
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    run: Id,
+    parent: Id,
+    subagent: Id,
+) -> Vec<EventDraft> {
+    vec![
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": run,
+                "message": Id::new(),
+                "settles_command": false,
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Research",
+                "subagent_parent": parent,
+                "input": "Find X",
+            }),
+        )
+        .acting(acting),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": run,
+                "message": Id::new(),
+                "subagent": subagent,
+            }),
+        )
+        .acting(acting),
+    ]
+}
+
+#[tokio::test]
+async fn stopping_a_private_run_ends_its_live_descendants_atomically() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let child_running = Id::new();
+    let child_queued = Id::new();
+    let child_waiting = Id::new();
+    let grandchild = Id::new();
+    let other_parent = Id::new();
+    let other_child = Id::new();
+    let action = Id::new();
+    let approval = Id::new();
+    let mut drafts = Vec::new();
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        child_running,
+        run,
+        Id::new(),
+    ));
+    drafts.push(
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "run": child_running,
+                "step": 1,
+                "action": action,
+                "tool": "shell",
+                "arguments": {"command": "ls"},
+            }),
+        )
+        .acting(owner),
+    );
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        grandchild,
+        child_running,
+        Id::new(),
+    ));
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": child_queued,
+                "chat": chat,
+                "bot": bot,
+                "command": child_queued,
+                "message": Id::new(),
+                "settles_command": false,
+                "origin": "subagent",
+                "subagent": Id::new(),
+                "subagent_title": "Queued",
+                "subagent_parent": run,
+                "input": "Wait",
+            }),
+        )
+        .acting(owner),
+    );
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        child_waiting,
+        run,
+        Id::new(),
+    ));
+    drafts.push(
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            json!({
+                "approval": approval,
+                "run": child_waiting,
+                "bot": bot,
+                "computer": computer,
+                "chat": chat,
+                "acting": owner,
+                "action": Id::new(),
+                "index": 0,
+                "step": 1,
+                "call": "c1",
+                "tool": "shell",
+                "arguments": {"command": "rm -rf /tmp/x"},
+                "summary": "shell: rm -rf /tmp/x",
+                "reason": "rule",
+            }),
+        )
+        .acting(owner),
+    );
+    // Another branch of the same Bot keeps working: stopping `run` must not
+    // reach it.
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": other_parent,
+                "chat": chat,
+                "bot": bot,
+                "command": other_parent,
+                "message": Id::new(),
+            }),
+        )
+        .acting(owner),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": other_parent,
+                "chat": chat,
+                "bot": bot,
+                "command": other_parent,
+                "message": Id::new(),
+            }),
+        )
+        .acting(owner),
+    );
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        other_child,
+        other_parent,
+        Id::new(),
+    ));
+    space
+        .record(Id::new(), "cascade-private-setup", drafts, json!({}))
+        .await;
+
+    let account = crate::identity::Account {
+        id: owner,
+        ..crate::commands::fixtures::account(true)
+    };
+    let outcome = crate::commands::runs::run_stop(
+        &space.context(),
+        &account,
+        Id::new(),
+        format!("run.stop:{run}"),
+        run,
+    )
+    .await
+    .unwrap();
+
+    let finished: Vec<(Id, String)> = outcome
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .map(|event| {
+            (
+                serde_json::from_value(event.data["run"].clone()).unwrap(),
+                event.data["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for ended in [run, child_running, child_queued, grandchild, child_waiting] {
+        let matches: Vec<&String> = finished
+            .iter()
+            .filter(|(ended_run, _)| *ended_run == ended)
+            .map(|(_, status)| status)
+            .collect();
+        assert_eq!(
+            matches,
+            vec![&"cancelled".to_owned()],
+            "every live descendant ends once as cancelled: {ended}"
+        );
+    }
+    assert!(
+        finished
+            .iter()
+            .all(|(ended, _)| *ended != other_parent && *ended != other_child),
+        "stopping one branch leaves another branch active: {finished:?}"
+    );
+    assert!(
+        outcome.events.iter().any(|event| {
+            event.kind == EventKind::ApprovalExpired && event.data["approval"] == json!(approval)
+        }),
+        "the waiting descendant's Approval expires in the same commit"
+    );
+    assert!(
+        outcome.events.iter().any(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["action"] == json!(action)
+                && event.data["status"] == json!("unknown")
+        }),
+        "the running descendant's unfinished Action ends as unknown"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.runs[&other_parent].status, RunStatus::Running);
+        assert_eq!(state.runs[&other_child].status, RunStatus::Running);
+    }
+    for ended in [run, child_running, child_queued, grandchild, child_waiting] {
+        let view = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(ended)
+            .await
+            .unwrap()
+            .expect("the ended Run stays in the projection");
+        assert_eq!(view.status, RunStatus::Cancelled);
+    }
+    let stored = space
+        .plane
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .unwrap()
+        .expect("the Approval row stays for audit");
+    assert!(
+        stored.expired,
+        "the descendant's Approval is marked expired"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .projection_metrics()
+            .await
+            .unwrap()
+            .approvals_pending,
+        0
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_group_run_ends_its_live_subagents() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let group = Id::new();
+    let root = Id::new();
+    let parent = Id::new();
+    let child_running = Id::new();
+    let child_queued = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Research"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": root,
+                "chat": group,
+                "text": "Check this",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": parent,
+                "chat": group,
+                "bot": bot,
+                "command": parent,
+                "message": root,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": parent,
+                "chat": group,
+                "bot": bot,
+                "command": parent,
+                "message": root,
+            }),
+        )
+        .acting(owner),
+    ];
+    drafts.extend(subagent_run_drafts(
+        bot,
+        group,
+        owner,
+        child_running,
+        parent,
+        Id::new(),
+    ));
+    drafts.push(
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": child_queued,
+                "chat": group,
+                "bot": bot,
+                "command": child_queued,
+                "message": root,
+                "settles_command": false,
+                "origin": "subagent",
+                "subagent": Id::new(),
+                "subagent_title": "Review",
+                "subagent_parent": parent,
+                "input": "Review",
+            }),
+        )
+        .acting(owner),
+    );
+    space
+        .record(Id::new(), "cascade-group-setup", drafts, json!({}))
+        .await;
+
+    let account = crate::identity::Account {
+        id: owner,
+        ..crate::commands::fixtures::account(true)
+    };
+    let outcome = crate::commands::runs::run_stop(
+        &space.context(),
+        &account,
+        Id::new(),
+        format!("run.stop:{parent}"),
+        parent,
+    )
+    .await
+    .unwrap();
+    let ended: Vec<(Id, String)> = outcome
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .map(|event| {
+            (
+                serde_json::from_value(event.data["run"].clone()).unwrap(),
+                event.data["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for expected in [parent, child_running, child_queued] {
+        assert_eq!(
+            ended
+                .iter()
+                .filter(|(run_id, status)| *run_id == expected && status == "cancelled")
+                .count(),
+            1,
+            "the Group Run and its live Subagents end once: {ended:?}"
+        );
+    }
+    assert_eq!(ended.len(), 3, "no other Run ends: {ended:?}");
+}
+
+#[tokio::test]
+async fn stopping_one_subagent_leaves_its_parent_and_sibling_active() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let child_a = Id::new();
+    let grandchild = Id::new();
+    let child_b = Id::new();
+    let mut drafts = Vec::new();
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        child_a,
+        run,
+        Id::new(),
+    ));
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        grandchild,
+        child_a,
+        Id::new(),
+    ));
+    drafts.extend(subagent_run_drafts(
+        bot,
+        chat,
+        owner,
+        child_b,
+        run,
+        Id::new(),
+    ));
+    space
+        .record(Id::new(), "cascade-sibling-setup", drafts, json!({}))
+        .await;
+
+    let account = crate::identity::Account {
+        id: owner,
+        ..crate::commands::fixtures::account(true)
+    };
+    let outcome = crate::commands::runs::run_stop(
+        &space.context(),
+        &account,
+        Id::new(),
+        format!("run.stop:{child_a}"),
+        child_a,
+    )
+    .await
+    .unwrap();
+    let ended: Vec<Id> = outcome
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    assert_eq!(
+        ended.len(),
+        2,
+        "the child and its descendant end: {ended:?}"
+    );
+    assert!(ended.contains(&child_a) && ended.contains(&grandchild));
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert_eq!(state.runs[&child_b].status, RunStatus::Running);
+    }
+    for ended_run in [child_a, grandchild] {
+        let view = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(ended_run)
+            .await
+            .unwrap()
+            .expect("the ended Run stays in the projection");
+        assert_eq!(view.status, RunStatus::Cancelled);
+    }
 }

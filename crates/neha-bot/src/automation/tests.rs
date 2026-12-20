@@ -172,6 +172,7 @@ fn run_view(
         actions: Vec::new(),
         plan: Vec::new(),
         waiting: None,
+        locale: None,
     }
 }
 

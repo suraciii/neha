@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const {
+  CHINESE_TIME_ZONES,
   detectSystemTimeZone,
   formatComputerStatus,
   matchSupportedLocale,
@@ -80,6 +81,43 @@ test("resolveLocale keeps the two-argument callers and accepts the list form", (
   assert.equal(resolveLocale(undefined, "en-GB"), "en-US");
   assert.equal(resolveLocale(null, ["fr-FR", "zh_CN"], "en-US"), "zh-CN");
   assert.equal(resolveLocale("en-US", ["zh-CN"], "zh-CN"), "en-US");
+});
+
+test("a neutral or missing system language falls back to Chinese only in a Chinese-region zone", () => {
+  assert.deepEqual(
+    [...CHINESE_TIME_ZONES],
+    [
+      "Asia/Shanghai",
+      "Asia/Chongqing",
+      "Asia/Harbin",
+      "Asia/Urumqi",
+      "Asia/Hong_Kong",
+      "Asia/Macau",
+      "Asia/Taipei",
+    ],
+  );
+  for (const zone of CHINESE_TIME_ZONES) {
+    assert.equal(resolveSystemLocale(["C"], undefined, zone), "zh-CN", zone);
+  }
+  assert.equal(resolveSystemLocale(["C"], "POSIX", "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale(["POSIX"], "en-US", "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale(["POSIX"], undefined, "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale([], undefined, "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale(undefined, "C", "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale(["C.UTF-8"], undefined, "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveSystemLocale(["C"], undefined, "America/New_York"), "en-US");
+  assert.equal(resolveSystemLocale(["C"], undefined, "UTC"), "en-US");
+  assert.equal(resolveSystemLocale(["C"], undefined, null), "en-US");
+
+  // An explicit English preference or a real non-Chinese language keeps English.
+  assert.equal(resolveSystemLocale(["en-US"], "zh-CN", "Asia/Shanghai"), "en-US");
+  assert.equal(resolveSystemLocale(["en-GB"], undefined, "Asia/Shanghai"), "en-US");
+  assert.equal(resolveSystemLocale(["fr-FR"], "en-US", "Asia/Shanghai"), "en-US");
+  assert.equal(resolveSystemLocale(["fr-FR", "zh-Hans-CN"], "en-US", "Asia/Shanghai"), "zh-CN");
+
+  assert.equal(resolveLocale(null, ["C"], "POSIX", "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveLocale(null, "C", undefined, "Asia/Shanghai"), "zh-CN");
+  assert.equal(resolveLocale(null, "en-GB", undefined, "Asia/Shanghai"), "en-US");
 });
 
 test("detectSystemTimeZone answers a valid name or null", () => {

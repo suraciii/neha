@@ -713,6 +713,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                 reply_to: None,
                 in_flight_mode: Some(InFlightMode::Queue),
                 app_context: Vec::new(),
+                locale: None,
             }))
             .await?;
         let run = sent["targets"][0]["run"]

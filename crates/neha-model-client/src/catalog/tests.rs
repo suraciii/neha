@@ -709,6 +709,52 @@ fn the_default_model_prefers_tools_and_the_newest_release() {
 }
 
 #[test]
+fn the_default_model_prefers_an_image_reading_model_at_the_same_tier() {
+    let catalog = catalog_from(
+        r#"{
+                "vendor": {
+                    "id": "vendor",
+                    "name": "Vendor",
+                    "npm": "@ai-sdk/openai",
+                    "env": [],
+                    "models": {
+                        "chat-vision": {
+                            "id": "chat-vision",
+                            "name": "Chat Vision",
+                            "release_date": "2026-01-01",
+                            "tool_call": true,
+                            "modalities": {"input": ["text", "image"]}
+                        },
+                        "chat-text": {
+                            "id": "chat-text",
+                            "name": "Chat Text",
+                            "release_date": "2026-02-01",
+                            "tool_call": true
+                        },
+                        "chat-vision-flash": {
+                            "id": "chat-vision-flash",
+                            "name": "Chat Vision Flash",
+                            "release_date": "2026-03-01",
+                            "tool_call": true,
+                            "modalities": {"input": ["text", "image"]}
+                        }
+                    }
+                }
+            }"#,
+    );
+
+    assert_eq!(
+        catalog
+            .provider("vendor")
+            .unwrap()
+            .default_model_name()
+            .as_deref(),
+        Some("chat-vision"),
+        "image support breaks a same-tier tie before the release date, while a fast variant still ranks below the mainline"
+    );
+}
+
+#[test]
 fn the_default_model_avoids_vertical_and_cobranded_models() {
     let vertical = catalog_from(
         r#"{
@@ -856,8 +902,11 @@ fn the_default_model_avoids_vertical_and_cobranded_models() {
 fn the_shipped_catalog_defaults_avoid_vertical_and_cobranded_models() {
     let catalog = super::full_seed();
     for (vendor, expected, forbidden) in [
-        ("zhipuai", "glm-5.3", "legal"),
-        ("zai", "glm-5.3", "legal"),
+        // GLM-4.6V is the same mainline tier as GLM-5.3 and reads images, so
+        // the image-reading preference now leads it over the newer text-only
+        // Model; the specialized legal variant still stays out.
+        ("zhipuai", "glm-4.6v", "legal"),
+        ("zai", "glm-4.6v", "legal"),
         ("openai", "gpt-6.2-sol", "healthcare"),
         ("volcengine", "doubao-seed-2-1-pro-260915", "kimi"),
     ] {

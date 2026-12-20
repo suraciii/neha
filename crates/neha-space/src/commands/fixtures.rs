@@ -940,6 +940,7 @@ pub(crate) fn run_view(access: Option<AccessView>) -> neha_record::state::RunVie
         plan: Vec::new(),
         waiting: None,
         allow_silent: false,
+        locale: None,
     }
 }
 

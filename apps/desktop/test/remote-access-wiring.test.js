@@ -671,6 +671,9 @@ test("cold start without a saved locale falls back to app.getLocale()", (t) => {
     setModel(main, withLocal(emptyModel(), { localComputer: false }));
     vm.runInContext(
       `
+        app.getPreferredSystemLanguages = () => {
+          throw new Error("unsupported");
+        };
         app.getLocale = () => "zh-Hans-CN";
         installTray();
         installMenu();

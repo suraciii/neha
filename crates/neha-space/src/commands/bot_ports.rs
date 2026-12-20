@@ -1152,6 +1152,9 @@ impl BotModelPort for BareModelClient {
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
+            if let Some(abort) = call.abort {
+                model = model.with_abort_guard(abort);
+            }
             if let Some(meter) = &call.meter {
                 model = model.with_usage_meter(Arc::clone(meter));
             }
@@ -1514,6 +1517,9 @@ impl BotModelPort for PlaneModel {
             .with_cache_key(call.cache_key.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
+            }
+            if let Some(abort) = call.abort {
+                model = model.with_abort_guard(abort);
             }
             if let Some(meter) = &call.meter {
                 model = model.with_usage_meter(Arc::clone(meter));

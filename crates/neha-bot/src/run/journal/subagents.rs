@@ -60,7 +60,7 @@ impl RunRecorder<'_> {
             .task_for_thread(chat, thread)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let (chat, bot, message, session_time_zone) = {
+        let (chat, bot, message, session_time_zone, locale) = {
             let state = self
                 .log
                 .state()
@@ -92,6 +92,7 @@ impl RunRecorder<'_> {
                 run.bot,
                 run.message,
                 run.session_time_zone.clone(),
+                run.locale.clone(),
             )
         };
         if let Some(child) = self
@@ -112,6 +113,7 @@ impl RunRecorder<'_> {
             bot,
             message,
             session_time_zone,
+            locale,
             subagent,
             title: title.to_owned(),
             parent,
@@ -217,7 +219,7 @@ impl RunRecorder<'_> {
             .task_for_thread(chat, run_thread)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let (chat, bot, acting, thread, parent_time_zone) = {
+        let (chat, bot, acting, thread, parent_time_zone, parent_locale) = {
             let state = self
                 .log
                 .state()
@@ -246,6 +248,7 @@ impl RunRecorder<'_> {
                 run.acting,
                 state.run_thread_id(run),
                 run.session_time_zone.clone(),
+                run.locale.clone(),
             )
         };
         if let Some(existing) = self
@@ -328,6 +331,7 @@ impl RunRecorder<'_> {
             bot,
             message: anchor,
             session_time_zone,
+            locale: parent_locale,
             subagent,
             title,
             parent,

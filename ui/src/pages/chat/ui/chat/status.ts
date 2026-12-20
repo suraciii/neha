@@ -47,7 +47,10 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const waitingForAnswer = () => props.status === "waiting";
   const failed = () => props.status === "failed";
   const approvalWaiting = () =>
-    approvalCards().some((approval) => approval.decided !== true && approval.decided !== false);
+    approvalCards().some(
+      (approval) =>
+        approval.decided !== true && approval.decided !== false && approval.expired !== true,
+    );
   const credentialWaiting = () =>
     props.credentials.some((request) => !isRequestAnswered(request) && request.expired !== true);
   const questionWaiting = () =>

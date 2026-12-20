@@ -148,6 +148,7 @@ async fn source_archive_with_group_message(text: &str) -> (Vec<u8>, Id, Id) {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

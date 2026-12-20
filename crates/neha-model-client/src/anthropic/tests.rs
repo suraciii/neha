@@ -722,6 +722,119 @@ async fn anthropic_keeps_redacted_thinking_blocks() {
 }
 
 #[tokio::test]
+async fn a_max_tokens_stop_keeps_generated_text_and_skips_partial_tool_input() {
+    let stream = named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": "test-model",
+                "usage": {"input_tokens": 10},
+            }}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Partial "}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "answer"}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "tool_use", "id": "toolu_1",
+                    "name": "write_file", "input": {}}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": "{\"path\":\"a.txt\""}}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"},
+                "usage": {"output_tokens": 12}}),
+        ),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(anthropic_request(&base)).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            usage,
+            partial_text,
+            ..
+        }) => {
+            assert_eq!(partial_text.as_deref(), Some("Partial answer"));
+            assert_eq!(usage.budgeted(), 22);
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_max_tokens_stop_with_only_partial_tool_input_keeps_no_text() {
+    let stream = named_sse(&[
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "toolu_1",
+                    "name": "write_file", "input": {}}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": "{\"path\":\"a.txt\""}}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"},
+                "usage": {"output_tokens": 3}}),
+        ),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(anthropic_request(&base)).await;
+
+    match error {
+        Err(ModelError::Truncated { partial_text, .. }) => {
+            assert_eq!(partial_text, None, "a cut tool call is not a partial reply");
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn anthropic_fallback_keeps_thinking_off_for_the_tool_round() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

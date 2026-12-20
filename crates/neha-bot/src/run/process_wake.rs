@@ -345,6 +345,7 @@ pub async fn enqueue(
         standing_manual: false,
         standing_instruction: None,
         session_time_zone: None,
+        locale: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

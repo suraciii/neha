@@ -34,6 +34,16 @@ function expectIdle(view: View) {
   expect(view.container.querySelector(".composer__pending")).toBeNull();
 }
 
+// A live background Subagent leaves the Chat at rest, but the reader can still
+// stop the subtree that keeps it alive.
+function expectBackground(view: View) {
+  expect(view.container.querySelector(".chat__stop")).not.toBeNull();
+  expect(view.container.querySelector(".chat__state")).toBeNull();
+  expect(view.container.querySelector(".activity")).toBeNull();
+  expect(view.container.querySelector(".composer__queue")).toBeNull();
+  expect(view.container.querySelector(".composer__pending")).toBeNull();
+}
+
 // A live Subagent Run changes the Chat header without a roster read.
 describe("Subagent background", () => {
   it("adds a working Subagent and removes it when the Run ends", async () => {
@@ -53,7 +63,7 @@ describe("Subagent background", () => {
       input: "Find X",
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Queued"));
-    expectIdle(view);
+    expectBackground(view);
 
     emit("neha.run.started", 11, {
       run: "sub1",
@@ -65,7 +75,7 @@ describe("Subagent background", () => {
     });
     // A started event names no title: the page keeps the queued event's one.
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectIdle(view);
+    expectBackground(view);
 
     // A second turn queues behind the working one. The line keeps the Run it
     // names and its state: waiting outranks running, and running outranks a
@@ -84,7 +94,7 @@ describe("Subagent background", () => {
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
     expect(view.container.textContent).not.toContain("Research · Queued");
-    expectIdle(view);
+    expectBackground(view);
     flush(() =>
       fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
     );
@@ -126,7 +136,7 @@ describe("Subagent background", () => {
       subagent: "s2",
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectIdle(view);
+    expectBackground(view);
 
     // The child asks to run a tool. Its Card is the one thing a Subagent may
     // add to the stream; the Chat itself stays idle and offers no Stop.
@@ -148,7 +158,7 @@ describe("Subagent background", () => {
     });
     await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
     await waitFor(() => expect(view.container.textContent).toContain("Research · Waiting"));
-    expectIdle(view);
+    expectBackground(view);
 
     emit("neha.approval.decided", 23, {
       approval: "a-sub",
@@ -159,7 +169,7 @@ describe("Subagent background", () => {
       rule: null,
     });
     await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectIdle(view);
+    expectBackground(view);
 
     // The child fails. Nothing of its failure reaches the Chat: no failed
     // header mark, no failed Activity card, no Composer notice.
@@ -180,7 +190,7 @@ describe("Subagent background", () => {
     ];
     const view = await openChat();
     await waitFor(() => expect(view.container.textContent).toContain("Reloaded Research"));
-    expectIdle(view);
+    expectBackground(view);
 
     // A started event names no title: the page keeps the one the snapshot
     // carried instead of falling back to a bare "Subagent".
@@ -197,12 +207,42 @@ describe("Subagent background", () => {
         "Reloaded Research · Working",
       ),
     );
-    expectIdle(view);
+    expectBackground(view);
 
     emit("neha.run.finished", 30, { run: "sub3", status: "succeeded" });
     await waitFor(() => expect(view.container.textContent).not.toContain("Reloaded Research"));
     expectIdle(view);
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+  });
+
+  it("keeps Stop reachable for a live Subagent after the main Run failed", async () => {
+    space.statuses["h1"] = "failed";
+    const view = await openChat();
+    const chat = space.chat.id;
+    emit("neha.run.queued", 41, {
+      run: "sub-live",
+      chat,
+      bot: "b1",
+      command: "sub-live",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s-live",
+      subagent_title: "Research",
+      subagent_parent: "r-main",
+      input: "Find X",
+    });
+    emit("neha.run.started", 42, {
+      run: "sub-live",
+      chat,
+      bot: "b1",
+      command: "sub-live",
+      message: "m1",
+      subagent: "s-live",
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__stop")).not.toBeNull());
+    space.runs["sub-live"] = { status: "running" };
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() => expect(space.stoppedRuns).toContain("sub-live"));
   });
 });
 

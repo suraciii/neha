@@ -136,13 +136,13 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finished_child_wakes_a_delivery_run_after_its_parent_stopped() {
+async fn stopping_the_parent_cancels_its_child_without_a_delivery_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     // Two scripted replies: the Subagent spawn, then one held answer every
     // later step reads. Holding it blocks the parent's follow-up turn and the
-    // child's first turn together, so the test controls which Run ends first.
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+    // child's first turn together.
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
         tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
@@ -157,33 +157,51 @@ async fn a_finished_child_wakes_a_delivery_run_after_its_parent_stopped() {
     let parent = run_of(&sent);
     let child = wait_for_child(&running, chat).await;
 
-    // Stop the parent while both turns wait, then release the script. The
-    // child's end is now strictly after the parent is terminal, so a delivery
-    // Run is the only Run that can consume it; without the pump's wake that
-    // Run stays queued and the child stays unconsumed.
-    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
-    gates[0].open();
-    wait_status(&mut socket, child, "succeeded").await;
-
-    let mut delivered = false;
-    for _ in 0..500 {
-        let consumed = running
-            .test_fields()
-            .store
-            .reader()
-            .run_by_id(child)
-            .await
-            .unwrap()
-            .is_some_and(|run| run.delivered);
-        if consumed {
-            delivered = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    // A stop ends the parent and its live child in one transaction. The child
+    // has no result to deliver, so no delivery Run is queued for it.
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        wait_status(&mut socket, child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let events = live_record(&running).await;
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(parent)
+                && event.data["status"] == json!("cancelled")
+        })
+        .expect("the parent ended");
+    let child_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(child)
+                && event.data["status"] == json!("cancelled")
+        })
+        .expect("the child ended with its parent");
+    assert_eq!(
+        child_end.command, parent_end.command,
+        "the child ends in the transaction that ended its parent"
+    );
     assert!(
-        delivered,
-        "the finished child woke a delivery Run after the parent stopped"
+        !events.iter().any(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent_delivery")
+        }),
+        "a cancelled child queues no delivery Run"
+    );
+    let child_run = running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap();
+    assert!(
+        child_run.is_some_and(|run| !run.delivered),
+        "a cancelled child has nothing to deliver"
     );
 
     provider_task.abort();
@@ -1029,6 +1047,7 @@ async fn one_wake_up_per_user_message(group: bool) {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

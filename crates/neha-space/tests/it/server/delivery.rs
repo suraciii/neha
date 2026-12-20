@@ -266,6 +266,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
                 plan: Vec::new(),
                 waiting: None,
                 allow_silent: false,
+                locale: None,
             },
         );
     }
@@ -544,6 +545,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 plan: Vec::new(),
                 waiting: None,
                 allow_silent: false,
+                locale: None,
             },
         );
     }

@@ -5,6 +5,7 @@ import {
   type ChatSetter,
   type ChatState,
   emptyChatState,
+  forgetRunAttention,
   rememberApprovalSeqs,
   showApproval,
 } from "./store";
@@ -47,5 +48,20 @@ describe("approval request cursors", () => {
     rememberApprovalSeqs(chat.set, [card()]);
     rememberApprovalSeqs(chat.set, [{ ...card(), seq: "30" }]);
     expect(chat.value.approvalSeqs.a1).toBe("9");
+  });
+});
+
+describe("forgetting one Run's attention", () => {
+  it("clears the approvals of the Subagent Runs a stop cascaded", () => {
+    const { value, set } = state();
+    const make = (approval: string, run: string): Approval =>
+      ({ ...card(), approval, run, seq: approval }) as Approval;
+    value.pending.a2 = make("a2", "sub2");
+    value.pending.a3 = make("a3", "unrelated");
+    value.approvals = [make("a2", "sub2"), make("a3", "unrelated")];
+    forgetRunAttention(set, "main", ["sub2"]);
+    expect(value.pending.a2).toBeUndefined();
+    expect(value.pending.a3).toBeDefined();
+    expect(value.approvals.map((entry) => entry.approval)).toEqual(["a3"]);
   });
 });

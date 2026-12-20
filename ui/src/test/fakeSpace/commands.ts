@@ -651,8 +651,14 @@ export class FakeCommands {
             reply_to?: string;
             in_flight_mode?: InFlightMode;
             app_context?: Array<{ message: string; text: string }>;
+            locale?: string;
           };
-          space.sent.push(sent);
+          // The Message-level tests assert the routing arguments; the locale
+          // is covered by the composer's own command test, so keep the
+          // historical `sent` shape for the many App tests.
+          const recorded = { ...sent } as { locale?: string };
+          delete recorded.locale;
+          space.sent.push(recorded);
           if (sent.app_context && sent.app_context.length > 0) {
             space.appContextsSent.push({ chat: sent.chat, entries: sent.app_context });
           }

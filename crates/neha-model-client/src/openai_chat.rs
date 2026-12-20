@@ -148,31 +148,6 @@ pub(super) async fn chat_completions(
             return Err(ModelError::Provider(error.message(data)));
         }
         if let Some(choice) = chunk.choices.first() {
-            if let Some(reason) = choice.finish_reason.as_deref() {
-                match reason {
-                    "stop" | "tool_calls" | "function_call" => finished = true,
-                    "length" => {
-                        finished = true;
-                        finish_failure = Some(ModelError::Truncated {
-                            usage,
-                            reported_cost_micro_usd,
-                        });
-                    }
-                    "content_filter" => {
-                        finished = true;
-                        finish_failure = Some(ModelError::Filtered {
-                            usage,
-                            reported_cost_micro_usd,
-                        });
-                    }
-                    _ => {
-                        return Err(ModelError::Protocol {
-                            usage,
-                            reported_cost_micro_usd,
-                        });
-                    }
-                }
-            }
             if finish_failure.is_none() {
                 if let Some(delta) = &choice.delta.content {
                     text.push_str(delta);
@@ -209,6 +184,32 @@ pub(super) async fn chat_completions(
                     }
                 }
             }
+            if let Some(reason) = choice.finish_reason.as_deref() {
+                match reason {
+                    "stop" | "tool_calls" | "function_call" => finished = true,
+                    "length" => {
+                        finished = true;
+                        finish_failure = Some(ModelError::Truncated {
+                            usage,
+                            reported_cost_micro_usd,
+                            partial_text: None,
+                        });
+                    }
+                    "content_filter" => {
+                        finished = true;
+                        finish_failure = Some(ModelError::Filtered {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
+                    }
+                    _ => {
+                        return Err(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
+                    }
+                }
+            }
         }
         if let Some(reported) = chunk.usage {
             if let Some(cost) = reported.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
@@ -222,8 +223,13 @@ pub(super) async fn chat_completions(
             ModelError::Truncated {
                 usage: reported,
                 reported_cost_micro_usd: cost,
+                partial_text: kept,
+            } => {
+                *reported = usage;
+                *cost = reported_cost_micro_usd;
+                *kept = super::partial_text(text);
             }
-            | ModelError::Filtered {
+            ModelError::Filtered {
                 usage: reported,
                 reported_cost_micro_usd: cost,
             } => {

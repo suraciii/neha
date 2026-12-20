@@ -25,6 +25,8 @@ export interface RunOutcome {
   failed: boolean;
   stopped: boolean;
   error: string | null;
+  // The stable failure class, when the record names one.
+  errorCode?: string | null;
 }
 
 // What the page knows about the Runs of one Chat: the Runs that still hold it
@@ -36,21 +38,28 @@ export interface ChatRuns {
   last: "succeeded" | "failed" | "stopped" | null;
 }
 
-export function outcomeOf(status: RunView["status"], error: string | null): RunOutcome {
+export function outcomeOf(
+  status: RunView["status"],
+  error: string | null,
+  errorCode: string | null = null,
+): RunOutcome {
   return {
     failed: status === "failed",
     stopped: status === "cancelled",
     error: status === "failed" ? error : null,
+    errorCode: status === "failed" ? errorCode : null,
   };
 }
 
 // How the record says a Run ended, from the events that name it.
 export function outcomeFrom(data: Record<string, unknown>): RunOutcome {
   const error = typeof data.error === "string" ? data.error : null;
+  const errorCode = typeof data.error_code === "string" ? data.error_code : null;
   return {
     failed: data.status === "failed",
     stopped: data.status === "cancelled",
     error: data.status === "failed" ? error : null,
+    errorCode: data.status === "failed" ? errorCode : null,
   };
 }
 
@@ -110,6 +119,7 @@ export function failActivity(
   error: string | null,
   plan: PlanEntry[] = [],
   usage: Usage | null = null,
+  errorCode: string | null = null,
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
   return {
@@ -120,6 +130,7 @@ export function failActivity(
     plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error,
+    errorCode,
     failed: true,
     usage: usage ?? mine?.usage ?? null,
   };
@@ -142,6 +153,7 @@ export function stopActivity(
     plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error: null,
+    errorCode: null,
     stopped: true,
     usage: usage ?? mine?.usage ?? null,
   };

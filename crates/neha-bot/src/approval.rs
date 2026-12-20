@@ -579,12 +579,14 @@ pub fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
 /// another program, or write a file never appears here. `find`, `fd`, `rg`,
 /// `git`, `env`, `date`, `hostname`, `tree`, `df`, `free`, and `command`
 /// carry extra argument checks below because some of their flags execute a
-/// command, write a file, or do more than observe.
-const READ_ONLY_COMMANDS: [&str; 35] = [
+/// command, write a file, or do more than observe. The `neha` CLI is handled
+/// apart because only named read-only subcommands are allowed, never the
+/// program itself.
+const READ_ONLY_COMMANDS: [&str; 36] = [
     "pwd", "ls", "dir", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
     "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg", "grep", "fd",
     "tree", "find", "git", "uptime", "nproc", "free", "df", "du", "id", "lscpu", "lsblk",
-    "command",
+    "command", "true",
 ];
 
 /// The long options a read-only segment may carry.
@@ -692,8 +694,11 @@ fn long_option_is_read_only(argument: &str) -> bool {
 /// mutation. A command must be one or more segments separated by `;`, `&&`,
 /// `||`, or `|`, with no redirection beyond POSIX-safe `2>/dev/null` and
 /// `2>&1`, no command substitution or subshell beyond `find`'s escaped
-/// grouping, no backgrounding, newline, or unbalanced quote, and every
-/// segment's first word must be an allowlisted read-only command.
+/// grouping, no backgrounding or unbalanced quote, and every segment's first
+/// word must be an allowlisted read-only command. Every line of a multi-line
+/// command must pass on its own, a leading `cd <dir> &&` may set the directory
+/// for a read-only remainder, a quoted literal may carry parentheses, and only
+/// the named read-only `neha` subcommands are allowed.
 #[must_use]
 pub fn is_read_only_shell_command(command: &str) -> bool {
     is_read_only_shell_command_for(command, PathStyle::Posix)
@@ -724,6 +729,15 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
     if command.is_empty() {
         return false;
     }
+    // A multi-line script is read-only only when every non-empty line is; each
+    // line keeps its own quoting, redirection, and segment checks.
+    if command.contains(['\n', '\r']) {
+        return command
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .all(|line| is_read_only_shell_command_for(line, style));
+    }
     // POSIX shells can discard stderr or merge it into stdout without
     // writing a file; those two standalone tokens are removed before the
     // fail-closed redirection check, and only on POSIX. `find` grouping uses
@@ -741,7 +755,8 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
     };
     let command = command.trim();
     if command.is_empty()
-        || command.contains(['\n', '\r', '`', '>', '<', '(', ')'])
+        || command.contains(['`', '>', '<'])
+        || has_unquoted_parentheses(command)
         || odd_quotes(command)
         || unquoted_expansion(command, style)
     {
@@ -752,6 +767,10 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
     if command.replace("&&", "").contains('&') {
         return false;
     }
+    // A leading `cd <dir> &&` sets the directory for the read-only remainder.
+    // The directory takes no option, the separator must be `&&`, and the
+    // remainder still passes every segment rule below.
+    let command = strip_leading_cd_prefix(command).unwrap_or(command);
     let mut saw_segment = false;
     for segment in command.split([';', '|', '&']) {
         let segment = segment.trim();
@@ -759,11 +778,126 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
             continue;
         }
         saw_segment = true;
-        if !read_only_shell_segment(segment) {
+        if !read_only_shell_segment(segment, style) {
             return false;
         }
     }
     saw_segment
+}
+
+/// Returns whether one command carries an unquoted parenthesis.
+///
+/// A quoted name such as `"作文 (1).jpg"` is one literal word and stays
+/// allowed; an unquoted parenthesis groups or substitutes in POSIX shells and
+/// PowerShell alike and fails closed.
+fn has_unquoted_parentheses(command: &str) -> bool {
+    let mut single = false;
+    let mut double = false;
+    for character in command.chars() {
+        if single {
+            single = character != '\'';
+            continue;
+        }
+        if double {
+            double = character != '"';
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            '(' | ')' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Returns the command after a safe leading `cd <dir> &&`, when present.
+///
+/// Only the first statement may be `cd` with one non-option directory, and
+/// only `&&` may join it to the read-only remainder; `;`, `|`, a lone `&`, or
+/// redirection around the `cd` stays refused.
+fn strip_leading_cd_prefix(command: &str) -> Option<&str> {
+    let index = find_unquoted_double_amp(command)?;
+    let prefix = command[..index].trim();
+    let rest = command[index + 2..].trim();
+    if rest.is_empty() || has_unquoted_separator(prefix) {
+        return None;
+    }
+    let words = shell_words(prefix)?;
+    let [cd, directory] = words.as_slice() else {
+        return None;
+    };
+    if cd != "cd" || directory.is_empty() || directory.starts_with('-') {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Returns whether `text` carries a shell separator outside quotes.
+fn has_unquoted_separator(text: &str) -> bool {
+    let mut single = false;
+    let mut double = false;
+    for character in text.chars() {
+        if single {
+            single = character != '\'';
+            continue;
+        }
+        if double {
+            double = character != '"';
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            ';' | '|' | '&' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Finds the first `&&` outside quotes.
+fn find_unquoted_double_amp(command: &str) -> Option<usize> {
+    let bytes = command.as_bytes();
+    let mut single = false;
+    let mut double = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if single {
+            if byte == b'\'' {
+                single = false;
+            }
+            index += 1;
+            continue;
+        }
+        if double {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                double = false;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' => {
+                single = true;
+                index += 1;
+            }
+            b'"' => {
+                double = true;
+                index += 1;
+            }
+            b'\\' => index += 2,
+            b'&' if bytes.get(index + 1) == Some(&b'&') => return Some(index),
+            _ => index += 1,
+        }
+    }
+    None
 }
 
 /// Removes POSIX-safe stderr redirect tokens from one command.
@@ -1014,7 +1148,7 @@ fn has_ambiguous_shell_character(command: &str) -> bool {
 /// a short-option cluster is inspected letter by letter rather than compared
 /// whole: `fd -xrm` runs a command exactly as `fd -x rm` does. The words are
 /// split with shell quoting removed, so `find '-delete'` is the same command.
-fn read_only_shell_segment(segment: &str) -> bool {
+fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
     let Some(words) = shell_words(segment) else {
         return false;
     };
@@ -1022,10 +1156,22 @@ fn read_only_shell_segment(segment: &str) -> bool {
         return false;
     };
     let command = command.as_str();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The `neha` CLI is never trusted as a whole: only its named read-only
+    // subcommands, with their exact arguments, classify as read-only.
+    if command == "neha" {
+        return read_only_neha_cli(&args);
+    }
+    // Windows PowerShell's directory listing is read-only with its safe
+    // parameters; `cmd.exe` aliases and unknown parameters stay refused.
+    if style == PathStyle::Windows
+        && (command.eq_ignore_ascii_case("get-childitem") || command.eq_ignore_ascii_case("dir"))
+    {
+        return powershell_directory_list_is_read_only(&args);
+    }
     if !READ_ONLY_COMMANDS.contains(&command) {
         return false;
     }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // An option this list does not name may write a file, run a program, or
     // change the machine; a bare `--` is refused too, so no value is ever
     // mistaken for a command's own argument in the checks below. `echo` is
@@ -1109,6 +1255,68 @@ fn read_only_shell_segment(segment: &str) -> bool {
         }
         _ => true,
     }
+}
+
+/// Returns whether the `neha` CLI subcommand and its arguments are read-only.
+///
+/// Only the named listing and download forms pass, and each takes its exact
+/// arguments. `/json`-style flags, write commands, and the bare program stay
+/// refused. `page get --out` is refused because it writes to a chosen path.
+fn read_only_neha_cli(args: &[&str]) -> bool {
+    let Some((family, rest)) = args.split_first() else {
+        return false;
+    };
+    let Some((subcommand, rest)) = rest.split_first() else {
+        return false;
+    };
+    let list_flags = rest.is_empty() || rest == ["--json"];
+    match (*family, *subcommand) {
+        ("library", "list") | ("file", "list") => list_flags,
+        ("page", "list") => list_flags || matches!(rest, ["--bot", id] if safe_cli_value(id)),
+        ("page", "get") => rest.is_empty() || matches!(rest, [id] if safe_cli_value(id)),
+        _ => false,
+    }
+}
+
+/// Returns whether a PowerShell directory listing carries only read-only
+/// parameters.
+///
+/// Paths and quoted literals stand on their own; every parameter name is
+/// checked against the small read-only set, so `-OutFile`, `/s`, and any
+/// unknown switch fail closed.
+fn powershell_directory_list_is_read_only(args: &[&str]) -> bool {
+    let mut index = 0;
+    while let Some(arg) = args.get(index).copied() {
+        if arg.is_empty() || arg.starts_with('/') || arg.starts_with("--") {
+            return false;
+        }
+        if let Some(name) = arg.strip_prefix('-') {
+            let name = name.to_ascii_lowercase();
+            match name.as_str() {
+                "recurse" | "force" | "name" | "file" | "directory" | "hidden" | "readonly"
+                | "system" => index += 1,
+                "path" | "literalpath" | "filter" | "include" | "exclude" | "depth"
+                | "attributes" | "erroraction" | "errorvariable" => {
+                    let Some(value) = args.get(index + 1).copied() else {
+                        return false;
+                    };
+                    if !safe_cli_value(value) {
+                        return false;
+                    }
+                    index += 2;
+                }
+                _ => return false,
+            }
+        } else {
+            index += 1;
+        }
+    }
+    true
+}
+
+/// Returns whether a CLI argument is a plain value rather than an option.
+fn safe_cli_value(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('-')
 }
 
 /// Splits one command segment into the words the shell would pass.
@@ -1248,7 +1456,12 @@ fn unquoted_expansion(command: &str, style: PathStyle) -> bool {
         if double {
             match character {
                 '"' => double = false,
-                '$' | '\\' => return true,
+                '$' => return true,
+                // PowerShell and cmd.exe treat a backslash as a path
+                // separator, not an escape, so a quoted Windows path stays
+                // one literal word.
+                '\\' if style == PathStyle::Windows => {}
+                '\\' => return true,
                 _ => {}
             }
             continue;
@@ -1269,6 +1482,10 @@ fn unquoted_expansion(command: &str, style: PathStyle) -> bool {
             {
                 word_start = false;
             }
+            // A Windows shell uses backslash as a path separator rather than
+            // an escape, so a Windows path stays allowed; POSIX keeps refusing
+            // a backslash outside quotes.
+            '\\' if style == PathStyle::Windows => word_start = false,
             '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' | ',' | '@' => return true,
             _ => word_start = false,
         }
@@ -1310,11 +1527,20 @@ fn odd_quotes(command: &str) -> bool {
 /// other execution or write tool keeps the caution.
 #[must_use]
 pub fn cautions_for_call(tool: &str, arguments: &Value) -> Vec<Caution> {
+    cautions_for_call_for(tool, arguments, PathStyle::Posix)
+}
+
+/// Returns the cautions for one call under the target's path style.
+///
+/// The recorder passes the card's actual path style so a Windows read-only
+/// PowerShell listing drops its caution just as a POSIX listing does.
+#[must_use]
+pub fn cautions_for_call_for(tool: &str, arguments: &Value, style: PathStyle) -> Vec<Caution> {
     if tool == neha_loop::tools::SHELL
         && arguments
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(is_read_only_shell_command)
+            .is_some_and(|command| is_read_only_shell_command_for(command, style))
     {
         return Vec::new();
     }
@@ -3746,6 +3972,158 @@ mod read_tests {
             super::cautions_for_call(neha_loop::tools::READ_FILE, &json!({"path": "notes.txt"}))
                 .is_empty(),
             "a read tool carries no caution"
+        );
+    }
+
+    #[test]
+    fn read_only_neha_cli_lists_only_exact_read_only_subcommands() {
+        for command in [
+            "neha library list",
+            "neha library list --json",
+            "neha file list",
+            "neha page list",
+            "neha page list --json",
+            "neha page list --bot 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha page get 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha page get",
+        ] {
+            assert!(
+                super::is_read_only_shell_command(command),
+                "{command:?} is a read-only neha subcommand"
+            );
+        }
+        for command in [
+            "neha",
+            "neha library",
+            "neha library pin --page 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha library list --bad",
+            "neha file get 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha page save --file page.html --title Report",
+            "neha page get --out report.html",
+            "neha page get a b",
+            "neha page list --bot",
+            "neha page list --bot -x",
+            "neha library list; rm -rf /",
+            "neha library list > out.txt",
+            "sudo neha library list",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_shell_command_allows_multiline_cd_truthy_and_quoted_names() {
+        for command in [
+            "ls\npwd\ncat notes.txt",
+            "ls\n\npwd",
+            "ls\rpwd",
+            "cd /tmp && ls -la",
+            "cd \"my dir\" && pwd",
+            "cd /tmp && ls && pwd",
+            "ls \"作文 (1).jpg\"",
+            "ls \"作文 (1).jpg\" | head",
+            "ls || true",
+            "echo \"a (b)\"",
+            "cd /tmp && neha library list",
+        ] {
+            assert!(
+                super::is_read_only_shell_command(command),
+                "{command:?} is read-only"
+            );
+        }
+        for command in [
+            "ls\nrm -rf /",
+            "ls\rrm -rf /",
+            "cd /tmp; ls",
+            "cd /tmp || true",
+            "cd - && ls",
+            "cd /tmp && rm -rf build",
+            "cd /tmp && ls > out.txt",
+            "cd /tmp && cd / && ls",
+            "ls (foo)",
+            "ls \"作文 (1).jpg\" > out.txt",
+            "rm -rf / || true",
+            "ls || rm -rf /",
+            "ls || true > out.txt",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_powershell_directory_listings_are_read_only_with_safe_parameters() {
+        for command in [
+            "Get-ChildItem",
+            "get-childitem -Name",
+            r"Get-ChildItem C:\Users",
+            r"Get-ChildItem C:\Users -Recurse -Depth 2",
+            r"Get-ChildItem -Path C:\Users -File",
+            r#"Get-ChildItem -Path "C:\Users" -File"#,
+            r"dir C:\Users",
+            r#"dir -Name "C:\Program Files""#,
+            "dir",
+        ] {
+            assert!(
+                super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "{command:?} is a read-only Windows listing"
+            );
+        }
+        for command in [
+            "Get-ChildItem -OutFile out.txt",
+            "Get-ChildItem /s",
+            "dir /s",
+            "Get-ChildItem -Path",
+            "Get-ChildItem -Name:$false",
+            "Get-ChildItem @args",
+            r"Get-ChildItem 'C:\Users'",
+            "Get-ChildItem -Recurse; rm -rf /",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "{command:?} must not classify as read-only"
+            );
+        }
+        assert!(
+            !super::is_read_only_shell_command_for(r"Get-ChildItem C:\Users", PathStyle::Posix),
+            "a PowerShell cmdlet is not a POSIX read-only command"
+        );
+    }
+
+    #[test]
+    fn cautions_for_call_uses_the_target_path_style() {
+        let read_only = |command: &str, style: PathStyle| {
+            super::cautions_for_call_for(
+                neha_loop::tools::SHELL,
+                &json!({ "command": command }),
+                style,
+            )
+        };
+        assert!(read_only(r"Get-ChildItem C:\Users", PathStyle::Windows).is_empty());
+        assert_eq!(
+            read_only(r"Get-ChildItem C:\Users", PathStyle::Posix),
+            vec![super::Caution::NotUndoable],
+            "the same word is not a POSIX read-only command"
+        );
+        assert!(read_only("ls \"作文 (1).jpg\"", PathStyle::Posix).is_empty());
+        assert!(read_only("neha library list", PathStyle::Posix).is_empty());
+        assert_eq!(
+            read_only("Get-ChildItem -OutFile out.txt", PathStyle::Windows),
+            vec![super::Caution::NotUndoable],
+            "an unknown PowerShell parameter keeps the caution"
+        );
+        assert_eq!(
+            super::cautions_for_call(
+                neha_loop::tools::SHELL,
+                &json!({"command": r"Get-ChildItem C:\Users"})
+            ),
+            vec![super::Caution::NotUndoable],
+            "the legacy wrapper judges POSIX commands"
         );
     }
 

@@ -1,7 +1,8 @@
-import { createStore, type StoreSetter } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createStore, flush, type StoreSetter } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Chat, Commands, FileSummary, Group } from "@/shared/api";
 import { api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { type ComposerDeps, createComposer } from "./composer";
 import { type ChatState, emptyChatState } from "./store";
 
@@ -104,7 +105,14 @@ function harness(options: { group?: boolean } = {}) {
   };
 }
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  flush(() => setLocale("en-US"));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  flush(() => setLocale("en-US"));
+});
 
 describe("composer File uploads", () => {
   it("validates the whole batch before uploading and names the first oversized File", async () => {
@@ -187,9 +195,23 @@ describe("composer File uploads", () => {
       text: "both",
       file: "f1",
       files: ["f1", "f2"],
+      locale: "en-US",
     });
     expect(world.state.messages[0]).toMatchObject({ file: "f1", files: ["f1", "f2"] });
     expect(world.queueRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the current UI locale with the Message", async () => {
+    const world = harness();
+    flush(() => setLocale("zh-CN"));
+
+    expect(await world.composer.sendMessage("你好", [])).toBe("sent");
+
+    expect(world.command).toHaveBeenCalledWith("message_send", {
+      chat: "h1",
+      text: "你好",
+      locale: "zh-CN",
+    });
   });
 });
 

@@ -70,6 +70,7 @@ interface RenderOptions {
   expanded?: boolean;
   failed?: boolean;
   stopped?: boolean;
+  hasReply?: boolean;
   showBot?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   onOpenSettingsModels?: () => void;
@@ -95,6 +96,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       files={options.files ?? {}}
       failed={options.failed ?? false}
       stopped={options.stopped ?? false}
+      hasReply={options.hasReply}
       showBot={options.showBot}
       onOpenRun={options.onOpenRun}
       onOpenSettingsModels={options.onOpenSettingsModels}
@@ -805,6 +807,43 @@ describe("ActivityCard elapsed time", () => {
     expect(hours.view.container.querySelector(".activity__elapsed")?.textContent).toBe("2h 1m");
   });
 
+  it("restarts the quiet elapsed label when a resumed Run resets its start", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:01:07.000Z"));
+    const [value, setValue] = createSignal(
+      activity({
+        startedAt: "2026-01-01T00:00:00.000Z",
+        actions: [toolAction({ status: "running", tool: "shell" })],
+      }),
+    );
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded={false}
+        onExpandChange={() => {}}
+        botName="Scout"
+        files={{}}
+        failed={false}
+        stopped={false}
+      />
+    ));
+    flush();
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("1m 7s");
+
+    // The Run resumed after an Approval wait: its active clock starts again.
+    setValue(
+      activity({
+        startedAt: "2026-01-01T00:01:07.000Z",
+        actions: [toolAction({ status: "running", tool: "shell" })],
+      }),
+    );
+    flush();
+    expect(view.container.querySelector(".activity__elapsed")).toBeNull();
+    vi.advanceTimersByTime(30_000);
+    flush();
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("30s");
+  });
+
   it("shows no elapsed time once the Run is completed or stopped", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:02:00.000Z"));
@@ -1489,5 +1528,47 @@ describe("ActivityCard offline reason", () => {
       });
     expect(renderOffline(actionFailure("p1"))).toBe("Why it failed: This computer is offline.");
     expect(renderOffline(actionFailure())).toBe("Why it failed: This computer is offline.");
+  });
+});
+
+describe("ActivityCard failure codes", () => {
+  it("explains a coded failure in the reader's language", () => {
+    useLocale("zh-CN");
+    const raw = "the Provider rejected the credential (HTTP 401): invalid API key";
+    const { view } = renderCard(activity({ error: raw, errorCode: "auth_failed" }), {
+      failed: true,
+      expanded: true,
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent;
+    expect(reason).toBe(t("chat.activity.reason", { reason: t("chat.failure.auth_failed") }));
+    expect(reason).not.toContain("HTTP 401");
+  });
+
+  it("keeps a truncated reply's generated text and shows the continue hint", () => {
+    useLocale("zh-CN");
+    const { view } = renderCard(
+      activity({
+        error: "I could not answer: the Provider cut the reply at its output limit",
+        errorCode: "truncated",
+      }),
+      { failed: true, expanded: true, hasReply: true },
+    );
+    expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.truncated.partial") }),
+    );
+    expect(t("chat.failure.truncated.partial")).toBe(
+      "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+    );
+  });
+
+  it("recognizes a historical truncated failure and names no kept text when there is none", () => {
+    useLocale("zh-CN");
+    const { view } = renderCard(
+      activity({ error: "I could not answer: the Provider cut the reply at its output limit" }),
+      { failed: true, expanded: true },
+    );
+    expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.truncated") }),
+    );
   });
 });

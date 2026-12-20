@@ -770,6 +770,7 @@ async fn a_hosted_run_never_asks_for_a_folder() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -993,6 +994,7 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await;
@@ -1044,6 +1046,7 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1277,6 +1280,7 @@ async fn a_runs_directory_is_normalized_and_cannot_climb() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         })
     };
 
@@ -1355,6 +1359,7 @@ async fn a_managed_windows_computer_refuses_cwd_without_grant_cards() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

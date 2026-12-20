@@ -9,6 +9,7 @@ import {
   popularVendorOrder,
   vendorDisplayName,
   vendorDocUrl,
+  vendorMatchedAlias,
   vendorMatchesQuery,
   ZH_POPULAR_VENDOR_LIMIT,
 } from "./cnProviders";
@@ -120,6 +121,33 @@ describe("cnProviders", () => {
 
     expect(vendorMatchesQuery(vendor("zhipuai", "Zhipu AI"), "ali", "zh-CN")).toBe(false);
     expect(vendorMatchesQuery(vendor("zhipuai", "Zhipu AI"), "   ", "zh-CN")).toBe(false);
+  });
+
+  it("names the alias only when the search matched through it instead of the card name", () => {
+    const volcengine = vendor("volcengine", "Volcengine Ark");
+    expect(vendorMatchedAlias(volcengine, "豆包", "zh-CN")).toBe("豆包");
+    expect(vendorMatchedAlias(volcengine, "豆包大模型", "zh-CN")).toBe("豆包大模型");
+    expect(vendorMatchedAlias(volcengine, "豆", "zh-CN")).toBe("豆包");
+    // The visible name already carries the query, so no alias is repeated.
+    expect(vendorMatchedAlias(volcengine, "火山", "zh-CN")).toBeNull();
+    expect(vendorMatchedAlias(volcengine, "火山方舟", "zh-CN")).toBeNull();
+    // Id or catalog-name matches without an alias hit stay a plain card.
+    expect(vendorMatchedAlias(volcengine, "volc", "zh-CN")).toBeNull();
+    expect(vendorMatchedAlias(volcengine, "   ", "zh-CN")).toBeNull();
+    // An exact alias wins over a longer alias containing the same query.
+    const alibaba = vendor("alibaba-cn", "Alibaba (China)");
+    expect(vendorMatchedAlias(alibaba, "千问", "zh-CN")).toBe("千问");
+    expect(vendorMatchedAlias(alibaba, "通义千问", "zh-CN")).toBe("通义千问");
+    expect(vendorMatchedAlias(alibaba, "阿里云百炼", "zh-CN")).toBeNull();
+    expect(
+      vendorMatchedAlias(vendor("moonshotai-cn", "Moonshot AI (China)"), "月之暗面", "zh-CN"),
+    ).toBe("月之暗面");
+    expect(vendorMatchedAlias(vendor("minimax-cn", "MiniMax (minimax.cn)"), "海螺", "zh-CN")).toBe(
+      "海螺",
+    );
+    // The same alias search returns the alias in English for the English card.
+    expect(vendorMatchedAlias(volcengine, "豆包", "en-US")).toBe("豆包");
+    expect(vendorMatchedAlias(alibaba, "千问", "en-US")).toBe("千问");
   });
 
   it("points Chinese key docs at domestic consoles without touching English catalog docs", () => {

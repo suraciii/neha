@@ -58,7 +58,6 @@ pub use execute::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::FlushedNote;
-pub use journal::finish_run;
 #[cfg(feature = "test-support")]
 pub use journal::memory_pause;
 #[cfg(any(test, feature = "test-support"))]
@@ -76,6 +75,7 @@ pub use journal::{ComputerMcpSource, ExposedMcpTool};
 pub use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
+pub use journal::{finish_run, finish_run_with_code};
 #[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::fail_queued_run;
 #[cfg(any(test, feature = "test-support"))]

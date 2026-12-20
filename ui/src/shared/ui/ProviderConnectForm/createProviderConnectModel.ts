@@ -48,6 +48,11 @@ function safeDocUrl(value: string | null | undefined): string | null {
 // Only show a model search box once the discovered list grows past a single glance.
 export const MODEL_SEARCH_THRESHOLD = 10;
 
+// A directory this small fits on one screen, so its expanded list stays the
+// whole directory. A large catalog leads only with the familiar providers in
+// order instead of dumping hundreds of A–Z entries under an empty search.
+const EXTENDED_VENDOR_LIMIT = 24;
+
 // Wait briefly after the reader stops typing before probing /models automatically.
 const AUTO_PREVIEW_DELAY_MS = 450;
 
@@ -110,6 +115,7 @@ export function createProviderConnectModel(
   const [contextLimit, setContextLimit] = createSignal<number | "">(128_000);
   const [maxOutput, setMaxOutput] = createSignal<number | "">(8_192);
   const [manualOverrides, setManualOverrides] = createSignal<ModelOverrides>({});
+  const [readsImages, setReadsImages] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [failed, setFailed] = createSignal(false);
   // Which field the current error belongs to. Only that control turns red; a
@@ -287,6 +293,37 @@ export function createProviderConnectModel(
   const allVendors = createMemo(() =>
     [...connectable()].sort((left, right) => left.name.localeCompare(right.name)),
   );
+  // The expanded catalog leads with every familiar vendor in the locale's
+  // popular order. A small directory stays whole, with the remaining entries
+  // after them in catalog order; a large one never dumps its long tail.
+  const extendedVendors = createMemo(() => {
+    const language = locale();
+    const entries = connectable();
+    const order = popularVendorOrder(language);
+    const rank = new Map(order.map((id, index) => [id, index]));
+    const listed = entries
+      .filter((entry) => rank.has(entry.id))
+      .sort(
+        (left, right) => (rank.get(left.id) ?? order.length) - (rank.get(right.id) ?? order.length),
+      );
+    if (entries.length > EXTENDED_VENDOR_LIMIT) {
+      // A catalog without any familiar id still shows one bounded page rather
+      // than an empty grid; the search reaches everything else.
+      return listed.length > 0
+        ? listed
+        : [...entries]
+            .sort((left, right) => left.name.localeCompare(right.name))
+            .slice(0, EXTENDED_VENDOR_LIMIT);
+    }
+    const listedIds = new Set(listed.map((entry) => entry.id));
+    return [
+      ...listed,
+      ...entries
+        .filter((entry) => !listedIds.has(entry.id))
+        .sort((left, right) => left.name.localeCompare(right.name)),
+    ];
+  });
+  const remainingVendorCount = createMemo(() => connectable().length - extendedVendors().length);
   const filteredVendors = createMemo(() => {
     const needle = vendorQuery().trim();
     if (needle === "") return [];
@@ -858,6 +895,7 @@ export function createProviderConnectModel(
       invalidateDiscovery();
       setModel("");
       setManualOverrides({});
+      setReadsImages(false);
     }
   }
   const addressId = createUniqueId();
@@ -886,6 +924,8 @@ export function createProviderConnectModel(
     allFilteredPicked,
     popularVendors,
     allVendors,
+    extendedVendors,
+    remainingVendorCount,
     filteredVendors,
     officialVendor,
     officialHint,
@@ -932,6 +972,8 @@ export function createProviderConnectModel(
     setMaxOutput,
     manualOverrides,
     setManualOverrides,
+    readsImages,
+    setReadsImages,
     error,
     setError,
     failed,

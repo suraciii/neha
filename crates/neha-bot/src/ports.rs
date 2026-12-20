@@ -432,6 +432,8 @@ pub struct PrivateModelCall<'a> {
     pub cache_key: Option<String>,
     /// The Run budget checked before every Provider attempt.
     pub budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    /// The in-flight abort checked while a Provider attempt streams.
+    pub abort: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     /// The usage meter that gates and bills the call.
     pub meter: Option<Arc<dyn UsageMeter>>,
 }

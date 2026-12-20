@@ -178,6 +178,9 @@ pub struct RunQueue {
     /// Issues one token per accepted claim; a dropped guard only removes its
     /// own token, never a later claimant's.
     first_use_token: std::sync::atomic::AtomicU64,
+    /// The cancellation channel of each in-flight Run, held by its pump and
+    /// execution until the execution leaves the Run.
+    cancels: Mutex<HashMap<Id, CancelEntry>>,
     /// Tells every pump that the Space stops.
     stop: watch::Sender<bool>,
     /// Set once the Pod begins handing this Space to another owner.
@@ -275,6 +278,62 @@ pub struct ActiveRunGuard<'a> {
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
         self.runs.clear_active(self.bot, self.lane, self.run);
+    }
+}
+
+/// One in-flight Run's cancellation channel and the number of its holders.
+struct CancelEntry {
+    sender: watch::Sender<bool>,
+    holders: usize,
+}
+
+/// Keeps one in-flight Run's cancellation channel alive until its execution
+/// ends.
+///
+/// Dropping the last holder removes the channel. A stop that lands before the
+/// channel exists finds no entry and writes its end first; the Run's own
+/// active check then sees the terminal record and never starts its work.
+pub struct CancelHold<'a> {
+    runs: &'a RunQueue,
+    run: Id,
+}
+
+impl Drop for CancelHold<'_> {
+    fn drop(&mut self) {
+        self.runs.release_cancel(self.run);
+    }
+}
+
+/// The cancellation signal one in-flight Run observes.
+///
+/// The queue's stop path signals it after the Run's end is recorded, so an
+/// in-flight Model attempt, retry wait, or Action wait can abort instead of
+/// holding the Bot's lane.
+#[derive(Clone)]
+pub struct RunCancel {
+    state: watch::Receiver<bool>,
+}
+
+impl RunCancel {
+    /// Whether the Run's end was recorded and its cancellation signalled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        *self.state.borrow()
+    }
+
+    /// Resolves when the Run is cancelled, or when its channel closes.
+    pub async fn cancelled(&mut self) {
+        if self.is_cancelled() {
+            return;
+        }
+        loop {
+            if self.state.changed().await.is_err() {
+                return;
+            }
+            if self.is_cancelled() {
+                return;
+            }
+        }
     }
 }
 
@@ -456,6 +515,7 @@ impl RunQueue {
             wake_tasks: Mutex::new(Vec::new()),
             first_use: Mutex::new(HashMap::new()),
             first_use_token: std::sync::atomic::AtomicU64::new(0),
+            cancels: Mutex::new(HashMap::new()),
             stop,
             draining: AtomicBool::new(false),
             drain,
@@ -1137,6 +1197,70 @@ impl RunQueue {
                 .any(|run| run.bot == bot && run.status.is_active())
     }
 
+    /// Holds the cancellation channel of one in-flight Run until the guard
+    /// drops.
+    ///
+    /// The pump and the Run's execution each hold one guard; the channel is
+    /// removed when the last one drops, so a later Run of the same Bot never
+    /// inherits a stale cancellation.
+    pub fn hold_cancel(&self, run: Id) -> (CancelHold<'_>, RunCancel) {
+        let mut cancels = self.cancels.lock().expect("run cancel lock");
+        let entry = cancels.entry(run).or_insert_with(|| {
+            let (sender, _) = watch::channel(false);
+            CancelEntry { sender, holders: 0 }
+        });
+        entry.holders += 1;
+        let cancel = RunCancel {
+            state: entry.sender.subscribe(),
+        };
+        (CancelHold { runs: self, run }, cancel)
+    }
+
+    /// Signals the cancellation channel of one in-flight Run, when one is held.
+    ///
+    /// A Run with no held channel is between executions: its stop command
+    /// already recorded the terminal end, so its next start sees the record and
+    /// never runs.
+    pub fn cancel_run(&self, run: Id) {
+        let cancels = self.cancels.lock().expect("run cancel lock");
+        if let Some(entry) = cancels.get(&run) {
+            entry.sender.send_replace(true);
+        }
+    }
+
+    /// Returns whether one in-flight Run's cancellation was signalled, for
+    /// tests that prove a stop reached the queue.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn is_run_cancelled_for_test(&self, run: Id) -> bool {
+        self.cancels
+            .lock()
+            .expect("run cancel lock")
+            .get(&run)
+            .is_some_and(|entry| *entry.sender.borrow())
+    }
+
+    fn release_cancel(&self, run: Id) {
+        let mut cancels = self.cancels.lock().expect("run cancel lock");
+        let Some(entry) = cancels.get_mut(&run) else {
+            return;
+        };
+        entry.holders = entry.holders.saturating_sub(1);
+        if entry.holders == 0 {
+            cancels.remove(&run);
+        }
+    }
+
+    /// Makes the next executions of one Bot fail after they start, for tests
+    /// of the pump's terminal-error path.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_execution_after_start_for_test(&self, bot: Id, count: usize) {
+        let mut flags = FAIL_EXECUTION_AFTER_START
+            .lock()
+            .expect("pump failure flag lock");
+        flags.get_or_insert_with(HashMap::new).insert(bot, count);
+    }
+
     /// Wakes only the Bot's main pump.
     ///
     /// A Subagent lane uses this for its parent, never for its own wake: a
@@ -1654,6 +1778,25 @@ static LANE_RUNS_FAILURES: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
 #[cfg(any(test, feature = "test-support"))]
 static PANIC_AFTER_START: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
 
+/// The Bots whose next executions fail after starting, for tests.
+#[cfg(any(test, feature = "test-support"))]
+static FAIL_EXECUTION_AFTER_START: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+/// Consumes one injected execution failure of a Bot, when armed.
+#[cfg(any(test, feature = "test-support"))]
+fn take_execution_failure(bot: Id) -> Option<BotError> {
+    let mut flags = FAIL_EXECUTION_AFTER_START
+        .lock()
+        .expect("pump failure flag lock");
+    let flags = flags.as_mut()?;
+    let count = flags.get_mut(&bot)?;
+    *count = count.saturating_sub(1);
+    if *count == 0 {
+        flags.remove(&bot);
+    }
+    Some(BotError::internal("injected executor failure"))
+}
+
 /// Consumes one injected lane-read failure of a Bot, when armed.
 #[cfg(any(test, feature = "test-support"))]
 fn take_lane_runs_failure(bot: Id) -> bool {
@@ -1863,6 +2006,57 @@ async fn fail_queued_run_retrying(
                     "cannot fail queued run"
                 );
                 if !recoverable_record_failure(&error) || pumping_stopped(deps, stop) {
+                    return false;
+                }
+                if !backoff.wait(stop, wake).await {
+                    return false;
+                }
+                if pumping_stopped(deps, stop) {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// Records a Run that returned a pump-level execution error as failed, so the
+/// record never leaves it `Running` until the stale sweep.
+///
+/// The write is retried only for a recoverable record failure; `false` means
+/// the pump must stop instead of moving on to later work.
+async fn fail_execution_error_retrying(
+    deps: &RunDeps,
+    run: &RunView,
+    error: &BotError,
+    stop: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) -> bool {
+    let mut backoff = RetryBackoff::new();
+    let text = format!("I could not finish the run: {error}");
+    let detail = error.to_string();
+    loop {
+        match super::lifecycle::fail_run_after_error(
+            &deps.plane.store,
+            &deps.plane.state,
+            run,
+            &text,
+            &detail,
+            &deps.plane.runs,
+        )
+        .await
+        {
+            Ok(()) => return true,
+            Err(failure) => {
+                deps.plane.host.store_error("fail_run_after_error");
+                tracing::error!(
+                    target: "neha::store",
+                    event = "store.fail",
+                    operation = "fail_run_after_error",
+                    run_id = %run.id,
+                    error_message = scrub_error(&failure.to_string()).as_str(),
+                    "cannot record a failed run"
+                );
+                if !recoverable_record_failure(&failure) || pumping_stopped(deps, stop) {
                     return false;
                 }
                 if !backoff.wait(stop, wake).await {
@@ -2526,9 +2720,26 @@ impl PumpTurn<'_> {
         });
         // The resume's future holds a finished Run's record reads; boxing it
         // keeps the pump's poll frame small.
-        let outcome = Box::pin(deps.plane.executor.resume_run(deps, &run, recovering))
-            .instrument(run_span.clone())
-            .await;
+        // The stop command records a Run's end and then signals this channel:
+        // the execution below observes it and leaves the lane instead of
+        // waiting out its Model or Action.
+        let (_cancel_hold, _cancel) = deps.plane.runs.hold_cancel(run.id);
+        let outcome = {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(error) = take_execution_failure(bot) {
+                Err(error)
+            } else {
+                Box::pin(deps.plane.executor.resume_run(deps, &run, recovering))
+                    .instrument(run_span.clone())
+                    .await
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                Box::pin(deps.plane.executor.resume_run(deps, &run, recovering))
+                    .instrument(run_span.clone())
+                    .await
+            }
+        };
         self.settle_finished_run(&run, started_at, &run_span, true, outcome, active_run)
             .await
     }
@@ -2809,6 +3020,10 @@ impl PumpTurn<'_> {
             drop(admit);
             return PumpFlow::Continue;
         };
+        // The cancellation channel exists before `RunStarted` is recorded, so
+        // a stop that lands right after the start reaches the execution
+        // instead of missing it.
+        let (_cancel_hold, _cancel) = deps.plane.runs.hold_cancel(pending.run);
         let active_run = match start_run(
             &deps.plane.store,
             &deps.plane.state,
@@ -2882,18 +3097,37 @@ impl PumpTurn<'_> {
                 "a run started"
             );
         });
-        let outcome = if pending.quiet {
-            deps.plane
-                .executor
-                .finish_quiet_run(deps, pending)
-                .instrument(run_span.clone())
-                .await
-        } else {
-            deps.plane
-                .executor
-                .finish_run(deps, pending)
-                .instrument(run_span.clone())
-                .await
+        let outcome = {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(error) = take_execution_failure(bot) {
+                Err(error)
+            } else if pending.quiet {
+                deps.plane
+                    .executor
+                    .finish_quiet_run(deps, pending)
+                    .instrument(run_span.clone())
+                    .await
+            } else {
+                deps.plane
+                    .executor
+                    .finish_run(deps, pending)
+                    .instrument(run_span.clone())
+                    .await
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            if pending.quiet {
+                deps.plane
+                    .executor
+                    .finish_quiet_run(deps, pending)
+                    .instrument(run_span.clone())
+                    .await
+            } else {
+                deps.plane
+                    .executor
+                    .finish_run(deps, pending)
+                    .instrument(run_span.clone())
+                    .await
+            }
         };
         self.settle_finished_run(&run, started_at, &run_span, false, outcome, active_run)
             .await
@@ -2953,13 +3187,8 @@ impl PumpTurn<'_> {
             Err(error) => {
                 drop(active_run);
                 deps.plane.runs.release_first_use_for_run(run.id);
-                if lane != Lane::Main {
-                    deps.plane.runs.wake_main(deps, bot);
-                    deps.plane
-                        .runs
-                        .wake_queued_subagents(deps, bot, run.subagent);
-                }
-                // The run stays in the record; the next start reports it.
+                // The run stays in the record until its terminal failure is
+                // written below; the next start reports a missing write.
                 run_span.in_scope(|| {
                     let duration_ms =
                         u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2984,7 +3213,20 @@ impl PumpTurn<'_> {
                         );
                     }
                 });
-                return PumpFlow::Return;
+                // A failed execution must not leave the Run `Running` until
+                // the stale sweep: record its terminal failure first, then let
+                // the queue move on to the work behind it.
+                if !fail_execution_error_retrying(deps, run, &error, self.stop, self.wake).await {
+                    return PumpFlow::Return;
+                }
+                if lane != Lane::Main {
+                    deps.plane.runs.wake_main(deps, bot);
+                    deps.plane
+                        .runs
+                        .wake_queued_subagents(deps, bot, run.subagent);
+                }
+                self.retry_backoff.reset();
+                return PumpFlow::Continue;
             }
         }
         release_first_use_if_terminal(deps, run.id);
@@ -3615,6 +3857,20 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         }
     };
     let run = Id::new();
+    // A delivery answers for the Run that spawned the finished Subagent, so
+    // it keeps the locale that Run read; the child inherited the same one.
+    let locale = {
+        let state = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?;
+        current
+            .subagent_parent
+            .and_then(|parent| state.runs.get(&parent))
+            .and_then(|parent| parent.locale.clone())
+            .or_else(|| current.locale.clone())
+    };
     let data = RunQueued {
         run,
         chat: current.chat,
@@ -3633,6 +3889,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         standing_manual: false,
         standing_instruction: None,
         session_time_zone: None,
+        locale,
         subagent: None,
         subagent_title: None,
         // A Board Task's delivery continues the binding Run it was queued for:

@@ -90,6 +90,35 @@ pub fn close_pending_approval_draft(state: &State, run_id: Id) -> Option<EventDr
     close_pending_approval_draft_with(state, run_id, None)
 }
 
+/// Builds a `QuestionExpired` draft when ending an active Run that is still
+/// waiting on an undecided Question, so the pending card closes atomically in
+/// the same commit and leaves the hot Question state.
+///
+/// A pending Question is resident in Hot state while its Run waits, so this
+/// needs no projected read. A Run that waits on an approval instead, or whose
+/// Question is already answered, closed, or expired, gets no draft.
+pub fn close_pending_question_draft(state: &State, run_id: Id) -> Option<EventDraft> {
+    let live = state.runs.get(&run_id)?;
+    if live.status != RunStatus::Waiting {
+        return None;
+    }
+    let question = state.question(live.question?)?.clone();
+    if question.run != run_id || !question.pending() {
+        return None;
+    }
+    Some(
+        EventDraft::new(
+            EventKind::QuestionExpired,
+            Author::Bot(question.bot),
+            json!({
+                "question": question.question,
+                "run": question.run,
+            }),
+        )
+        .acting(question.acting),
+    )
+}
+
 /// Records one Run's stopped end and the Actions it left unfinished, using a
 /// SQL-fetched Approval row when `State::approvals` is cold.
 pub fn stop_run_drafts_with(
@@ -99,6 +128,9 @@ pub fn stop_run_drafts_with(
 ) -> Vec<EventDraft> {
     let mut drafts = Vec::new();
     if let Some(expired) = close_pending_approval_draft_with(state, run.id, approval) {
+        drafts.push(expired);
+    }
+    if let Some(expired) = close_pending_question_draft(state, run.id) {
         drafts.push(expired);
     }
     if let Some(view) = state.runs.get(&run.id) {
@@ -221,4 +253,106 @@ pub fn stop_drafts(
         selected,
         &HashMap::new(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::seq::Seq;
+    use neha_record::state::QuestionView;
+
+    fn waiting_on_question() -> (State, RunView, Id) {
+        let run_id = Id::new();
+        let question_id = Id::new();
+        let run: RunView = serde_json::from_value(json!({
+            "id": run_id,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "waiting",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": question_id,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": []
+        }))
+        .expect("a waiting Run");
+        let mut state = State::default();
+        state.runs.insert(run_id, run.clone());
+        state.questions.insert(
+            question_id,
+            QuestionView {
+                question: question_id,
+                message: Id::new(),
+                run: run_id,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                step: 1,
+                index: 0,
+                call: "q1".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Which folder?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: Seq::from_i64(1).expect("a sequence"),
+            },
+        );
+        (state, run, question_id)
+    }
+
+    #[test]
+    fn stopping_a_run_waiting_on_a_question_expires_it_before_the_end() {
+        let (state, run, question_id) = waiting_on_question();
+        let drafts = stop_run_drafts_with(&state, &run, None);
+        let kinds: Vec<EventKind> = drafts.iter().map(|draft| draft.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![EventKind::QuestionExpired, EventKind::RunFinished]
+        );
+        assert_eq!(
+            drafts[0].data,
+            json!({"question": question_id, "run": run.id}),
+            "the expiry names the Question and its Run"
+        );
+        assert!(matches!(drafts[0].author, Author::Bot(bot) if bot == run.bot));
+        assert_eq!(drafts[0].acting, Some(run.acting));
+    }
+
+    #[test]
+    fn an_expired_question_is_not_expired_by_a_stop() {
+        let (mut state, run, question_id) = waiting_on_question();
+        state
+            .questions
+            .get_mut(&question_id)
+            .expect("the Question")
+            .expired = true;
+        let drafts = stop_run_drafts_with(&state, &run, None);
+        assert!(
+            drafts
+                .iter()
+                .all(|draft| draft.kind != EventKind::QuestionExpired),
+            "an already expired Question gets no second expiry"
+        );
+        assert_eq!(
+            drafts.last().map(|draft| draft.kind),
+            Some(EventKind::RunFinished)
+        );
+    }
 }

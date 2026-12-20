@@ -3481,6 +3481,13 @@ pub struct MessageSend {
     /// starts. It is Model context, never a visible Chat Message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_context: Vec<AppContextEntry>,
+    /// The UI locale the User reads, such as `zh-CN` or `en-US`.
+    ///
+    /// Absent when a Client written before the field existed sends. The Space
+    /// records only the locales the UI ships and ignores every other value, so
+    /// the raw tag never reaches a Run or its prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
 }
 
 /// The parameters of `group_create`.

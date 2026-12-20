@@ -22,7 +22,7 @@ use neha::usage::Usage;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::{Continuation, Message, Model, ReasoningCapture, ToolSpec};
+use crate::model::{Continuation, Message, Model, ReasoningCapture, RunFailureCode, ToolSpec};
 use crate::tools::{self, SpaceCall};
 
 mod calls;
@@ -35,7 +35,7 @@ use calls::{StepCall, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
     KEPT_TOOL_RESULTS, chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system,
-    message_chars, prune_for_budget,
+    input_budget, message_chars, prune_for_budget, retain_tokens,
 };
 #[cfg(test)]
 use request::final_reply;
@@ -341,6 +341,12 @@ pub enum RunOutcome {
         usage: Usage,
         /// Whether the run reached a final answer.
         succeeded: bool,
+        /// The stable class of the failure a client can localize, when known.
+        error_code: Option<RunFailureCode>,
+        /// The failure the record keeps when it is not the reply text itself.
+        /// A truncated reply keeps its generated text as the Message and names
+        /// the cut here; other failures leave this `None`.
+        error: Option<String>,
     },
     /// The run waits for the User.
     Waiting {
@@ -732,11 +738,17 @@ pub trait Recorder {
     /// cached prefix warm while it writes notes. `None` means the conversation
     /// has no span a summary can replace, so the loop sends the request it
     /// would have sent.
+    ///
+    /// `retain_tokens` is the recent-history budget the compaction keeps raw:
+    /// pressure compaction keeps the input budget's retention share, while
+    /// recovering from a Provider's context-too-large refusal passes zero so
+    /// the tail can shrink enough to retry.
     fn compact(
         &mut self,
         step: u32,
         messages: &[Message],
         tools: &[ToolSpec],
+        retain_tokens: u32,
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
 
     /// Returns whether the acting User stopped this run.
@@ -1496,6 +1508,8 @@ where
                         text: "I lost my Computer before the action returned.".to_owned(),
                         usage,
                         succeeded: false,
+                        error_code: None,
+                        error: None,
                     });
                 }
             }

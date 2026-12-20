@@ -201,6 +201,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
             plan: Vec::new(),
             waiting: None,
             allow_silent: false,
+            locale: None,
         },
     );
     (state, user, bot, chat, run)

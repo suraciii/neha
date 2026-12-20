@@ -2891,6 +2891,7 @@ async fn a_tainted_group_management_card_answers_only_its_acting_user() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -3627,6 +3628,7 @@ async fn a_group_raises_the_routine_create_bot_card() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -3717,6 +3719,7 @@ async fn create_bot_with_instructions_asks_in_a_group_under_a_tool_wide_allow_ru
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,

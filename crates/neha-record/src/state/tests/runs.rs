@@ -79,6 +79,44 @@ fn a_queued_run_waits_its_turn() {
 }
 
 #[test]
+fn a_queued_run_replays_its_ui_locale_and_old_records_have_none() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let bot_author = Author::Bot(bot);
+    let localized = Id::new();
+    let mut data = run_data(chat, bot, localized);
+    data["locale"] = serde_json::json!("zh-CN");
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot_author,
+            owner,
+            data,
+            4,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.runs[&localized].locale.as_deref(),
+        Some("zh-CN"),
+        "the Run keeps the locale its queuing send recorded"
+    );
+
+    let old = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot_author,
+            owner,
+            run_data(chat, bot, old),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.runs[&old].locale, None,
+        "a record written before locale existed replays without one"
+    );
+}
+
+#[test]
 fn a_run_context_records_configuration_only_while_the_run_is_queued() {
     let owner = Id::new();
     let bot_id = Id::new();

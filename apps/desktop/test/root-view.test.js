@@ -124,6 +124,8 @@ async function bootShell(
     app: {
       isPackaged: false,
       requestSingleInstanceLock: () => true,
+      getLocale: () => "en-US",
+      getPreferredSystemLanguages: () => ["en-US"],
       on: () => {},
       whenReady: () => ({
         // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.

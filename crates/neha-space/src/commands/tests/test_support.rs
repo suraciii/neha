@@ -201,6 +201,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
     PendingRun {
         subagent: None,
         input: None,
+        locale: None,
         run: Id::new(),
         chat: neha_record::state::ConversationView::Chat(chat),
         bot: bot.clone(),

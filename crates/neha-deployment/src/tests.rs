@@ -1302,6 +1302,7 @@ fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
         actions: Vec::new(),
         plan: Vec::new(),
         waiting: None,
+        locale: None,
     }
 }
 

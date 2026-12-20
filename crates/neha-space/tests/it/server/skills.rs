@@ -1066,6 +1066,7 @@ async fn a_group_bot_reads_the_collaboration_guide() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

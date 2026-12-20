@@ -21,6 +21,7 @@ import {
   mediaTypeFor,
   ProtocolError,
 } from "@/shared/api";
+import { locale } from "@/shared/i18n";
 import { appContextFor, appContextKey } from "./appContext";
 import { previewOf } from "./messages";
 import type { ChatState } from "./store";
@@ -133,6 +134,7 @@ export function createComposer(deps: ComposerDeps): Composer {
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
         ...(inFlightMode ? { in_flight_mode: inFlightMode } : {}),
         ...(appContext.length > 0 ? { app_context: appContext } : {}),
+        locale: locale(),
       };
       const result = await deps.commands.command("message_send", args);
       // The Space accepted the Message and named every Run it queued or
@@ -231,7 +233,7 @@ export function createComposer(deps: ComposerDeps): Composer {
       params: { name: file.name, limit: MAX_FILE_LABEL },
     });
     try {
-      return await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
+      return await api.uploadFile(chat.id, file, file.name, await mediaTypeFor(file));
     } catch (reason) {
       if (!deps.isCurrentChat(chat, generation)) return null;
       deps.updateShell({
