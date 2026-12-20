@@ -104,7 +104,9 @@
     field-sizing: content;
   }
 
-  .search__select:hover:not(:disabled) {
+  /* `:where` keeps the pointer's rule under a chosen value, so a chip that is
+     narrowed to keeps its fill while it is hovered. */
+  .search__select:where(:hover:not(:disabled)) {
     border-color: var(--line-strong);
     background-color: var(--sunken);
   }
@@ -119,13 +121,9 @@
     font-weight: 500;
   }
 
-  .search__filter-clear {
-    padding-inline: var(--sp-1);
-    color: var(--ink-3);
-  }
-
-  .search__filter-clear:hover:not(:disabled) {
-    color: var(--ink);
+  .search__clear,
+  .search__older {
+    margin-top: var(--sp-4);
   }
 
   .search__body {
@@ -263,10 +261,6 @@
     background: var(--accent-soft);
     color: var(--ink);
     font-weight: 600;
-  }
-
-  .search__older {
-    margin-top: var(--sp-4);
   }
 
   /* The keyboard hints sit under the list as quiet key caps. */

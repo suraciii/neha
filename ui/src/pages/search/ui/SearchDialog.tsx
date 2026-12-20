@@ -696,11 +696,6 @@ export default function SearchDialog(props: SearchDialogProps) {
             {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
           </For>
         </Select>
-        <Show when={hasActiveFilters()}>
-          <Button variant="link" class="search__filter-clear" onClick={clearFilters}>
-            {t("search.filter.clear")}
-          </Button>
-        </Show>
       </div>
       <section
         class="search__body"
@@ -842,6 +837,13 @@ export default function SearchDialog(props: SearchDialogProps) {
                   {t("search.older")}
                 </Button>
               </Show>
+            </Show>
+            {/* One reset per surface: with matches it closes the list, and
+                without any the empty state holds it instead. */}
+            <Show when={hasActiveFilters()}>
+              <Button variant="quiet" class="search__clear" onClick={clearFilters}>
+                {t("search.filter.clear")}
+              </Button>
             </Show>
           </Show>
         </Show>

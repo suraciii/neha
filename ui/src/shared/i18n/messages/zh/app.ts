@@ -1827,7 +1827,7 @@ const app: Record<AppKey, string> = {
   "screen.zoomIn": "放大",
   "screen.zoomOut": "缩小",
   "search.close": "关闭搜索",
-  "search.empty.filteredHint": "清除筛选可以看到更多结果。",
+  "search.empty.filteredHint": "可以清除筛选后再试一次。",
   "search.empty.hint": "换一个关键词试试。",
   "search.filter.any": "全部时间",
   "search.filter.clear": "清除筛选",

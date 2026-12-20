@@ -428,6 +428,10 @@ describe("the command palette", () => {
     expect(shortcuts[0]?.getAttribute("aria-label")).toBe("Search in Scout");
     expect(shortcuts[0]?.getAttribute("aria-current")).toBeNull();
 
+    // The press lands on the row, so the keyboard is on it: only the
+    // shortcut's own focus hand-off brings it back to the field.
+    shortcuts[0]?.focus();
+    expect(document.activeElement).toBe(shortcuts[0]);
     flush(() => fireEvent.click(shortcuts[0] as HTMLButtonElement));
     await vi.advanceTimersByTimeAsync(0);
     // No words were asked for: the chip alone already says the scope.
