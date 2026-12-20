@@ -26,7 +26,7 @@ use crate::projection::{
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, LastMessagePreview,
     MemoryView, MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
-    VaultRequestView, format_message_text,
+    VaultRequestView,
 };
 use neha::usage::Usage;
 
@@ -259,7 +259,7 @@ impl HistorySnapshot {
 
     /// Renders one Message with its File rows from this same snapshot.
     pub fn model_text(&self, message: &MessageView) -> String {
-        format_message_text(&message.text, self.file_views(message))
+        crate::state::chats::format_message_for_model(message, self.file_views(message))
     }
 }
 
@@ -268,7 +268,7 @@ impl HistorySnapshot {
 /// This wrapper carries the legacy single-File call shape; a snapshot uses
 /// [`HistorySnapshot::model_text`] so every attachment prints.
 pub fn message_model_text(message: &MessageView, file: Option<&FileView>) -> String {
-    format_message_text(&message.text, file)
+    crate::state::chats::format_message_for_model(message, file)
 }
 
 impl HistorySnapshot {
@@ -407,7 +407,7 @@ impl SteerMessages {
 
     /// Renders one steer Message with its File rows from this snapshot.
     pub fn model_text(&self, message: &MessageView) -> String {
-        format_message_text(&message.text, self.file_views(message))
+        crate::state::chats::format_message_for_model(message, self.file_views(message))
     }
 }
 

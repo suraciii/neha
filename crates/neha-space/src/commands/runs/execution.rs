@@ -1305,6 +1305,7 @@ pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
             | neha_loop::tools::REQUEST_TAKEOVER
+            | neha_loop::tools::PRESENT_CARD
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL
@@ -1452,6 +1453,18 @@ mod tests {
                 "{name} is offered to a Subagent"
             );
         }
+        let mut parent = offered();
+        offer_subagent_tools(&mut parent, None);
+        assert!(
+            names(&parent).contains(&neha_loop::tools::PRESENT_CARD),
+            "a non-Subagent Run receives present_card"
+        );
+        let mut child = offered();
+        offer_subagent_tools(&mut child, Some(Id::new()));
+        assert!(
+            !names(&child).contains(&neha_loop::tools::PRESENT_CARD),
+            "a Subagent never receives present_card"
+        );
     }
 
     #[test]

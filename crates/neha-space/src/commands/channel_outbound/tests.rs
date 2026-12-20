@@ -2089,3 +2089,71 @@ async fn an_invitation_url_resolves_through_the_acting_subject() {
         "an acting User with no delegated subject resolves no link"
     );
 }
+
+#[test]
+fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
+    let run = Id::new();
+    let other_run = Id::new();
+    let chat = Id::new();
+    let bot = Id::new();
+    let make_card = |title: &str, value: &str| neha::record::CardData {
+        kind: VIEW_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(serde_json::json!({
+            "title": title,
+            "body": [{"kind": "detail", "label": "Status", "value": value}],
+        })),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: None,
+    };
+    let msg = |seq: i64, run_id: Id, card: neha::record::CardData| MessageView {
+        id: Id::new(),
+        chat,
+        author: Author::Bot(bot),
+        acting: None,
+        text: String::new(),
+        file: None,
+        files: Vec::new(),
+        card: Some(card),
+        app_context: Vec::new(),
+        at: Timestamp::from_microseconds(seq).unwrap(),
+        seq: Seq::from_i64(seq).unwrap(),
+        run: Some(run_id),
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: None,
+        reply_to: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+    };
+    let messages = vec![
+        msg(1, other_run, make_card("Other Run", "skip")),
+        msg(2, run, make_card("First Card", "Ready")),
+        msg(3, run, make_card("Second Card", "Done")),
+    ];
+
+    let mut scan = RunCardScan::default();
+    for message in &messages {
+        scan.observe(message, run);
+    }
+    scan.view_cards.sort_by_key(|(seq, _)| *seq);
+    let view_cards: Vec<ViewCardInput> =
+        scan.view_cards.into_iter().map(|(_, card)| card).collect();
+    assert_eq!(view_cards.len(), 2);
+    assert_eq!(
+        compose_finished_reply_text(None, &view_cards),
+        "First Card\n- Status: Ready\n\nSecond Card\n- Status: Done"
+    );
+    assert_eq!(
+        compose_finished_reply_text(Some("Summary:"), &view_cards),
+        "Summary:\n\nFirst Card\n- Status: Ready\n\nSecond Card\n- Status: Done"
+    );
+}

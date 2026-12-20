@@ -1531,12 +1531,12 @@ fn message_file_views<'a>(
         .collect()
 }
 
-/// Renders one Message with every attachment, not only the legacy first File.
+/// Renders one Message with its `view` Card and every attachment, not only the legacy first File.
 fn message_text(
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
     message: &MessageView,
 ) -> String {
-    neha_record::state::format_message_text(&message.text, message_file_views(files, message))
+    neha_record::state::chats::format_message_for_model(message, message_file_views(files, message))
 }
 
 /// Formats one search hit, keeping the legacy first File beside the full list.

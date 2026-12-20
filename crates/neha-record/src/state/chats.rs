@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use neha::id::Id;
 use neha::record::{
     Author, ChatCreated, Compacted, Event, FileAdded, FileDeleted, MessageAdded, PAGE_CARD_KIND,
-    PageCardReference,
+    PageCardReference, VIEW_CARD_KIND, ViewCardInput,
 };
 use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
@@ -343,7 +343,16 @@ pub(super) fn apply_thread_message<C: ColdAccess>(
     let Some(thread) = message.thread_id else {
         return Ok(());
     };
-    let preview = preview_line(&message.text);
+    let preview = {
+        let line = preview_line(&message.text);
+        if line.is_empty() {
+            view_card_summary(message.card.as_ref())
+                .map(|summary| preview_line(&summary))
+                .unwrap_or_default()
+        } else {
+            line
+        }
+    };
     let card = message.card.as_ref().map(|card| card.kind.clone());
     if message.id == thread {
         cold.insert_group_thread(
@@ -504,6 +513,49 @@ impl State {
     }
 }
 
+/// Returns the authoritative plain-text rendering of a `view` Card, if present.
+#[must_use]
+pub fn view_card_plain_text(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    if card.kind != VIEW_CARD_KIND {
+        return None;
+    }
+    let input = ViewCardInput::from_json_value(card.input.as_ref()?).ok()?;
+    let text = input.plain_text();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Returns the single-line summary of a `view` Card for Thread previews.
+#[must_use]
+pub fn view_card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    if card.kind != VIEW_CARD_KIND {
+        return None;
+    }
+    let input = ViewCardInput::from_json_value(card.input.as_ref()?).ok()?;
+    let summary = input.summary_line();
+    (!summary.trim().is_empty()).then_some(summary)
+}
+
+/// Renders one Message (text, any `view` Card, and its File lines) as the
+/// Model reads it on later turns.
+#[must_use]
+pub fn format_message_for_model<'a>(
+    message: &MessageView,
+    files: impl IntoIterator<Item = &'a FileView>,
+) -> String {
+    let base = format_message_text(&message.text, files);
+    let Some(card_text) = view_card_plain_text(message.card.as_ref()) else {
+        return base;
+    };
+    let card_block = format!("[Card]\n{card_text}");
+    if base.trim().is_empty() {
+        card_block
+    } else {
+        format!("{base}\n\n{card_block}")
+    }
+}
+
 /// Renders Message text and its File lines without requiring Hot `State::files`.
 ///
 /// This is the one place that formats a Message for the Model: every File is
@@ -528,5 +580,78 @@ pub fn format_message_text<'a>(
         block
     } else {
         format!("{text}\n\n{block}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_thread_message, format_message_for_model};
+    use crate::state::{ColdAccess as _, ColdStore, MessageView};
+    use neha::id::Id;
+    use neha::record::{Author, CardData, VIEW_CARD_KIND};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use serde_json::json;
+
+    #[test]
+    fn view_card_formats_for_model_history_and_thread_preview() {
+        let group = Id::new();
+        let root_id = Id::new();
+        let card = CardData {
+            kind: VIEW_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(json!({
+                "title": "Release Checklist",
+                "subtitle": "v2.4",
+                "body": [
+                    {"kind": "detail", "label": "Tests", "value": "Green"}
+                ],
+                "actions": [{"kind": "prompt", "text": "Ship it"}]
+            })),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        };
+        let message = MessageView {
+            id: root_id,
+            chat: group,
+            author: Author::Bot(Id::new()),
+            acting: None,
+            text: String::new(),
+            file: None,
+            files: Vec::new(),
+            card: Some(card),
+            app_context: Vec::new(),
+            at: Timestamp::from_microseconds(1).unwrap(),
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: Some(root_id),
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        };
+
+        let model_text = format_message_for_model(&message, std::iter::empty());
+        assert_eq!(
+            model_text,
+            "[Card]\nRelease Checklist\nv2.4\n- Tests: Green"
+        );
+
+        let mut cold = ColdStore::complete();
+        apply_thread_message(&mut cold, &message).unwrap();
+        let thread = match cold.group_thread(group, root_id) {
+            crate::state::Lookup::Loaded(view) => view,
+            other => panic!("expected loaded thread, got {other:?}"),
+        };
+        assert_eq!(thread.preview, "Release Checklist — v2.4");
     }
 }

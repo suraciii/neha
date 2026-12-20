@@ -90,6 +90,7 @@ const DOMAIN_COMPOSITES: Readonly<Record<string, string>> = {
   TaskList: "the task list and board lanes model TaskView, Bot, and User from @/shared/api",
   UsageCounts: "usage totals read Model and Usage from @/shared/api",
   VaultFieldForm: "vault field controls model VaultFieldSpec and VaultSchema from @/shared/api",
+  ViewCard: "renders declarative view Card records from @/shared/api",
 };
 
 const DOMAIN_IMPORT_PREFIXES = ["@/shared/api", "@/shared/desktop", "@/pages"];

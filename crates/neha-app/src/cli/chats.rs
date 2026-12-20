@@ -11,7 +11,7 @@ use neha::record::InFlightMode;
 use neha::record::{
     ACTION_CARD_KIND, ActionCardInput, ActionTarget, Author, BoardOpen, GroupMemberRef, GroupOpen,
     GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, PluginsTab,
-    SettingsSection,
+    SettingsSection, VIEW_CARD_KIND, ViewCardInput,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -1627,6 +1627,15 @@ fn card_rows(message: &MessageView, escape: bool) -> Vec<String> {
             .ok()
             .map(|invitation| vec![format!("  {}", invitation_hint(&invitation, &show))])
             .unwrap_or_default(),
+        VIEW_CARD_KIND => ViewCardInput::from_json_value(input)
+            .ok()
+            .map(|view| {
+                view.plain_text()
+                    .lines()
+                    .map(|line| format!("  {}", show(line)))
+                    .collect()
+            })
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -2317,5 +2326,61 @@ mod tests {
             format!("  run {run} (succeeded)")
         );
         assert_eq!(super::legacy_send_line(None, "sent"), "sent");
+    }
+
+    #[test]
+    fn view_card_rows_render_plain_text_and_escape_control_bytes() {
+        use super::MessageView;
+        use neha::id::Id;
+        use neha::record::{Author, CardData, VIEW_CARD_KIND};
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        let message = MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::Bot(Id::new()),
+            acting: None,
+            text: String::new(),
+            file: None,
+            files: Vec::new(),
+            card: Some(CardData {
+                kind: VIEW_CARD_KIND.to_owned(),
+                file: None,
+                input: Some(serde_json::json!({
+                    "title": "Latency Report",
+                    "subtitle": "p99",
+                    "body": [
+                        {"kind": "metric", "label": "API", "value": "42ms", "note": "-8ms"}
+                    ]
+                })),
+                result: None,
+                csp: None,
+                server: None,
+                permissions: None,
+                question: None,
+                task: None,
+            }),
+            app_context: Vec::new(),
+            at: Timestamp::from_microseconds(1).unwrap(),
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        };
+
+        let rows = super::card_rows(&message, true);
+        assert_eq!(
+            rows,
+            vec!["  Latency Report", "  p99", "  - API: 42ms (-8ms)"]
+        );
     }
 }

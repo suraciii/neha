@@ -380,6 +380,7 @@ const TEXT_PAIRS: [string, string][] = [
   ["--ink-3", "--card-surface"],
   ["--ink-4", "--card-surface"],
   ["--danger", "--card-surface"],
+  ["--success", "--card-surface"],
   // The quiet time and day label: the lightest grey that keeps the text floor
   // on the Chat ground, lighter than quaternary ink.
   ["--ink-time", "--bg"],

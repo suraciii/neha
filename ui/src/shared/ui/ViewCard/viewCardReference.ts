@@ -1,0 +1,297 @@
+// Tolerant client-side parser for `kind: "view"` declarative presentational
+// Cards. Write-side validation in Rust is strict (`deny_unknown_fields`); the
+// reader tolerantly ignores unknown future fields, unknown node kinds, and
+// unknown action kinds so older clients keep rendering Cards emitted by a
+// newer Space release.
+
+import type {
+  Card,
+  ViewCardAction,
+  ViewCardBadgeTone,
+  ViewCardInput,
+  ViewCardMeterTone,
+  ViewCardNode,
+  ViewCardTab,
+  ViewCardTone,
+} from "@/shared/api";
+
+export const VIEW_CARD_KIND = "view";
+
+const MAX_NODES = 32;
+const MAX_DEPTH = 4;
+const MAX_ACTIONS = 3;
+const MAX_ROW_ITEMS = 4;
+const MAX_TABS = 5;
+
+const METRIC_TONES = new Set<ViewCardTone>(["neutral", "success", "danger"]);
+const BADGE_TONES = new Set<ViewCardBadgeTone>([
+  "neutral",
+  "accent",
+  "subtle",
+  "success",
+  "warning",
+  "danger",
+]);
+const METER_TONES = new Set<ViewCardMeterTone>(["accent", "success", "danger"]);
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control chars is this check's purpose.
+const SINGLE_LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
+const BIDI_OR_ZERO_WIDTH = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+
+function isBareCard(card: Card): boolean {
+  return (
+    card.file == null &&
+    card.result == null &&
+    card.csp == null &&
+    card.server == null &&
+    card.question == null &&
+    card.task == null &&
+    (card.permissions == null || card.permissions.length === 0)
+  );
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readSingleLine(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (SINGLE_LINE_CONTROL.test(value) || BIDI_OR_ZERO_WIDTH.test(value)) return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function readOptionalSingleLine(value: unknown): string | undefined {
+  return readSingleLine(value) ?? undefined;
+}
+
+function readMultiline(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (BIDI_OR_ZERO_WIDTH.test(value)) return null;
+  const normalized = value.replace(/\r\n?/g, "\n").trim();
+  if (normalized === "") return null;
+  // Reject non-whitespace C0/C1 control characters while keeping \n and \t.
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) {
+      return null;
+    }
+  }
+  return normalized;
+}
+
+interface ParseBudget {
+  nodes: number;
+}
+
+interface Nesting {
+  inRow: boolean;
+  inTabs: boolean;
+  inFold: boolean;
+}
+
+function parseNode(
+  raw: unknown,
+  depth: number,
+  nesting: Nesting,
+  budget: ParseBudget,
+): ViewCardNode | null {
+  if (depth > MAX_DEPTH || budget.nodes >= MAX_NODES) return null;
+  const obj = asObject(raw);
+  if (!obj || typeof obj.kind !== "string") return null;
+  budget.nodes += 1;
+
+  switch (obj.kind) {
+    case "divider":
+      return { kind: "divider" };
+    case "text": {
+      const text = readMultiline(obj.text);
+      if (text === null) return null;
+      return {
+        kind: "text",
+        text,
+        ...(obj.muted === true ? { muted: true } : {}),
+      };
+    }
+    case "metric": {
+      const label = readSingleLine(obj.label);
+      const value = readSingleLine(obj.value);
+      if (label === null || value === null) return null;
+      const note = readOptionalSingleLine(obj.note);
+      const tone =
+        typeof obj.tone === "string" && METRIC_TONES.has(obj.tone as ViewCardTone)
+          ? (obj.tone as ViewCardTone)
+          : undefined;
+      return {
+        kind: "metric",
+        label,
+        value,
+        ...(note === undefined ? {} : { note }),
+        ...(tone === undefined ? {} : { tone }),
+      };
+    }
+    case "detail": {
+      const label = readSingleLine(obj.label);
+      const value = readSingleLine(obj.value);
+      if (label === null || value === null) return null;
+      const note = readOptionalSingleLine(obj.note);
+      return {
+        kind: "detail",
+        label,
+        value,
+        ...(note === undefined ? {} : { note }),
+      };
+    }
+    case "badge": {
+      const label = readSingleLine(obj.label);
+      if (label === null) return null;
+      const tone =
+        typeof obj.tone === "string" && BADGE_TONES.has(obj.tone as ViewCardBadgeTone)
+          ? (obj.tone as ViewCardBadgeTone)
+          : undefined;
+      return {
+        kind: "badge",
+        label,
+        ...(tone === undefined ? {} : { tone }),
+      };
+    }
+    case "meter": {
+      const label = readSingleLine(obj.label);
+      if (label === null) return null;
+      const value = typeof obj.value === "number" && Number.isFinite(obj.value) ? obj.value : null;
+      const max = typeof obj.max === "number" && Number.isFinite(obj.max) ? obj.max : null;
+      if (value === null || max === null || value < 0 || max <= 0) return null;
+      const value_text = readOptionalSingleLine(obj.value_text);
+      const tone =
+        typeof obj.tone === "string" && METER_TONES.has(obj.tone as ViewCardMeterTone)
+          ? (obj.tone as ViewCardMeterTone)
+          : undefined;
+      return {
+        kind: "meter",
+        label,
+        value,
+        max,
+        ...(value_text === undefined ? {} : { value_text }),
+        ...(tone === undefined ? {} : { tone }),
+      };
+    }
+    case "row": {
+      if (nesting.inRow || !Array.isArray(obj.items)) return null;
+      const next: Nesting = { ...nesting, inRow: true };
+      const items: ViewCardNode[] = [];
+      for (const entry of obj.items.slice(0, MAX_ROW_ITEMS)) {
+        const parsed = parseNode(entry, depth + 1, next, budget);
+        if (parsed !== null) items.push(parsed);
+      }
+      return items.length >= 2 ? { kind: "row", items } : null;
+    }
+    case "tabs": {
+      if (nesting.inRow || nesting.inTabs || nesting.inFold || !Array.isArray(obj.items)) {
+        return null;
+      }
+      const next: Nesting = { ...nesting, inTabs: true };
+      const items: ViewCardTab[] = [];
+      for (const rawTab of obj.items.slice(0, MAX_TABS)) {
+        const tabObj = asObject(rawTab);
+        if (!tabObj || !Array.isArray(tabObj.body)) continue;
+        const label = readSingleLine(tabObj.label);
+        if (label === null) continue;
+        const body: ViewCardNode[] = [];
+        for (const child of tabObj.body) {
+          const parsed = parseNode(child, depth + 1, next, budget);
+          if (parsed !== null) body.push(parsed);
+        }
+        if (body.length > 0) items.push({ label, body });
+      }
+      return items.length >= 2 ? { kind: "tabs", items } : null;
+    }
+    case "fold": {
+      if (nesting.inFold || !Array.isArray(obj.body)) return null;
+      const title = readSingleLine(obj.title);
+      if (title === null) return null;
+      const next: Nesting = { ...nesting, inFold: true };
+      const body: ViewCardNode[] = [];
+      for (const child of obj.body) {
+        const parsed = parseNode(child, depth + 1, next, budget);
+        if (parsed !== null) body.push(parsed);
+      }
+      if (body.length === 0) return null;
+      return {
+        kind: "fold",
+        title,
+        body,
+        ...(obj.default_open === true ? { default_open: true } : {}),
+      };
+    }
+    default:
+      // Unknown future node kind: skip tolerantly without failing the Card.
+      budget.nodes -= 1;
+      return null;
+  }
+}
+
+function parseAction(raw: unknown): ViewCardAction | null {
+  const obj = asObject(raw);
+  if (!obj || typeof obj.kind !== "string") return null;
+  if (obj.kind === "prompt") {
+    const text = readSingleLine(obj.text);
+    return text === null ? null : { kind: "prompt", text };
+  }
+  if (obj.kind === "copy") {
+    const label = readSingleLine(obj.label);
+    const text = readMultiline(obj.text);
+    return label === null || text === null ? null : { kind: "copy", label, text };
+  }
+  return null;
+}
+
+/**
+ * Parses one recorded `view` Card into a renderable `ViewCardInput`, or `null`
+ * when the Card is malformed or yields no known body nodes.
+ */
+export function viewCardReference(card: Card): ViewCardInput | null {
+  if (card.kind !== VIEW_CARD_KIND) return null;
+  if (!isBareCard(card)) return null;
+  const obj = asObject(card.input);
+  if (!obj || !Array.isArray(obj.body)) return null;
+  const title = readSingleLine(obj.title);
+  if (title === null) return null;
+  const subtitle = readOptionalSingleLine(obj.subtitle);
+
+  const budget: ParseBudget = { nodes: 0 };
+  const nesting: Nesting = { inRow: false, inTabs: false, inFold: false };
+  const body: ViewCardNode[] = [];
+  for (const child of obj.body) {
+    const parsed = parseNode(child, 1, nesting, budget);
+    if (parsed !== null) body.push(parsed);
+  }
+  if (body.length === 0) return null;
+
+  const actions: ViewCardAction[] = [];
+  if (Array.isArray(obj.actions)) {
+    for (const rawAction of obj.actions.slice(0, MAX_ACTIONS)) {
+      const parsed = parseAction(rawAction);
+      if (parsed !== null) actions.push(parsed);
+    }
+  }
+
+  return {
+    title,
+    ...(subtitle === undefined ? {} : { subtitle }),
+    body,
+    ...(actions.length > 0 ? { actions } : {}),
+  };
+}
+
+/**
+ * Returns one concise preview line (`title — subtitle` or `title`) for a
+ * `view` Card when its Message carries no prose text.
+ */
+export function viewCardSummary(card: Card | null | undefined): string {
+  if (!card) return "";
+  const parsed = viewCardReference(card);
+  if (!parsed) return "";
+  return parsed.subtitle ? `${parsed.title} — ${parsed.subtitle}` : parsed.title;
+}

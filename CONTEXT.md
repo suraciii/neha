@@ -276,7 +276,7 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, `present_card`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:
@@ -448,7 +448,7 @@ A Bot's Library groups the Pages a reader can open and the Files they can downlo
 _Avoid_: library item, file manager, knowledge base, Space library, Board Outputs
 
 **Card**:
-Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Dashboard, a Credential request, or an App.
+Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Dashboard, a Credential request, a declarative view Card, or an App.
 _Avoid_: block, widget, embed, canvas
 
 **Task**:

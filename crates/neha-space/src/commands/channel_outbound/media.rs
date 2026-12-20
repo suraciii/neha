@@ -153,17 +153,35 @@ fn invitation_card_reference(message: &MessageView) -> Option<InvitationCardRefe
     card_input(message, INVITATION_CARD_KIND)
 }
 
+/// Returns the declarative view Card input of one Message, when it carries one.
+fn view_card_input(message: &MessageView) -> Option<ViewCardInput> {
+    let card = message.card.as_ref()?;
+    if card.kind != VIEW_CARD_KIND {
+        return None;
+    }
+    ViewCardInput::from_json_value(card.input.as_ref()?).ok()
+}
+
+/// The Cards one finished Run carried for external channel delivery.
+pub(super) struct FinishedRunCards {
+    pub(super) page: Option<FinishedRunPage>,
+    pub(super) action: Option<ActionCardInput>,
+    pub(super) invitation: Option<Id>,
+    pub(super) view_cards: Vec<ViewCardInput>,
+}
+
 /// The latest Card of each kind one Run's Messages carried.
 #[derive(Default)]
-struct RunCardScan {
+pub(super) struct RunCardScan {
     page: Option<(Seq, PageCardReference)>,
     action: Option<(Seq, ActionCardInput)>,
     invitation: Option<(Seq, InvitationCardReference)>,
+    pub(super) view_cards: Vec<(Seq, ViewCardInput)>,
 }
 
 impl RunCardScan {
     /// Records the Cards one Message of the Run carries when it is newer.
-    fn observe(&mut self, message: &MessageView, run: Id) {
+    pub(super) fn observe(&mut self, message: &MessageView, run: Id) {
         if message.run != Some(run) {
             return;
         }
@@ -188,10 +206,16 @@ impl RunCardScan {
         {
             self.invitation = Some((message.seq, card));
         }
+        if let Some(card) = view_card_input(message)
+            && !self.view_cards.iter().any(|(seq, _)| *seq == message.seq)
+        {
+            self.view_cards.push((message.seq, card));
+        }
     }
 }
 
-/// Finds the last Page, action, and invitation Card one finished Run carried.
+/// Finds the last Page, action, and invitation Card and every view Card one
+/// finished Run carried.
 ///
 /// The projection is paged after the Run's queue cursor up to the terminal
 /// event.
@@ -199,7 +223,7 @@ pub(super) async fn finished_run_cards(
     server: &SpaceServer,
     run: &RunView,
     upper: Option<Seq>,
-) -> (Option<FinishedRunPage>, Option<ActionCardInput>, Option<Id>) {
+) -> FinishedRunCards {
     let mut scan = RunCardScan::default();
     let reader = server.store.reader();
     let mut cursor = run.seq;
@@ -234,10 +258,18 @@ pub(super) async fn finished_run_cards(
         }
         cursor = last;
     }
+    scan.view_cards.sort_by_key(|(seq, _)| *seq);
+    let view_cards: Vec<ViewCardInput> =
+        scan.view_cards.into_iter().map(|(_, card)| card).collect();
     let action = scan.action.map(|(_, card)| card);
     let invitation = scan.invitation.map(|(_, card)| card.invitation_id);
     let Some((_, reference)) = scan.page else {
-        return (None, action, invitation);
+        return FinishedRunCards {
+            page: None,
+            action,
+            invitation,
+            view_cards,
+        };
     };
     let title = server
         .store
@@ -254,7 +286,12 @@ pub(super) async fn finished_run_cards(
             .unwrap_or_else(|| "页面".to_owned()),
         version: reference.version,
     };
-    (Some(page), action, invitation)
+    FinishedRunCards {
+        page: Some(page),
+        action,
+        invitation,
+        view_cards,
+    }
 }
 
 /// Delivers one Run Page Card after its text and File.

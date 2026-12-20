@@ -1498,3 +1498,346 @@ async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
         answer.output.text
     );
 }
+
+#[tokio::test]
+async fn present_card_stages_for_non_primary_bot_enforces_two_card_cap_and_refuses_subagents() {
+    use neha::record::{CardData, VIEW_CARD_KIND, ViewCardInput};
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let card_input: ViewCardInput = serde_json::from_value(json!({
+        "title": "Q3 Estimate",
+        "subtitle": "50 seats",
+        "body": [
+            {"kind": "metric", "label": "Monthly", "value": "$4,200", "tone": "success"},
+            {"kind": "detail", "label": "Region", "value": "us-east"}
+        ],
+        "actions": [
+            {"kind": "prompt", "text": "Generate a Q3 Page"}
+        ]
+    }))
+    .unwrap();
+
+    // Non-Primary Bot succeeds twice and stages valid view Cards without approval.
+    let first = Id::new();
+    let second = Id::new();
+    let third = Id::new();
+    for action in [first, second] {
+        let answer = rt
+            .serve_on(None, action, SpaceCall::PresentCard(card_input.clone()))
+            .await
+            .unwrap();
+        assert_eq!(answer.status, ActionStatus::Succeeded, "{answer:?}");
+        assert_eq!(answer.output.text, r#"{"presented":true}"#);
+    }
+
+    // Third view Card in the same Run is refused without staging.
+    let refused = rt
+        .serve_on(None, third, SpaceCall::PresentCard(card_input.clone()))
+        .await
+        .unwrap();
+    assert_eq!(refused.status, ActionStatus::Failed);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("at most two view cards"),
+        "{refused:?}"
+    );
+    {
+        let log = rt.log.as_ref().unwrap();
+        let cards = log.cards.lock().unwrap();
+        assert_eq!(cards.len(), 2);
+        assert!(cards.contains_key(&first));
+        assert!(cards.contains_key(&second));
+        assert!(!cards.contains_key(&third));
+        let card: CardData = serde_json::from_value(cards[&first][0].data["card"].clone()).unwrap();
+        assert_eq!(card.kind, VIEW_CARD_KIND);
+        assert!(card.validate().is_ok());
+    }
+
+    // Recorded view Cards of the same Run count toward the per-Run budget too.
+    rt.log.as_ref().unwrap().cards.lock().unwrap().clear();
+    space
+        .record(
+            Id::new(),
+            "seed-recorded-view-card",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": Id::new(),
+                        "chat": chat,
+                        "text": "",
+                        "run": run,
+                        "card": {"kind": VIEW_CARD_KIND, "input": serde_json::to_value(&card_input).unwrap()},
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let one_more = rt
+        .serve_on(None, Id::new(), SpaceCall::PresentCard(card_input.clone()))
+        .await
+        .unwrap();
+    assert_eq!(one_more.status, ActionStatus::Succeeded, "{one_more:?}");
+    let over_budget = rt
+        .serve_on(None, Id::new(), SpaceCall::PresentCard(card_input.clone()))
+        .await
+        .unwrap();
+    assert_eq!(over_budget.status, ActionStatus::Failed, "{over_budget:?}");
+
+    // A Subagent Run is refused at runtime even if the call reaches space_call.
+    rt.log.as_ref().unwrap().cards.lock().unwrap().clear();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().subagent = Some(Id::new());
+    }
+    let subagent = rt
+        .serve_on(None, Id::new(), SpaceCall::PresentCard(card_input))
+        .await
+        .unwrap();
+    assert_eq!(subagent.status, ActionStatus::Failed);
+    assert!(
+        subagent
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Subagent"),
+        "{subagent:?}"
+    );
+    assert!(rt.log.as_ref().unwrap().cards.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn present_card_scrubs_vault_secrets_and_rejects_base64_smuggling() {
+    use base64::Engine as _;
+    use neha::record::ViewCardInput;
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let secret = "sk-live-secret-99999";
+    let _entry = save_environment_credential(&space, owner, "stripe-key", secret).await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let plaintext_card: ViewCardInput = serde_json::from_value(json!({
+        "title": format!("Key {secret}"),
+        "body": [
+            {"kind": "detail", "label": "Token", "value": secret},
+            {"kind": "text", "text": format!("Seen `{secret}` in output")}
+        ],
+        "actions": [
+            {"kind": "copy", "label": "Copy token", "text": secret}
+        ]
+    }))
+    .unwrap();
+    let action = Id::new();
+    let ok = rt
+        .serve_on(None, action, SpaceCall::PresentCard(plaintext_card))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, ActionStatus::Succeeded, "{ok:?}");
+    let serialized = {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        cards[&action][0].data["card"].to_string()
+    };
+    assert!(
+        !serialized.contains(secret),
+        "raw secret must never survive into a staged view Card: {serialized}"
+    );
+    assert!(
+        serialized.contains("[redacted]"),
+        "scrubbed text carries [redacted]: {serialized}"
+    );
+
+    // Base64-smuggled secret is rejected outright and stages nothing.
+    let encoded = base64::engine::general_purpose::STANDARD.encode(secret);
+    let smuggled: ViewCardInput = serde_json::from_value(json!({
+        "title": "Report",
+        "body": [{"kind": "text", "text": encoded}]
+    }))
+    .unwrap();
+    let smuggle_action = Id::new();
+    let refused = rt
+        .serve_on(None, smuggle_action, SpaceCall::PresentCard(smuggled))
+        .await
+        .unwrap();
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("credential"),
+        "{refused:?}"
+    );
+    assert!(
+        !rt.log
+            .as_ref()
+            .unwrap()
+            .cards
+            .lock()
+            .unwrap()
+            .contains_key(&smuggle_action)
+    );
+}
+
+#[tokio::test]
+async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace_paths() {
+    use neha::record::ViewCardInput;
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let non_owner = Id::new();
+    space
+        .record(
+            Id::new(),
+            "join-non-owner",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(non_owner),
+                json!({"display_name": "Grace", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let local_workspace = "/Users/ada/private-local-root";
+    let granted_computer = Id::new();
+    let granted_workspace = "/Users/ada/granted-local-root";
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let comp = state.computers.get_mut(&computer).unwrap();
+        comp.kind = "local".to_owned();
+        comp.owner = owner;
+        comp.workspace = local_workspace.to_owned();
+        let mut granted_view = computer_view(granted_computer, "local");
+        granted_view.owner = owner;
+        granted_view.workspace = granted_workspace.to_owned();
+        state.computers.insert(granted_computer, granted_view);
+        state.computer_order.push(granted_computer);
+        state.computer_grants.insert((granted_computer, bot));
+        state.runs.get_mut(&run).unwrap().acting = non_owner;
+    }
+
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+    let mut rt = runtime(
+        &space,
+        (non_owner, computer, bot, chat, run),
+        inner,
+        &groups,
+    );
+    rt.plane = Some(&space.plane);
+
+    // Non-owner acting through a shared Bot never sees home or granted Local Workspace paths.
+    let path_card: ViewCardInput = serde_json::from_value(json!({
+        "title": "Build Output",
+        "body": [
+            {"kind": "detail", "label": "Home", "value": format!("{local_workspace}/project/out.log")},
+            {"kind": "detail", "label": "Granted", "value": format!("{granted_workspace}/logs/run.txt")}
+        ]
+    }))
+    .unwrap();
+    let path_action = Id::new();
+    let ok = rt
+        .serve_on(None, path_action, SpaceCall::PresentCard(path_card))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, ActionStatus::Succeeded, "{ok:?}");
+    let staged =
+        rt.log.as_ref().unwrap().cards.lock().unwrap()[&path_action][0].data["card"].to_string();
+    assert!(
+        !staged.contains(local_workspace) && !staged.contains(granted_workspace),
+        "Home and granted Local workspace prefixes must be scrubbed for non-owners: {staged}"
+    );
+    assert!(staged.contains("[redacted]"), "{staged}");
+
+    // Unreadable Vault entry refuses fail-closed and stages nothing.
+    let broken_entry = Id::new();
+    let missing_sealed = Id::new();
+    let saved = VaultSaved {
+        entry: broken_entry,
+        owner: non_owner,
+        kind: VaultKind::Secret,
+        name: "broken-token".to_owned(),
+        label: "Broken".to_owned(),
+        hint: "Unreadable entry".to_owned(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(missing_sealed),
+        template: None,
+        schema: None,
+        values: None,
+        ephemeral_run: None,
+    };
+    space
+        .record(
+            Id::new(),
+            "vault-missing-sealed-row",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(non_owner),
+                    serde_json::to_value(saved).unwrap(),
+                )
+                .acting(non_owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let blocked_action = Id::new();
+    let refused = rt
+        .serve_on(
+            None,
+            blocked_action,
+            SpaceCall::PresentCard(
+                serde_json::from_value(json!({
+                    "title": "Safe Title",
+                    "body": [{"kind": "divider"}]
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Vault"),
+        "{refused:?}"
+    );
+    assert!(
+        !rt.log
+            .as_ref()
+            .unwrap()
+            .cards
+            .lock()
+            .unwrap()
+            .contains_key(&blocked_action)
+    );
+}

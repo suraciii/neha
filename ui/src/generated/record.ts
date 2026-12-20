@@ -4662,5 +4662,160 @@ variable: string,
  */
 file: boolean, };
 
+/**
+ * One declarative footer action on a view Card.
+ */
+export type ViewCardAction = { "kind": "prompt",
+/**
+ * Exact follow-up prompt text shown on the button and placed in the composer.
+ */
+text: string, } | { "kind": "copy",
+/**
+ * Short button label.
+ */
+label: string,
+/**
+ * Plain text copied on click.
+ */
+text: string, };
+
+/**
+ * Semantic tone for a badge pill, matching the client `Badge` primitive.
+ */
+export type ViewCardBadgeTone = "neutral" | "accent" | "subtle" | "success" | "warning" | "danger";
+
+/**
+ * The input of a `view` Card stored in [`crate::record::CardData::input`].
+ */
+export type ViewCardInput = {
+/**
+ * Primary card heading.
+ */
+title: string,
+/**
+ * Optional quiet one-line subtitle beneath the title.
+ */
+subtitle?: string | null,
+/**
+ * Ordered body nodes.
+ */
+body: Array<ViewCardNode>,
+/**
+ * Optional footer actions (`prompt` draft fills or `copy`).
+ */
+actions?: Array<ViewCardAction>, };
+
+/**
+ * Semantic tone for a linear meter, matching the client `Meter` primitive.
+ */
+export type ViewCardMeterTone = "accent" | "success" | "danger";
+
+/**
+ * One declarative node inside a view Card.
+ */
+export type ViewCardNode = { "kind": "row",
+/**
+ * Child nodes placed side by side.
+ */
+items: Array<ViewCardNode>, } | { "kind": "divider" } | { "kind": "text",
+/**
+ * Markdown text content.
+ */
+text: string,
+/**
+ * Renders in quieter secondary ink when true.
+ */
+muted?: boolean, } | { "kind": "metric",
+/**
+ * What the metric measures.
+ */
+label: string,
+/**
+ * Primary displayed value.
+ */
+value: string,
+/**
+ * Optional short supporting note or delta.
+ */
+note?: string | null,
+/**
+ * Optional semantic tone for the value/note.
+ */
+tone?: ViewCardTone | null, } | { "kind": "detail",
+/**
+ * Left-aligned key label.
+ */
+label: string,
+/**
+ * Right-aligned value.
+ */
+value: string,
+/**
+ * Optional quiet explanatory note beneath the label.
+ */
+note?: string | null, } | { "kind": "badge",
+/**
+ * Badge text.
+ */
+label: string,
+/**
+ * Optional semantic badge tone.
+ */
+tone?: ViewCardBadgeTone | null, } | { "kind": "meter",
+/**
+ * What the meter measures.
+ */
+label: string,
+/**
+ * Current amount (`0.0..=max`, clamped visually if above `max`).
+ */
+value: number,
+/**
+ * Positive whole against which `value` is measured.
+ */
+max: number,
+/**
+ * Optional human-readable readout (e.g. `"62%"` or `"3 of 5 GB"`).
+ */
+value_text?: string | null,
+/**
+ * Optional semantic bar tone.
+ */
+tone?: ViewCardMeterTone | null, } | { "kind": "tabs",
+/**
+ * Two to five tab panels.
+ */
+items: Array<ViewCardTab>, } | { "kind": "fold",
+/**
+ * Disclosure summary heading.
+ */
+title: string,
+/**
+ * Nodes revealed when expanded.
+ */
+body: Array<ViewCardNode>,
+/**
+ * Whether the disclosure starts expanded.
+ */
+default_open?: boolean, };
+
+/**
+ * One named tab inside a [`ViewCardNode::Tabs`] group.
+ */
+export type ViewCardTab = {
+/**
+ * Short tab pill label.
+ */
+label: string,
+/**
+ * Nodes displayed when this tab is selected.
+ */
+body: Array<ViewCardNode>, };
+
+/**
+ * Semantic tone for a metric highlight, strictly within Neha's paper-ink rules.
+ */
+export type ViewCardTone = "neutral" | "success" | "danger";
+
 /** One recorded event, with the payload its kind decides. */
 export type RecordEvent = Omit<Event, "kind" | "data"> & EventData;

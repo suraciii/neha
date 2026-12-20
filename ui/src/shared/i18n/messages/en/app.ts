@@ -2921,6 +2921,7 @@ const app = {
   "tool.spaceCreateInvite": "Create Space invitation",
   "tool.spaceListMembers": "List Space members",
   "tool.presentAction": "Open a shortcut",
+  "tool.presentCard": "Show a card",
   "tool.spaceDeleteBoard": "Delete Board",
   "tool.spaceDeleteBot": "Delete Bot",
   "tool.spaceGrantComputer": "Grant Computer access",

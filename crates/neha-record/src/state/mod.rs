@@ -1679,11 +1679,15 @@ impl State {
 
 /// Whether a Message says anything the Model could read.
 ///
-/// A Card is presentation. A Message that carries only a Card would become an
-/// empty turn in the Model's history, so the history leaves it out; a Message
-/// with text or a File beside its Card is kept.
+/// Most Cards are pure presentation, so a Message that carries only such a
+/// Card would become an empty turn in the Model's history and is left out; a
+/// Message with text, a File, or a declarative `view` Card carries readable
+/// content and stays in history.
 pub fn speaks_to_the_model(message: &MessageView) -> bool {
-    message.file.is_some() || !message.text.trim().is_empty() || message.card.is_none()
+    message.file.is_some()
+        || !message.text.trim().is_empty()
+        || message.card.is_none()
+        || chats::view_card_plain_text(message.card.as_ref()).is_some()
 }
 
 /// Escapes control characters and line separators so user- or Bot-written

@@ -4,6 +4,7 @@
 import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/api";
 import { approvalAudience, approvalRequested, readOutgoingDraftValues } from "@/shared/lib/chat";
 import { usageFrom } from "@/shared/lib/usage";
+import { viewCardSummary } from "@/shared/ui/ViewCard";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";
@@ -469,10 +470,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ...(card ? { card } : {}),
       });
     }
-    // A Card-only Message has no text, so the preview names the app instead.
-    // The event's own time keeps the row's clock current without a read.
+    // A Card-only Message has no prose text; a view Card supplies its title,
+    // while other Cards name the app instead. The event's own time keeps the
+    // row's clock current without a read.
     setPreview(host.setChatState, chat, {
-      text,
+      text: text.trim() === "" ? viewCardSummary(card) : text,
       file: carriedFiles.length > 0,
       card: card !== null,
       at: event.at,

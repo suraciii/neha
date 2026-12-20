@@ -67,6 +67,13 @@ import type {
   VaultSchema,
   VaultTemplate,
   VaultVariable,
+  ViewCardAction,
+  ViewCardBadgeTone,
+  ViewCardInput,
+  ViewCardMeterTone,
+  ViewCardNode,
+  ViewCardTab,
+  ViewCardTone,
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
 import type {
@@ -372,6 +379,13 @@ export type {
   VaultTemplate,
   VaultUpdate,
   VaultVariable,
+  ViewCardAction,
+  ViewCardBadgeTone,
+  ViewCardInput,
+  ViewCardMeterTone,
+  ViewCardNode,
+  ViewCardTab,
+  ViewCardTone,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
