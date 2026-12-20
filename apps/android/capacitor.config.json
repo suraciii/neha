@@ -8,13 +8,12 @@
     "errorPath": "error.html"
   },
   "android": {
-    "backgroundColor": "#ffffff",
     "allowMixedContent": false,
     "webContentsDebuggingEnabled": false
   },
   "plugins": {
     "SystemBars": {
-      "style": "LIGHT",
+      "style": "DEFAULT",
       "insetsHandling": "native"
     }
   }

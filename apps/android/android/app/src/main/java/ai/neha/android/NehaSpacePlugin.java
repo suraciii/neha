@@ -45,8 +45,6 @@ public class NehaSpacePlugin extends Plugin {
     private static final int NETWORK_TIMEOUT_MS = 5000;
     private static final int MAX_BOOTSTRAP_BYTES = 64 * 1024;
     private static final String CAMERA_PERMISSION_DENIED = "CAMERA_PERMISSION_DENIED";
-    private static final String CAMERA_PERMISSION_MESSAGE =
-        "Camera access is needed to scan a QR code. You can still type the address.";
 
     private SpaceStore store;
     private AppUpdater updateUpdater;
@@ -96,21 +94,23 @@ public class NehaSpacePlugin extends Plugin {
         try {
             address = SpaceAddress.parse(call.getString("address"));
         } catch (IllegalArgumentException refused) {
-            call.reject(refused.getMessage());
+            call.reject(addressErrorMessage(refused));
             return;
         }
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         try {
             if (!store.add(address.origin())) {
-                call.reject("You can save up to 20 Spaces. Remove one before adding another.");
+                call.reject(
+                    getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
+                );
                 return;
             }
         } catch (IllegalArgumentException refused) {
-            call.reject(refused.getMessage());
+            call.reject(addressErrorMessage(refused));
             return;
         }
         call.setKeepAlive(true);
@@ -121,7 +121,7 @@ public class NehaSpacePlugin extends Plugin {
                 MainActivity current = shell();
                 if (current == null) {
                     call.setKeepAlive(false);
-                    call.reject("The Android shell is not available.");
+                    call.reject(getContext().getString(R.string.error_shell_unavailable));
                     return;
                 }
                 current.runOnUiThread(
@@ -148,7 +148,7 @@ public class NehaSpacePlugin extends Plugin {
     public void scanQr(PluginCall call) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         // The bridge exists only in the chooser WebView, and the local URL check
@@ -156,7 +156,7 @@ public class NehaSpacePlugin extends Plugin {
         activity.runOnUiThread(
             () -> {
                 if (!isBundledPage()) {
-                    call.reject("Scanning is available only in the Neha app.");
+                    call.reject(getContext().getString(R.string.error_scan_bundled_only));
                     return;
                 }
                 if (
@@ -180,7 +180,10 @@ public class NehaSpacePlugin extends Plugin {
             launchScanner(call);
             return;
         }
-        call.reject(CAMERA_PERMISSION_MESSAGE, CAMERA_PERMISSION_DENIED);
+        call.reject(
+            getContext().getString(R.string.camera_permission_message),
+            CAMERA_PERMISSION_DENIED
+        );
     }
 
     private void launchScanner(PluginCall call) {
@@ -199,7 +202,7 @@ public class NehaSpacePlugin extends Plugin {
         Intent data = result.getData();
         String value = data == null ? null : data.getStringExtra(ScanActivity.EXTRA_SCANNED_TEXT);
         if (value == null || value.trim().isEmpty()) {
-            call.reject("That QR code did not contain a Space address.");
+            call.reject(getContext().getString(R.string.error_scan_empty));
             return;
         }
         JSObject scanned = new JSObject();
@@ -211,19 +214,19 @@ public class NehaSpacePlugin extends Plugin {
     public void switchSpace(PluginCall call) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         String origin;
         try {
             origin = SpaceAddress.parse(call.getString("origin")).origin();
         } catch (IllegalArgumentException refused) {
-            call.reject(refused.getMessage());
+            call.reject(addressErrorMessage(refused));
             return;
         }
         String saved = store.switchTo(origin);
         if (saved == null) {
-            call.reject("That Space is not saved on this device.");
+            call.reject(getContext().getString(R.string.error_space_not_saved));
             return;
         }
         call.resolve();
@@ -234,20 +237,20 @@ public class NehaSpacePlugin extends Plugin {
     public void forget(PluginCall call) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         String origin;
         try {
             origin = SpaceAddress.parse(call.getString("origin")).origin();
         } catch (IllegalArgumentException refused) {
-            call.reject(refused.getMessage());
+            call.reject(addressErrorMessage(refused));
             return;
         }
         SpaceList snapshot = store.spaces();
         String saved = snapshot.savedOrigin(origin);
         if (saved == null) {
-            call.reject("That Space is not saved on this device.");
+            call.reject(getContext().getString(R.string.error_space_not_saved));
             return;
         }
         String savedAddressMode = snapshot.addressModeOf(saved);
@@ -258,7 +261,7 @@ public class NehaSpacePlugin extends Plugin {
                 MainActivity current = shell();
                 if (current == null) {
                     call.setKeepAlive(false);
-                    call.reject("The Android shell is not available.");
+                    call.reject(getContext().getString(R.string.error_shell_unavailable));
                     return;
                 }
                 current.runOnUiThread(
@@ -268,7 +271,7 @@ public class NehaSpacePlugin extends Plugin {
                         boolean removedActive = saved.equals(active);
                         if (!store.forget(saved)) {
                             call.setKeepAlive(false);
-                            call.reject("That Space is not saved on this device.");
+                            call.reject(getContext().getString(R.string.error_space_not_saved));
                             return;
                         }
                         JSObject result = new JSObject();
@@ -289,7 +292,7 @@ public class NehaSpacePlugin extends Plugin {
     public void retry(PluginCall call) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         call.resolve();
@@ -300,7 +303,7 @@ public class NehaSpacePlugin extends Plugin {
     public void choose(PluginCall call) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         call.resolve();
@@ -359,7 +362,7 @@ public class NehaSpacePlugin extends Plugin {
                 if (updater == null) return;
                 Boolean enabled = call.getBoolean("enabled");
                 if (enabled == null) {
-                    call.reject("enabled must be true or false.");
+                    call.reject(getContext().getString(R.string.error_receive_beta_invalid));
                     return;
                 }
                 updater.setReceiveBeta(enabled.booleanValue());
@@ -371,14 +374,14 @@ public class NehaSpacePlugin extends Plugin {
     private void onBundledPage(PluginCall call, Runnable action) {
         MainActivity activity = shell();
         if (activity == null) {
-            call.reject("The Android shell is not available.");
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
         activity.runOnUiThread(
             () -> {
                 registerUpdateListener();
                 if (!isBundledPage()) {
-                    call.reject("Updates are available only in the Neha app.");
+                    call.reject(getContext().getString(R.string.error_updates_bundled_only));
                     return;
                 }
                 action.run();
@@ -424,8 +427,34 @@ public class NehaSpacePlugin extends Plugin {
     private AppUpdater updater(PluginCall call) {
         MainActivity activity = shell();
         AppUpdater updater = activity == null ? null : activity.appUpdater();
-        if (updater == null) call.reject("The Android updater is not available.");
+        if (updater == null) {
+            call.reject(getContext().getString(R.string.error_updater_unavailable));
+        }
         return updater;
+    }
+
+    /**
+     * Translates the pure-Java address and list constants into localized shell
+     * messages without changing those callers' stable contract.
+     */
+    private String addressErrorMessage(IllegalArgumentException refused) {
+        String message = refused == null ? null : refused.getMessage();
+        if (SpaceAddress.EMPTY.equals(message)) {
+            return getContext().getString(R.string.error_address_empty);
+        }
+        if (SpaceAddress.CREDENTIALS.equals(message)) {
+            return getContext().getString(R.string.error_address_credentials);
+        }
+        if (SpaceAddress.SCHEME.equals(message)) {
+            return getContext().getString(R.string.error_address_scheme);
+        }
+        if (SpaceAddress.HOST.equals(message)) {
+            return getContext().getString(R.string.error_address_host);
+        }
+        if (SpaceList.HOSTNAME_CONFLICT.equals(message)) {
+            return getContext().getString(R.string.error_hostname_conflict);
+        }
+        return getContext().getString(R.string.error_address_invalid);
     }
 
     private boolean isBundledPage() {

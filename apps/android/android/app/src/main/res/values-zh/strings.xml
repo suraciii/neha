@@ -1,0 +1,45 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- Shell actions and notices -->
+    <string name="action_close">关闭</string>
+    <string name="action_cancel">取消</string>
+    <string name="update_action">更新</string>
+    <string name="update_not_now">稍后</string>
+    <string name="download_unsupported">无法在此处下载该文件。</string>
+    <string name="download_storage_permission">请允许存储权限以下载文件。</string>
+    <string name="download_started">正在下载 %1$s</string>
+    <string name="image_saved">已保存 %1$s</string>
+    <string name="image_save_failed">无法保存图片。</string>
+    <string name="camera_unavailable">无法打开相机。</string>
+
+    <!-- QR scanner -->
+    <string name="scan_title">扫描 Neha 二维码</string>
+    <string name="scan_hint">将摄像头对准电脑上显示的二维码。</string>
+
+    <!-- NehaSpace plugin errors -->
+    <string name="error_shell_unavailable">Android 壳层不可用。</string>
+    <string name="error_space_limit">最多可保存 %1$d 个 Space。请先移除一个再添加。</string>
+    <string name="error_hostname_conflict">相同主机名的 Space 已保存在其他地址。请先移除再添加。</string>
+    <string name="error_address_empty">请输入你的 Space 地址。</string>
+    <string name="error_address_invalid">请输入 Space 地址，例如 https://space.example.com。</string>
+    <string name="error_address_credentials">Space 地址不能包含登录凭据。</string>
+    <string name="error_address_scheme">远程 Space 必须使用 https；只有本机回环 Space 可以使用 http。</string>
+    <string name="error_address_host">该地址没有指定 Space 主机。</string>
+    <string name="error_space_not_saved">此设备未保存该 Space。</string>
+    <string name="error_scan_bundled_only">仅在 Neha 应用内可扫码。</string>
+    <string name="error_scan_empty">该二维码不包含 Space 地址。</string>
+    <string name="error_updates_bundled_only">仅在 Neha 应用内可检查更新。</string>
+    <string name="error_updater_unavailable">Android 更新器不可用。</string>
+    <string name="error_receive_beta_invalid">enabled 必须为 true 或 false。</string>
+    <string name="camera_permission_message">需要相机权限才能扫描二维码。你仍可手动输入地址。</string>
+
+    <!-- WebView camera and microphone requests -->
+    <string name="media_permission_title">允许访问媒体设备？</string>
+    <string name="media_permission_message">%1$s 请求使用%2$s。</string>
+    <string name="media_permission_allow">允许</string>
+    <string name="media_permission_deny">不允许</string>
+    <string name="media_permission_camera">相机</string>
+    <string name="media_permission_microphone">麦克风</string>
+    <string name="media_permission_camera_microphone">相机和麦克风</string>
+    <string name="file_chooser_camera_permission_denied">请允许相机权限以拍照。</string>
+</resources>
