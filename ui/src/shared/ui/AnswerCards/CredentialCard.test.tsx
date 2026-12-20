@@ -99,6 +99,10 @@ describe("CredentialCard", () => {
     expect(screen.baseElement.querySelector(".credential-dialog")).toBeNull();
 
     const dialog = openDialog(screen);
+    // The dialog is the credential's own scoped shell: a plain heading with
+    // the request's real label, never the phone sheet's title pill.
+    expect(dialog.classList.contains("credential-dialog")).toBe(true);
+    expect(control<HTMLElement>(dialog, "h2.dialog__title").textContent).toBe("Site API key");
     // With no saved entry there is only the filling path.
     expect(dialog.querySelector(".credential__modes")).toBeNull();
     const field = control<HTMLInputElement>(dialog, 'input[name="vault_value"]');
@@ -110,8 +114,17 @@ describe("CredentialCard", () => {
     flush(() => fireEvent.click(toggle));
     expect(field.type).toBe("password");
 
+    // A new login is saved to the Vault unless the User says otherwise, and
+    // the primary action says so.
+    const save = control<HTMLInputElement>(dialog, 'input[name="vault_save"]');
+    expect(save.checked).toBe(true);
+    expect(save.getAttribute("aria-describedby")).toBe(
+      control(dialog, ".credential__save-hint").id,
+    );
+    expect(button(dialog, "Save and provide")).toBeTruthy();
+
     flush(() => fireEvent.input(field, { target: { value: "s3cret" } }));
-    flush(() => fireEvent.click(button(dialog, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
 
     expect(screen.onSave).toHaveBeenCalledWith(legacy, {
       value: "s3cret",
@@ -120,15 +133,69 @@ describe("CredentialCard", () => {
     // The field is cleared as the value leaves the page.
     expect(field.value).toBe("");
 
-    // Turning the save switch off makes the entry belong to this Run alone and
-    // updates the CTA to Submit.
+    // Turning the save switch off makes the entry belong to this Run alone:
+    // the note under the switch and the primary action both say so.
     flush(() => fireEvent.input(field, { target: { value: "one-run" } }));
-    flush(() => fireEvent.click(control(dialog, 'input[name="vault_save"]')));
-    flush(() => fireEvent.click(button(dialog, "Submit")));
+    flush(() => fireEvent.click(save));
+    expect(control(dialog, ".credential__save-hint").textContent).toBe(
+      "Used for this Run only. Nothing is saved or shown in Chat.",
+    );
+    expect(button(dialog, "Provide once")).toBeTruthy();
+    flush(() => fireEvent.click(button(dialog, "Provide once")));
     expect(screen.onSave).toHaveBeenLastCalledWith(legacy, {
       value: "one-run",
       ephemeral: true,
     });
+
+    // Turning it back on restores the saving action.
+    flush(() => fireEvent.click(save));
+    expect(button(dialog, "Save and provide")).toBeTruthy();
+  });
+
+  it("names the requesting Bot, the site, and the purpose, and unfolds the full address on request", () => {
+    const address = "https://cloud.example/account/billing/renewal";
+    const request = structuredRequest({
+      request: "v-login",
+      name: "cloud-login",
+      label: "Customer portal",
+      purpose: "Review and pay the annual bill.",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: address, username: "" },
+    });
+    const screen = card(request);
+    const dialog = openDialog(screen);
+
+    const who = control<HTMLElement>(dialog, ".credential__request");
+    // The Bot's picture stands beside the line that names it and the site.
+    expect(who.querySelector(".bav")).toBeTruthy();
+    expect(control<HTMLElement>(who, ".credential__requester").textContent).toBe(
+      "Scout wants to sign in to cloud.example",
+    );
+    // The Bot's own words are shown as given.
+    expect(control<HTMLElement>(who, ".credential__purpose").textContent).toBe(
+      "Review and pay the annual bill.",
+    );
+
+    // The full address stays folded until the reader asks for it.
+    const fold = control<HTMLDetailsElement>(dialog, "details.credential__address");
+    const trigger = control<HTMLElement>(dialog, ".credential__address summary");
+    expect(fold.open).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(trigger));
+    expect(fold.open).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(control<HTMLElement>(dialog, ".credential__address-url").textContent).toBe(address);
+  });
+
+  it("shows only the Bot and its purpose when the request names no site", () => {
+    const dialog = openDialog(card(legacy));
+    const who = control<HTMLElement>(dialog, ".credential__request");
+    expect(who.querySelector(".credential__address")).toBeNull();
+    expect(control<HTMLElement>(who, ".credential__requester").textContent).toBe("Scout");
+    expect(control<HTMLElement>(who, ".credential__purpose").textContent).toBe(
+      "Sign in to the site.",
+    );
   });
 
   it("defaults to Reuse on a strong name or host match and filters incompatible entries", () => {
@@ -156,12 +223,12 @@ describe("CredentialCard", () => {
     );
     expect(dialog.querySelector('input[name="vault_entry"][value="e3"]')).toBeNull();
 
-    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
+    flush(() => fireEvent.click(button(dialog, "Allow for this Run")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", false);
     expect(screen.onSave).not.toHaveBeenCalled();
   });
 
-  it("persistently grants a chosen entry when the User asks", () => {
+  it("persistently grants a chosen entry when the User asks, saying how long that lasts", () => {
     const request = structuredRequest();
     const screen = card(request, [entry()]);
     const dialog = openDialog(screen);
@@ -169,9 +236,17 @@ describe("CredentialCard", () => {
       dialog.querySelectorAll<HTMLInputElement>('input[name="vault_grant"]'),
     ).find((input) => input.closest("label")?.textContent?.includes("Also allow Scout"));
     if (!persistent) throw new Error("no persistent grant choice");
-    flush(() => fireEvent.click(persistent));
+    const hint = control<HTMLElement>(dialog, ".credential__grant-hint");
+    // This Run only changes nothing about the entry's later use.
+    expect(hint.textContent).toContain("does not change who can use this entry later");
+    expect(button(dialog, "Allow for this Run")).toBeTruthy();
 
-    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
+    flush(() => fireEvent.click(persistent));
+    // A lasting grant names its end: the User takes it back in the Vault.
+    expect(hint.textContent).toContain("until you revoke it in the Vault");
+    expect(button(dialog, "Allow from now on")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(dialog, "Allow from now on")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", true);
   });
 
@@ -194,7 +269,7 @@ describe("CredentialCard", () => {
         target: { value: "-----BEGIN KEY-----" },
       }),
     );
-    flush(() => fireEvent.click(button(dialog, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
 
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { private_key: "-----BEGIN KEY-----" },
@@ -234,7 +309,7 @@ describe("CredentialCard", () => {
         target: { value: "s3cret" },
       }),
     );
-    flush(() => fireEvent.click(button(dialog, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
 
     expect(screen.onSave).toHaveBeenCalledWith(request, {
       secrets: { password: "s3cret" },
@@ -247,7 +322,7 @@ describe("CredentialCard", () => {
     const request = structuredRequest({ defaults: {} });
     const screen = card(request);
     const dialog = openDialog(screen);
-    flush(() => fireEvent.click(button(dialog, "Save and continue")));
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
 
     expect(screen.onSave).not.toHaveBeenCalled();
     expect(dialog.textContent).toContain("This field is required.");
@@ -265,10 +340,10 @@ describe("CredentialCard", () => {
     expect(screen.baseElement.querySelector(".credential-dialog")).toBeNull();
     expect(screen.onDecline).not.toHaveBeenCalled();
 
-    // Reopening starts with an empty secret field; Not now declines.
+    // Reopening starts with an empty secret field; Decline ends the request.
     dialog = openDialog(screen);
     expect(control<HTMLInputElement>(dialog, 'input[name="vault_value"]').value).toBe("");
-    flush(() => fireEvent.click(button(dialog, "Not now")));
+    flush(() => fireEvent.click(button(dialog, "Decline")));
     expect(screen.onDecline).toHaveBeenCalledWith(legacy);
   });
 
@@ -316,7 +391,7 @@ describe("CredentialCard", () => {
     expect(input.getAttribute("autocomplete")).toBe("one-time-code");
 
     flush(() => fireEvent.input(input, { target: { value: "654321" } }));
-    flush(() => fireEvent.click(button(dialog, "Submit")));
+    flush(() => fireEvent.click(button(dialog, "Provide once")));
     expect(screen.onSave).toHaveBeenCalledWith(otpRequest, {
       secrets: { code: "654321" },
       values: {},
@@ -394,7 +469,7 @@ describe("CredentialCard", () => {
     flush(() => fireEvent.click(button(dialog, "Use an existing entry")));
     expect(dialog.querySelector(".credential__replace")).toBeNull();
     expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
-    flush(() => fireEvent.click(button(dialog, "Grant and continue")));
+    flush(() => fireEvent.click(button(dialog, "Allow for this Run")));
     expect(screen.onGrant).toHaveBeenCalledWith(request, "e1", false);
     expect(screen.onSave).not.toHaveBeenCalled();
   });
@@ -416,7 +491,7 @@ describe("CredentialCard", () => {
     flush(() => setLocale("zh-CN"));
     await waitFor(() => expect(dialog.textContent).toContain("SSH 密钥"));
     expect(screen.container.textContent).toContain("Scout · 凭证库 · 打开安全表单");
-    expect(dialog.textContent).toContain("保存并继续");
-    expect(dialog.textContent).toContain("暂不提供");
+    expect(dialog.textContent).toContain("保存并提供");
+    expect(dialog.textContent).toContain("拒绝提供");
   });
 });

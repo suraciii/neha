@@ -326,6 +326,56 @@ export function hasStrongReuseMatch(entries: VaultEntry[], request: VaultRequest
   );
 }
 
+// An address as a reader may see it: the user information and the fragment
+// never reach the page (the first is a secret and the second may carry a
+// token). An address that does not parse names no host at all.
+function safeAddress(raw: string): { url: string | null; host: string | null } {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { url: null, host: null };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+  } catch {
+    return { url: null, host: null };
+  }
+  if (parsed.hostname === "") return { url: null, host: null };
+  if (parsed.username === "" && parsed.password === "" && parsed.hash === "") {
+    return { url: trimmed, host: parsed.hostname };
+  }
+  parsed.username = "";
+  parsed.password = "";
+  parsed.hash = "";
+  return { url: parsed.href, host: parsed.hostname };
+}
+
+/** The site a credential request names, for the reader deciding whether to
+ *  answer it. Matching saved entries stays in `extractHost` above, which reads
+ *  a host only to compare it; this one reads it to show it. */
+export interface VaultRequestTarget {
+  // The host the Bot means to reach: the address's hostname, or a bare host
+  // field as the request gave it.
+  host: string;
+  // The full address as the request gave it, for the reader who wants to check
+  // where it leads. Null when the request names only a host.
+  url: string | null;
+}
+
+export function vaultRequestTarget(
+  request: Pick<VaultRequest, "schema" | "defaults">,
+): VaultRequestTarget | null {
+  // Only a field the schema declares readable can name the site: a value the
+  // request wrote under `url` or `host` as a secret never reaches the page.
+  const values = vaultDefaults(request.schema, request.defaults);
+  const bare = typeof values.host === "string" ? values.host.trim() : "";
+  // A host field stays as the request gave it, unless it carries a scheme or
+  // user information: then only its hostname is shown, like an address.
+  const hostField = bare !== "" && /@|:\/\//.test(bare) ? (safeAddress(bare).host ?? "") : bare;
+  const address = typeof values.url === "string" ? safeAddress(values.url) : null;
+  const host = hostField !== "" ? hostField : (address?.host ?? null);
+  if (host === null) return null;
+  return { host, url: address?.url ?? null };
+}
+
 // Short readable preview shown under a saved entry's label in the reuse picker
 // (e.g. username and site for a login) without surfacing internal slugs first.
 export function vaultEntryPreview(entry: VaultEntry): string | null {

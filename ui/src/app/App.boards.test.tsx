@@ -1603,7 +1603,7 @@ describe("a standalone Board", () => {
       expect(view.container.querySelector(".board-thread__requests .credential")).toBeTruthy(),
     );
     flush(() => fireEvent.click(button(view, "Open")));
-    flush(() => fireEvent.click(button(view, "Not now")));
+    flush(() => fireEvent.click(button(view, "Decline")));
     await waitFor(() => expect(space.vaultDeclines).toContain("vr1"));
   });
 

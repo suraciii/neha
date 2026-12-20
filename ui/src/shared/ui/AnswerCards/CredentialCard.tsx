@@ -1,5 +1,13 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import type { VaultEntry, VaultRequest } from "@/shared/api";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
+import type { BotPicture, VaultEntry, VaultRequest } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
@@ -7,22 +15,31 @@ import {
   vaultDefaults,
   vaultEntryPreview,
   vaultPublicValues,
+  vaultRequestTarget,
   vaultReuseCandidates,
   vaultSecretValues,
   vaultTemplateLabel,
   vaultValidationErrors,
 } from "@/shared/lib/vault";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
+// The Card and its dialog draw their credential styles from the Answer Cards'
+// shared sheet, so the dialog is complete wherever it is mounted alone.
+import "./ApprovalCard.css";
 
 interface CredentialCardProps {
   request: VaultRequest;
   botName: string;
+  // The same picture the Chat header and Approval Cards draw, so the dialog
+  // shows the Bot that asks exactly as the stream does.
+  botPicture?: BotPicture | null;
   // In a Group or multi-Bot surface, each request can come from another Bot,
   // so the compact Card names the requesting Bot in its subtitle.
   group?: boolean;
@@ -52,6 +69,9 @@ interface CredentialCardProps {
 export interface CredentialDialogProps {
   request: VaultRequest;
   botName: string;
+  // The same picture the Chat header and Approval Cards draw, so the dialog
+  // shows the Bot that asks exactly as the stream does.
+  botPicture?: BotPicture | null;
   entries?: VaultEntry[];
   pending: boolean;
   readOnly?: boolean;
@@ -86,6 +106,11 @@ export function CredentialDialog(props: CredentialDialogProps) {
   const waiting = () => isRequestWaiting(props.request);
   const candidates = createMemo(() => vaultReuseCandidates(props.entries ?? [], props.request));
   const strongMatch = createMemo(() => hasStrongReuseMatch(props.entries ?? [], props.request));
+  // The site this credential is for, read only from the readable fields the
+  // request names. A request that names none shows the Bot and its purpose.
+  const target = createMemo(() => vaultRequestTarget(props.request));
+  const saveHintId = createUniqueId();
+  const grantHintId = createUniqueId();
 
   const [mode, setMode] = createSignal<CredentialMode>(
     untrack(() => (strongMatch() ? "existing" : "new")),
@@ -242,11 +267,18 @@ export function CredentialDialog(props: CredentialDialogProps) {
     if (Object.keys(errors()).length > 0) setErrors({});
   }
 
+  // The primary action names what it does: the grant's reach for a saved
+  // entry, an update for a replacing request, and for a new value whether it
+  // is saved or belongs to this Run alone. Nothing here says only "Submit".
   const confirmLabel = () => {
-    if (activeMode() === "existing") return t("chat.credential.grantAndContinue");
+    if (activeMode() === "existing") {
+      return persistent()
+        ? t("chat.credential.grant.persistent.action")
+        : t("chat.credential.grant.once.action");
+    }
     if (replacing()) return t("chat.credential.replace.action");
-    if (ephemeralOnly() || !saveToVault()) return t("chat.credential.submit");
-    return t("chat.credential.saveAndContinue");
+    if (ephemeralOnly() || !saveToVault()) return t("chat.credential.provideOnce");
+    return t("chat.credential.saveAndProvide");
   };
 
   const confirmDisabled = () => {
@@ -255,6 +287,25 @@ export function CredentialDialog(props: CredentialDialogProps) {
   };
 
   const legacyInputId = () => `credential-${props.request.request}-value`;
+
+  // The one line that says who asks and for which site: the Bot's name and
+  // the site in ink, the verb between them in the reader's language. A request
+  // that names no site says only who asks; its purpose follows underneath.
+  function requesterLine() {
+    return (
+      <>
+        <b>{props.botName}</b>
+        <Show when={target()?.host}>
+          {(host) => (
+            <>
+              {" "}
+              {t("chat.credential.requester.signIn")} <b>{host()}</b>
+            </>
+          )}
+        </Show>
+      </>
+    );
+  }
 
   return (
     <DialogShell
@@ -274,7 +325,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
       onSubmit={submitForm}
       footer={{
         cancel: {
-          label: t("chat.credential.notNow"),
+          label: t("chat.credential.decline"),
           onClick: declineFromModal,
           disabled: props.pending || !waiting(),
         },
@@ -284,9 +335,37 @@ export function CredentialDialog(props: CredentialDialogProps) {
         },
       }}
     >
-      <Show when={props.request.purpose}>
-        <p class="credential__purpose">{props.request.purpose}</p>
-      </Show>
+      {/* Who asks, where the credential goes, and why. The full address
+          unfolds from the line that names the site; it is folded until the
+          reader asks, because the host already says where the site is. */}
+      <div class="credential__request">
+        <BotAvatar
+          name={props.botName}
+          picture={props.botPicture}
+          size="md"
+          showDot={false}
+          class="credential__request-avatar"
+        />
+        <div class="credential__request-head">
+          <Show
+            when={target()?.url}
+            fallback={<p class="credential__requester">{requesterLine()}</p>}
+          >
+            {(url) => (
+              <Disclosure
+                class="credential__address"
+                summaryClass="credential__requester"
+                summary={requesterLine()}
+              >
+                <p class="credential__address-url">{url()}</p>
+              </Disclosure>
+            )}
+          </Show>
+        </div>
+        <Show when={props.request.purpose}>
+          <p class="credential__purpose">{props.request.purpose}</p>
+        </Show>
+      </div>
       <Show when={showTechnicalMeta()}>
         <p class="credential__entry">
           <span>{templateLabel() ?? t("chat.credential.entry")}</span>
@@ -309,124 +388,151 @@ export function CredentialDialog(props: CredentialDialogProps) {
         />
       </Show>
       <Show when={activeMode() === "new"}>
-        <Show when={replacing()}>
-          <p class="credential__replace">
-            {t("chat.credential.replace", {
-              label: replacedLabel(),
-              name: replacedName(),
-              bot: props.botName,
-            })}
-          </p>
-        </Show>
-        <Show
-          when={schema()}
-          fallback={
-            <div class="field vault-field">
-              <label class="field__label" for={legacyInputId()}>
-                <span class="vault-field__title">{t("chat.credential.value")}</span>
-                <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
-                  <Icon name="lock" size="sm" />
-                  <span class="sr-only">{t("vault.field.secretTitle")}</span>
-                </span>
-              </label>
-              <VaultSecretInput
-                id={legacyInputId()}
-                name="vault_value"
-                title={t("chat.credential.value")}
-                value={value()}
+        {/* The fields the User fills, and the note that names the entry a
+            replacing request updates. */}
+        <div class="credential__fields">
+          <Show when={replacing()}>
+            <p class="credential__replace">
+              {t("chat.credential.replace", {
+                label: replacedLabel(),
+                name: replacedName(),
+                bot: props.botName,
+              })}
+            </p>
+          </Show>
+          <Show
+            when={schema()}
+            fallback={
+              <div class="field vault-field">
+                <label class="field__label" for={legacyInputId()}>
+                  <span class="vault-field__title">{t("chat.credential.value")}</span>
+                  <span class="vault-field__seal" title={t("vault.field.secretTitle")}>
+                    <Icon name="lock" size="sm" />
+                    <span class="sr-only">{t("vault.field.secretTitle")}</span>
+                  </span>
+                </label>
+                <VaultSecretInput
+                  id={legacyInputId()}
+                  name="vault_value"
+                  title={t("chat.credential.value")}
+                  value={value()}
+                  disabled={props.pending}
+                  onInput={(event) => setValue(event.currentTarget.value)}
+                />
+              </div>
+            }
+          >
+            {(current) => (
+              <VaultFieldForm
+                schema={current()}
+                values={values()}
+                secrets={secrets()}
+                errors={errors()}
                 disabled={props.pending}
-                onInput={(event) => setValue(event.currentTarget.value)}
+                canReveal={true}
+                idPrefix={`credential-${props.request.request}`}
+                onChange={updateValues}
               />
-            </div>
+            )}
+          </Show>
+        </div>
+        {/* Saving to the Vault is a choice with a consequence, so the line
+            under it says what the current choice means. A replacing request
+            and a one-off form have no choice to make and only the note. */}
+        <Show
+          when={!replacing() && !ephemeralOnly()}
+          fallback={
+            <p class="credential__warning">
+              {ephemeralOnly()
+                ? t("chat.credential.ephemeral")
+                : t("chat.credential.warning", { name: props.botName })}
+            </p>
           }
         >
-          {(current) => (
-            <VaultFieldForm
-              schema={current()}
-              values={values()}
-              secrets={secrets()}
-              errors={errors()}
+          <div class="credential__save">
+            <Checkbox
+              name="vault_save"
+              checked={saveToVault()}
               disabled={props.pending}
-              canReveal={true}
-              idPrefix={`credential-${props.request.request}`}
-              onChange={updateValues}
-            />
-          )}
+              ariaDescribedBy={saveHintId}
+              onChange={(checked) => setSaveToVault(checked)}
+            >
+              <span>{t("chat.credential.save")}</span>
+            </Checkbox>
+            <p class="credential__warning credential__save-hint" id={saveHintId}>
+              {saveToVault()
+                ? t("chat.credential.warning", { name: props.botName })
+                : t("chat.credential.ephemeral")}
+            </p>
+          </div>
         </Show>
-        <Show when={!replacing() && !ephemeralOnly()}>
-          <Checkbox
-            name="vault_save"
-            checked={saveToVault()}
-            disabled={props.pending}
-            onChange={(checked) => setSaveToVault(checked)}
-          >
-            <span>{t("chat.credential.save")}</span>
-          </Checkbox>
-        </Show>
-        <p class="credential__warning">
-          {!ephemeralOnly() && (replacing() || saveToVault())
-            ? t("chat.credential.warning", { name: props.botName })
-            : t("chat.credential.ephemeral")}
-        </p>
       </Show>
       <Show when={activeMode() === "existing" && !ephemeralOnly() && candidates().length > 0}>
-        <fieldset class="credential__entries">
-          <legend class="field__label">{t("chat.credential.choose")}</legend>
-          <For each={candidates()}>
-            {(entry) => {
-              const preview = () => vaultEntryPreview(entry);
-              return (
-                <Radio
-                  class="credential__entry-option"
-                  name="vault_entry"
-                  value={entry.entry}
-                  checked={selected() === entry.entry}
-                  disabled={props.pending}
-                  onChange={() => setChosen(entry.entry)}
-                >
-                  <span class="credential__entry-text">
-                    <span class="credential__entry-label">{entry.label}</span>
-                    <span class="credential__entry-meta">
-                      <Show
-                        when={preview()}
-                        fallback={
-                          <>
-                            {vaultTemplateLabel(entry.template) ?? t("vault.kind.secret")} ·{" "}
-                            <code class="mono">{entry.name}</code>
-                          </>
-                        }
-                      >
-                        {(text) => text()}
-                      </Show>
+        {/* A saved entry: which one, for how long, and what that reach means
+            for the entry later. */}
+        <div class="credential__grant">
+          <fieldset class="credential__entries">
+            <legend class="field__label">{t("chat.credential.choose")}</legend>
+            <For each={candidates()}>
+              {(entry) => {
+                const preview = () => vaultEntryPreview(entry);
+                return (
+                  <Radio
+                    class="credential__entry-option"
+                    name="vault_entry"
+                    value={entry.entry}
+                    checked={selected() === entry.entry}
+                    disabled={props.pending}
+                    onChange={() => setChosen(entry.entry)}
+                  >
+                    <span class="credential__entry-text">
+                      <span class="credential__entry-label">{entry.label}</span>
+                      <span class="credential__entry-meta">
+                        <Show
+                          when={preview()}
+                          fallback={
+                            <>
+                              {vaultTemplateLabel(entry.template) ?? t("vault.kind.secret")} ·{" "}
+                              <code class="mono">{entry.name}</code>
+                            </>
+                          }
+                        >
+                          {(text) => text()}
+                        </Show>
+                      </span>
                     </span>
-                  </span>
-                </Radio>
-              );
-            }}
-          </For>
-        </fieldset>
-        <fieldset class="credential__entries">
-          <legend class="field__label">{t("chat.credential.grant.duration")}</legend>
-          <Radio
-            name="vault_grant"
-            value="once"
-            checked={!persistent()}
-            disabled={props.pending}
-            onChange={() => setPersistent(false)}
-          >
-            <span>{t("chat.credential.grant.once")}</span>
-          </Radio>
-          <Radio
-            name="vault_grant"
-            value="persistent"
-            checked={persistent()}
-            disabled={props.pending}
-            onChange={() => setPersistent(true)}
-          >
-            <span>{t("chat.credential.grant.persistent", { name: props.botName })}</span>
-          </Radio>
-        </fieldset>
-        <p class="credential__warning">{t("chat.credential.reuse")}</p>
+                  </Radio>
+                );
+              }}
+            </For>
+          </fieldset>
+          <fieldset class="credential__entries" aria-describedby={grantHintId}>
+            <legend class="field__label">{t("chat.credential.grant.duration")}</legend>
+            <Radio
+              name="vault_grant"
+              value="once"
+              checked={!persistent()}
+              disabled={props.pending}
+              onChange={() => setPersistent(false)}
+            >
+              <span>{t("chat.credential.grant.once")}</span>
+            </Radio>
+            <Radio
+              name="vault_grant"
+              value="persistent"
+              checked={persistent()}
+              disabled={props.pending}
+              onChange={() => setPersistent(true)}
+            >
+              <span>{t("chat.credential.grant.persistent", { name: props.botName })}</span>
+            </Radio>
+          </fieldset>
+          <p class="credential__warning credential__grant-hint" id={grantHintId}>
+            {persistent()
+              ? t("chat.credential.grant.persistent.hint", { name: props.botName })
+              : t("chat.credential.grant.once.hint")}
+          </p>
+        </div>
       </Show>
     </DialogShell>
   );
@@ -556,6 +662,7 @@ export default function CredentialCard(props: CredentialCardProps) {
         <CredentialDialog
           request={props.request}
           botName={props.botName}
+          botPicture={props.botPicture}
           entries={props.entries}
           pending={props.pending}
           readOnly={props.readOnly}
