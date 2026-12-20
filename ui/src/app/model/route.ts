@@ -750,6 +750,13 @@ export function createRoute(deps: RouteDeps) {
     if (atSettingsAddress()) history.replaceState(null, "", "/");
   }
 
+  // A close path that walks the phone's history itself still owes the account
+  // menu the keyboard when Settings leaves the screen; only the wish is set
+  // here, the caller owns the history step.
+  function requestAccountFocus(): void {
+    accountWanted = true;
+  }
+
   // Leaves Settings for a screen without leaving a step the phone's pending
   // Back would undo: the Settings entry becomes the target entry.
   function leaveSettingsTo(next: Screen): void {
@@ -1298,6 +1305,7 @@ export function createRoute(deps: RouteDeps) {
     openSettingsLink,
     settingsSectionAtAddress,
     closeSettings,
+    requestAccountFocus,
     leaveSettingsTo,
     openSearch,
     closeSearch,

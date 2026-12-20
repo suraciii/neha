@@ -294,6 +294,8 @@ export interface SettingsDialogActions {
   onRemoveRules: (rules: string[]) => Promise<boolean>;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
+  /** From the route: keeps the account-menu focus wish for a close that walks history itself. */
+  requestAccountFocus: () => void;
   /** From createSettings().createComputer. */
   onCreate: (input: { name: string; sharing: Computer["sharing"] }) => Promise<boolean>;
   /** From createSettings().renameComputer. */
@@ -672,6 +674,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // a single Back would only return to the previous subpage.
   function closeDialog() {
     if (props.mobile && pushedSteps > 0) {
+      props.actions.requestAccountFocus();
       closingAll = true;
       history.go(-(pushedSteps + (settingsHasEntry ? 1 : 0)));
       return;

@@ -3752,6 +3752,26 @@ describe("ConsoleApp return to Space", () => {
     );
   }
 
+  async function signIn(view: ReturnType<typeof render>, email: string): Promise<void> {
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    const form = formWithInput(view.baseElement, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+  }
+
   it("offers the active Space a subdomain Console link came from and opens it again", async () => {
     window.history.replaceState(null, "", "/console/account?from=work");
     const assign = mockLocationAssign();
@@ -3805,5 +3825,55 @@ describe("ConsoleApp return to Space", () => {
     const second = render(() => <ConsoleApp />);
     await waitFor(() => expect(second.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     await waitFor(() => expect(backTo("Work")).toBeTruthy());
+  });
+
+  it("remembers the return Space after signing in from a Console Account link", async () => {
+    window.history.replaceState(null, "", "/console/account?from=work");
+    mockHostApi({ account: null, loginAccount: account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.search).toBe("?from=work");
+
+    await signIn(view, account.email);
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+  });
+
+  it("strips from when login restores a return_to address", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `/login?return_to=${encodeURIComponent("/console/account?from=work")}`,
+    );
+    mockHostApi({ account: null, loginAccount: account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await signIn(view, account.email);
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
+  });
+
+  it("strips from when a signed-in return_to lands on the Console Account page", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `/login?return_to=${encodeURIComponent("/console/account?from=work")}`,
+    );
+    mockHostApi({ account, quota: 2, spaces: [work] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
+    await waitFor(() => expect(backTo("Work")).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/account");
+    expect(window.location.search).toBe("");
   });
 });

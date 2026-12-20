@@ -263,6 +263,7 @@ export default function App() {
     screenOf,
     openSettings,
     closeSettings,
+    requestAccountFocus,
     leaveSettingsTo,
     openSearch,
     closeSearch,
@@ -1730,6 +1731,7 @@ export default function App() {
                                 mobile={isMobile}
                                 onSection={(next) => chooseSettingsSection(next)}
                                 onClose={closeSettings}
+                                requestAccountFocus={requestAccountFocus}
                                 sectionHead={() => vaultHead()}
                                 vaultPanel={() => (
                                   <Loading fallback={null}>

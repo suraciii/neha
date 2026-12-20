@@ -1025,6 +1025,7 @@ describe("the mobile client", () => {
 
     flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
     // The dialog left all its subpage steps and its own step behind: the Chat
     // stays on screen, and the next Back returns to the roster.
     expect(view.baseElement.querySelector(".app--detail")).toBeTruthy();
