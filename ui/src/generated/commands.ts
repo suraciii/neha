@@ -3388,6 +3388,16 @@ usage_seq: string,
  */
 error: string | null,
 /**
+ * The stable class of the failure, when it is known.
+ *
+ * It is the slug `RunFinished::error_code` recorded. A record written
+ * before the field existed carries none, unless its failure text is one
+ * of the fixed sentences an older version wrote: a cold read recognizes
+ * those and fills the class in. A successful Run carries none, and a
+ * client that reads none explains the failure text alone.
+ */
+error_code?: string,
+/**
  * The approval the Run waits on, while it is undecided.
  */
 approval: string | null,

@@ -98,6 +98,18 @@ struct RunSpace {
     provider_task: tokio::task::JoinHandle<()>,
 }
 
+/// The Client session one command call carries.
+fn test_session() -> crate::identity::Session {
+    crate::identity::Session {
+        id: Id::new(),
+        kind: "test".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    }
+}
+
 impl RunSpace {
     async fn open() -> Self {
         let (base_url, provider_requests, provider_task) =
@@ -198,6 +210,62 @@ impl RunSpace {
         }
     }
 
+    /// Gives the Bot a Group Board and returns the Group.
+    async fn add_board(&self) -> Id {
+        let group = Id::new();
+        self.space
+            .record(
+                Id::new(),
+                "run-queue-resilience-board",
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(self.owner),
+                        json!({"group": group, "owner": self.owner, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(self.owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": self.bot},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        group
+    }
+
+    /// Creates one Task assigned to the Bot and wakes the Board's queue, as
+    /// the socket does.
+    async fn assign_task(&self, group: Id, text: &str) -> Id {
+        let mut sender = account(true);
+        sender.id = self.owner;
+        let outcome = crate::commands::execute(
+            &self.space.context(),
+            &sender,
+            &test_session(),
+            Id::new(),
+            CommandCall::TaskCreate {
+                group,
+                text: text.to_owned(),
+                assignee: Some(self.bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
+        .await
+        .expect("the Task is accepted");
+        for bot in &outcome.queued {
+            let deps = self.space.deps().clone();
+            deps.plane.runs.enqueue_deps(&deps, *bot);
+        }
+        serde_json::from_value(outcome.result["task"].clone()).expect("a Task identifier")
+    }
+
     /// Sends one User Message and wakes the Bot's queue as the socket does.
     async fn send(&self, text: &str) -> Id {
         self.send_with_mode(text, None).await
@@ -225,19 +293,11 @@ impl RunSpace {
     ) -> Id {
         let mut sender = account(true);
         sender.id = self.owner;
-        let session = crate::identity::Session {
-            id: Id::new(),
-            kind: "test".to_owned(),
-            name: String::new(),
-            created_at: 0,
-            last_seen: 0,
-            credential_source: None,
-        };
         let deps = self.space.deps().clone();
         let outcome = crate::commands::execute(
             &self.space.context(),
             &sender,
-            &session,
+            &test_session(),
             Id::new(),
             CommandCall::MessageSend(MessageSend {
                 chat: self.chat,
@@ -892,6 +952,180 @@ async fn a_truncated_reply_keeps_its_text_and_records_the_error_code() {
         json!("truncated"),
         "the end carries the stable failure code: {}",
         ended.data
+    );
+    // The projection keeps no column for the code: a cold read and the
+    // `run.show` answer still carry the class the failure sentence names.
+    assert_eq!(
+        finished.error_code.as_deref(),
+        Some("truncated"),
+        "a cold read resolves the class of the failure: {:?}",
+        finished.error
+    );
+    let mut owner = account(true);
+    owner.id = fixture.owner;
+    let shown = crate::commands::runs::run_show(&fixture.space.context(), &owner, run)
+        .await
+        .expect("the Run shows");
+    assert_eq!(shown.result["error_code"], json!("truncated"));
+    assert_eq!(shown.result["status"], json!("failed"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_the_model() {
+    use neha::record::RuleEffect;
+    use neha_record::state::RuleView;
+
+    let (base_url, provider_requests, provider_task) = tool_call_then_answer_provider().await;
+    let fixture =
+        RunSpace::open_with_provider(base_url, provider_requests.clone(), provider_task).await;
+    let computer = fixture.space.plane.state.read().unwrap().bots[&fixture.bot].computer;
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        state.rules.push(RuleView {
+            rule: Id::new(),
+            bot: fixture.bot,
+            user: fixture.owner,
+            effect: RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server: None,
+            skill: None,
+            script: None,
+            screen: false,
+            app_computer: None,
+            computer: Some(computer),
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+        });
+    }
+    let run = fixture.send("go").await;
+    let waiting = wait_run_status(&fixture.space, run, RunStatus::Waiting).await;
+    let approval = waiting.approval.expect("the shell call asks first");
+    let requests = provider_requests.load(Ordering::SeqCst);
+    let mut owner = account(true);
+    owner.id = fixture.owner;
+    // The pump parks after the resume took the Bot's execution place and
+    // before its execution starts, where a stop can land.
+    let (reached, release) = neha_bot::run::pause_resume_for_test(fixture.bot);
+    let outcome = crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &owner,
+        Id::new(),
+        format!("approve:{approval}"),
+        approval,
+        true,
+        false,
+        None,
+    )
+    .await
+    .expect("the approval is decided");
+    let deps = fixture.space.deps().clone();
+    for bot in &outcome.queued {
+        deps.plane.runs.enqueue_deps(&deps, *bot);
+    }
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump takes the execution place for the resume");
+
+    let stopped = crate::commands::runs::run_stop(
+        &fixture.space.context(),
+        &owner,
+        Id::new(),
+        format!("stop:{run}"),
+        run,
+    )
+    .await
+    .expect("the stop is accepted");
+    assert_eq!(stopped.result["status"], json!("cancelled"));
+    release.notify_one();
+
+    let ended = wait_run_terminal(&fixture.space, run).await;
+    assert_eq!(ended.status, RunStatus::Cancelled, "{ended:?}");
+    assert_eq!(
+        provider_requests.load(Ordering::SeqCst),
+        requests,
+        "a Run that ended before its resume never calls the Model"
+    );
+    let events = fixture
+        .space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().all(|event| {
+            !(event.kind == EventKind::ActionStarted && event.data["run"] == json!(run))
+        }),
+        "the Action the User approved never starts on a stopped Run"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_settles_its_scheduling_slot_so_the_board_claims_the_next_task() {
+    let fixture = RunSpace::open().await;
+    let group = fixture.add_board().await;
+    // The first Task's Run waits behind the start pause while the second
+    // Task is created: the Bot is busy, so that Task stays ready.
+    let (reached, release) = neha_bot::run::pause_start_for_test(fixture.bot);
+    fixture
+        .space
+        .plane
+        .runs
+        .fail_execution_after_start_for_test(fixture.bot, 1);
+    let first = fixture.assign_task(group, "first").await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump takes the first Task's Run");
+    let second = fixture.assign_task(group, "second").await;
+    let reader = fixture.space.plane.store.reader();
+    let first_run = reader
+        .task_by_id(first)
+        .await
+        .unwrap()
+        .expect("the first Task")
+        .active_run
+        .expect("the first Task is claimed");
+    assert_eq!(
+        reader
+            .task_by_id(second)
+            .await
+            .unwrap()
+            .expect("the second Task")
+            .state,
+        neha::record::TaskState::Ready,
+        "a busy Bot leaves the next Task ready"
+    );
+    release.notify_one();
+    let failed = wait_run_terminal(&fixture.space, first_run).await;
+    assert_eq!(failed.status, RunStatus::Failed, "{failed:?}");
+
+    // The failed Run settled like any other: its settlement claims the Task
+    // the freed Bot can work, with no other wake.
+    let second_run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(run) = reader
+                .task_by_id(second)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|task| task.active_run)
+            {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the failed Run's settlement claims the ready Task");
+    let done = wait_run_terminal(&fixture.space, second_run).await;
+    assert_eq!(
+        done.status,
+        RunStatus::Succeeded,
+        "the next Task's Run answers: {done:?}"
     );
     fixture.shutdown().await;
 }

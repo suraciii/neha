@@ -347,6 +347,7 @@ mod tests {
                 usage: None,
                 usage_seq: neha::seq::Seq::ZERO,
                 error: None,
+                error_code: None,
                 approval: None,
                 vault_request: None,
                 question: None,

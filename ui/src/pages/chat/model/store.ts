@@ -489,7 +489,9 @@ export function forgetRunAttention(
     }
     for (const id of approvals) delete draft.attention.approvals[id];
     for (const [id, question] of Object.entries(draft.questions)) {
-      if (ended.has(question.run)) delete draft.attention.questions[id];
+      if (!ended.has(question.run)) continue;
+      delete draft.attention.questions[id];
+      if (!question.decision) question.closed = true;
     }
     for (const [id, request] of Object.entries(draft.requests)) {
       if (ended.has(request.run)) delete draft.attention.requests[id];

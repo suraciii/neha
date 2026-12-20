@@ -71,7 +71,7 @@ export interface RunDeps {
   // Stamps one activity with its Run's start clock and Subagent key nodes.
   attachRunState?: (activity: RunActivity) => RunActivity;
   // Notes a live Run's start time before its activity exists.
-  noteStartedAt?: (run: string, at: string) => void;
+  noteStartedAt?: (run: string, at: string, overwrite?: boolean) => void;
   // The start time already held for one Run, when the page saw it start.
   startedAtOf?: (run: string) => string | null;
   setActivity: Setter<RunActivity | null>;
@@ -98,6 +98,13 @@ export interface RunDeps {
 }
 
 export function createRunRuntime(deps: RunDeps) {
+  // The failure class is an optional field on the wire's RunView. Read it
+  // narrowly so an older Space and a newer one both answer safely.
+  function viewErrorCode(view: RunView): string | null {
+    const code = (view as RunView & { error_code?: string | null }).error_code;
+    return typeof code === "string" ? code : null;
+  }
+
   // The Run the Chat on screen follows, and the step the page last saw it in.
   let followed: { run: string; step: RunStep } | null = null;
   // The Run the page expects to follow, from the last word it has about the
@@ -309,6 +316,7 @@ export function createRunRuntime(deps: RunDeps) {
     // Question: a Run resumed after a minute of reading its card starts again
     // from the resume instead of showing the whole wait as thinking.
     const resumedAt = new Date().toISOString();
+    deps.noteStartedAt?.(run, resumedAt, true);
     const restamp = (current: RunActivity | null): RunActivity | null =>
       current && current.run === run ? { ...current, startedAt: resumedAt } : current;
     deps.setActivity(restamp);
@@ -450,7 +458,12 @@ export function createRunRuntime(deps: RunDeps) {
     if (view.status === "queued") advanceRun(view.id, "queued", view.position);
     else if (view.status === "running") advanceRun(view.id, "running");
     else if (view.status === "waiting") advanceRun(view.id, "waiting");
-    else finishFollowing(view.id, outcomeOf(view.status, view.error), adopted.usage);
+    else
+      finishFollowing(
+        view.id,
+        outcomeOf(view.status, view.error, viewErrorCode(view)),
+        adopted.usage,
+      );
     // A reopened Chat shows what the Run already did: its recorded steps and
     // actions, which the events of a Run the page never saw cannot tell. A Run
     // that answered leaves its reply in the stream instead.
@@ -467,6 +480,7 @@ export function createRunRuntime(deps: RunDeps) {
     if (deps.isBackgroundRun(view.id) || view.subagent) return;
     const steps = view.steps ?? [];
     const usage = adopted.usage;
+    const errorCode = view.status === "failed" ? viewErrorCode(view) : null;
     const actions = (view.actions ?? []).map((action) => {
       // A reopened Chat's run_show can carry each action's arguments, so the
       // same safe intent the live event derives is available before any
@@ -520,6 +534,7 @@ export function createRunRuntime(deps: RunDeps) {
       steps.length === 0 &&
       actions.length === 0 &&
       !error &&
+      !errorCode &&
       plan.length === 0 &&
       !stopped &&
       !hasUsage(usage)
@@ -554,7 +569,9 @@ export function createRunRuntime(deps: RunDeps) {
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
-        ...(view.status === "failed" ? { failed: true } : {}),
+        ...(view.status === "failed"
+          ? { failed: true, errorCode: errorCode ?? mine?.errorCode ?? null }
+          : {}),
         usage: deps.runUsage.restore(adopted, mine?.usage ?? null),
         stopped,
         ...(mine?.startedAt ? { startedAt: mine.startedAt } : {}),

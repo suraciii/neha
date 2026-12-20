@@ -35,7 +35,7 @@ use calls::{StepCall, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
     KEPT_TOOL_RESULTS, chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system,
-    input_budget, message_chars, prune_for_budget, retain_tokens,
+    input_budget, message_chars, prune_for_budget, retain_tokens, wire_max_output,
 };
 #[cfg(test)]
 use request::final_reply;
@@ -739,6 +739,11 @@ pub trait Recorder {
     /// has no span a summary can replace, so the loop sends the request it
     /// would have sent.
     ///
+    /// `mode` names which of the Run's two compaction slots the call spends:
+    /// the pressure compaction at the context threshold or the passive
+    /// recovery from a Provider's context-too-large refusal. The loop checks
+    /// each slot on its own, so a pressure attempt never blocks recovery.
+    ///
     /// `retain_tokens` is the recent-history budget the compaction keeps raw:
     /// pressure compaction keeps the input budget's retention share, while
     /// recovering from a Provider's context-too-large refusal passes zero so
@@ -748,6 +753,7 @@ pub trait Recorder {
         step: u32,
         messages: &[Message],
         tools: &[ToolSpec],
+        mode: CompactionMode,
         retain_tokens: u32,
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
 
@@ -778,6 +784,17 @@ pub trait Recorder {
     fn budget_exceeded(&mut self) -> impl Future<Output = Option<BudgetExceeded>> + Send {
         std::future::ready(None)
     }
+}
+
+/// Which of a Run's two compaction slots one compaction call spends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactionMode {
+    /// Proactive pressure compaction at the context threshold, retaining a
+    /// recent tail of the history raw.
+    Pressure,
+    /// Passive recovery after a Provider refused the request as too large;
+    /// the compaction retains no tail so the retry can shrink enough.
+    Overflow,
 }
 
 /// What one compaction replaces in the loop's projection.
@@ -1013,8 +1030,11 @@ where
     // prefix its request covered: the estimate then counts only what a later
     // request added. A compaction replaces the projection and drops it.
     let mut anchor: Option<Anchor> = None;
-    // A run compacts at most once, whichever path asks for it.
+    // Each of a run's two compaction slots is spent at most once: the
+    // pressure compaction at the threshold and the passive recovery from a
+    // Provider's context-too-large refusal. One never spends the other.
     let mut compacted = false;
+    let mut overflow_compacted = false;
     // A run that resumes after a User held its screen observes the screen
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
@@ -1064,6 +1084,7 @@ where
                     usage: &mut usage,
                     anchor: &mut anchor,
                     compacted: &mut compacted,
+                    overflow_compacted: &mut overflow_compacted,
                     continuation: &mut continuation,
                 };
                 match request_step(runtime, model, recorder, config, state).await? {

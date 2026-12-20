@@ -119,6 +119,39 @@ pub fn close_pending_question_draft(state: &State, run_id: Id) -> Option<EventDr
     )
 }
 
+/// Records one `ActionFinished` with status `unknown` for every Action the
+/// Run started and never finished.
+///
+/// A stop or a failure can land while an Action runs, and the record must
+/// not leave a started Action without a recorded end. The Actions are read
+/// from Hot state, which holds the Run's live execution body.
+pub fn unfinished_action_drafts(state: &State, run: &RunView) -> Vec<EventDraft> {
+    state.runs.get(&run.id).map_or_else(Vec::new, |view| {
+        view.actions
+            .iter()
+            .filter(|action| !action.finished)
+            .map(|action| {
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(run.bot),
+                    json!({
+                        "run": run.id,
+                        "step": action.step,
+                        "action": action.id,
+                        "tool": action.tool,
+                        "status": neha::record::ActionStatus::Unknown,
+                        "output": "",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": null,
+                    }),
+                )
+                .acting(run.acting)
+            })
+            .collect()
+    })
+}
+
 /// Records one Run's stopped end and the Actions it left unfinished, using a
 /// SQL-fetched Approval row when `State::approvals` is cold.
 pub fn stop_run_drafts_with(
@@ -133,31 +166,7 @@ pub fn stop_run_drafts_with(
     if let Some(expired) = close_pending_question_draft(state, run.id) {
         drafts.push(expired);
     }
-    if let Some(view) = state.runs.get(&run.id) {
-        drafts.extend(
-            view.actions
-                .iter()
-                .filter(|action| !action.finished)
-                .map(|action| {
-                    EventDraft::new(
-                        EventKind::ActionFinished,
-                        Author::Bot(run.bot),
-                        json!({
-                            "run": run.id,
-                            "step": action.step,
-                            "action": action.id,
-                            "tool": action.tool,
-                            "status": neha::record::ActionStatus::Unknown,
-                            "output": "",
-                            "truncated": false,
-                            "omitted_bytes": 0,
-                            "error": null,
-                        }),
-                    )
-                    .acting(run.acting)
-                }),
-        );
-    }
+    drafts.extend(unfinished_action_drafts(state, run));
     let tainted = run
         .tainted
         .or_else(|| crate::run::auto_review::known_run_tainted(state, run));

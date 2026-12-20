@@ -55,6 +55,7 @@ fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state
         usage: None,
         usage_seq: neha::seq::Seq::ZERO,
         error: None,
+        error_code: None,
         approval: None,
         vault_request: None,
         question: None,

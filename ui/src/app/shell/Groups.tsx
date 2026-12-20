@@ -9,8 +9,9 @@ import type {
   Preview,
   User,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computers";
+import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
@@ -78,7 +79,13 @@ export function GroupRow(props: GroupRowProps) {
   const preview = () => {
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
-      if (recorded.text) return plainPreview(recorded.text);
+      if (recorded.text) {
+        if (locale() === "zh-CN") {
+          const code = failureCodeOf(undefined, recorded.text);
+          if (code !== null) return plainPreview(t(failureKey(code)));
+        }
+        return plainPreview(recorded.text);
+      }
       if (recorded.card) return t("roster.app");
       if (recorded.file) return t("roster.file");
       return t("group.empty.preview");

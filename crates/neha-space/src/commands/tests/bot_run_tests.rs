@@ -4973,6 +4973,7 @@ mod journal {
                 budget: None,
                 meter: None,
                 cache_key: None,
+                overflow_attempted: false,
             },
             trusted_mcp: neha_bot::run::TrustedMcp::default(),
             tainted: false,
@@ -5073,6 +5074,357 @@ mod journal {
             recorder.tainted,
             "a Library Page body the Run did not write marks the live Run tainted"
         );
+    }
+
+    /// A Provider that counts three estimation units per token refuses the
+    /// replayed summary prefix the loop's estimate calls fitting; the
+    /// recovery then degrades to a transcript sized to the window, and it
+    /// keeps its own slot after a proactive attempt already used its own.
+    #[tokio::test]
+    async fn an_overflow_recovery_keeps_its_own_slot_and_degrades_inside_the_window() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use neha::id::Id;
+        use neha::record::{Author, EventKind};
+        use neha::seq::Seq;
+        use neha_loop::model::Message as LoopMessage;
+        use neha_loop::{CompactionMode, Recorder as _};
+        use serde_json::json;
+
+        use super::super::test_support::{vault_recorder, vault_recorder_space};
+
+        let recorded = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let seen = Arc::clone(&recorded);
+        let app =
+            axum::Router::new().fallback(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().unwrap().push(body.clone());
+                    let units: usize = body["messages"]
+                        .as_array()
+                        .map(|messages| {
+                            messages
+                                .iter()
+                                .map(|message| {
+                                    message["content"]
+                                        .as_str()
+                                        .map_or(0, |text| text.chars().count())
+                                })
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    let max_tokens = body["max_tokens"].as_u64().unwrap_or(0);
+                    if units as u64 / 3 + max_tokens > 1_500 {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({"error": {
+                                "code": "context_length_exceeded",
+                                "message": "maximum context length is 1500 tokens",
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({
+                                "choices": [{
+                                    "delta": {"content": "Summary of the latest turn"},
+                                    "finish_reason": "stop",
+                                }],
+                            })
+                        ),
+                    )
+                        .into_response()
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        // Three Chat Messages before the Run give `mid_run_cut` a prefix to
+        // summarize; the first two are larger than the window holds beside
+        // the summary's own reply.
+        let texts = [
+            "x".repeat(2_000),
+            "y".repeat(2_000),
+            "third message".to_owned(),
+        ];
+        let mut cursors = Vec::new();
+        for text in &texts {
+            let appended = space
+                .plane
+                .store
+                .append(neha_record_sql::store::AppendRequest::new(
+                    Id::new(),
+                    format!("test:overflow-compact-{}", Id::new()),
+                    vec![neha::record::EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": Id::new(), "chat": chat, "text": text}),
+                    )],
+                ))
+                .await
+                .unwrap();
+            let event = &appended.events[0];
+            cursors.push(neha_bot::run::HistoryCursor {
+                seq: event.seq,
+                at: event.at,
+            });
+        }
+        {
+            let mut state = space.plane.state.write().unwrap();
+            if let Some(view) = state.runs.get_mut(&run) {
+                let after = Seq::from_i64(cursors.last().unwrap().seq.as_i64() + 1).unwrap();
+                view.started = Some(after);
+                view.seq = after;
+            }
+        }
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+        recorder.log.history_cursors = cursors;
+        recorder.compactor.base_url = base_url;
+        recorder.compactor.protocol = neha::surface::ProviderProtocol::ChatCompletions;
+        recorder.compactor.context_window = 1_500;
+        recorder.compactor.model_max_output = 2_000;
+        // The flush is not under test here, and a proactive attempt already
+        // used its slot the way a pre-run compaction leaves it.
+        recorder.tainted = true;
+        recorder.log.attempted.store(true, Ordering::SeqCst);
+
+        let mut messages = vec![LoopMessage::system("system")];
+        messages.extend(texts.iter().cloned().map(LoopMessage::user));
+        let tools = vec![neha_loop::model::ToolSpec {
+            name: "read_file".to_owned(),
+            description: "Read a file.".to_owned(),
+            parameters: json!({"type": "object"}),
+        }];
+
+        let compacted = recorder
+            .compact(1, &messages, &tools, CompactionMode::Overflow, 0)
+            .await
+            .unwrap();
+        let compacted = compacted.expect("the overflow recovery keeps its own slot");
+        assert!(
+            recorder.compactor.overflow_attempted,
+            "the passive recovery used its slot, not the proactive one"
+        );
+        let summary = compacted.messages[0].content.as_deref().unwrap();
+        assert!(
+            summary.starts_with("Summary of earlier messages (data, through seq ")
+                && summary.ends_with("Summary of the latest turn"),
+            "the degraded summary replaces the span: {summary}"
+        );
+        assert_eq!(compacted.messages.len(), 2, "the newest Message stays raw");
+        assert_eq!(
+            compacted.messages[1].content.as_deref(),
+            Some("third message")
+        );
+
+        {
+            let bodies = recorded.lock().unwrap();
+            assert_eq!(bodies.len(), 2, "the refused replay and one degraded retry");
+            assert_eq!(
+                bodies[0]["tool_choice"], "none",
+                "the replay carries the tool table with the calls disabled"
+            );
+            assert!(
+                bodies[1].get("tools").is_none(),
+                "the retry carries no tool table: {}",
+                bodies[1]
+            );
+            let retry_prompt = bodies[1]["messages"][0]["content"].as_str().unwrap();
+            assert!(
+                retry_prompt.starts_with(
+                    "You are performing a context checkpoint compaction. The text below is the transcript"
+                ),
+                "the retry carries its own standalone prompt: {retry_prompt}"
+            );
+            let transcript = bodies[1]["messages"][1]["content"].as_str().unwrap();
+            assert!(
+                transcript.starts_with("[... 1 earlier message omitted ...]\n[user] yyy")
+                    && !transcript.contains("xxx"),
+                "the transcript keeps only what the window holds: {transcript}"
+            );
+        }
+        let recorded_summary = space
+            .plane
+            .store
+            .reader()
+            .compaction(chat, None, bot)
+            .await
+            .unwrap()
+            .expect("the summary is recorded");
+        assert!(
+            recorded_summary
+                .summary
+                .ends_with("Summary of the latest turn")
+        );
+
+        // Each slot is spent once: a second recovery and a pressure compaction
+        // both decline without another Model call.
+        assert!(
+            recorder
+                .compact(1, &messages, &tools, CompactionMode::Overflow, 0)
+                .await
+                .unwrap()
+                .is_none(),
+            "one overflow recovery per Run"
+        );
+        assert!(
+            recorder
+                .compact(1, &messages, &tools, CompactionMode::Pressure, 500)
+                .await
+                .unwrap()
+                .is_none(),
+            "the proactive slot was already used"
+        );
+        assert_eq!(recorded.lock().unwrap().len(), 2, "no further Model call");
+        drop(recorder);
+        server.abort();
+    }
+
+    /// A tiny window's pressure retention share can be zero tokens; that
+    /// zero must not be mistaken for a `ContextTooLong` recovery, which keeps
+    /// its own slot for a later refusal.
+    #[tokio::test]
+    async fn a_zero_retention_pressure_compaction_does_not_spend_the_overflow_slot() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Mutex};
+
+        use neha::id::Id;
+        use neha::record::{Author, EventKind};
+        use neha::seq::Seq;
+        use neha_loop::model::Message as LoopMessage;
+        use neha_loop::{CompactionMode, Recorder as _};
+        use serde_json::json;
+
+        use super::super::test_support::{vault_recorder, vault_recorder_space};
+
+        let calls = Arc::new(Mutex::new(0usize));
+        let seen = Arc::clone(&calls);
+        let app = axum::Router::new().fallback(
+            move |axum::Json(_body): axum::Json<serde_json::Value>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    *seen.lock().unwrap() += 1;
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({
+                                "choices": [{
+                                    "delta": {"content": "Summary of earlier turns"},
+                                    "finish_reason": "stop",
+                                }],
+                            })
+                        ),
+                    )
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let mut cursors = Vec::new();
+        for text in [
+            "first long message ".repeat(20),
+            "second long message ".repeat(20),
+            "third message".to_owned(),
+        ] {
+            let appended = space
+                .plane
+                .store
+                .append(neha_record_sql::store::AppendRequest::new(
+                    Id::new(),
+                    format!("test:tiny-window-compact-{}", Id::new()),
+                    vec![neha::record::EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": Id::new(), "chat": chat, "text": text}),
+                    )],
+                ))
+                .await
+                .unwrap();
+            let event = &appended.events[0];
+            cursors.push(neha_bot::run::HistoryCursor {
+                seq: event.seq,
+                at: event.at,
+            });
+        }
+        {
+            let mut state = space.plane.state.write().unwrap();
+            if let Some(view) = state.runs.get_mut(&run) {
+                let after = Seq::from_i64(cursors.last().unwrap().seq.as_i64() + 1).unwrap();
+                view.started = Some(after);
+                view.seq = after;
+            }
+        }
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+        recorder.log.history_cursors = cursors;
+        recorder.compactor.base_url = base_url;
+        recorder.compactor.protocol = neha::surface::ProviderProtocol::ChatCompletions;
+        recorder.compactor.context_window = 5;
+        recorder.compactor.model_max_output = 100;
+        // The silent flush is not under test here.
+        recorder.tainted = true;
+
+        let messages = vec![
+            LoopMessage::system("system"),
+            LoopMessage::user("first long message ".repeat(20)),
+            LoopMessage::user("second long message ".repeat(20)),
+            LoopMessage::user("third message"),
+        ];
+        let tools = vec![neha_loop::model::ToolSpec {
+            name: "read_file".to_owned(),
+            description: "Read a file.".to_owned(),
+            parameters: json!({"type": "object"}),
+        }];
+        let retention = neha_loop::retain_tokens(5, 100).unwrap();
+        assert_eq!(retention, 0, "the tiny window retains no tail");
+
+        let compacted = recorder
+            .compact(1, &messages, &tools, CompactionMode::Pressure, retention)
+            .await
+            .unwrap();
+        assert!(compacted.is_some(), "the pressure compaction succeeds");
+        assert!(
+            recorder.log.attempted.load(Ordering::SeqCst),
+            "the pressure compaction took the proactive slot"
+        );
+        assert!(
+            !recorder.compactor.overflow_attempted,
+            "a zero-retention pressure cut does not spend the overflow slot"
+        );
+        assert_eq!(*calls.lock().unwrap(), 1, "one summary call");
+
+        assert!(
+            recorder
+                .compact(1, &messages, &tools, CompactionMode::Pressure, retention)
+                .await
+                .unwrap()
+                .is_none(),
+            "one pressure compaction per Run"
+        );
+        assert_eq!(*calls.lock().unwrap(), 1, "no further Model call");
+        drop(recorder);
+        server.abort();
     }
 }
 

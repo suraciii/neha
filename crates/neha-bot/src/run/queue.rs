@@ -1736,6 +1736,37 @@ async fn pause_before_start(bot: Id) {
     }
 }
 
+/// A test seam: when a test pauses a Bot, its pump waits after a resume took
+/// the Bot's execution place and before its execution starts, so a stop can
+/// land between them deterministically.
+#[cfg(feature = "test-support")]
+static RESUME_PAUSES: Mutex<Option<HashMap<Id, StartPause>>> = Mutex::new(None);
+
+/// Installs a pause for one Bot's next resume, between its execution place
+/// and its execution; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub fn pause_resume_for_test(bot: Id) -> StartPause {
+    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut pauses = RESUME_PAUSES.lock().expect("resume pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(bot, pause.clone());
+
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_before_resume(bot: Id) {
+    let pause = RESUME_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// A test seam: when a test pauses a Bot, its pump waits before taking the
 /// Bot's admit lock, so commands that take the same lock are still admitted
 /// and recorded while the pump waits.
@@ -2657,7 +2688,7 @@ impl PumpTurn<'_> {
         // The Run the pump is about to continue holds the Bot's one execution
         // place; a send that steers now joins this Run and not the sibling
         // whose approval merely made it Running.
-        let active_run = {
+        let (active_run, _cancel_hold, cancel) = {
             let _gate = deps.plane.runs.gate(bot).await;
             // The gate can wait behind a command; the target may have left
             // while it was held. Check once more before this Run takes the
@@ -2686,11 +2717,16 @@ impl PumpTurn<'_> {
             if !still_startable {
                 return PumpFlow::Continue;
             }
+            // The cancellation channel exists while the gate is still held.
+            // A stop records the Run's end under this gate and signals the
+            // channel right after, so a stop that lands as the gate opens
+            // reaches this resume instead of finding no channel to signal.
+            let (cancel_hold, cancel) = deps.plane.runs.hold_cancel(run.id);
             let active_run = deps.plane.runs.set_active_guarded(bot, lane, run.id);
             if recovering && let Ok(mut state) = deps.plane.state.write() {
                 state.clear_recovered(run.id);
             }
-            active_run
+            (active_run, cancel_hold, cancel)
         };
         // Only a recovering resume has already cleared its recovery marker and
         // made strictly monotonic progress; a plain `Resumable` wait has not
@@ -2718,27 +2754,16 @@ impl PumpTurn<'_> {
                 "a run resumed"
             );
         });
-        // The resume's future holds a finished Run's record reads; boxing it
-        // keeps the pump's poll frame small.
-        // The stop command records a Run's end and then signals this channel:
-        // the execution below observes it and leaves the lane instead of
-        // waiting out its Model or Action.
-        let (_cancel_hold, _cancel) = deps.plane.runs.hold_cancel(run.id);
-        let outcome = {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(error) = take_execution_failure(bot) {
-                Err(error)
-            } else {
-                Box::pin(deps.plane.executor.resume_run(deps, &run, recovering))
-                    .instrument(run_span.clone())
-                    .await
-            }
-            #[cfg(not(any(test, feature = "test-support")))]
-            {
-                Box::pin(deps.plane.executor.resume_run(deps, &run, recovering))
-                    .instrument(run_span.clone())
-                    .await
-            }
+        // A stop that recorded the end before the execution started left the
+        // Run nothing to do: starting it would only wait out work the User
+        // stopped. The channel the gate block took is signalled after that
+        // end is recorded, and the record itself is the authority.
+        #[cfg(feature = "test-support")]
+        pause_before_resume(bot).await;
+        let outcome = if run_ended_before_execution(deps, run.id, &cancel) {
+            Ok(crate::run::Finished::Cancelled)
+        } else {
+            resume_outcome(deps, bot, &run, recovering, &run_span).await
         };
         self.settle_finished_run(&run, started_at, &run_span, true, outcome, active_run)
             .await
@@ -3216,14 +3241,25 @@ impl PumpTurn<'_> {
                 // A failed execution must not leave the Run `Running` until
                 // the stale sweep: record its terminal failure first, then let
                 // the queue move on to the work behind it.
-                if !fail_execution_error_retrying(deps, run, &error, self.stop, self.wake).await {
-                    return PumpFlow::Return;
-                }
+                let recorded =
+                    fail_execution_error_retrying(deps, run, &error, self.stop, self.wake).await;
                 if lane != Lane::Main {
+                    // This lane gave up its execution place whether or not
+                    // the failure reached the record: the parent that waits
+                    // on this Subagent and the siblings queued behind its
+                    // slot must not wait for a wake that never comes.
                     deps.plane.runs.wake_main(deps, bot);
                     deps.plane
                         .runs
                         .wake_queued_subagents(deps, bot, run.subagent);
+                }
+                if !recorded {
+                    return PumpFlow::Return;
+                }
+                if lane == Lane::Main {
+                    // The settled Run released the container's scheduling
+                    // slot, as any other settled Run does.
+                    schedule_after_settlement(deps, run.chat).await;
                 }
                 self.retry_backoff.reset();
                 return PumpFlow::Continue;
@@ -3249,6 +3285,43 @@ impl PumpTurn<'_> {
         self.retry_backoff.reset();
         PumpFlow::Continue
     }
+}
+
+/// Whether a Run's end was recorded while the pump was about to continue it.
+///
+/// A stop records the end under the Bot's gate and then signals the Run's
+/// cancellation channel. Either fact means the Run already ended, and a
+/// resume that started now would only wait out work the User stopped.
+fn run_ended_before_execution(deps: &RunDeps, run: Id, cancel: &RunCancel) -> bool {
+    cancel.is_cancelled()
+        || !deps.plane.state.read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status.is_active())
+        })
+}
+
+/// Runs one resumed Run's execution, or the failure a test injected for it.
+///
+/// The resume's future holds a finished Run's record reads; boxing it keeps
+/// the pump's poll frame small.
+async fn resume_outcome(
+    deps: &RunDeps,
+    bot: Id,
+    run: &RunView,
+    recovering: bool,
+    run_span: &tracing::Span,
+) -> Result<crate::run::Finished, BotError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(error) = take_execution_failure(bot) {
+        return Err(error);
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = bot;
+    Box::pin(deps.plane.executor.resume_run(deps, run, recovering))
+        .instrument(run_span.clone())
+        .await
 }
 
 /// Records the end of a run, with the usage the record now holds.

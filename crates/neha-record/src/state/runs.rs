@@ -116,6 +116,7 @@ where
             usage: Some(Usage::default()),
             usage_seq: Seq::ZERO,
             error: None,
+            error_code: None,
             approval: None,
             vault_request: None,
             question: None,
@@ -232,6 +233,7 @@ where
                 usage: Some(Usage::default()),
                 usage_seq: Seq::ZERO,
                 error: None,
+                error_code: None,
                 approval: None,
                 vault_request: None,
                 question: None,
@@ -369,6 +371,7 @@ where
     run.finished_at = Some(event.at);
     let error = data.error.clone();
     run.error = data.error;
+    run.error_code = recorded_error_code(data.error_code.as_deref(), error.as_deref());
     // A finished run never resumes, so its live decision binding
     // and the screenshots it never finished are dead weight.
     state.remove_run_decision(&data.run);
@@ -405,13 +408,14 @@ where
     // A finished Run leaves Hot state: close its pending Questions and move
     // every Question of the Run into the cold snapshot, where the historical
     // rows SQL already wrote take over. A repeated end never reaches here.
-    // A cancelled Run may have expired its pending Question first in the same
-    // stop batch; that Question is still closed now because its Run ended.
-    let cancelled = data.status == RunStatus::Cancelled;
+    // A Run that a stop or a failure ended may have expired its pending
+    // Question first in the same batch; that Question is still closed now
+    // because its Run ended.
+    let ended_early = matches!(data.status, RunStatus::Cancelled | RunStatus::Failed);
     state.update_questions_where(
         |_, question| {
             question.run == data.run
-                && (question.pending() || (cancelled && question.expired && !question.closed))
+                && (question.pending() || (ended_early && question.expired && !question.closed))
         },
         |_, question| question.closed = true,
     );
@@ -429,6 +433,235 @@ where
     };
     retire_terminal_run(state, cold, data.run, finished_run);
     Ok(())
+}
+
+/// The failure class one Run end records.
+///
+/// The class the end itself carries wins. A record written before the end
+/// carried one keeps only its failure text, so the fixed sentence an older
+/// version wrote for the class names it instead. A cold read keeps no column
+/// for the class and resolves the same text, so a Run reads alike from Hot
+/// state, from a replay, and from the record.
+pub fn recorded_error_code(code: Option<&str>, error: Option<&str>) -> Option<String> {
+    code.map(str::to_owned)
+        .or_else(|| legacy_error_code(error?).map(str::to_owned))
+}
+
+/// The failure class of the fixed sentence an older version wrote for it.
+///
+/// Before a Run's end carried its failure class, a failed Run kept only the
+/// English text the Space wrote. The Space writes every class as one fixed
+/// sentence, with numbers, dates, amounts, a transport kind, or a Model name
+/// in fixed positions, so a whole-sentence match names the class of such a
+/// record. Text that merely quotes a failure phrase inside other wording is
+/// none of these sentences and names nothing.
+pub fn legacy_error_code(error: &str) -> Option<&'static str> {
+    let text = error.strip_prefix("I could not answer: ").unwrap_or(error);
+    match text {
+        // A final empty reply is the end's own text; every other Model
+        // failure reached the loop as a Model error.
+        "The Model returned an empty reply." | "the Model returned an empty reply" => {
+            Some("empty_reply")
+        }
+        "the Provider cut the reply at its output limit" => Some("truncated"),
+        "the Provider filtered the reply" => Some("filtered"),
+        "the Provider closed the stream before the reply was complete" => Some("stream_ended"),
+        "the request is larger than the Model's context" => Some("context_too_long"),
+        "the Provider's reply did not fit the protocol"
+        | "the Deployment's hosted Model service is temporarily unavailable; ask your Deployment Operator to check upstream status" => {
+            Some("provider_unavailable")
+        }
+        _ if FIXED_QUOTA_REFUSALS.contains(&text) => Some("quota_exceeded"),
+        _ => legacy_template_code(text),
+    }
+}
+
+/// The class of a failure sentence that keeps a status, a transport kind, a
+/// message, a count, a duration, an amount, a date, or a Model name in a
+/// fixed position.
+fn legacy_template_code(text: &str) -> Option<&'static str> {
+    let http_status = |lead: &str| text.strip_prefix(lead).is_some_and(status_detail);
+    [
+        ("the Provider rate-limited the call (HTTP ", "rate_limited"),
+        ("the Provider rejected the credential (HTTP ", "auth_failed"),
+        (
+            "the Provider rejected the request (HTTP ",
+            "request_rejected",
+        ),
+        ("the Provider failed (HTTP ", "provider_unavailable"),
+    ]
+    .into_iter()
+    .find(|(lead, _)| http_status(lead))
+    .map(|(_, code)| code)
+    .or_else(|| provider_unavailable(text))
+    .or_else(|| budget_exceeded(text).then_some("budget_exceeded"))
+    .or_else(|| quota_exceeded(text).then_some("quota_exceeded"))
+}
+
+/// Whether a Provider transport or stream failure wrote the text.
+fn provider_unavailable(text: &str) -> Option<&'static str> {
+    let transport = text
+        .strip_prefix("the Provider could not be reached (")
+        .and_then(|rest| rest.split_once("): "))
+        .is_some_and(|(kind, detail)| TRANSPORT_KINDS.contains(&kind) && !detail.is_empty());
+    let stream = text
+        .strip_prefix("the Provider reported an error: ")
+        .is_some_and(|message| !message.is_empty());
+    (transport || stream).then_some("provider_unavailable")
+}
+
+/// The transport kinds a Provider failure sentence names.
+const TRANSPORT_KINDS: [&str; 7] = [
+    "dns",
+    "connection_refused",
+    "tls",
+    "timeout",
+    "policy",
+    "stream",
+    "other",
+];
+
+/// The quota refusals the Space writes with no varying part.
+const FIXED_QUOTA_REFUSALS: [&str; 3] = [
+    "this Space's Deployment hosted Model access is suspended by the Operator; \
+     switch to a Space or Personal Model or contact your Operator",
+    "Deployment hosted Models are paused by the Operator; \
+     switch to a Space or Personal Model or try again later",
+    "cannot verify Space spending quota right now; please try again",
+];
+
+/// Whether a Provider failure sentence continues `({status}): {detail}` with
+/// a numeric status and a non-empty detail to its end.
+fn status_detail(rest: &str) -> bool {
+    let Some((status, detail)) = rest.split_once("): ") else {
+        return false;
+    };
+    !status.is_empty() && status.bytes().all(|byte| byte.is_ascii_digit()) && !detail.is_empty()
+}
+
+/// Whether the text is the sentence a Run budget wrote when it stopped the Run.
+fn budget_exceeded(text: &str) -> bool {
+    const STOPPED: &str = "I stopped this run at its next safe point because it reached its ";
+    let Some(rest) = text.strip_prefix(STOPPED) else {
+        return false;
+    };
+    if let Some(rest) = rest.strip_prefix("Action limit: actions used: ") {
+        let Some((used, rest)) = take_digits(rest) else {
+            return false;
+        };
+        if has_leading_zero(used) {
+            return false;
+        }
+        let Some(rest) = rest.strip_prefix(" (limit: ") else {
+            return false;
+        };
+        let Some((limit, rest)) = take_digits(rest) else {
+            return false;
+        };
+        return rest == ")." && !has_leading_zero(limit);
+    }
+    let Some(rest) = rest.strip_prefix("wall-clock limit: ") else {
+        return false;
+    };
+    let Some(rest) = take_duration(rest) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(" elapsed (limit: ") else {
+        return false;
+    };
+    take_duration(rest).is_some_and(|rest| rest == ").")
+}
+
+/// Whether a quota refusal wrote the text.
+fn quota_exceeded(text: &str) -> bool {
+    const OWNER_ADMIN: &str =
+        "; ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const MEMBER_ADMIN: &str =
+        "; ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
+    const OPERATOR: &str =
+        "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    const UNPRICED: &str = "\" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models";
+    if let Some(rest) = text.strip_prefix("your monthly Space Model spending limit is reached (") {
+        let rest = take_money(rest)
+            .and_then(|rest| rest.strip_prefix(" / "))
+            .and_then(take_money)
+            .and_then(|rest| rest.strip_prefix(", resets "));
+        return rest
+            .and_then(take_date)
+            .is_some_and(|rest| rest.strip_prefix(')') == Some(OWNER_ADMIN));
+    }
+    if let Some(rest) =
+        text.strip_prefix("the monthly Space Model spending limit was reached (resets ")
+    {
+        return take_date(rest).is_some_and(|rest| rest.strip_prefix(')') == Some(MEMBER_ADMIN));
+    }
+    if let Some(rest) =
+        text.strip_prefix("this Space enforces monthly spending limits, and Model \"")
+    {
+        let Some((name, tail)) = rest.split_once(UNPRICED) else {
+            return false;
+        };
+        return !name.is_empty() && !name.contains('"') && tail.is_empty();
+    }
+    if let Some(rest) =
+        text.strip_prefix("this Space's Deployment hosted Model credit is exhausted (")
+    {
+        return take_money(rest)
+            .and_then(|rest| rest.strip_prefix(" / "))
+            .and_then(take_money)
+            == Some(OPERATOR);
+    }
+    false
+}
+
+/// Splits the leading ASCII digits of a sentence from the rest of it.
+fn take_digits(text: &str) -> Option<(&str, &str)> {
+    let end = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    (end > 0).then(|| (&text[..end], &text[end..]))
+}
+
+/// Whether a count the Space writes carries a leading zero it never prints.
+fn has_leading_zero(digits: &str) -> bool {
+    digits.len() > 1 && digits.starts_with('0')
+}
+
+/// Splits one duration the Run budget writes (`30s`, `1.500s`) from the rest
+/// of a sentence.
+fn take_duration(text: &str) -> Option<&str> {
+    let (seconds, mut rest) = take_digits(text)?;
+    if has_leading_zero(seconds) {
+        return None;
+    }
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let (millis, after) = take_digits(after_dot)?;
+        if millis.len() != 3 {
+            return None;
+        }
+        rest = after;
+    }
+    rest.strip_prefix('s')
+}
+
+/// Splits one amount of Model spending the quota gate writes (`$1.2345`)
+/// from the rest of a sentence.
+fn take_money(text: &str) -> Option<&str> {
+    let (dollars, rest) = take_digits(text.strip_prefix('$')?)?;
+    if has_leading_zero(dollars) {
+        return None;
+    }
+    let (fraction, rest) = take_digits(rest.strip_prefix('.')?)?;
+    (2..=6).contains(&fraction.len()).then_some(rest)
+}
+
+/// Splits one calendar date the quota gate writes (`2026-12-01`) from the
+/// rest of a sentence.
+fn take_date(text: &str) -> Option<&str> {
+    let (year, rest) = take_digits(text)?;
+    let (month, rest) = take_digits(rest.strip_prefix('-')?)?;
+    let (day, rest) = take_digits(rest.strip_prefix('-')?)?;
+    (year.len() == 4 && month.len() == 2 && day.len() == 2).then_some(rest)
 }
 
 /// Projects one `RunStep` event into its Run and Conversation state.

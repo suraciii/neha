@@ -11,9 +11,10 @@ use neha::usage::Usage;
 use serde_json::{Value, json};
 
 use super::{
-    Authorization, BudgetExceeded, Compaction, Dispatched, LoopError, QuestionAnswer, RecordedCall,
-    Recorder, Resume, RunOutcome, RunRequest, Runtime, Steer, VaultAnswer, Waiting,
-    WaitingApproval, WaitingCredential, Yield, call_id, context_threshold, retain_tokens, run,
+    Authorization, BudgetExceeded, Compaction, CompactionMode, Dispatched, LoopError,
+    QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime, Steer,
+    VaultAnswer, Waiting, WaitingApproval, WaitingCredential, Yield, call_id, context_threshold,
+    retain_tokens, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
@@ -690,6 +691,8 @@ struct TestRecorder {
     compacted_tools: Vec<Vec<ToolSpec>>,
     /// The retained-tail token budget `compact` was asked about.
     compacted_retention: Vec<u32>,
+    /// The compaction slot each `compact` call asked for.
+    compacted_modes: Vec<CompactionMode>,
     /// The instructions `instruction` returns, in order; `None` once it
     /// runs out.
     instructions: VecDeque<Option<String>>,
@@ -962,12 +965,14 @@ impl Recorder for TestRecorder {
         step: u32,
         messages: &[Message],
         tools: &[ToolSpec],
+        mode: CompactionMode,
         retain_tokens: u32,
     ) -> Result<Option<Compaction>, LoopError> {
         self.record("compact")?;
         self.compacted.push((step, messages.to_vec()));
         self.compacted_tools.push(tools.to_vec());
         self.compacted_retention.push(retain_tokens);
+        self.compacted_modes.push(mode);
 
         Ok(self.compactions.pop_front().unwrap_or(None))
     }
@@ -3299,6 +3304,47 @@ async fn a_window_smaller_than_the_models_output_still_compacts() {
 }
 
 #[tokio::test]
+async fn a_request_caps_its_reply_limit_into_the_room_the_projection_leaves() {
+    // 4096/3072 with a 2,000-token input: the declared limit would be
+    // refused for `prompt + max_tokens > window`, so the wire limit follows
+    // the room the input leaves (less the estimate's safety margin).
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    assert_eq!(context_threshold(4_096, 3_072), Some(2_560));
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(7_994))], 3_072)
+        .with_context_window(4_096)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    assert!(
+        recorder.compacted.is_empty(),
+        "the step is under its threshold"
+    );
+    assert_eq!(
+        model.requests.lock().unwrap()[0].max_output,
+        2_032,
+        "the wire limit is capped below the declared 3,072"
+    );
+
+    // A Model declared with an output limit as large as its window: the wire
+    // limit first shrinks to the output reserve instead of asking for the
+    // whole window.
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let request = RunRequest::new("system", vec![Message::user("x".repeat(7_994))], 9_000)
+        .with_context_window(4_096)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    assert_eq!(model.requests.lock().unwrap()[0].max_output, 1_024);
+}
+
+#[tokio::test]
 async fn a_pressure_compaction_passes_the_retained_tail_budget() {
     // A large system prompt pushes this short Chat past the 775-token
     // threshold; the loop still hands the recorder a 144-token retained-tail
@@ -3467,6 +3513,78 @@ async fn a_second_context_too_large_failure_ends_the_run() {
     assert!(!succeeded);
     assert_eq!(recorder.compacted.len(), 1, "only one compaction and retry");
     assert_eq!(recorder.compacted_retention, vec![0]);
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_pressure_compaction_does_not_spend_the_overflow_slot() {
+    // The pressure compaction succeeds before the first request, yet that
+    // request is still refused as too long. The passive recovery keeps its
+    // own slot: it compacts once with no retained tail, retries once, and a
+    // second refusal ends the run instead of retrying forever.
+    let model = FakeModel::with(vec![too_large(), too_large()]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([
+            Some(compaction(vec![Message::user(
+                "summary of the long history",
+            )])),
+            Some(compaction(vec![Message::user("s")])),
+        ]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("go")], 10).with_context_window(100);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(!succeeded);
+    assert!(text.contains("larger than the Model's context"), "{text}");
+    assert_eq!(
+        recorder.compacted_modes,
+        vec![CompactionMode::Pressure, CompactionMode::Overflow],
+        "each compaction path has its own slot"
+    );
+    assert_eq!(
+        recorder.compacted_retention,
+        vec![retain_tokens(100, 10).unwrap(), 0],
+        "the pressure cut keeps a tail and the recovery keeps none"
+    );
+    assert_eq!(
+        model.requests.lock().unwrap().len(),
+        2,
+        "the refused request and one compacted retry, no more"
+    );
+}
+
+#[tokio::test]
+async fn a_zero_retention_pressure_compaction_keeps_the_overflow_slot() {
+    // A five-token window leaves no retention share: `retain_tokens` is zero,
+    // which must not be mistaken for the passive recovery. The pressure
+    // compaction still takes its own slot, and the later `ContextTooLong`
+    // gets its one recovery and retry.
+    assert_eq!(retain_tokens(5, 100), Some(0));
+    let model = FakeModel::with(vec![too_large(), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([
+            Some(compaction(vec![Message::user("summary")])),
+            Some(compaction(vec![Message::user("s")])),
+        ]),
+        ..TestRecorder::default()
+    };
+    let request =
+        RunRequest::new("system", vec![Message::user("x".repeat(400))], 100).with_context_window(5);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.compacted_modes,
+        vec![CompactionMode::Pressure, CompactionMode::Overflow],
+        "a zero retention share does not turn pressure into recovery"
+    );
+    assert_eq!(recorder.compacted_retention, vec![0, 0]);
     assert_eq!(model.requests.lock().unwrap().len(), 2);
 }
 

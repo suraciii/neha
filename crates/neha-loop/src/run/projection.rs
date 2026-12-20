@@ -43,6 +43,37 @@ pub fn retain_tokens(context_window: u32, max_output: u32) -> Option<u32> {
     Some(u32::try_from(retained).unwrap_or(u32::MAX))
 }
 
+/// The largest reply one request asks for on the wire.
+///
+/// The catalog declares some Models with an output limit as large as their
+/// window (`256K/256K`), and a long input leaves less room than the declared
+/// limit: a Provider then refuses `prompt + max_tokens > window`. A limit
+/// that reaches the window first shrinks to the window's output reserve; the
+/// result then stays inside the room the estimated input leaves, less a
+/// small safety margin for the estimate. When the estimated input leaves no
+/// room, the limit falls to one token rather than keeping a limit the
+/// Provider would refuse; the loop's projection and compaction have already
+/// run before this point. A short input keeps the declared limit
+/// (`1M/384K` still asks for 384K). An unknown window leaves the limit alone.
+#[must_use]
+pub fn wire_max_output(context_window: u32, max_output: u32, estimated_input: u32) -> u32 {
+    if context_window == 0 {
+        return max_output;
+    }
+    let capped = if max_output >= context_window {
+        effective_output_reserve(context_window, max_output).unwrap_or(max_output)
+    } else {
+        max_output
+    };
+    let margin = (context_window / 64).max(1);
+    let remaining = context_window
+        .saturating_sub(estimated_input)
+        .saturating_sub(margin)
+        .max(1);
+
+    capped.min(remaining)
+}
+
 /// Returns the tokens a Provider counts as input: everything but the reply.
 pub(super) fn prompt_tokens(usage: Usage) -> u32 {
     let tokens = usage
@@ -386,15 +417,34 @@ fn trim_for_budget(
     projection
 }
 
+/// Whether the anchored request sent a placeholder for the result at `index`.
+///
+/// The anchor's prefix is fingerprinted, so the question is exact: the
+/// placeholder this Message would become is compared with what the Provider
+/// counted at that position.
+fn anchored_placeholder(anchor: Option<&Anchor>, messages: &[Message], index: usize) -> bool {
+    anchor.is_some_and(|anchor| {
+        anchor.prefix.get(index).is_some_and(|sent| {
+            let mut placeholder = messages[index].clone();
+            replace_tool_result(&mut placeholder);
+            *sent == fingerprinted(&placeholder)
+        })
+    })
+}
+
 /// Prunes old tool results without a Model call until the projection fits
 /// `threshold` or no old result remains.
 ///
-/// The newest [`KEPT_TOOL_RESULTS`] results stay raw. Older results longer than
-/// the clip threshold first lose their middle, keeping a head and a tail; when
-/// the projection still reaches `threshold`, old results become placeholders,
-/// oldest first, until it fits or none remain. Each replacement re-estimates
-/// against the anchor, so an edit inside the anchored prefix restarts the
-/// count and one after it keeps the Provider's count.
+/// The newest [`KEPT_TOOL_RESULTS`] results stay raw. A result the anchored
+/// request already sent as a placeholder returns to that placeholder first,
+/// so a later step never re-inflates it to a clipped body: the restored
+/// prefix is the one the Provider counted, and its KV cache still covers it.
+/// Older results longer than the clip threshold then lose their middle,
+/// keeping a head and a tail; when the projection still reaches `threshold`,
+/// old results become placeholders, oldest first, until it fits or none
+/// remain. Each replacement re-estimates against the anchor, so an edit
+/// inside the anchored prefix restarts the count and one after it keeps the
+/// Provider's count.
 fn prune_tool_results_until(
     mut projection: Projection,
     tools: &[ToolSpec],
@@ -407,6 +457,19 @@ fn prune_tool_results_until(
     let old = old_tool_result_indices(&projection.messages);
     if old.is_empty() {
         return projection;
+    }
+    let mut restored = false;
+    for &index in &old {
+        if anchored_placeholder(anchor, &projection.messages, index) {
+            replace_tool_result(&mut projection.messages[index]);
+            restored = true;
+        }
+    }
+    if restored {
+        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        if projection.estimate < threshold {
+            return projection;
+        }
     }
     let mut clipped = false;
     for &index in &old {
@@ -455,7 +518,8 @@ pub(super) fn project(
 ///
 /// When the estimate reaches the window's pressure threshold, old
 /// tool results are pruned without a Model call first: the newest
-/// [`KEPT_TOOL_RESULTS`] stay raw, longer old results lose their middle, and
+/// [`KEPT_TOOL_RESULTS`] stay raw, a result the anchored request sent as a
+/// placeholder returns to it, longer old results lose their middle, and
 /// when the projection still reaches the threshold the old results become
 /// placeholders. A projection that still reaches the threshold is left for the
 /// loop to summarize; one that does not is sent without a summary. The hard
@@ -568,6 +632,74 @@ mod tests {
         assert_eq!(super::retain_tokens(128_000, 8_000), Some(19_200));
         assert_eq!(super::retain_tokens(1_000_000, 384_000), Some(120_000));
         assert_eq!(super::retain_tokens(1, 1), None);
+    }
+
+    #[test]
+    fn the_wire_output_limit_stays_inside_the_room_the_input_leaves() {
+        use super::wire_max_output;
+
+        // 256K/256K: the declared limit reaches the window, so it first
+        // shrinks to the output reserve; a long input then caps it further.
+        assert_eq!(wire_max_output(256_000, 256_000, 1_000), 64_000);
+        assert_eq!(wire_max_output(256_000, 256_000, 200_000), 52_000);
+        // 200K/131K (GLM-5.1): a short input keeps the declared limit; an
+        // input at the pressure threshold leaves less room than that.
+        assert_eq!(wire_max_output(200_000, 131_000, 1_000), 131_000);
+        assert_eq!(wire_max_output(200_000, 131_000, 150_000), 46_875);
+        // 1M/384K: a short input still asks for the full declared limit.
+        assert_eq!(wire_max_output(1_000_000, 384_000, 100_000), 384_000);
+        // 4096/3072: the limit stays under a short input and follows a long
+        // one; a limit as large as the window shrinks to the reserve first.
+        assert_eq!(wire_max_output(4_096, 3_072, 500), 3_072);
+        assert_eq!(wire_max_output(4_096, 3_072, 2_000), 2_032);
+        assert_eq!(wire_max_output(4_096, 4_096, 500), 1_024);
+        // Every capped limit plus its input stays inside the window.
+        for (window, limit, input) in [
+            (256_000u32, 256_000u32, 200_000u32),
+            (200_000, 131_000, 150_000),
+            (4_096, 3_072, 2_000),
+        ] {
+            let wire = wire_max_output(window, limit, input);
+            assert!(wire < limit, "{wire} is capped below {limit}");
+            assert!(
+                input.saturating_add(wire) < window,
+                "{input} + {wire} must stay below {window}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_room_too_small_for_a_reply_still_caps_below_the_window() {
+        use super::wire_max_output;
+
+        // A heavy input leaves less room than the declared limit; the wire
+        // limit follows the room that remains, never keeping a limit the
+        // Provider would refuse for `prompt + max_tokens > window`.
+        assert_eq!(wire_max_output(256_000, 256_000, 254_000), 1);
+        assert_eq!(wire_max_output(200_000, 131_000, 197_000), 1);
+        assert_eq!(wire_max_output(4_096, 3_072, 3_900), 132);
+        assert_eq!(wire_max_output(4_096, 3_072, 4_096), 1);
+        // Every high-input limit stays inside the window beside its input.
+        for (window, limit, input) in [
+            (256_000u32, 256_000u32, 254_000u32),
+            (256_000, 256_000, 255_999),
+            (200_000, 131_000, 197_000),
+            (200_000, 131_000, 199_999),
+            (4_096, 3_072, 3_900),
+            (4_096, 3_072, 4_095),
+        ] {
+            let wire = wire_max_output(window, limit, input);
+            assert!(
+                input + wire <= window,
+                "{input} + {wire} must stay inside {window}"
+            );
+        }
+        // A tiny window still caps into its reserve and remaining room.
+        assert_eq!(wire_max_output(100, 200, 90), 9);
+        assert_eq!(wire_max_output(100, 200, 50), 25);
+        assert_eq!(wire_max_output(100, 200, 99), 1);
+        // An unknown window leaves the declared limit alone.
+        assert_eq!(wire_max_output(0, 384_000, 999_999), 384_000);
     }
 
     #[test]
@@ -898,6 +1030,105 @@ mod tests {
             estimate_tokens(&second.messages, &tools),
             1_083,
             "counting the whole text from zero would hide the overage"
+        );
+    }
+
+    /// The prompt of [`a_second_step_can_reuse_the_anchor_after_trimming_the_same_result`]:
+    /// one 300,000-character result the first request sent as a placeholder,
+    /// then one more call and result in a 5,400-token window.
+    fn anchored_placeholder_prompt() -> (Vec<Message>, Vec<ToolSpec>, Anchor, Vec<Message>) {
+        let tools = vec![ToolSpec {
+            name: "shell".to_owned(),
+            description: "d".repeat(4_000),
+            parameters: json!({}),
+        }];
+        let mut raw = vec![Message::system("system"), Message::user("go")];
+        for (id, content) in [
+            ("call-a", "A".repeat(300_000)),
+            ("call-b", "B".repeat(10)),
+            ("call-c", "C".repeat(10)),
+            ("call-d", "D".repeat(10)),
+        ] {
+            raw.push(Message::assistant_with_calls(
+                None,
+                vec![call(id, "shell", json!({}))],
+            ));
+            raw.push(Message::tool_result(id, content));
+        }
+        let first = project(&raw, &tools, None, 5_400, 100);
+        let anchor = Anchor {
+            tokens: 4_350,
+            prefix: first.messages.iter().map(fingerprinted).collect(),
+        };
+        let mut next = raw.clone();
+        next.push(Message::assistant_with_calls(
+            None,
+            vec![call("call-e", "shell", json!({}))],
+        ));
+        next.push(Message::tool_result("call-e", "e".repeat(89)));
+        (raw, tools, anchor, next)
+    }
+
+    #[test]
+    fn a_second_step_keeps_the_placeholder_the_anchor_counted_instead_of_reinflating_it() {
+        let (_raw, tools, mut anchor, next) = anchored_placeholder_prompt();
+        assert_eq!(context_threshold(5_400, 100), Some(4_320));
+        // The Provider counted 4,290 tokens for the placeholder prefix; the
+        // 27 appended tokens stay under the 4,320-token pressure threshold,
+        // so the restored placeholder alone fits and nothing else is pruned.
+        anchor.tokens = 4_290;
+        let projection = project_for_request(&next, &tools, Some(&anchor), 5_400, 100);
+
+        assert_eq!(
+            fingerprinted(&projection.messages[3]),
+            anchor.prefix[3],
+            "the placeholder the Provider counted is restored, not a clipped body: {:?}",
+            projection.messages[3].content
+        );
+        assert!(
+            !projection.messages[3]
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("tool result middle pruned"))
+        );
+        assert_eq!(
+            projection.estimate, 4_317,
+            "the Provider's count plus the 27 appended tokens covers the step"
+        );
+        for index in [5, 7, 9, 11] {
+            assert!(
+                projection.messages[index]
+                    .content
+                    .as_deref()
+                    .is_none_or(|text| !text.starts_with("[tool result removed")),
+                "a step under the threshold prunes nothing else: {index}"
+            );
+        }
+        assert_ne!(
+            projection.estimate,
+            estimate_tokens(&projection.messages, &tools),
+            "counting the restored placeholder from zero would hide the step"
+        );
+    }
+
+    #[test]
+    fn a_restored_placeholder_still_prunes_further_when_the_step_stays_over() {
+        let (_raw, tools, anchor, next) = anchored_placeholder_prompt();
+        // 4,350 counted tokens plus the 27 appended reach the threshold: the
+        // placeholder is restored first, and the next old result is pruned.
+        let projection = project_for_request(&next, &tools, Some(&anchor), 5_400, 100);
+
+        assert_eq!(fingerprinted(&projection.messages[3]), anchor.prefix[3]);
+        assert!(
+            projection.messages[5].content.as_deref().is_some_and(
+                |text| text.starts_with("[tool result removed from context; call call-b")
+            ),
+            "the step is still over, so the next old result becomes a placeholder"
+        );
+        assert!(
+            projection.estimate < 4_320,
+            "the pressure pass ends under the threshold: {}",
+            projection.estimate
         );
     }
 

@@ -163,15 +163,18 @@ export function createRunActivity(deps: RunActivityDeps) {
   }
 
   // Notes the event time one live Run started. The first word wins, so a
-  // queued Run keeps its earlier time when its started event follows.
-  function noteStartedAt(run: string, at: string | null | undefined) {
+  // queued Run keeps its earlier time when its started event follows. A
+  // resumed Run overwrites the clock, so a card restored after leaving the
+  // Chat counts from the resume instead of the wait before it.
+  function noteStartedAt(run: string, at: string | null | undefined, overwrite = false) {
     if (typeof at !== "string") return;
     const value = at.trim();
     if (value === "") return;
-    if (!startedAtByRun.has(run)) startedAtByRun.set(run, value);
+    if (overwrite || !startedAtByRun.has(run)) startedAtByRun.set(run, value);
     const first = startedAtByRun.get(run) ?? value;
     const stamp = (current: RunActivity | null): RunActivity | null => {
-      if (!current || current.run !== run || current.startedAt) return current;
+      if (!current || current.run !== run) return current;
+      if (!overwrite && current.startedAt) return current;
       return { ...current, startedAt: first };
     };
     setActivity(stamp);

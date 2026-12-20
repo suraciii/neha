@@ -162,6 +162,13 @@ export default function Composer(props: ComposerProps) {
   const imagesMayBeIgnored = () =>
     currentModel()?.reads_images === false &&
     composer.attachments().some((attachment) => isImageFile(attachment.file));
+  // A reader who cannot use the Model chooser gets the note without a button
+  // that would do nothing: only the Bot's owner can change its Model, and only
+  // while the view hands the composer a chooser to open.
+  const canSwitchModel = () =>
+    props.bot?.owner === props.account.id &&
+    modelValue() !== undefined &&
+    props.modelPicker !== undefined;
 
   return (
     <form
@@ -238,14 +245,16 @@ export default function Composer(props: ComposerProps) {
             <p class="composer__pending" role="status">
               {t("chat.attachments.imagesIgnored")}
             </p>
-            <Button
-              variant="link"
-              size="sm"
-              class="composer__switch-model"
-              onClick={() => props.modelPicker?.open?.()}
-            >
-              {t("chat.attachments.switchModel")}
-            </Button>
+            <Show when={canSwitchModel()}>
+              <Button
+                variant="link"
+                size="sm"
+                class="composer__switch-model"
+                onClick={() => props.modelPicker?.open?.()}
+              >
+                {t("chat.attachments.switchModel")}
+              </Button>
+            </Show>
           </Show>
         </div>
       </Show>

@@ -691,8 +691,9 @@ impl CatalogProvider {
     /// leads a specialized vertical Model (`-legal`, `-healthcare`, ...), the
     /// vendor's own main line leads the partner families it hosts, and a
     /// mainline variant leads fast or experimental variants. At the same tier
-    /// a Model that reads images leads a text-only one; newer release dates
-    /// and the larger id then break ties. Without a
+    /// a Model that reads images leads a text-only one when their release
+    /// dates are in the same generation window; otherwise the newer release
+    /// date leads, and the larger id breaks remaining ties. Without a
     /// tool-calling Model the vendor has no default.
     #[must_use]
     pub fn default_model_name(&self) -> Option<String> {
@@ -758,10 +759,12 @@ pub struct DefaultModelCandidate<'a> {
 ///    hosts, and Zhipu AI's GLM leads its hosted families.
 /// 3. A mainline variant leads fast (`flash`, `lite`, `mini`, ...) and
 ///    experimental (`evolving`, `exp`, ...) variants.
-/// 4. A Model that reads images leads a text-only Model at the same tier, then
-///    a newer release date and the larger id break ties. Callers compare only
+/// 4. At the same tier, a Model that reads images leads a text-only Model only
+///    when both release dates are missing or within 90 days of each other;
+///    a clearly newer generation keeps its lead over an older image-reading
+///    Model. The larger id breaks remaining ties. Callers compare only
 ///    tool-calling candidates, so an image-reading Model that calls tools
-///    wins a tier.
+///    wins a tier within the same generation.
 #[must_use]
 pub fn compare_default_models(
     vendor: Option<&str>,
@@ -780,9 +783,92 @@ pub fn compare_default_models(
     // A lower rank tuple is better, so reverse that part of the comparison.
     rank(&right_label)
         .cmp(&rank(&left_label))
-        .then_with(|| left.reads_images.cmp(&right.reads_images))
-        .then_with(|| left.release_date.cmp(&right.release_date))
-        .then_with(|| left.id.cmp(right.id))
+        .then_with(|| compare_default_tie_breakers(left, right))
+}
+
+/// The widest release-date gap that still counts as one Model generation.
+const SAME_GENERATION_WINDOW_DAYS: i64 = 90;
+
+/// Orders two same-tier Models by generation, image support, date, and id.
+///
+/// Image support only breaks a tie inside one generation: a Model released
+/// more than 90 days after an older vision Model is a newer generation and
+/// keeps its lead instead of regressing to the older one. Two undated Models
+/// count as the same generation.
+fn compare_default_tie_breakers(
+    left: &DefaultModelCandidate<'_>,
+    right: &DefaultModelCandidate<'_>,
+) -> Ordering {
+    let same_generation = match (left.release_date, right.release_date) {
+        (None, None) => true,
+        (Some(left_date), Some(right_date)) => {
+            match (release_date_days(left_date), release_date_days(right_date)) {
+                (Some(left_days), Some(right_days)) => {
+                    (left_days - right_days).abs() <= SAME_GENERATION_WINDOW_DAYS
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if same_generation {
+        left.reads_images
+            .cmp(&right.reads_images)
+            .then_with(|| left.release_date.cmp(&right.release_date))
+            .then_with(|| left.id.cmp(right.id))
+    } else {
+        left.release_date
+            .cmp(&right.release_date)
+            .then_with(|| left.id.cmp(right.id))
+    }
+}
+
+/// Converts a `YYYY-MM-DD` or `YYYY-MM` release date to a day number.
+///
+/// Malformed dates yield `None` so the comparison falls back to the raw date
+/// and id without treating the dates as one generation.
+fn release_date_days(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let year = parts.next()?.parse::<i64>().ok()?;
+    let month = parts.next()?.parse::<i64>().ok()?;
+    let day = match parts.next() {
+        Some(day) => day.parse::<i64>().ok()?,
+        None => 1,
+    };
+    if parts.next().is_some()
+        || !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_lengths = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let month_index = usize::try_from(month - 1).ok()?;
+    if day > i64::from(month_lengths[month_index]) {
+        return None;
+    }
+    let previous_year = year - 1;
+    let mut days = 365 * previous_year + previous_year.div_euclid(4)
+        - previous_year.div_euclid(100)
+        + previous_year.div_euclid(400);
+    for length in &month_lengths[..month_index] {
+        days += i64::from(*length);
+    }
+    Some(days + day - 1)
 }
 
 /// Returns the lowercased id and display name the default rules read.

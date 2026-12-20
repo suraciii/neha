@@ -522,7 +522,11 @@ impl RunRecorder<'_> {
                 drafts,
             ))
             .await?;
+        // The end is recorded: signal each stopped Run's execution, so the
+        // Model request or Action it waits on stops instead of holding its
+        // lane until it ends on its own.
         for run in runs {
+            self.log.runs().cancel_run(run);
             self.log.runs().release_first_use_for_run(run);
         }
         self.log

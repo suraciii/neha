@@ -650,13 +650,23 @@ describe("ProviderConnectForm", () => {
     await Promise.resolve();
     expect(document.activeElement).toBe(search());
     expect(search()?.placeholder).toBe("搜索提供商或模型，如 豆包、千问、DeepSeek、OpenRouter…");
-    // The expanded list keeps the familiar order and never dumps the long tail.
-    expect(ids()).toEqual(popularVendorOrder("zh-CN").map((id) => `vendor:${id}`));
+    // The expanded list keeps the familiar order, hides the overseas fallback
+    // when its domestic endpoint is listed, and never dumps the long tail.
+    const hiddenFallbacks = new Set(["alibaba", "moonshotai", "siliconflow", "minimax"]);
+    expect(ids()).toEqual(
+      popularVendorOrder("zh-CN")
+        .filter((id) => !hiddenFallbacks.has(id))
+        .map((id) => `vendor:${id}`),
+    );
+    for (const fallbackId of hiddenFallbacks) {
+      expect(ids()).not.toContain(`vendor:${fallbackId}`);
+    }
+    expect(ids()).toContain("vendor:alibaba-cn");
     expect(names()).toContain("火山方舟");
     expect(names()).toContain("阿里云百炼");
     expect(view.container.textContent).not.toContain("Zeta 0");
     expect(view.container.textContent).toContain(
-      "还有 11 家提供商，输入名称即可搜索，或直接连接自定义端点",
+      "还有 15 家提供商，输入名称即可搜索，或直接连接自定义端点",
     );
 
     input(view.container, "vendor_search", "豆包");
@@ -681,6 +691,27 @@ describe("ProviderConnectForm", () => {
     );
     input(view.container, "vendor_search", "豆包");
     expect(names()).toEqual(["Volcengine Ark (豆包)"]);
+  });
+
+  it("keeps an overseas fallback in the Chinese catalog when its domestic endpoint is absent", () => {
+    setLocale("zh-CN");
+    const withoutDomestic = zhDirectory.filter(
+      (entry) => entry.id !== "alibaba-cn" && entry.id !== "minimax-cn",
+    );
+    const view = form({ vendors: withoutDomestic, onboarding: true });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "更多提供商…" })));
+    const ids = [
+      ...view.container.querySelectorAll(".provider-catalog__grid .provider-catalog__card"),
+    ].map((card) => card.getAttribute("name"));
+    expect(ids).toContain("vendor:alibaba");
+    expect(ids).toContain("vendor:minimax");
+    expect(ids).not.toContain("vendor:alibaba-cn");
+    expect(ids).not.toContain("vendor:minimax-cn");
+    // A pair whose domestic endpoint is still listed hides only that fallback.
+    expect(ids).toContain("vendor:moonshotai-cn");
+    expect(ids).not.toContain("vendor:moonshotai");
+    expect(ids).toContain("vendor:siliconflow-cn");
+    expect(ids).not.toContain("vendor:siliconflow");
   });
 
   it("opens domestic key consoles in Chinese and keeps catalog docs in English", () => {
@@ -719,6 +750,7 @@ describe("ProviderConnectForm", () => {
     submit(view.container);
     await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(2));
     expect(view.submitted()?.overrides).toEqual({ reads_images: true });
+    await waitFor(() => expect(box()?.checked).toBe(false));
 
     // The wire declaration states the same sparse override.
     const args = customProviderArguments({
@@ -732,7 +764,16 @@ describe("ProviderConnectForm", () => {
     expect(args.declarations).toEqual([{ name: "acme-chat", overrides: { reads_images: true } }]);
     expect(args.discover).toBeUndefined();
 
-    // Unchecking states the explicit opposite instead of silently inheriting.
+    // A successful save clears the drafted override and the box.
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(3));
+    expect(view.submitted()?.overrides).toEqual({});
+
+    // Unchecking removes the override so the Model inherits again instead of
+    // being pinned to an explicit false.
     input(view.container, "base_url", "https://api.acme.test/v1");
     input(view.container, "api_key", "sk-test");
     input(view.container, "model", "acme-chat");
@@ -741,8 +782,26 @@ describe("ProviderConnectForm", () => {
     flush(() => fireEvent.click(box() as HTMLInputElement));
     expect(box()?.checked).toBe(false);
     submit(view.container);
-    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(3));
-    expect(view.submitted()?.overrides).toEqual({ reads_images: false });
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(4));
+    expect(view.submitted()?.overrides).toEqual({});
+  });
+
+  it("keeps other manual overrides when reads images is unchecked", async () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    input(view.container, "max_output", "4096");
+    const box = view.container.querySelector<HTMLInputElement>('input[name="reads_images"]');
+    if (!box) throw new Error("no reads_images checkbox");
+    flush(() => fireEvent.click(box));
+    expect(box.checked).toBe(true);
+    flush(() => fireEvent.click(box));
+    expect(box.checked).toBe(false);
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    expect(view.submitted()?.overrides).toEqual({ max_output: 4096 });
   });
 
   it("turns only the field that failed red", () => {

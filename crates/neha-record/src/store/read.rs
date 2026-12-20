@@ -2855,6 +2855,14 @@ impl RunRow {
             reasoning: bytes(self.usage_reasoning)?,
         };
         let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
+        // The projection keeps no column for the failure class. The fixed
+        // sentence the Run's end wrote names it, by the same rule a replay
+        // applies to an end that carries none.
+        let error_code = self
+            .error
+            .as_deref()
+            .and_then(crate::state::runs::legacy_error_code)
+            .map(str::to_owned);
         Ok(RunView {
             cwd_configured: false,
             id: id(self.run_id)?,
@@ -2893,6 +2901,7 @@ impl RunRow {
             usage: Some(usage),
             usage_seq: seq(self.usage_seq)?,
             error: self.error,
+            error_code,
             approval: optional_id(self.approval_id)?,
             vault_request: optional_id(self.vault_request_id)?,
             question: optional_id(self.question_id)?,
@@ -3151,5 +3160,90 @@ impl QuestionReadRow {
             expires_at: self.expires_at.map(timestamp).transpose()?,
             seq: seq(self.seq)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One projection row of a Run that failed with `error`.
+    fn failed_run_row(error: &str) -> RunRow {
+        RunRow {
+            run_id: Id::new().to_string(),
+            chat_id: Id::new().to_string(),
+            thread_id: None,
+            bot_id: Id::new().to_string(),
+            acting_id: Id::new().to_string(),
+            command_id: Id::new().to_string(),
+            message_id: Id::new().to_string(),
+            origin: "user".to_owned(),
+            quiet: 0,
+            standing_work_id: None,
+            standing_scheduled_at: None,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_manual: 0,
+            status: "failed".to_owned(),
+            started_at: Some(1),
+            started_seq: Some(2),
+            seq: 3,
+            usage_seq: 3,
+            reply_id: None,
+            error: Some(error.to_owned()),
+            approval_id: None,
+            vault_request_id: None,
+            question_id: None,
+            cwd: None,
+            cwd_writable: 0,
+            computer_id: None,
+            access_json: None,
+            usage_uncached_input: 0,
+            usage_cache_read: 0,
+            usage_cache_write: 0,
+            usage_output: 0,
+            usage_reasoning: 0,
+            steps_json: "[]".to_owned(),
+            plan_json: "[]".to_owned(),
+            waiting_json: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            result: None,
+            delivered: 0,
+            taint_code: None,
+            finished_at: Some(4),
+        }
+    }
+
+    #[test]
+    fn a_cold_run_read_names_a_legacy_failure_by_its_sentence() {
+        // The projection keeps no column for the class, so an older record
+        // and one written now both read their class from the sentence the
+        // Space wrote; a failure outside the vocabulary keeps none.
+        for (error, code) in [
+            (
+                "I could not answer: the Provider filtered the reply",
+                Some("filtered"),
+            ),
+            ("The Model returned an empty reply.", Some("empty_reply")),
+            (
+                "I could not answer: the Provider could not be reached (timeout): timed out",
+                Some("provider_unavailable"),
+            ),
+            (
+                "I could not answer: the Deployment's hosted Model service is temporarily \
+                 unavailable; ask your Deployment Operator to check upstream status",
+                Some("provider_unavailable"),
+            ),
+            ("I could not finish the run: x", None),
+        ] {
+            let run = failed_run_row(error).into_view().expect("a valid row");
+            assert_eq!(run.status, RunStatus::Failed);
+            assert_eq!(run.error.as_deref(), Some(error));
+            assert_eq!(run.error_code.as_deref(), code, "{error}");
+        }
     }
 }

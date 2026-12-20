@@ -195,6 +195,7 @@ mod standing_work {
             usage: None,
             usage_seq: neha::seq::Seq::ZERO,
             error: None,
+            error_code: None,
             approval: None,
             vault_request: None,
             question: None,
@@ -5179,6 +5180,7 @@ mod compaction {
             budget: None,
             meter: None,
             cache_key: Some("neha:cache".to_owned()),
+            overflow_attempted: false,
         }
     }
 

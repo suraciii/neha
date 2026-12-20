@@ -106,8 +106,10 @@ const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
 
 // The built-in tools that can be proven read-only for a first-use Local card:
 // reading a file or listing/reading with the shell. A shell command the Space
-// proved read-only carries no `not_undoable` caution; write and execute tools
-// keep that caution and keep the risk disclosure.
+// proved read-only carries no `not_undoable` caution; an older Space that
+// sends no cautions list cannot prove a shell command read-only, so only the
+// file tools stay gentle without one. Write and execute tools keep the risk
+// disclosure.
 const READ_ONLY_FIRST_USE_TOOLS = new Set(["list_files", "read_file", "shell"]);
 
 // The three cautions the card can show, each with the sentence the reader
@@ -119,12 +121,18 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 };
 
 function isReadOnlyFirstUse(approval: Approval): boolean {
-  return (
-    approval.reason === "first_use_local" &&
-    !approval.server &&
-    READ_ONLY_FIRST_USE_TOOLS.has(approval.tool) &&
-    !cautionsOf(approval).includes("not_undoable")
-  );
+  if (
+    approval.reason !== "first_use_local" ||
+    approval.server ||
+    !READ_ONLY_FIRST_USE_TOOLS.has(approval.tool)
+  ) {
+    return false;
+  }
+  // A shell command is read-only only when the Space sent the cautions list
+  // and omitted `not_undoable`; an old Space without the list falls back to
+  // the full risk sentence.
+  if (approval.tool === "shell" && !Array.isArray(approval.cautions)) return false;
+  return !cautionsOf(approval).includes("not_undoable");
 }
 
 // The sentence the card opens with. It is about the Bot and what it asks to
@@ -318,7 +326,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const firstUse = () => props.approval.reason === "first_use_local";
   // The first use of a Local Computer stays a first-use card under the same
   // consent gate; only its sentence turns gentle when the Space proved the
-  // action read-only by omitting the `not_undoable` caution.
+  // action read-only by omitting the `not_undoable` caution (for a shell
+  // command, only when the Space actually sent the cautions list).
   const readOnlyFirstUse = () => isReadOnlyFirstUse(props.approval);
 
   // The action's summary, in the Space's own words and with its own bound: a

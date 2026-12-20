@@ -3960,6 +3960,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             budget: None,
             meter: None,
             cache_key: None,
+            overflow_attempted: false,
         },
         trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
@@ -4100,7 +4101,10 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
         description: "Read a file.".to_owned(),
         parameters: json!({"type": "object"}),
     }];
-    let compacted = recorder.compact(1, &messages, &tools, 0).await.unwrap();
+    let compacted = recorder
+        .compact(1, &messages, &tools, neha_loop::CompactionMode::Overflow, 0)
+        .await
+        .unwrap();
     assert!(compacted.is_some(), "compaction itself still succeeds");
     {
         let bodies = recorded.lock().unwrap();
@@ -9200,6 +9204,413 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
                 .await
                 .unwrap(),
             None
+        );
+    }
+}
+
+#[tokio::test]
+async fn fail_run_locked_ends_the_open_action_and_persists_the_taint_hot_state_reaches() {
+    let (space, owner, bot, chat, _parent) = vault_recorder_space().await;
+    for reads in [false, true] {
+        let run_id = Id::new();
+        let run_command = Id::new();
+        let message = Id::new();
+        let read = Id::new();
+        let open = Id::new();
+        let run = json!({
+            "run": run_id,
+            "chat": chat,
+            "bot": bot,
+            "command": run_command,
+            "message": message,
+        });
+        let mut setup = vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "read the log",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run_command,
+                    "message": message,
+                    "settles_command": false,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run.clone()).acting(owner),
+        ];
+        if reads {
+            // A finished read of the Run's own Computer taints it.
+            setup.extend([
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "step": 1,
+                        "action": read,
+                        "tool": "read_file",
+                        "arguments": {"path": "/tmp/workspace/log"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "step": 1,
+                        "action": read,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "the log",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ]);
+        }
+        space
+            .record(Id::new(), "fail-run-open-action", setup, json!({}))
+            .await;
+        // The view the caller holds predates the Action the failure
+        // interrupts, and an active Run's own taint is still unknown.
+        let held = space.plane.state.read().unwrap().runs[&run_id].clone();
+        assert_eq!(held.tainted, None);
+        space
+            .record(
+                Id::new(),
+                "fail-run-open-action-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "step": 1,
+                            "action": open,
+                            "tool": "shell",
+                            "arguments": {"command": "sleep 1000"},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let _gate = space.plane.runs.gate(bot).await;
+        let events = neha_bot::run::fail_run_locked(
+            space.plane.store.as_ref(),
+            &space.plane.state,
+            &held,
+            "I could not continue my run.",
+            "the Run's pump stopped",
+        )
+        .await
+        .unwrap();
+        drop(_gate);
+
+        let ended = events
+            .iter()
+            .position(|event| event.kind == EventKind::ActionFinished)
+            .expect("the Action the failure interrupted records its end");
+        let finished = events
+            .iter()
+            .position(|event| event.kind == EventKind::RunFinished)
+            .expect("fail_run_locked emits RunFinished");
+        assert!(ended < finished, "the open Action ends before its Run");
+        assert_eq!(events[ended].data["action"], json!(open));
+        assert_eq!(events[ended].data["status"], json!("unknown"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == EventKind::ActionFinished)
+                .count(),
+            1,
+            "an Action that already finished is not ended again"
+        );
+        assert_eq!(events[finished].data["status"], json!("failed"));
+        assert_eq!(
+            events[finished].data["tainted"],
+            json!(reads),
+            "the end persists the taint Hot state reaches, not the caller's stale view"
+        );
+
+        let run = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(run_id)
+            .await
+            .unwrap()
+            .expect("the Run stays readable");
+        assert_eq!(run.status, RunStatus::Failed);
+        assert_eq!(run.tainted, Some(reads));
+        let action = run
+            .actions
+            .iter()
+            .find(|action| action.id == open)
+            .expect("the open Action");
+        assert!(action.finished);
+        assert_eq!(action.status, neha::record::ActionStatus::Unknown);
+    }
+}
+
+#[tokio::test]
+async fn fail_run_locked_closes_the_question_its_end_expired_in_the_same_batch() {
+    let (space, owner, bot, chat, _parent) = vault_recorder_space().await;
+    let run_id = Id::new();
+    let question = Id::new();
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "fail-run-question",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": message,
+                        "chat": chat,
+                        "text": "Which folder?",
+                        "run": run_id,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Which folder?"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": question,
+                        "message": message,
+                        "run": run_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "ask",
+                        "input": {"text": "Which folder?"},
+                        "expires_at": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let held = space.plane.state.read().unwrap().runs[&run_id].clone();
+    assert_eq!(held.status, RunStatus::Waiting);
+
+    let _gate = space.plane.runs.gate(bot).await;
+    let events = neha_bot::run::fail_run_locked(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &held,
+        "I could not continue my run.",
+        "the Run's pump stopped",
+    )
+    .await
+    .unwrap();
+    drop(_gate);
+
+    let expired = events
+        .iter()
+        .position(|event| event.kind == EventKind::QuestionExpired)
+        .expect("the pending Question expires with its Run");
+    let finished = events
+        .iter()
+        .position(|event| event.kind == EventKind::RunFinished)
+        .expect("fail_run_locked emits RunFinished");
+    assert!(
+        expired < finished,
+        "the Question expires before the Run ends"
+    );
+    let view = space
+        .plane
+        .store
+        .reader()
+        .question_by_id(question)
+        .await
+        .unwrap()
+        .expect("the Question stays readable");
+    assert!(view.expired);
+    assert!(
+        view.closed,
+        "a Question its Run's end expired is closed, as a stop closes it"
+    );
+}
+
+#[test]
+fn every_model_failure_sentence_names_the_class_its_error_code_carries() {
+    use neha::usage::Usage;
+    use neha_model_client::{ModelError, TransportKind};
+    use neha_record::state::runs::legacy_error_code;
+
+    // The loop records a Model failure as `I could not answer: {detail}`.
+    let failures = [
+        ModelError::Truncated {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+            partial_text: None,
+        },
+        ModelError::Filtered {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+        },
+        ModelError::StreamEnded {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+        },
+        ModelError::Empty {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+        },
+        ModelError::ContextTooLarge,
+        ModelError::RateLimited {
+            retry_after: None,
+            status: 429,
+            detail: "Too many requests".to_owned(),
+        },
+        ModelError::Unauthorized {
+            status: 401,
+            detail: "Unauthorized".to_owned(),
+        },
+        ModelError::Server {
+            retry_after: None,
+            status: 500,
+            detail: "Internal Server Error".to_owned(),
+        },
+        ModelError::Transport {
+            kind: TransportKind::Timeout,
+            detail: "operation timed out".to_owned(),
+        },
+        ModelError::ProviderStream {
+            message: "overloaded".to_owned(),
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+            retryable: true,
+        },
+        ModelError::Protocol {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+        },
+        ModelError::Provider("overloaded".to_owned()),
+        ModelError::Request {
+            status: 400,
+            detail: "Bad request".to_owned(),
+            body: String::new(),
+        },
+        ModelError::Retried {
+            usage: Usage::default(),
+            source: Box::new(ModelError::RateLimited {
+                retry_after: None,
+                status: 429,
+                detail: "Too many requests".to_owned(),
+            }),
+        },
+    ];
+    let classes = [
+        "truncated",
+        "filtered",
+        "stream_ended",
+        "empty_reply",
+        "context_too_long",
+        "rate_limited",
+        "auth_failed",
+        "provider_unavailable",
+        "provider_unavailable",
+        "provider_unavailable",
+        "provider_unavailable",
+        "provider_unavailable",
+        "request_rejected",
+        "rate_limited",
+    ];
+    for (failure, class) in failures.iter().zip(classes) {
+        let error = format!("I could not answer: {failure}");
+        assert_eq!(legacy_error_code(&error), Some(class), "{error}");
+    }
+    // A thinking level the Model cannot serve is outside the vocabulary.
+    assert_eq!(
+        legacy_error_code(&format!(
+            "I could not answer: {}",
+            ModelError::Thinking("high".to_owned())
+        )),
+        None
+    );
+
+    // A Run budget ends the Run with its own sentence, bare or as a Model
+    // error.
+    for budget in [
+        neha_loop::BudgetExceeded::Actions {
+            used: 24,
+            limit: 24,
+        },
+        neha_loop::BudgetExceeded::WallClock {
+            elapsed: std::time::Duration::from_millis(1_500),
+            limit: std::time::Duration::from_secs(86_400),
+        },
+    ] {
+        let sentence = budget.message();
+        assert_eq!(
+            legacy_error_code(&sentence),
+            Some("budget_exceeded"),
+            "{sentence}"
+        );
+        let error = format!(
+            "I could not answer: {}",
+            ModelError::BudgetExceeded(sentence.clone())
+        );
+        assert_eq!(
+            legacy_error_code(&error),
+            Some("budget_exceeded"),
+            "{error}"
         );
     }
 }

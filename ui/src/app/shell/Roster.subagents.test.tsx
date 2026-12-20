@@ -2,7 +2,7 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Account, Bot, Chat, Group } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { GroupRow } from "./Groups";
 import Roster from "./Roster";
 
@@ -135,5 +135,52 @@ describe("roster Subagent status", () => {
       "Waiting for another member",
     );
     expect(waiting.container.textContent).not.toContain("2 Subagents");
+  });
+});
+
+describe("roster failure previews", () => {
+  it("explains an anchored legacy failure in the Chinese roster and Group row", () => {
+    flush(() => setLocale("zh-CN"));
+    const idleChat = { ...chat, background: [] } as Chat;
+    const raw =
+      "I could not answer: the Provider rejected the credential (HTTP 401): invalid API key";
+    const rosterView = render(() => (
+      <Roster {...base} chats={[idleChat]} previews={{ h1: { text: raw, file: false } }} />
+    ));
+    expect(rosterView.container.querySelector(".roster__preview")?.textContent).toBe(
+      t("chat.failure.auth_failed"),
+    );
+    rosterView.unmount();
+
+    const idleGroup = { ...group, background: [] } as Group;
+    const groupView = render(() =>
+      groupRow({
+        group: idleGroup,
+        preview: { text: "The Model returned an empty reply.", file: false },
+      }),
+    );
+    expect(groupView.container.querySelector(".roster__preview")?.textContent).toBe(
+      t("chat.failure.empty_reply"),
+    );
+  });
+
+  it("keeps a normal Message that quotes a failure phrase as written", () => {
+    flush(() => setLocale("zh-CN"));
+    const idleChat = { ...chat, background: [] } as Chat;
+    const quoted = 'The log quoted "The Model returned an empty reply." as an example.';
+    const rosterView = render(() => (
+      <Roster {...base} chats={[idleChat]} previews={{ h1: { text: quoted, file: false } }} />
+    ));
+    expect(rosterView.container.querySelector(".roster__preview")?.textContent).toBe(quoted);
+    rosterView.unmount();
+
+    const normal = 'It mentioned "has no configured price" in passing.';
+    const groupView = render(() =>
+      groupRow({
+        group: { ...group, background: [] } as Group,
+        preview: { text: normal, file: false },
+      }),
+    );
+    expect(groupView.container.querySelector(".roster__preview")?.textContent).toBe(normal);
   });
 });

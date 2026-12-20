@@ -32,8 +32,16 @@ export interface PendingAttachment {
 let pendingSerial = 0;
 const releasedAttachments = new WeakSet<PendingAttachment>();
 
+const IMAGE_NAME = /\.(?:avif|bmp|gif|heic|heif|jpe?g|png|svg|webp)$/i;
+
 export function isImageFile(file: File): boolean {
-  return file.type.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
+  const declared = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (declared.startsWith("image/")) return true;
+  // Browsers leave some images untyped or call them application/octet-stream;
+  // their common image suffix still names them so the preview and the
+  // text-only Model note keep working.
+  if (declared !== "" && declared !== "application/octet-stream") return false;
+  return IMAGE_NAME.test(file.name);
 }
 
 function createPendingAttachment(file: File): PendingAttachment {

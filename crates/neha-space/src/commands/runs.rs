@@ -102,7 +102,7 @@ pub(crate) use neha_bot::run::{
 };
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, Event, EventDraft, EventKind};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -332,15 +332,7 @@ pub(crate) async fn run_stop(
             if appended.existing {
                 return crate::commands::recorded_outcome(context.store, command_id).await;
             }
-            // The end is recorded: release the in-flight executions now so a
-            // Model request or Action stops promptly instead of holding the
-            // lane, and let any first-use claim the Run owned move on.
-            let mut ended = vec![run];
-            ended.extend(descendant_ids);
-            for ended_run in ended {
-                context.runs.cancel_run(ended_run);
-                context.runs.release_first_use_for_run(ended_run);
-            }
+            release_ended_executions(context, &appended.events);
             Ok(Outcome {
                 committed: Some(appended.last_seq),
                 result,
@@ -348,6 +340,25 @@ pub(crate) async fn run_stop(
                 events: appended.events,
             })
         }
+    }
+}
+
+/// Signals the end to every execution one stop batch finished, and lets any
+/// first-use claim those Runs owned move on.
+///
+/// The record already holds each end, so the Model request or Action an
+/// execution waits on stops instead of holding its lane until the work ends
+/// on its own. Besides the Run the User named, a stop ends its live
+/// descendants and every claim participant the Board reactor finishes in the
+/// same batch, so every `RunFinished` the batch wrote is read.
+fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
+    for ended in events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+    {
+        context.runs.cancel_run(ended);
+        context.runs.release_first_use_for_run(ended);
     }
 }
 
@@ -452,15 +463,7 @@ async fn settle_bound_task(
     if appended.existing {
         return crate::commands::recorded_outcome(context.store, command_id).await;
     }
-    for child in appended
-        .events
-        .iter()
-        .filter(|event| event.kind == EventKind::RunFinished)
-        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
-    {
-        context.runs.cancel_run(child);
-        context.runs.release_first_use_for_run(child);
-    }
+    release_ended_executions(context, &appended.events);
     Ok(Outcome {
         committed: Some(appended.last_seq),
         result,
@@ -1290,5 +1293,37 @@ mod tests {
         assert_eq!(value["truncated"], true);
         assert_eq!(value["actions"][0]["summary"], json!("run check"));
         assert_eq!(value["actions"][0]["result_hint"], json!("exit 2"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_batch_signals_every_execution_it_ended() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let named = Id::new();
+        let cascaded = Id::new();
+        let (_named_hold, named_cancel) = space.plane.runs.hold_cancel(named);
+        let (_cascaded_hold, cascaded_cancel) = space.plane.runs.hold_cancel(cascaded);
+        let ended = |run: Id| Event {
+            seq: Seq::ZERO,
+            kind: EventKind::RunFinished,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author: Author::Bot(Id::new()),
+            acting: None,
+            command: None,
+            data: json!({"run": run, "status": "cancelled"}),
+        };
+
+        // Besides the Run the User named, the batch holds a Run the Board
+        // reactor ended: both executions must learn their end.
+        release_ended_executions(&space.context(), &[ended(named), ended(cascaded)]);
+
+        assert!(
+            named_cancel.is_cancelled(),
+            "the Run the User named is signalled"
+        );
+        assert!(
+            cascaded_cancel.is_cancelled(),
+            "a Run the same batch ended is signalled too"
+        );
     }
 }

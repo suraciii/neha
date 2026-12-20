@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
-    ProviderProtocol, Reasoning, ReasoningCapture, Usage, protocol_wire, provider_error,
-    rejects_named_field, says_input_too_long, send,
+    ProviderProtocol, Reasoning, ReasoningCapture, Usage, carries_tool_round, protocol_wire,
+    provider_error, refuses_parameter, rejects_named_field, rejects_tool_choice,
+    says_input_too_long, send,
 };
 
 /// The Anthropic API version this adapter speaks.
@@ -45,15 +46,14 @@ pub(super) async fn anthropic_messages(
         .await
         {
             Ok(response) => break (response, thinking_budget),
-            Err(error) if error.http_status() == Some(400) => {
+            Err(error) if error.http_status().is_some_and(refuses_parameter) => {
                 // An older proxy may refuse the cached system block only
                 // because it is an array; a blank system is never the field
                 // to drop because this request sends none.
                 let rejected_cache = include_cache
                     && (rejects_named_field(&error, "cache_control")
                         || (has_system && rejects_system_field(&error)));
-                let rejected_tools =
-                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 if !rejected_cache && !rejected_tools {
                     return Err(error);
                 }
@@ -590,10 +590,15 @@ fn anthropic_body<'a>(
     flush_tool_results(&mut messages, &mut tool_results);
 
     let system = system_text(request);
-    // A private call that an endpoint refused gets no tools at all: sending
-    // them back without `tool_choice: none` would let the Model call one.
+    // A private call that an endpoint refused keeps its tools off: without
+    // `tool_choice: none` the Model could call one. Anthropic refuses a
+    // `tool_use` block or a `tool_result` beside an empty tool table, so the
+    // table leaves the request only when no Message carries a tool round;
+    // otherwise only the control goes, and the instruction not to call a
+    // tool and the caller's refusal of any returned call stand guard.
     let tools_off = request.disable_tools && !request.tools.is_empty();
-    let tools = if tools_off && !disable_tools {
+    let drop_tools = tools_off && !disable_tools && !carries_tool_round(&request.messages);
+    let tools = if drop_tools {
         Vec::new()
     } else {
         request

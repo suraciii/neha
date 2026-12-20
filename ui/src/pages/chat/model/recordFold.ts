@@ -856,6 +856,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ? event.data.conversation
         : null;
     if (!id) return;
+    const waitedRun = run ?? host.chat.pending[id]?.run ?? null;
     host.forgetAnswerable("approvals", id);
     host.attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
     expireApproval(host.setChatState, id, event.seq);
@@ -888,11 +889,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         }
       }
     }
+    if (waitedRun && host.run.isFollowing(waitedRun)) host.run.resumeRun(waitedRun);
     return;
   }
   if (event.kind === "neha.credential.expired") {
     const id = typeof event.data.request === "string" ? event.data.request : null;
     if (!id) return;
+    const waitedRun = run ?? host.chat.requests[id]?.run ?? null;
     const target =
       chat ?? host.chat.requests[id]?.chat ?? (run ? host.registry.chatOf(run) : undefined) ?? null;
     if (target !== null && host.isBoardConversation(target)) {
@@ -905,6 +908,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.setChatState((draft) => {
       delete draft.requests[id];
     });
+    if (waitedRun && host.run.isFollowing(waitedRun)) host.run.resumeRun(waitedRun);
     return;
   }
   if (event.kind === "neha.approval.requested") {
@@ -1011,6 +1015,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         void host.groups.refreshGroups();
         if (host.activeId() === conversation) host.scheduler.queueRefresh();
       }
+      if (run && host.run.isFollowing(run)) host.run.resumeRun(run);
       return;
     }
     const decidedTarget =

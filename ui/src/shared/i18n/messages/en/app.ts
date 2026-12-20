@@ -840,9 +840,9 @@ const app = {
   "chat.approval.reason.firstUseOnceNamed":
     "{name} will read and write files and run commands directly on {computer}. This applies once.",
   "chat.approval.reason.firstUseReadOnly":
-    "{name} is accessing this computer for the first time (read-only). Choosing Always allow lets it read/write files and run commands here.",
+    "{name} is accessing this computer for the first time (read-only). Allowing lets it read/write files and run commands here.",
   "chat.approval.reason.firstUseReadOnlyNamed":
-    "{name} is accessing {computer} for the first time (read-only). Choosing Always allow lets it read/write files and run commands on {computer}.",
+    "{name} is accessing {computer} for the first time (read-only). Allowing lets it read/write files and run commands here.",
   "chat.approval.reason.firstUseReadOnlyOnce":
     "{name} is accessing this computer for the first time (read-only). This applies once.",
   "chat.approval.reason.firstUseReadOnlyOnceNamed":

@@ -16,8 +16,8 @@ use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{LoadToolsCall, MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
-    BudgetExceeded, LoadedTools, LoopError, QuestionAnswer, RecordedCall as LoopCall, Recorder,
-    VaultAnswer,
+    BudgetExceeded, CompactionMode, LoadedTools, LoopError, QuestionAnswer,
+    RecordedCall as LoopCall, Recorder, VaultAnswer,
 };
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{RunView, State};
@@ -1958,6 +1958,7 @@ impl Recorder for RunRecorder<'_> {
         _step: u32,
         messages: &[LoopMessage],
         tools: &[neha_loop::model::ToolSpec],
+        mode: CompactionMode,
         retain_tokens: u32,
     ) -> Result<Option<neha_loop::Compaction>, LoopError> {
         // A Subagent has no Chat history to compact: its context is only its
@@ -1972,10 +1973,18 @@ impl Recorder for RunRecorder<'_> {
         {
             return Ok(None);
         }
-        // A run attempts one compaction: a start-of-run flush that failed
-        // after writing notes must not flush the same cut again. Check before
-        // taking the slot so an ineligible cut does not consume the attempt.
-        if self.log.attempted.load(Ordering::SeqCst) {
+        // Two single slots per Run: the proactive pressure compaction, which
+        // the pre-run compaction shares, and the passive `ContextTooLong`
+        // recovery. A pressure attempt, or a pre-run summary that failed, uses
+        // up only its own slot, so the recovery a later refusal asks for still
+        // runs. The loop names the slot explicitly: a tiny window's pressure
+        // retention share can also be zero tokens, so a zero retained tail
+        // does not mean recovery.
+        let attempted = match mode {
+            CompactionMode::Overflow => self.compactor.overflow_attempted,
+            CompactionMode::Pressure => self.log.attempted.load(Ordering::SeqCst),
+        };
+        if attempted {
             return Ok(None);
         }
         let (chat, bot, thread, cutoff, group) = {
@@ -2041,8 +2050,15 @@ impl Recorder for RunRecorder<'_> {
         let Some((cut, summarized)) = mid_run_cut(messages, visible, first, retain_tokens) else {
             return Ok(None);
         };
-        if self.log.attempted.swap(true, Ordering::SeqCst) {
-            return Ok(None);
+        // The cut is eligible: the slot is taken only now, so an ineligible cut
+        // consumes no attempt.
+        match mode {
+            CompactionMode::Overflow => self.compactor.overflow_attempted = true,
+            CompactionMode::Pressure => {
+                if self.log.attempted.swap(true, Ordering::SeqCst) {
+                    return Ok(None);
+                }
+            }
         }
         // The boundary is the summarized prompt entry's own record cursor.
         let up_to_seq = visible[summarized - 1].seq;

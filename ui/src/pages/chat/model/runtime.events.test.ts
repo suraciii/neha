@@ -8,6 +8,7 @@ import type {
   Commands,
   Group,
   GroupApproval,
+  Message,
   RecordEvent,
   RunView,
   SubscriptionHandlers,
@@ -30,6 +31,7 @@ function runtime(
     boards?: string[];
     groupFails?: boolean;
     runShow?: RunView;
+    messages?: Message[];
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -40,9 +42,10 @@ function runtime(
       return (options.groups ?? []).map((group) => ({ ...group }));
     }
     if (name === "chat_list" || name === "approval_list") return [];
-    if (name === "conversation_read" || name === "chat_read" || name === "file_list") {
-      return [];
+    if (name === "conversation_read" || name === "chat_read") {
+      return options.messages ? { messages: options.messages, has_more: false } : [];
     }
+    if (name === "file_list") return [];
     if (name === "bot_show") return { bot: null, computer: null };
     if (name === "question_list") return [];
     if (name === "vault_list") return { entries: [], requests: [] };
@@ -798,5 +801,173 @@ describe("stopping a Conversation's remaining work", () => {
     flush();
     const resumed = fixture.value.shownActivity()?.startedAt ?? "";
     expect(Date.parse(resumed)).toBeGreaterThan(Date.parse("2026-01-01T00:00:00.000Z"));
+  });
+});
+
+describe("the runtime's restored failure class", () => {
+  function failedView(overrides: Record<string, unknown> = {}): RunView {
+    return {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "failed",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: "I could not answer: the Provider rejected the credential (HTTP 401): invalid API key",
+      error_code: "auth_failed",
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [{ index: 1, tool_calls: 0 }],
+      actions: [],
+      plan: [],
+      ...overrides,
+    } as unknown as RunView;
+  }
+
+  it("restores a failed Run's error code when a Chat opens on it", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "failed",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const reply = {
+      id: "m2",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "The Provider rejected the credential.",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+    } as Message;
+    const fixture = runtime({
+      state: { chats: [chat], activeChat: chat },
+      runShow: failedView(),
+      messages: [reply],
+    });
+    await fixture.value.selectChat(chat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    expect(fixture.value.shownActivity()).toMatchObject({
+      failed: true,
+      errorCode: "auth_failed",
+    });
+  });
+
+  it("keeps the error code when a failed RunView lands for the followed Run", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "failed",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({
+      state: {
+        chats: [chat],
+        activeChat: chat,
+        runs: { h1: { active: { r1: "running" }, last: null } },
+      },
+      runShow: failedView({
+        error: "I could not answer: the Provider cut the reply at its output limit",
+        error_code: "truncated",
+      }),
+    });
+    await fixture.value.selectChat(chat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    expect(fixture.value.shownActivity()).toMatchObject({
+      failed: true,
+      errorCode: "truncated",
+    });
+  });
+});
+
+describe("the runtime's resumed waits", () => {
+  async function waitingFixture() {
+    const live = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({
+      state: {
+        chats: [live],
+        activeChat: live,
+        runs: { h1: { active: { r1: "running" }, last: null } },
+      },
+    });
+    await fixture.value.selectChat(live);
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    expect(fixture.value.shownActivity()?.startedAt).toBe("2026-01-01T00:00:00.000Z");
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.run.waiting",
+          { run: "r1", reason: "control", text: null, answer: null, request: null },
+          "6",
+        ),
+      );
+    flush();
+    expect(fixture.value.shownActivity()).toBeNull();
+    return fixture;
+  }
+
+  it("resumes a followed Run when its Approval expires", async () => {
+    const fixture = await waitingFixture();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.approval.expired", { approval: "a1", run: "r1" }, "7"));
+    flush();
+    const resumed = fixture.value.shownActivity();
+    expect(resumed?.run).toBe("r1");
+    expect(Date.parse(resumed?.startedAt ?? "")).toBeGreaterThan(
+      Date.parse("2026-01-01T00:00:00.000Z"),
+    );
+  });
+
+  it("resumes a followed Run when its Credential request expires", async () => {
+    const fixture = await waitingFixture();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.credential.expired", { request: "v1", run: "r1" }, "7"));
+    flush();
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
+  });
+
+  it("resumes a followed Run when a Group audience decides its Approval", async () => {
+    const fixture = await waitingFixture();
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.approval.decided",
+          { approval: "a1", run: "r1", conversation: "g1", decided: true, allow: true },
+          "7",
+        ),
+      );
+    flush();
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
   });
 });

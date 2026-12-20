@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use super::{
     ChatImage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, Reasoning,
-    ReasoningCapture, Usage, image_data_url, rejects_named_field, says_input_too_long, send,
-    text_says_input_too_long,
+    ReasoningCapture, Usage, carries_tool_round, image_data_url, refuses_parameter,
+    rejects_named_field, rejects_tool_choice, says_input_too_long, send, text_says_input_too_long,
 };
 
 pub(super) async fn chat_completions(
@@ -89,14 +89,14 @@ pub(super) async fn chat_completions(
         .await
         {
             Ok(response) => break response,
-            Err(error) if error.http_status() == Some(400) => {
+            Err(error) if error.http_status().is_some_and(refuses_parameter) => {
                 // The public endpoint accepts the cache key; an
                 // OpenAI-compatible deployment behind the same name may not.
-                // It may also refuse `tool_choice`; drop only what it names.
+                // It may also refuse `tool_choice` (Zhipu and DashScope answer
+                // 422 for it); drop only what it names.
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
-                let rejected_tools =
-                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 if !rejected_cache_key && !rejected_tools {
                     return Err(error);
                 }
@@ -296,13 +296,18 @@ fn request_body<'a>(
     include_cache_key: bool,
     include_disabled_tools: bool,
 ) -> RequestBody<'a> {
-    // A private call that an endpoint refused gets no tools at all: sending
-    // them back without `tool_choice: none` would let the Model call one.
+    // A private call that an endpoint refused keeps its tools off: without
+    // `tool_choice: none` the Model could call one. The tool table leaves the
+    // request only when no Message carries a tool round, because a strict
+    // endpoint refuses a tool Message or a `tool_calls` turn beside an empty
+    // table; otherwise only the control goes, and the instruction not to call
+    // a tool and the caller's refusal of any returned call stand guard.
     let tools_off = request.disable_tools && !request.tools.is_empty();
+    let drop_tools = tools_off && !include_disabled_tools && !carries_tool_round(&request.messages);
     RequestBody {
         model: request.model,
         messages,
-        tools: if tools_off && !include_disabled_tools {
+        tools: if drop_tools {
             Vec::new()
         } else {
             request

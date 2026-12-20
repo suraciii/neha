@@ -555,8 +555,9 @@ pub async fn fail_run(
 /// outcome: without an end the Run would stay `Running` until the stale sweep.
 /// The Bot's gate is taken before the re-check, so a stop that recorded the
 /// end first wins and this writes nothing; otherwise the Run ends as
-/// `Failed`, its pending approval and Question expire in the same batch, and
-/// the queue can move on to the work behind it.
+/// `Failed`, its pending approval and Question expire and every Action it left
+/// open records an unknown end in the same batch, and the queue can move on
+/// to the work behind it.
 pub async fn fail_run_after_error(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -575,6 +576,8 @@ pub async fn fail_run_after_error(
 ///
 /// The stale-run sweep uses this to recheck the pump and the record under the
 /// same gate that starts a Run, so it cannot fail a Run that just became live.
+/// The end persists the taint Hot state reaches and closes the Actions the
+/// Run left open with an unknown outcome, the same way a stop ends them.
 pub async fn fail_run_locked(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -625,6 +628,24 @@ pub async fn fail_run_locked(
     {
         drafts.push(expired);
     }
+    // Hot state is the authority for how the Run stands at its end. The
+    // caller's view may predate an Action that finished since, and an active
+    // Run's own taint is still unknown: its finished Actions decide it here.
+    // Evidence Hot cannot decide stays unknown, so a reader fails closed.
+    // Every Action the Run left open gets its `unknown` end, as a stop gives
+    // it, so the record keeps no started Action without a recorded end.
+    let (unfinished, tainted, external_taint) = state
+        .read()
+        .map(|state| {
+            let live = state.runs.get(&run.id).unwrap_or(run);
+            (
+                crate::run::drafts::unfinished_action_drafts(&state, live),
+                crate::run::auto_review::known_run_tainted(&state, live),
+                crate::run::auto_review::known_run_external_tainted(&state, live),
+            )
+        })
+        .unwrap_or((Vec::new(), run.tainted, None));
+    drafts.extend(unfinished);
     if let Some(reply) = reply {
         drafts.push(
             MessageDraft::bot_reply(
@@ -641,11 +662,6 @@ pub async fn fail_run_locked(
     }
     // A failed Board Task Run leaves no child lane running: the Task fails in
     // the same transaction, and a Subagent that kept working would be an
-    let external_taint = state
-        .read()
-        .ok()
-        .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
-        .unwrap_or(true);
     drafts.push(crate::run::finish_run(
         run.bot,
         run.acting,
@@ -654,8 +670,8 @@ pub async fn fail_run_locked(
         reply,
         usage,
         Some(error.to_owned()),
-        run.tainted,
-        Some(external_taint),
+        tainted,
+        Some(external_taint.unwrap_or(true)),
         false,
     ));
     let appended = BotError::append(

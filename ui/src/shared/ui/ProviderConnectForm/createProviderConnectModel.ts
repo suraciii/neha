@@ -53,6 +53,15 @@ export const MODEL_SEARCH_THRESHOLD = 10;
 // order instead of dumping hundreds of A–Z entries under an empty search.
 const EXTENDED_VENDOR_LIMIT = 24;
 
+// Each domestic `-cn` endpoint replaces its overseas fallback in the Chinese
+// expanded catalog, so the same Provider is not offered twice.
+const CN_VENDOR_FALLBACKS: Readonly<Record<string, string>> = {
+  "alibaba-cn": "alibaba",
+  "moonshotai-cn": "moonshotai",
+  "siliconflow-cn": "siliconflow",
+  "minimax-cn": "minimax",
+};
+
 // Wait briefly after the reader stops typing before probing /models automatically.
 const AUTO_PREVIEW_DELAY_MS = 450;
 
@@ -306,22 +315,32 @@ export function createProviderConnectModel(
       .sort(
         (left, right) => (rank.get(left.id) ?? order.length) - (rank.get(right.id) ?? order.length),
       );
+    let shown: CatalogVendor[];
     if (entries.length > EXTENDED_VENDOR_LIMIT) {
       // A catalog without any familiar id still shows one bounded page rather
       // than an empty grid; the search reaches everything else.
-      return listed.length > 0
-        ? listed
-        : [...entries]
-            .sort((left, right) => left.name.localeCompare(right.name))
-            .slice(0, EXTENDED_VENDOR_LIMIT);
+      shown =
+        listed.length > 0
+          ? listed
+          : [...entries]
+              .sort((left, right) => left.name.localeCompare(right.name))
+              .slice(0, EXTENDED_VENDOR_LIMIT);
+    } else {
+      const listedIds = new Set(listed.map((entry) => entry.id));
+      shown = [
+        ...listed,
+        ...entries
+          .filter((entry) => !listedIds.has(entry.id))
+          .sort((left, right) => left.name.localeCompare(right.name)),
+      ];
     }
-    const listedIds = new Set(listed.map((entry) => entry.id));
-    return [
-      ...listed,
-      ...entries
-        .filter((entry) => !listedIds.has(entry.id))
-        .sort((left, right) => left.name.localeCompare(right.name)),
-    ];
+    if (language !== "zh-CN") return shown;
+    const ids = new Set(entries.map((entry) => entry.id));
+    const hidden = new Set<string>();
+    for (const [cnId, fallbackId] of Object.entries(CN_VENDOR_FALLBACKS)) {
+      if (ids.has(cnId)) hidden.add(fallbackId);
+    }
+    return hidden.size === 0 ? shown : shown.filter((entry) => !hidden.has(entry.id));
   });
   const remainingVendorCount = createMemo(() => connectable().length - extendedVendors().length);
   const filteredVendors = createMemo(() => {

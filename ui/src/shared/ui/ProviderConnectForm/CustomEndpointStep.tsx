@@ -135,7 +135,10 @@ export default function CustomEndpointStep(props: { model: ProviderConnectModel 
             m.setReadsImages(checked);
             m.setManualOverrides((current) => {
               const next = { ...current };
-              next.reads_images = checked;
+              // Leaving the box unchecked restores inheritance from the
+              // catalog instead of writing an explicit false override.
+              if (checked) next.reads_images = true;
+              else delete next.reads_images;
               return next;
             });
           }}
