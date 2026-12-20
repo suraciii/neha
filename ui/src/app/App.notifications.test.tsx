@@ -305,6 +305,36 @@ describe("notification mutes", () => {
     expect(notifications).not.toContain("Not receiving notifications?");
     expect(notifications).not.toContain("Use the Notifications control in the roster");
   });
+
+  it("lists a muted Group in Settings and unmutes it through the shared store", async () => {
+    space.groups = [groupFixture()];
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    const view = await openChat();
+    await openSettingsSection(view, "Notifications");
+
+    const row = await waitFor(() => {
+      const found = Array.from(
+        view.baseElement.querySelectorAll<HTMLElement>(".settings-section .row"),
+      ).find((known) => known.querySelector(".row__name")?.textContent === "Launch");
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(row.querySelector(".row__meta")?.textContent).toContain("Group");
+
+    flush(() =>
+      fireEvent.click(
+        Array.from(row.querySelectorAll<HTMLButtonElement>("button")).find(
+          (known) => known.textContent?.trim() === "Unmute",
+        ) as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "group", group: "g1" },
+        muted: false,
+      }),
+    );
+  });
 });
 
 describe("Group notification links", () => {

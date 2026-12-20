@@ -35,6 +35,7 @@ import {
 import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
 import {
+  consumeReturnSpace,
   deviceCodeFromLocation,
   enterInvitationRoute,
   inviteTokenFromLocation,
@@ -94,6 +95,9 @@ export default function ConsoleApp() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
+  // The Space this Console visit was opened from, remembered per Account in
+  // this tab. It only ever names a Space the Space list confirms is active.
+  const [returnAddress, setReturnAddress] = createSignal("");
   const [notice, setNotice] = createSignal<string | null>(null);
   const operatorRefs: OperatorRefs = {};
   const [section, setSection] = createSignal<ConsoleSection | null>(null);
@@ -365,6 +369,15 @@ export default function ConsoleApp() {
     spaces().filter((space) => space.owner_account_id === account()?.id).length;
   const ownsSpace = (space: Space) =>
     space.role === "owner" || space.owner_account_id === account()?.id;
+  const returnSpace = (): Space | null => {
+    const address = returnAddress();
+    if (address === "") return null;
+    return spaces().find((space) => space.address === address && space.status === "active") ?? null;
+  };
+
+  function syncReturnSpace(accountId: string | null): void {
+    setReturnAddress(accountId === null ? "" : consumeReturnSpace(accountId));
+  }
 
   const {
     invitations,
@@ -567,6 +580,7 @@ export default function ConsoleApp() {
     spacesGeneration += 1;
     resetEmailVerification();
     setSpaces([]);
+    setReturnAddress("");
     resetInvitations();
     resetAdminActions();
     adminBilling.resetAdminBilling();
@@ -690,6 +704,7 @@ export default function ConsoleApp() {
         browserLocation.replace("/");
         return;
       }
+      syncReturnSpace(activeAccountId);
       if (new URLSearchParams(window.location.search).get("notice") === "leave_pending") {
         setNotice(t("console.notice.leave_pending"));
       }
@@ -703,6 +718,7 @@ export default function ConsoleApp() {
       if (value.account && loginReturnTo() !== "") {
         replaceConsoleHistory(loginReturnTo());
         syncRoute();
+        syncReturnSpace(activeAccountId);
         if (device()) return;
       }
       if (value.account && !spaceJoining() && !resetting() && !device()) {
@@ -872,10 +888,12 @@ export default function ConsoleApp() {
     resetEmailVerification();
     const next = await latestConfig(value);
     if (epoch !== configEpoch) return;
+    syncReturnSpace(activeAccountId);
     let routeSettled = false;
     if (loginReturnTo() !== "") {
       replaceConsoleHistory(loginReturnTo());
       syncRoute();
+      syncReturnSpace(activeAccountId);
       routeSettled = true;
       if (device()) return;
     }
@@ -906,6 +924,7 @@ export default function ConsoleApp() {
     resetEmailVerification();
     const next = await latestConfig(value, true);
     if (epoch !== configEpoch || next === null) return;
+    syncReturnSpace(activeAccountId);
     const entry = consoleEntryTarget(next);
     if (entry !== null) replaceConsoleHistory(entry);
     syncRoute();
@@ -1151,7 +1170,7 @@ export default function ConsoleApp() {
           start={
             <a
               class="host__brand console__brand"
-              href={consoleHref("spaces")}
+              href={consoleHref(defaultSection())}
               aria-label={t("console.brand")}
               onClick={(event) => {
                 if (
@@ -1164,7 +1183,7 @@ export default function ConsoleApp() {
                   return;
                 }
                 event.preventDefault();
-                navigate(consoleHref("spaces"));
+                navigate(consoleHref(defaultSection()));
               }}
             >
               <Brand compact />
@@ -1185,6 +1204,22 @@ export default function ConsoleApp() {
                     {t("console.backToSpace", { name: spaceLabel() })}
                   </span>
                 </Button>
+              </Show>
+              <Show when={!singleOrigin() && account() && returnSpace()}>
+                {(space) => (
+                  <Button
+                    variant="quiet"
+                    class="console__back"
+                    ariaLabel={t("console.backToSpace", { name: space().name })}
+                    disabled={busy()}
+                    onClick={() => open(space())}
+                  >
+                    <Icon name="arrow-left" size="sm" class="console__back-icon" />
+                    <span class="console__back-label">
+                      {t("console.backToSpace", { name: space().name })}
+                    </span>
+                  </Button>
+                )}
               </Show>
               <Show when={account()}>
                 {(known) => (

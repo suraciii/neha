@@ -269,6 +269,7 @@ export default function App() {
     screenOf,
     openSettings,
     closeSettings,
+    requestAccountFocus,
     leaveSettingsTo,
     openSearch,
     closeSearch,
@@ -1767,6 +1768,7 @@ export default function App() {
                                 mobile={isMobile}
                                 onSection={(next) => chooseSettingsSection(next)}
                                 onClose={closeSettings}
+                                requestAccountFocus={requestAccountFocus}
                                 sectionHead={() => vaultHead()}
                                 vaultPanel={() => (
                                   <Loading fallback={null}>
@@ -1800,6 +1802,7 @@ export default function App() {
                                 notificationBusy={notificationBusy}
                                 onNotificationMute={setNotificationMuted}
                                 boards={allBoards()}
+                                groups={chatState.groups}
                                 readInFlightMode={readInFlightMode}
                                 writeInFlightMode={writeInFlightMode}
                                 readApprovalMode={readApprovalMode}

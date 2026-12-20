@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { BoardView, Bot, NotificationScope } from "@/shared/api";
+import type { BoardView, Bot, Group, NotificationScope } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
@@ -17,6 +17,7 @@ export default function NotificationsSection(props: {
   devicePush: DevicePushSettingController;
   bots?: Bot[];
   boards?: BoardView[];
+  groups?: Group[];
   notificationMuted?: (scope: NotificationScope) => boolean;
   notificationBusy?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
@@ -66,6 +67,17 @@ export default function NotificationsSection(props: {
                 scope: { kind: "board", board: board.board } as NotificationScope,
                 name: board.name,
                 kind: t("settings.notifications.muted.board"),
+              },
+            ]
+          : [],
+      ),
+      ...(props.groups ?? []).flatMap((group) =>
+        isMuted({ kind: "group", group: group.id })
+          ? [
+              {
+                scope: { kind: "group", group: group.id } as NotificationScope,
+                name: group.name,
+                kind: t("settings.notifications.muted.group"),
               },
             ]
           : [],

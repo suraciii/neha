@@ -401,6 +401,7 @@ export default function InvitationsSection(
             title: heading(),
             backLabel: t("settings.people.invite.back"),
             onBack: finish,
+            subpageDepth: 1 as const,
           }
         : {}),
       ...(action === undefined ? {} : { action }),

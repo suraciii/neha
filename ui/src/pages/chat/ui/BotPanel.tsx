@@ -97,7 +97,7 @@ type Section = (typeof SECTIONS)[number];
 // may deep-link to. `info` is the home; `activity` is the usage and runs page.
 export type { BotPanelEntry };
 
-const ADVANCED = new Set<Section>(["computer", "tools", "activity", "rules", "standing"]);
+const ADVANCED = new Set<Section>(["computer", "tools", "rules"]);
 
 const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[] = [
   { value: "owner_only", label: "bot.access.ownerOnly" },

@@ -128,6 +128,7 @@ export default function PersonalModelsSection(props: {
         backLabel: t("settings.models.config.back"),
         onBack: closeConfig,
         backDisabled: props.busy,
+        subpageDepth: 1,
       };
     }
     if (!props.allowPersonalProviders || adding()) return null;

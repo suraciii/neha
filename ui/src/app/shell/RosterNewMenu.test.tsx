@@ -65,4 +65,51 @@ describe("RosterNewMenu", () => {
     ));
     expect(view.container.querySelector(".roster__new")).toBeNull();
   });
+
+  it("disables New Group and New Board with the same reason when no Bot can be created", async () => {
+    const onNewBot = vi.fn();
+    const onCreateGroup = vi.fn();
+    const onCreateBoard = vi.fn();
+    const view = render(() => (
+      <RosterNewMenu
+        canCreateBot={false}
+        modelsLoaded
+        createBotBlockedReason="Set a Space default Model first"
+        onCreateGroup={onCreateGroup}
+        onCreateBoard={onCreateBoard}
+        naming={false}
+        onNewBot={onNewBot}
+      />
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__new");
+    if (!trigger) throw new Error("no New trigger");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBe(3));
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    for (const name of ["New Group", "New Board"]) {
+      const item = items.find((known) => known.textContent?.includes(name));
+      if (!item) throw new Error(`no ${name} item`);
+      expect(item.getAttribute("aria-disabled")).toBe("true");
+      expect(item.textContent).toContain("Set a Space default Model first");
+      flush(() => fireEvent.click(item));
+    }
+    expect(onNewBot).not.toHaveBeenCalled();
+    expect(onCreateGroup).not.toHaveBeenCalled();
+    expect(onCreateBoard).not.toHaveBeenCalled();
+    // A refused press keeps the menu open so the reason stays readable.
+    expect(document.querySelector(".action-menu")).toBeTruthy();
+  });
+
+  it("hides New Group and New Board until the workspace's Models have loaded", () => {
+    const view = render(() => (
+      <RosterNewMenu
+        canCreateBot={false}
+        onCreateGroup={() => {}}
+        onCreateBoard={() => {}}
+        naming={false}
+        onNewBot={() => {}}
+      />
+    ));
+    expect(view.container.querySelector(".roster__new")).toBeNull();
+  });
 });

@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pushConsoleHistory, seedConsoleHistory } from "@/pages/console/model/consoleRoute";
@@ -13,6 +14,7 @@ import { clearFragment, clearOAuthError, clearOAuthPending } from "@/shared/auth
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import { element, mobile, openSettingsSurface, renderApp, rosterRow, useView } from "@/test/view";
+import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -226,6 +228,130 @@ describe("the Android root-state contract", () => {
     // the Space root instead of a page that never shows there.
     await waitFor(() => expect(location.pathname).toBe("/"));
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+  });
+});
+
+describe("the Board route's return view", () => {
+  useView();
+
+  function openTaskBoard(): void {
+    space.boards = [
+      {
+        board: "board1",
+        owner: space.account.id,
+        name: "Launch Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: false,
+      },
+    ];
+    const message = {
+      id: "m1",
+      chat: "board1",
+      author: { kind: "user" as const, id: "u1" },
+      acting: null,
+      text: "Prep launch",
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "m1",
+      run: null,
+      file: null,
+    };
+    space.groupMessages = [message];
+    space.groupThreads = [
+      {
+        thread: {
+          id: message.id,
+          chat: message.chat,
+          author: message.author,
+          preview: message.text,
+          created: message.at,
+          created_seq: message.seq,
+          reply_count: 0,
+          latest: null,
+          participants: [message.author],
+          last_activity: message.at,
+          last_activity_seq: message.seq,
+        },
+        status: "idle",
+      },
+    ];
+    space.tasks = [
+      {
+        task: "t1",
+        group: "board1",
+        root_message: "m1",
+        thread: "m1",
+        owner: "u1",
+        assignee: null,
+        tags: [],
+        needs: [],
+        state: "ready",
+        active_run: null,
+        claimed_by: null,
+        created: "2026-01-01T09:00:00.000Z",
+        changed_seq: "m1",
+      },
+    ];
+  }
+
+  function boardBack(view: ReturnType<typeof renderApp>): HTMLButtonElement {
+    return element<HTMLButtonElement>(view, ".board-view .page__back");
+  }
+
+  async function openBoardFromScopeMenu(view: ReturnType<typeof renderApp>): Promise<void> {
+    flush(() => fireEvent.click(element(view, ".all-tasks [data-board-scope-trigger]")));
+    const item = await waitFor(() => {
+      const found = [
+        ...document.querySelectorAll<HTMLButtonElement>("[data-board-scope-item]"),
+      ].find((candidate) => candidate.textContent?.includes("Launch Board"));
+      if (!found) throw new Error("the Board scope menu has no Launch Board item");
+      return found;
+    });
+    flush(() => fireEvent.click(item));
+  }
+
+  it("returns a closed Board to the surface that opened it on a wide window", async () => {
+    openTaskBoard();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+
+    // Opened from Chats through the Roster: Back returns to Chats instead of
+    // forcing the Boards list.
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    flush(() => fireEvent.click(boardBack(view)));
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+    expect(view.container.querySelector(".boards-page")).toBeNull();
+    expect(view.container.querySelector(".chat__head, .select-chat")).toBeTruthy();
+
+    // Opened from All Tasks through its scope menu: Back returns to All Tasks.
+    await chooseWorkspace(view, "All Tasks");
+    await waitFor(() => expect(element(view, ".all-tasks")).toBeTruthy());
+    await openBoardFromScopeMenu(view);
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    flush(() => fireEvent.click(boardBack(view)));
+    await waitFor(() => expect(element(view, ".all-tasks")).toBeTruthy());
+    expect(view.container.querySelector(".board-view")).toBeNull();
+  });
+
+  it("steps a phone's Board Back through the history entry it came from", async () => {
+    history.replaceState(null, "");
+    mobile();
+    openTaskBoard();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    expect(history.state?.view).toBe("board");
+    const before = history.length;
+    flush(() => fireEvent.click(boardBack(view)));
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+    expect(view.container.querySelector(".chat__head, .select-chat")).toBeTruthy();
+    expect(view.container.querySelector(".all-tasks")).toBeNull();
+    expect(history.length).toBe(before);
   });
 });
 
