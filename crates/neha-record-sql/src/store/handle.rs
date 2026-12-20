@@ -1200,6 +1200,12 @@ impl RecordBackend for Store {
         self.backend
             .usage_records(acting_user, since_micros, exclude_personal)
     }
+    fn usage_summary_aggregates(
+        &self,
+        query: neha_record::billing::UsageSummaryQuery,
+    ) -> BoxFuture<'_, Result<neha_record::billing::UsageSummaryAggregates, StoreError>> {
+        self.backend.usage_summary_aggregates(query)
+    }
     fn member_month_space_spend(
         &self,
         user: Id,

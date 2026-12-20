@@ -7,9 +7,14 @@ use std::collections::HashMap;
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::MemberQuotaMode;
-use neha::usage::ProviderScope;
+use neha::usage::{ProviderScope, Usage, UsageCallKind};
+use neha_record::billing::{
+    UsageBotGroupAggregate, UsageComputeAggregate, UsageComputeDayAggregate,
+    UsageComputerAggregate, UsageDayAggregate, UsageMemberAggregate, UsageModelAggregate,
+    UsageModelGroupAggregate, UsageOriginAggregate, UsageSummaryAggregates, UsageSummaryQuery,
+};
 
-use crate::db::{DbExec, DbVal, batch_chunks};
+use crate::db::{DbExec, DbRow, DbVal, Sql, batch_chunks};
 
 use super::rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
@@ -124,6 +129,478 @@ pub async fn usage_records(
     q.push(" ORDER BY created_at ASC, id ASC");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(usage_record_from_row).collect()
+}
+
+fn usage_sums(row: &DbRow) -> Result<Usage, StoreError> {
+    Ok(Usage {
+        uncached_input: saturating_non_negative_u64(row.get_i64("uncached_input")?),
+        cache_read: saturating_non_negative_u64(row.get_i64("cache_read")?),
+        cache_write: saturating_non_negative_u64(row.get_i64("cache_write")?),
+        output: saturating_non_negative_u64(row.get_i64("output")?),
+        reasoning: saturating_non_negative_u64(row.get_i64("reasoning")?),
+    })
+}
+
+fn push_usage_record_filters(q: &mut Sql<'_>, query: &UsageSummaryQuery) {
+    q.push("1 = 1");
+    if let Some(user) = query.acting_user {
+        q.push(" AND acting_user_id = ").bind(user);
+    }
+    if let Some(since) = query.since_micros {
+        q.push(" AND created_at >= ").bind(since);
+    }
+    if query.exclude_personal {
+        q.push(" AND provider_scope IN ('space', 'deployment')");
+    }
+    if let Some(bot) = query.bot {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+}
+
+fn push_compute_usage_filters(q: &mut Sql<'_>, acting_user: Option<Id>, since_micros: Option<i64>) {
+    q.push("1 = 1");
+    if let Some(owner) = acting_user {
+        q.push(" AND owner_user_id = ").bind(owner);
+    }
+    if let Some(since) = since_micros {
+        q.push(" AND created_at >= ").bind(since);
+    }
+}
+
+async fn model_usage_aggregate(
+    exec: &mut DbExec<'_>,
+    query: &UsageSummaryQuery,
+) -> Result<UsageModelAggregate, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT COUNT(*) AS calls, \
+                CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
+                    AS cache_savings_micro_usd, \
+                CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                    AS unpriced_calls, \
+                CAST(COUNT(DISTINCT run_id) AS BIGINT) AS runs, \
+                CAST(COUNT(CASE WHEN provider_scope = 'deployment' THEN 1 END) AS BIGINT) \
+                    AS deployment_calls, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'personal' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS personal_cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'space' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS space_cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS deployment_cost_micro_usd \
+         FROM usage_records WHERE ",
+    );
+    q.where_space();
+    push_usage_record_filters(&mut q, query);
+    let totals = exec.fetch_one(q).await?;
+    let calls = saturating_non_negative_u64(totals.get_i64("calls")?);
+    let usage = usage_sums(&totals)?;
+    let cost_micro_usd = saturating_non_negative_u64(totals.get_i64("cost_micro_usd")?);
+    let cache_savings_micro_usd =
+        saturating_non_negative_u64(totals.get_i64("cache_savings_micro_usd")?);
+    let unpriced_calls = saturating_non_negative_u64(totals.get_i64("unpriced_calls")?);
+    let runs = saturating_non_negative_u64(totals.get_i64("runs")?);
+    let deployment_calls = saturating_non_negative_u64(totals.get_i64("deployment_calls")?);
+    let personal_cost_micro_usd =
+        saturating_non_negative_u64(totals.get_i64("personal_cost_micro_usd")?);
+    let space_cost_micro_usd = saturating_non_negative_u64(totals.get_i64("space_cost_micro_usd")?);
+    let deployment_cost_micro_usd =
+        saturating_non_negative_u64(totals.get_i64("deployment_cost_micro_usd")?);
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT day_key, COUNT(*) AS calls, \
+                CAST(COALESCE(SUM(uncached_input + cache_read + cache_write + output), 0) \
+                    AS BIGINT) AS tokens, \
+                CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                    AS unpriced_calls, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'personal' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS personal_cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'space' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS space_cost_micro_usd, \
+                CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                    THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS deployment_cost_micro_usd \
+         FROM usage_records WHERE ",
+    );
+    q.where_space();
+    push_usage_record_filters(&mut q, query);
+    q.push(" GROUP BY day_key ORDER BY day_key ASC");
+    let daily = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageDayAggregate, StoreError> {
+            Ok(UsageDayAggregate {
+                day: row.get_str("day_key")?,
+                calls: saturating_non_negative_u64(row.get_i64("calls")?),
+                tokens: saturating_non_negative_u64(row.get_i64("tokens")?),
+                unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                personal_cost_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("personal_cost_micro_usd")?,
+                ),
+                space_cost_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("space_cost_micro_usd")?,
+                ),
+                deployment_cost_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("deployment_cost_micro_usd")?,
+                ),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT call_kind, COUNT(*) AS calls, \
+                CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                    AS unpriced_calls \
+         FROM usage_records WHERE ",
+    );
+    q.where_space();
+    push_usage_record_filters(&mut q, query);
+    q.push(" GROUP BY call_kind ORDER BY call_kind ASC");
+    let by_origin = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageOriginAggregate, StoreError> {
+            let call_kind = UsageCallKind::parse(&row.get_str("call_kind")?)
+                .ok_or_else(|| corrupt("usage call_kind"))?;
+            Ok(UsageOriginAggregate {
+                call_kind,
+                calls: saturating_non_negative_u64(row.get_i64("calls")?),
+                usage: usage_sums(row)?,
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT provider_scope, provider_id, provider_name, model_name, COUNT(*) AS calls, \
+                CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
+                    AS cache_savings_micro_usd, \
+                CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                    AS unpriced_calls \
+         FROM usage_records WHERE ",
+    );
+    q.where_space();
+    push_usage_record_filters(&mut q, query);
+    q.push(
+        " GROUP BY provider_scope, provider_id, provider_name, model_name \
+         ORDER BY provider_scope ASC, provider_id ASC, provider_name ASC, model_name ASC",
+    );
+    let by_model = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageModelGroupAggregate, StoreError> {
+            Ok(UsageModelGroupAggregate {
+                provider_scope: ProviderScope::parse(&row.get_str("provider_scope")?)
+                    .ok_or_else(|| corrupt("usage provider_scope"))?,
+                provider_id: row
+                    .get_str("provider_id")?
+                    .parse()
+                    .map_err(|_| corrupt("usage provider_id"))?,
+                provider_name: row.get_str("provider_name")?,
+                model_name: row.get_str("model_name")?,
+                calls: saturating_non_negative_u64(row.get_i64("calls")?),
+                usage: usage_sums(row)?,
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                cache_savings_micro_usd: saturating_non_negative_u64(
+                    row.get_i64("cache_savings_micro_usd")?,
+                ),
+                unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut q = exec.sql();
+    q.push(
+        "WITH ranked AS ( \
+            SELECT bot_id, acting_user_id, bot_name, run_id, pricing_status, \
+                   uncached_input, cache_read, cache_write, output, reasoning, \
+                   cost_micro_usd, cache_savings_micro_usd, created_at, id, \
+                   ROW_NUMBER() OVER ( \
+                       PARTITION BY bot_id, acting_user_id \
+                       ORDER BY created_at ASC, id ASC \
+                   ) AS rn \
+            FROM usage_records WHERE ",
+    );
+    q.where_space();
+    push_usage_record_filters(&mut q, query);
+    q.push(
+        ") SELECT bot_id, acting_user_id, \
+                MAX(CASE WHEN rn = 1 THEN bot_name END) AS bot_name, \
+                COUNT(*) AS calls, \
+                CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                    AS unpriced_calls, \
+                CAST(COUNT(DISTINCT run_id) AS BIGINT) AS runs, \
+                MIN(created_at) AS first_created_at, \
+                MAX(CASE WHEN rn = 1 THEN id END) AS first_id \
+         FROM ranked \
+         GROUP BY bot_id, acting_user_id \
+         ORDER BY first_created_at ASC, first_id ASC",
+    );
+    let by_bot = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageBotGroupAggregate, StoreError> {
+            let bot_id = row
+                .get_opt_str("bot_id")?
+                .map(|text| text.parse().map_err(|_| corrupt("usage bot_id")))
+                .transpose()?;
+            Ok(UsageBotGroupAggregate {
+                bot_id,
+                acting_user_id: row
+                    .get_str("acting_user_id")?
+                    .parse()
+                    .map_err(|_| corrupt("usage acting_user_id"))?,
+                bot_name: row.get_opt_str("bot_name")?,
+                calls: saturating_non_negative_u64(row.get_i64("calls")?),
+                usage: usage_sums(row)?,
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
+                runs: saturating_non_negative_u64(row.get_i64("runs")?),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let by_member = if query.include_member_breakdown {
+        let mut q = exec.sql();
+        q.push(
+            "SELECT acting_user_id, COUNT(*) AS calls, \
+                    CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                    CAST(COALESCE(SUM(CASE WHEN provider_scope = 'space' \
+                        THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) AS space_cost_micro_usd, \
+                    CAST(COALESCE(SUM(CASE WHEN provider_scope = 'deployment' \
+                        THEN cost_micro_usd ELSE 0 END), 0) AS BIGINT) \
+                        AS deployment_cost_micro_usd, \
+                    CAST(COALESCE(SUM(uncached_input), 0) AS BIGINT) AS uncached_input, \
+                    CAST(COALESCE(SUM(cache_read), 0) AS BIGINT) AS cache_read, \
+                    CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
+                    CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
+                    CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
+                        AS unpriced_calls \
+             FROM usage_records WHERE ",
+        );
+        q.where_space();
+        push_usage_record_filters(&mut q, query);
+        q.push(" GROUP BY acting_user_id ORDER BY acting_user_id ASC");
+        exec.fetch_all(q)
+            .await?
+            .iter()
+            .map(|row| -> Result<UsageMemberAggregate, StoreError> {
+                Ok(UsageMemberAggregate {
+                    acting_user_id: row
+                        .get_str("acting_user_id")?
+                        .parse()
+                        .map_err(|_| corrupt("usage acting_user_id"))?,
+                    cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                    space_cost_micro_usd: saturating_non_negative_u64(
+                        row.get_i64("space_cost_micro_usd")?,
+                    ),
+                    deployment_cost_micro_usd: saturating_non_negative_u64(
+                        row.get_i64("deployment_cost_micro_usd")?,
+                    ),
+                    usage: usage_sums(row)?,
+                    calls: saturating_non_negative_u64(row.get_i64("calls")?),
+                    unpriced_calls: saturating_non_negative_u64(row.get_i64("unpriced_calls")?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+
+    Ok(UsageModelAggregate {
+        calls,
+        usage,
+        cost_micro_usd,
+        cache_savings_micro_usd,
+        unpriced_calls,
+        runs,
+        deployment_calls,
+        personal_cost_micro_usd,
+        space_cost_micro_usd,
+        deployment_cost_micro_usd,
+        daily,
+        by_origin,
+        by_model,
+        by_bot,
+        by_member,
+    })
+}
+
+async fn compute_usage_aggregate(
+    exec: &mut DbExec<'_>,
+    query: &UsageSummaryQuery,
+) -> Result<UsageComputeAggregate, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
+         FROM compute_usage_records WHERE ",
+    );
+    q.where_space();
+    push_compute_usage_filters(&mut q, query.acting_user, query.since_micros);
+    let totals = exec.fetch_one(q).await?;
+    let cost_micro_usd = saturating_non_negative_u64(totals.get_i64("cost_micro_usd")?);
+    let seconds = saturating_non_negative_u64(totals.get_i64("seconds")?);
+    let sessions = saturating_non_negative_u64(totals.get_i64("sessions")?);
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT day_key, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds \
+         FROM compute_usage_records WHERE ",
+    );
+    q.where_space();
+    push_compute_usage_filters(&mut q, query.acting_user, query.since_micros);
+    q.push(" GROUP BY day_key ORDER BY day_key ASC");
+    let daily = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageComputeDayAggregate, StoreError> {
+            Ok(UsageComputeDayAggregate {
+                day: row.get_str("day_key")?,
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                seconds: saturating_non_negative_u64(row.get_i64("seconds")?),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT owner_user_id, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
+                CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
+         FROM compute_usage_records WHERE ",
+    );
+    q.where_space();
+    push_compute_usage_filters(&mut q, query.acting_user, query.since_micros);
+    q.push(" GROUP BY owner_user_id ORDER BY owner_user_id ASC");
+    let mut by_member = HashMap::new();
+    for row in exec.fetch_all(q).await? {
+        let owner: Id = row
+            .get_str("owner_user_id")?
+            .parse()
+            .map_err(|_| corrupt("compute usage owner_user_id"))?;
+        by_member.insert(
+            owner,
+            neha_record::billing::MemberComputeTotals {
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+                seconds: saturating_non_negative_u64(row.get_i64("seconds")?),
+                sessions: saturating_non_negative_u64(row.get_i64("sessions")?),
+            },
+        );
+    }
+
+    let mut q = exec.sql();
+    q.push(
+        "WITH ranked AS ( \
+            SELECT computer_id, computer_name, owner_user_id, is_default, session_id, \
+                   duration_seconds, cost_micro_usd, \
+                   ROW_NUMBER() OVER ( \
+                       PARTITION BY computer_id \
+                       ORDER BY created_at DESC, id DESC \
+                   ) AS rn \
+            FROM compute_usage_records WHERE ",
+    );
+    q.where_space();
+    push_compute_usage_filters(&mut q, query.acting_user, query.since_micros);
+    q.push(
+        ") SELECT computer_id, \
+                MAX(CASE WHEN rn = 1 THEN computer_name END) AS computer_name, \
+                MAX(CASE WHEN rn = 1 THEN owner_user_id END) AS owner_user_id, \
+                CAST(MAX(is_default) AS BIGINT) AS is_default, \
+                CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions, \
+                CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+                CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
+         FROM ranked \
+         GROUP BY computer_id \
+         ORDER BY computer_id ASC",
+    );
+    let by_computer = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| -> Result<UsageComputerAggregate, StoreError> {
+            Ok(UsageComputerAggregate {
+                computer_id: row
+                    .get_str("computer_id")?
+                    .parse()
+                    .map_err(|_| corrupt("compute usage computer_id"))?,
+                computer_name: row.get_str("computer_name")?,
+                owner_user_id: row
+                    .get_str("owner_user_id")?
+                    .parse()
+                    .map_err(|_| corrupt("compute usage owner_user_id"))?,
+                is_default: row.get_i64("is_default")? != 0,
+                sessions: saturating_non_negative_u64(row.get_i64("sessions")?),
+                seconds: saturating_non_negative_u64(row.get_i64("seconds")?),
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost_micro_usd")?),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(UsageComputeAggregate {
+        cost_micro_usd,
+        seconds,
+        sessions,
+        daily,
+        by_member,
+        by_computer,
+    })
+}
+
+/// Aggregates the filtered `usage_summary` ledgers in SQL for one query.
+pub async fn usage_summary_aggregates(
+    exec: &mut DbExec<'_>,
+    query: &UsageSummaryQuery,
+) -> Result<UsageSummaryAggregates, StoreError> {
+    let model = if query.include_model {
+        Some(model_usage_aggregate(exec, query).await?)
+    } else {
+        None
+    };
+    let compute = if query.include_compute {
+        Some(compute_usage_aggregate(exec, query).await?)
+    } else {
+        None
+    };
+    Ok(UsageSummaryAggregates { model, compute })
 }
 
 /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.

@@ -25,7 +25,7 @@ use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
 use crate::approval::cautions_for_call_for;
-use crate::memory::{MemoryWrite, plan_memory_with_entries};
+use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entries};
 use crate::ports::BotToolFailureStatus;
 
 use super::RunLog;
@@ -1523,11 +1523,13 @@ impl Recorder for RunRecorder<'_> {
         // that plan from one projection must not both write: the record would
         // hold an event the projection refuses.
         let _write = self.log.locks().approvals().await;
-        let entries = self
-            .log
-            .store()
-            .reader()
-            .bot_memories(self.log.bot, false)
+        let named: Vec<Id> = match request {
+            MemoryCall::Remember { replaces, .. } => replaces.clone(),
+            MemoryCall::Forget { ids, .. } => ids.clone(),
+            _ => Vec::new(),
+        };
+        let reader = self.log.store().reader();
+        let entries = memory_entries_for_call(&reader, self.log.bot, &named)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
         let plan = {

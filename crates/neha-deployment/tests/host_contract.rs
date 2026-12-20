@@ -1857,6 +1857,281 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             .collect::<Vec<_>>(),
         vec![20_000, 15_000]
     );
+
+    // SQL-aggregated Deployment usage reports match the same grouping rules
+    // as the row-based report, without loading ledger rows.
+    let aggregate_space_a = Id::new();
+    let aggregate_space_b = Id::new();
+    let aggregate_cutoff = 9_000_000_000_000_000_i64;
+    let aggregate_usage = |key: &str,
+                           space: Id,
+                           model: &str,
+                           usage: neha::usage::Usage,
+                           cost: u64,
+                           savings: u64,
+                           created_at: i64,
+                           day: &str| DeploymentUsageDebit {
+        idempotency_key: format!("{key}-{}", unique_suffix()),
+        space_id: space,
+        provider_id: provider2.id,
+        model_id: None,
+        model_name: model.to_owned(),
+        usage,
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: savings,
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: day.to_owned(),
+    };
+    for debit in [
+        aggregate_usage(
+            "agg:a:1",
+            aggregate_space_a,
+            "aggregate-model",
+            neha::usage::Usage {
+                uncached_input: 10,
+                cache_read: 5,
+                cache_write: 3,
+                output: 7,
+                reasoning: 11,
+            },
+            100,
+            4,
+            aggregate_cutoff,
+            "2026-12-20",
+        ),
+        aggregate_usage(
+            "agg:a:2",
+            aggregate_space_a,
+            "aggregate-model",
+            neha::usage::Usage {
+                uncached_input: 20,
+                output: 10,
+                reasoning: 5,
+                ..neha::usage::Usage::default()
+            },
+            200,
+            2,
+            aggregate_cutoff + 1,
+            "2026-12-20",
+        ),
+        aggregate_usage(
+            "agg:b:1",
+            aggregate_space_b,
+            "other-model",
+            neha::usage::Usage {
+                uncached_input: 100,
+                cache_read: 50,
+                cache_write: 25,
+                output: 75,
+                reasoning: 200,
+            },
+            300,
+            7,
+            aggregate_cutoff + 2,
+            "2026-12-21",
+        ),
+    ] {
+        assert!(host.record_deployment_usage(&debit).await.unwrap());
+    }
+
+    let compute_a_computer = Id::new();
+    let compute_b_computer = Id::new();
+    let compute_debit = |key: &str,
+                         space: Id,
+                         computer: Id,
+                         session: &str,
+                         seconds: u64,
+                         cost: u64,
+                         created_at: i64,
+                         day: &str| ComputeUsageDebit {
+        idempotency_key: format!("{key}-{}", unique_suffix()),
+        space_id: space,
+        computer_id: computer,
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: seconds,
+        rate_micro_usd_per_hour: 60_000,
+        cost_micro_usd: cost,
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: day.to_owned(),
+    };
+    for debit in [
+        compute_debit(
+            "agg-compute:a:1",
+            aggregate_space_a,
+            compute_a_computer,
+            "s1",
+            30,
+            50,
+            aggregate_cutoff,
+            "2026-12-20",
+        ),
+        compute_debit(
+            "agg-compute:a:2",
+            aggregate_space_a,
+            compute_a_computer,
+            "s1",
+            40,
+            70,
+            aggregate_cutoff + 1,
+            "2026-12-20",
+        ),
+        compute_debit(
+            "agg-compute:a:3",
+            aggregate_space_a,
+            compute_a_computer,
+            "s2",
+            15,
+            10,
+            aggregate_cutoff + 2,
+            "2026-12-21",
+        ),
+        compute_debit(
+            "agg-compute:b:1",
+            aggregate_space_b,
+            compute_b_computer,
+            "s1",
+            5,
+            5,
+            aggregate_cutoff,
+            "2026-12-20",
+        ),
+        compute_debit(
+            "agg-compute:b:2",
+            aggregate_space_b,
+            compute_b_computer,
+            "s3",
+            7,
+            7,
+            aggregate_cutoff + 1,
+            "2026-12-21",
+        ),
+    ] {
+        host.record_host_compute_usage(&debit).await.unwrap();
+    }
+
+    let models = host
+        .deployment_model_usage_aggregate(Some(aggregate_cutoff), None)
+        .await
+        .unwrap();
+    assert_eq!(models.calls, 3);
+    assert_eq!(
+        models.usage,
+        neha::usage::Usage {
+            uncached_input: 130,
+            cache_read: 55,
+            cache_write: 28,
+            output: 92,
+            reasoning: 216,
+        }
+    );
+    assert_eq!(models.cost_micro_usd, 600);
+    assert_eq!(models.cache_savings_micro_usd, 13);
+    assert_eq!(
+        models
+            .daily
+            .iter()
+            .map(|day| (day.day.as_str(), day.calls, day.tokens, day.cost_micro_usd))
+            .collect::<Vec<_>>(),
+        vec![("2026-12-20", 2, 55, 300), ("2026-12-21", 1, 250, 300),],
+        "daily tokens sum the four budgeted columns and never reasoning"
+    );
+    let mut model_spaces = models
+        .spaces
+        .iter()
+        .map(|space| (space.space_id, space.calls, space.cost_micro_usd))
+        .collect::<Vec<_>>();
+    model_spaces.sort_unstable();
+    let mut expected_model_spaces = vec![(aggregate_space_a, 2, 300), (aggregate_space_b, 1, 300)];
+    expected_model_spaces.sort_unstable();
+    assert_eq!(model_spaces, expected_model_spaces);
+    assert_eq!(
+        models
+            .models
+            .iter()
+            .map(|model| (model.model_name.as_str(), model.calls, model.cost_micro_usd))
+            .collect::<Vec<_>>(),
+        vec![("aggregate-model", 2, 300), ("other-model", 1, 300)]
+    );
+
+    let compute = host
+        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), None)
+        .await
+        .unwrap();
+    assert_eq!(compute.cost_micro_usd, 142);
+    assert_eq!(compute.seconds, 97);
+    assert_eq!(
+        compute.sessions, 4,
+        "sessions are each Space's distinct count summed, so a shared session id in two Spaces counts twice"
+    );
+    let mut compute_spaces = compute
+        .spaces
+        .iter()
+        .map(|space| {
+            (
+                space.space_id,
+                space.sessions,
+                space.seconds,
+                space.cost_micro_usd,
+            )
+        })
+        .collect::<Vec<_>>();
+    compute_spaces.sort_unstable();
+    let mut expected_compute_spaces = vec![
+        (aggregate_space_a, 2, 85, 130),
+        (aggregate_space_b, 2, 12, 12),
+    ];
+    expected_compute_spaces.sort_unstable();
+    assert_eq!(compute_spaces, expected_compute_spaces);
+    let mut compute_computers = compute
+        .computers
+        .iter()
+        .map(|computer| {
+            (
+                computer.computer_id,
+                computer.sessions,
+                computer.seconds,
+                computer.cost_micro_usd,
+            )
+        })
+        .collect::<Vec<_>>();
+    compute_computers.sort_unstable();
+    let mut expected_compute_computers = vec![
+        (compute_a_computer, 2, 85, 130),
+        (compute_b_computer, 2, 12, 12),
+    ];
+    expected_compute_computers.sort_unstable();
+    assert_eq!(compute_computers, expected_compute_computers);
+    assert_eq!(
+        compute
+            .daily
+            .iter()
+            .map(|day| (day.day.as_str(), day.cost_micro_usd, day.seconds))
+            .collect::<Vec<_>>(),
+        vec![("2026-12-20", 125, 75), ("2026-12-21", 17, 22),]
+    );
+    let filtered_models = host
+        .deployment_model_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a))
+        .await
+        .unwrap();
+    assert_eq!(
+        (filtered_models.calls, filtered_models.cost_micro_usd),
+        (2, 300)
+    );
+    let filtered_compute = host
+        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            filtered_compute.sessions,
+            filtered_compute.seconds,
+            filtered_compute.cost_micro_usd
+        ),
+        (2, 85, 130)
+    );
     fixture.finish().await;
 }
 

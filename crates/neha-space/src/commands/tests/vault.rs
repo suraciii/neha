@@ -238,7 +238,7 @@ async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
             .plane
             .store
             .reader()
-            .vault_requests_in_chat(viewer, chat)
+            .vault_requests_in_chat(viewer, chat, None)
             .await
             .unwrap(),
         None => space

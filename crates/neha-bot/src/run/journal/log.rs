@@ -26,7 +26,7 @@ use neha_record::store::{
 use serde_json::Value;
 
 use crate::expiry::Expiry;
-use crate::memory::{MemoryWrite, plan_remember_with_entries};
+use crate::memory::{MemoryWrite, memory_entries_for_call, plan_remember_with_entries};
 use crate::ports::{BotBlobPort, BotHost, BotLinksPort, PlaneHolder};
 use crate::run::RunQueue;
 use crate::run::prompt::HistoryCursor;
@@ -687,7 +687,9 @@ impl<'a> RunLog<'a> {
         }
         for note in notes {
             let _write = self.locks().approvals().await;
-            let Ok(entries) = self.store().reader().bot_memories(self.bot, false).await else {
+            let reader = self.store().reader();
+            let Ok(entries) = memory_entries_for_call(&reader, self.bot, &note.replaces).await
+            else {
                 return;
             };
             let write = {

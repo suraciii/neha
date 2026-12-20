@@ -36,6 +36,30 @@ use crate::store::{StoreError, StoredRunMetadata, thinking_level_from_text};
 /// Maximum rows one keyset-paginated read fetches per SQL statement.
 pub const READ_BATCH_ROWS: usize = 500;
 
+/// Default newest rows one bounded Question or Vault-request listing returns.
+pub const DEFAULT_HISTORY_LIST_ROWS: usize = 200;
+
+/// Maximum newest rows one bounded Question or Vault-request listing returns.
+pub const MAX_HISTORY_LIST_ROWS: usize = 500;
+
+/// Resolves a bounded listing limit, defaulting to 200 and capping at 500.
+#[must_use]
+pub fn history_list_limit(limit: Option<usize>) -> usize {
+    limit
+        .unwrap_or(DEFAULT_HISTORY_LIST_ROWS)
+        .min(MAX_HISTORY_LIST_ROWS)
+}
+
+/// One Task assigned to a Bot, projected to the two identifiers its cleanup
+/// needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskAssignment {
+    /// The Task.
+    pub task: Id,
+    /// The Group holding the Task.
+    pub group: Id,
+}
+
 /// The keyset position of one Page in an `updated DESC, page_id DESC` scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageCursor {
@@ -671,13 +695,15 @@ impl StoreReader {
             .compaction()
     }
 
-    /// Reads all Questions in a Conversation from `questions`, oldest first.
+    /// Reads the newest bounded window of Questions in a Conversation, oldest
+    /// first, plus every pending Question regardless of age.
     pub async fn questions_in(
         &self,
         chat: Id,
+        limit: Option<usize>,
     ) -> Result<Vec<crate::state::QuestionView>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::Questions { chat })
+            .projection_read(ReadRequest::Questions { chat, limit })
             .await?
             .questions()
     }
@@ -804,12 +830,13 @@ impl StoreReader {
             .tasks()
     }
 
-    /// Reads Tasks assigned to `bot`.
-    pub async fn tasks_by_assignee(&self, bot: Id) -> Result<Vec<TaskView>, StoreError> {
+    /// Reads the projected `(task, group)` identifiers of Tasks assigned to
+    /// `bot` in keyset batches.
+    pub async fn tasks_by_assignee(&self, bot: Id) -> Result<Vec<TaskAssignment>, StoreError> {
         self.backend
             .projection_read(ReadRequest::TasksByAssignee { bot })
             .await?
-            .tasks()
+            .task_assignments()
     }
 
     /// Counts Tasks per state for each requested Board/Group ID.
@@ -828,19 +855,26 @@ impl StoreReader {
             .task_state_counts()
     }
 
-    /// Reads one User's completed or failed Tasks above a digest cursor,
-    /// newest first.
+    /// Reads one keyset page of one User's completed or failed Tasks above a
+    /// digest cursor, newest first.
     ///
     /// The caller still checks that the User may read the Task's Board or
     /// Group; this query only narrows the projection to the owner, the two
     /// terminal states, and rows newer than `floor`.
-    pub async fn terminal_tasks_for_owner(
+    pub async fn terminal_tasks_for_owner_page(
         &self,
         owner: Id,
         floor: Option<Seq>,
+        after: Option<(Seq, Id)>,
+        limit: usize,
     ) -> Result<Vec<TaskView>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::OutcomeTasks { owner, floor })
+            .projection_read(ReadRequest::OutcomeTasks {
+                owner,
+                floor,
+                after,
+                limit,
+            })
             .await?
             .tasks()
     }
@@ -1010,17 +1044,21 @@ impl StoreReader {
             .vault_request()
     }
 
-    /// Reads all Vault credential requests for `(acting, chat)` in `seq ASC` order.
-    ///
-    /// The SQL read pages through every matching request in bounded keyset
-    /// batches and never truncates the result.
+    /// Reads the newest bounded window of Vault credential requests for
+    /// `(acting, chat)` in `seq ASC` order, plus every pending request
+    /// regardless of age.
     pub async fn vault_requests_in_chat(
         &self,
         acting: Id,
         chat: Id,
+        limit: Option<usize>,
     ) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
         self.backend
-            .projection_read(ReadRequest::VaultRequestsInChat { acting, chat })
+            .projection_read(ReadRequest::VaultRequestsInChat {
+                acting,
+                chat,
+                limit,
+            })
             .await?
             .vault_requests()
     }
@@ -1502,6 +1540,9 @@ pub enum ReadRequest {
     OutcomeTasks {
         owner: Id,
         floor: Option<Seq>,
+        /// The last `(changed_seq, task)` of the previous page.
+        after: Option<(Seq, Id)>,
+        limit: usize,
     },
     Task {
         task: Id,
@@ -1625,6 +1666,8 @@ pub enum ReadRequest {
     },
     Questions {
         chat: Id,
+        /// Newest rows to read; `None` defaults to 200 and caps at 500.
+        limit: Option<usize>,
     },
     Question {
         question: Id,
@@ -1717,6 +1760,8 @@ pub enum ReadRequest {
     VaultRequestsInChat {
         acting: Id,
         chat: Id,
+        /// Newest rows to read; `None` defaults to 200 and caps at 500.
+        limit: Option<usize>,
     },
     PendingVaultRequests {
         acting: Option<Id>,
@@ -1754,6 +1799,7 @@ pub enum ReadResponse {
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
     Tasks(Vec<TaskView>),
+    TaskAssignments(Vec<TaskAssignment>),
     Task(Box<Option<TaskView>>),
     Message(Box<Option<MessageView>>),
     Run(Box<Option<RunView>>),
@@ -1895,6 +1941,13 @@ impl ReadResponse {
         match self {
             Self::Tasks(rows) => Ok(rows),
             _ => Err(Self::wrong_response("tasks")),
+        }
+    }
+
+    pub fn task_assignments(self) -> Result<Vec<TaskAssignment>, StoreError> {
+        match self {
+            Self::TaskAssignments(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("task assignments")),
         }
     }
 

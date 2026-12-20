@@ -1360,6 +1360,14 @@ impl ProjectedStore {
             .await
     }
 
+    /// Aggregates the filtered `usage_summary` ledgers directly in SQL.
+    pub async fn usage_summary_aggregates(
+        &self,
+        query: crate::billing::UsageSummaryQuery,
+    ) -> Result<crate::billing::UsageSummaryAggregates, StoreError> {
+        self.inner.record.usage_summary_aggregates(query).await
+    }
+
     /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
     pub async fn member_month_space_spend(
         &self,
@@ -2428,6 +2436,12 @@ impl RecordBackend for ProjectedStore {
         self.inner
             .record
             .usage_records(acting_user, since_micros, exclude_personal)
+    }
+    fn usage_summary_aggregates(
+        &self,
+        query: crate::billing::UsageSummaryQuery,
+    ) -> BoxFuture<'_, Result<crate::billing::UsageSummaryAggregates, StoreError>> {
+        self.inner.record.usage_summary_aggregates(query)
     }
     fn member_month_space_spend(
         &self,

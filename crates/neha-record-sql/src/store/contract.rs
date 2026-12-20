@@ -6717,7 +6717,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     let reader = fixture.store.reader();
 
     // INT4-decoding projection reads.
-    let questions = reader.questions_in(group).await.unwrap();
+    let questions = reader.questions_in(group, None).await.unwrap();
     assert_eq!(questions.len(), 1);
     assert_eq!(questions[0].question, question);
     assert_eq!(questions[0].step, 1);
@@ -9634,7 +9634,10 @@ async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFix
             .collect::<Vec<_>>(),
         expected_threads
     );
-    let requests = reader.vault_requests_in_chat(owner, group).await.unwrap();
+    let requests = reader
+        .vault_requests_in_chat(owner, group, None)
+        .await
+        .unwrap();
     assert_eq!(
         requests
             .iter()
@@ -9888,6 +9891,1202 @@ async fn vault_cold_read_never_returns_an_active_run_as_terminal<F: ContractFixt
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn usage_summary_model_row(
+    acting: Id,
+    bot: Option<(Id, Option<&str>)>,
+    run: Option<Id>,
+    scope: neha::usage::ProviderScope,
+    provider_id: Id,
+    provider_name: &str,
+    model: &str,
+    day: &str,
+    created_at: i64,
+    usage: Usage,
+    cost: u64,
+    savings: u64,
+    pricing: neha::usage::PricingStatus,
+    call_kind: neha::usage::UsageCallKind,
+) -> neha_record::store::rows::UsageRecordRow {
+    let (bot_id, bot_name) = match bot {
+        Some((id, name)) => (Some(id), name.map(str::to_owned)),
+        None => (None, None),
+    };
+    neha_record::store::rows::UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("usage-summary:{}", Id::new()),
+        created_at,
+        month_key: day[..7].to_owned(),
+        day_key: day.to_owned(),
+        acting_user_id: acting,
+        bot_id,
+        bot_name,
+        run_id: run,
+        call_kind,
+        provider_scope: scope,
+        provider_id,
+        provider_name: provider_name.to_owned(),
+        model_name: model.to_owned(),
+        usage,
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: savings,
+        pricing_status: pricing,
+        deployment_synced: true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn usage_summary_compute_row(
+    owner: Id,
+    computer: Id,
+    computer_name: &str,
+    is_default: bool,
+    session: &str,
+    seconds: u64,
+    cost: u64,
+    created_at: i64,
+    day: &str,
+) -> neha_record::store::rows::ComputeUsageRecordRow {
+    neha_record::store::rows::ComputeUsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("compute:usage-summary:{}", Id::new()),
+        created_at,
+        month_key: day[..7].to_owned(),
+        day_key: day.to_owned(),
+        owner_user_id: owner,
+        computer_id: computer,
+        computer_name: computer_name.to_owned(),
+        is_default,
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: seconds,
+        billing_scope: neha_record::store::rows::ComputeBillingScope::Deployment,
+        rate_micro_usd_per_hour: 60_000,
+        cost_micro_usd: cost,
+        deployment_synced: true,
+    }
+}
+
+/// SQL-pushed `usage_summary` aggregation matches the row-based reference on
+/// both backends, including private-Bot folding, Provider label cleaning,
+/// multi-Day totals without reasoning tokens, and latest Computer snapshots.
+async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>() {
+    use std::collections::HashMap;
+
+    use neha::surface::{UsagePeriod, UsageQueryScope};
+    use neha::usage::{
+        ComputePolicy, PricingStatus, ProviderScope, UsageCallKind, UsageKindFilter,
+    };
+    use neha_record::billing::{
+        StoredQuotaPolicy, UsageSummaryQuery, aggregate_usage_summary,
+        aggregate_usage_summary_from_sql,
+    };
+    use neha_record::state::ProviderView;
+
+    let fixture = F::open().await;
+    let caller = Id::new();
+    let member = Id::new();
+    let computer_a = Id::new();
+    let computer_b = Id::new();
+    let computer_private = Id::new();
+    let group = Id::new();
+    let visible_bot = Id::new();
+    let private_bot = Id::new();
+    let deleted_bot = Id::new();
+    let provider_space = Id::new();
+    let provider_deploy = Id::new();
+    let provider_personal = Id::new();
+    let provider_view =
+        |id: Id, name: &str, owner: Option<Id>, scope: ProviderScope| ProviderView {
+            id,
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://example.invalid/v1".to_owned(),
+            vendor: None,
+            metadata_vendor: None,
+            discovery_mode: None,
+            name: Some(name.to_owned()),
+            enabled: None,
+            owner,
+            scope,
+        };
+    let hosted = vec![provider_view(
+        provider_deploy,
+        "Hosted Deployment",
+        None,
+        ProviderScope::Deployment,
+    )];
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "usage-summary:setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(caller),
+                    json!({"display_name": "Caller", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Member", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(caller),
+                    json!({"group": group, "owner": caller, "name": "Summary"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(caller),
+                    json!({
+                        "computer": computer_a,
+                        "owner": caller,
+                        "kind": "managed",
+                        "workspace": "/tmp/summary",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(member),
+                    json!({
+                        "computer": computer_private,
+                        "owner": member,
+                        "kind": "managed",
+                        "workspace": "/tmp/summary-private",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(member),
+                    json!({
+                        "bot": visible_bot,
+                        "owner": member,
+                        "name": "Shared",
+                        "computer": computer_a,
+                        "chat": group,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(member),
+                    json!({"bot": visible_bot, "access": {"kind": "named", "users": [caller]}}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(member),
+                    json!({
+                        "bot": private_bot,
+                        "owner": member,
+                        "name": "Hidden",
+                        "computer": computer_private,
+                        "chat": group,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let (mut state, _) = fixture.rebuild_projections().await;
+    state.providers.insert(
+        provider_space,
+        provider_view(provider_space, "Space Provider", None, ProviderScope::Space),
+    );
+    state.providers.insert(
+        provider_personal,
+        provider_view(
+            provider_personal,
+            "Personal Provider",
+            Some(caller),
+            ProviderScope::Personal,
+        ),
+    );
+
+    let r1 = Id::new();
+    let r2 = Id::new();
+    let r3 = Id::new();
+    let r4 = Id::new();
+    let r5 = Id::new();
+    let r6 = Id::new();
+    let rows = vec![
+        usage_summary_model_row(
+            caller,
+            Some((visible_bot, Some("Old Shared"))),
+            Some(r1),
+            ProviderScope::Space,
+            provider_space,
+            "https://user:s3cret@api.example.invalid/v1?token=a",
+            "alpha",
+            "2026-12-10",
+            1_000,
+            Usage {
+                uncached_input: 100,
+                cache_read: 20,
+                cache_write: 5,
+                output: 30,
+                reasoning: 40,
+            },
+            1_000,
+            100,
+            PricingStatus::Priced,
+            UsageCallKind::Chat,
+        ),
+        usage_summary_model_row(
+            caller,
+            Some((visible_bot, Some("Shared"))),
+            Some(r1),
+            ProviderScope::Space,
+            provider_space,
+            "https://other@api.example.invalid/v1?key=b",
+            "alpha",
+            "2026-12-10",
+            1_100,
+            Usage {
+                uncached_input: 200,
+                cache_read: 10,
+                cache_write: 5,
+                output: 20,
+                reasoning: 15,
+            },
+            500,
+            50,
+            PricingStatus::Priced,
+            UsageCallKind::Chat,
+        ),
+        usage_summary_model_row(
+            member,
+            Some((private_bot, Some("Hidden"))),
+            Some(r2),
+            ProviderScope::Space,
+            provider_space,
+            "Space Provider",
+            "beta",
+            "2026-12-10",
+            1_200,
+            Usage {
+                uncached_input: 50,
+                cache_read: 10,
+                output: 5,
+                reasoning: 7,
+                ..Usage::default()
+            },
+            700,
+            0,
+            PricingStatus::Unpriced,
+            UsageCallKind::Group,
+        ),
+        usage_summary_model_row(
+            caller,
+            None,
+            None,
+            ProviderScope::Space,
+            provider_space,
+            "Space Provider",
+            "beta",
+            "2026-12-10",
+            1_300,
+            Usage {
+                uncached_input: 10,
+                output: 5,
+                reasoning: 3,
+                ..Usage::default()
+            },
+            200,
+            0,
+            PricingStatus::Priced,
+            UsageCallKind::Automation,
+        ),
+        usage_summary_model_row(
+            member,
+            Some((private_bot, Some("Hidden"))),
+            Some(r3),
+            ProviderScope::Space,
+            provider_space,
+            "Space Provider",
+            "beta",
+            "2026-12-10",
+            1_400,
+            Usage {
+                uncached_input: 5,
+                output: 5,
+                reasoning: 1,
+                ..Usage::default()
+            },
+            100,
+            0,
+            PricingStatus::Priced,
+            UsageCallKind::Chat,
+        ),
+        usage_summary_model_row(
+            caller,
+            Some((deleted_bot, Some("Gone Early"))),
+            Some(r4),
+            ProviderScope::Deployment,
+            provider_deploy,
+            "Hosted Deployment",
+            "gamma",
+            "2026-12-11",
+            1_500,
+            Usage {
+                uncached_input: 300,
+                cache_read: 50,
+                cache_write: 25,
+                output: 75,
+                reasoning: 120,
+            },
+            900,
+            30,
+            PricingStatus::Priced,
+            UsageCallKind::BoardTask,
+        ),
+        usage_summary_model_row(
+            caller,
+            Some((deleted_bot, Some("Gone Late"))),
+            Some(r4),
+            ProviderScope::Deployment,
+            provider_deploy,
+            "Hosted Deployment",
+            "gamma",
+            "2026-12-11",
+            1_600,
+            Usage {
+                uncached_input: 10,
+                output: 10,
+                reasoning: 2,
+                ..Usage::default()
+            },
+            100,
+            0,
+            PricingStatus::Priced,
+            UsageCallKind::BoardTask,
+        ),
+        usage_summary_model_row(
+            member,
+            Some((deleted_bot, Some("Gone Member"))),
+            Some(r5),
+            ProviderScope::Space,
+            provider_space,
+            "Space Provider",
+            "delta",
+            "2026-12-11",
+            1_700,
+            Usage {
+                uncached_input: 20,
+                cache_read: 5,
+                output: 5,
+                reasoning: 4,
+                ..Usage::default()
+            },
+            50,
+            5,
+            PricingStatus::Priced,
+            UsageCallKind::Subagent,
+        ),
+        usage_summary_model_row(
+            caller,
+            None,
+            Some(r6),
+            ProviderScope::Personal,
+            provider_personal,
+            "Personal Provider",
+            "epsilon",
+            "2026-12-11",
+            1_800,
+            Usage {
+                uncached_input: 1,
+                cache_read: 1,
+                cache_write: 1,
+                output: 1,
+                reasoning: 1,
+            },
+            300,
+            0,
+            PricingStatus::Priced,
+            UsageCallKind::Chat,
+        ),
+        usage_summary_model_row(
+            member,
+            None,
+            None,
+            ProviderScope::Personal,
+            provider_personal,
+            "Personal Provider",
+            "epsilon",
+            "2026-12-11",
+            1_900,
+            Usage {
+                uncached_input: 2,
+                ..Usage::default()
+            },
+            400,
+            0,
+            PricingStatus::Priced,
+            UsageCallKind::Chat,
+        ),
+    ];
+    for row in &rows {
+        fixture.store.record_usage(row).await.unwrap();
+    }
+    let compute_rows = vec![
+        usage_summary_compute_row(
+            caller,
+            computer_a,
+            "Old Name",
+            false,
+            "s1",
+            60,
+            30,
+            2_000,
+            "2026-12-11",
+        ),
+        usage_summary_compute_row(
+            caller,
+            computer_a,
+            "New Name",
+            true,
+            "s1",
+            40,
+            20,
+            3_000,
+            "2026-12-11",
+        ),
+        usage_summary_compute_row(
+            caller,
+            computer_a,
+            "Mid Name",
+            false,
+            "s2",
+            10,
+            10,
+            2_500,
+            "2026-12-12",
+        ),
+        usage_summary_compute_row(
+            member,
+            computer_b,
+            "Snap B1",
+            true,
+            "s3",
+            60,
+            40,
+            2_100,
+            "2026-12-11",
+        ),
+        usage_summary_compute_row(
+            member,
+            computer_b,
+            "Snap B2",
+            false,
+            "s3",
+            20,
+            20,
+            2_200,
+            "2026-12-12",
+        ),
+        usage_summary_compute_row(
+            member,
+            computer_b,
+            "Snap B3",
+            false,
+            "s4",
+            30,
+            60,
+            2_300,
+            "2026-12-12",
+        ),
+    ];
+    for row in &compute_rows {
+        fixture
+            .store
+            .record_compute_usage(row.clone())
+            .await
+            .unwrap();
+    }
+    let month_spend = HashMap::from([(caller, 2_000u64), (member, 1_500u64)]);
+    let compare = |scope: UsageQueryScope,
+                   kind: UsageKindFilter,
+                   query: UsageSummaryQuery,
+                   since: Option<i64>| {
+        let store = fixture.store.clone();
+        let state = state.clone();
+        let hosted = hosted.clone();
+        let month_spend = month_spend.clone();
+        async move {
+            let mut old_rows = store
+                .usage_records(query.acting_user, since, query.exclude_personal)
+                .await
+                .unwrap();
+            if let Some(bot) = query.bot {
+                old_rows.retain(|row| row.bot_id == Some(bot));
+            }
+            let old_compute = store
+                .compute_usage_records(since, query.acting_user)
+                .await
+                .unwrap();
+            let now = Timestamp::now();
+            let expected = aggregate_usage_summary(
+                scope,
+                UsagePeriod::Month,
+                kind,
+                caller,
+                &old_rows,
+                &old_compute,
+                &state,
+                &hosted,
+                &StoredQuotaPolicy::default(),
+                &[],
+                &month_spend,
+                None,
+                None,
+                ComputePolicy::free(),
+                now,
+            );
+            let aggregates = store.usage_summary_aggregates(query.clone()).await.unwrap();
+            let actual = aggregate_usage_summary_from_sql(
+                scope,
+                UsagePeriod::Month,
+                kind,
+                caller,
+                &aggregates,
+                &state,
+                &hosted,
+                &StoredQuotaPolicy::default(),
+                &[],
+                &month_spend,
+                None,
+                None,
+                ComputePolicy::free(),
+                now,
+            );
+            assert_eq!(
+                actual, expected,
+                "SQL usage summary must equal the row-based reference"
+            );
+            actual
+        }
+    };
+
+    let space_query = |bot: Option<Id>| UsageSummaryQuery {
+        acting_user: None,
+        since_micros: None,
+        exclude_personal: true,
+        bot,
+        include_model: true,
+        include_compute: true,
+        include_member_breakdown: true,
+    };
+    let space = compare(
+        UsageQueryScope::Space,
+        UsageKindFilter::All,
+        space_query(None),
+        None,
+    )
+    .await;
+    assert_eq!(space.call_count, 8);
+    assert_eq!(space.model_cost_micro_usd, 3_550);
+    assert_eq!(space.compute_cost_micro_usd, 180);
+    assert_eq!(space.total_cost_micro_usd, 3_730);
+    assert_eq!(space.compute_seconds, 220);
+    assert_eq!(space.compute_sessions, 4);
+    assert_eq!(space.usage.reasoning, 192);
+    assert_eq!(space.usage.uncached_input, 695);
+    let day = |day: &str| space.daily.iter().find(|point| point.day == day).unwrap();
+    assert_eq!(day("2026-12-10").tokens, 480);
+    assert_eq!(day("2026-12-11").tokens, 500);
+    assert_eq!(day("2026-12-10").calls, 5);
+    assert_eq!(day("2026-12-11").calls, 3);
+    let by_bot = |bot_id: Option<Id>| {
+        space
+            .by_bot
+            .iter()
+            .find(|row| row.bot_id == bot_id)
+            .unwrap()
+    };
+    let visible = by_bot(Some(visible_bot));
+    assert_eq!(
+        (visible.bot_name.as_str(), visible.deleted),
+        ("Shared", false)
+    );
+    assert_eq!(
+        (visible.runs, visible.calls, visible.cost_micro_usd),
+        (1, 2, 1_500)
+    );
+    let gone = by_bot(Some(deleted_bot));
+    assert_eq!((gone.bot_name.as_str(), gone.deleted), ("Gone Early", true));
+    assert_eq!((gone.runs, gone.calls, gone.cost_micro_usd), (1, 2, 1_000));
+    let folded = by_bot(None);
+    assert_eq!(
+        (folded.bot_name.as_str(), folded.deleted),
+        ("Private Bots", false)
+    );
+    assert_eq!(
+        (folded.runs, folded.calls, folded.cost_micro_usd),
+        (3, 4, 1_050)
+    );
+    assert!(
+        space
+            .by_bot
+            .iter()
+            .all(|row| row.bot_id != Some(private_bot))
+    );
+
+    let token_model = |name: &str, model: &str| {
+        space
+            .by_model
+            .iter()
+            .find(|row| row.provider_name == name && row.model_name == model)
+            .unwrap()
+    };
+    let cleaned = token_model("api.example.invalid", "alpha");
+    assert_eq!(cleaned.provider_id, Some(provider_space));
+    assert_eq!(
+        (
+            cleaned.calls,
+            cleaned.cost_micro_usd,
+            cleaned.cache_savings_micro_usd
+        ),
+        (2, 1_500, 150)
+    );
+    let hosted_row = token_model("Hosted Deployment", "gamma");
+    assert_eq!(hosted_row.provider_id, Some(provider_deploy));
+    assert_eq!((hosted_row.calls, hosted_row.cost_micro_usd), (2, 1_000));
+    assert!(
+        space
+            .by_model
+            .iter()
+            .all(|row| !row.provider_name.contains("s3cret")
+                && !row.provider_name.contains("token="))
+    );
+    let active_computer = space
+        .by_computer
+        .iter()
+        .find(|row| row.computer_id == Some(computer_a))
+        .unwrap();
+    assert!(!active_computer.deleted);
+    assert_eq!(
+        (
+            active_computer.sessions,
+            active_computer.seconds,
+            active_computer.cost_micro_usd
+        ),
+        (2, 110, 60)
+    );
+    let deleted_computer = space.by_computer.iter().find(|row| row.deleted).unwrap();
+    assert_eq!(deleted_computer.computer_id, None);
+    assert_eq!(deleted_computer.computer_name, "Snap B3");
+    assert!(deleted_computer.is_default, "is_default ORs every slice");
+    assert_eq!(
+        (
+            deleted_computer.sessions,
+            deleted_computer.seconds,
+            deleted_computer.cost_micro_usd
+        ),
+        (2, 110, 120)
+    );
+    let owner_member = space
+        .by_member
+        .iter()
+        .find(|row| row.user_id == caller)
+        .unwrap();
+    assert_eq!(
+        (
+            owner_member.compute_cost_micro_usd,
+            owner_member.compute_seconds,
+            owner_member.compute_sessions
+        ),
+        (60, 110, 2)
+    );
+
+    let me_query = UsageSummaryQuery {
+        acting_user: Some(caller),
+        since_micros: None,
+        exclude_personal: false,
+        bot: None,
+        include_model: true,
+        include_compute: true,
+        include_member_breakdown: false,
+    };
+    let me = compare(UsageQueryScope::Me, UsageKindFilter::All, me_query, None).await;
+    assert_eq!(me.call_count, 6);
+    assert_eq!(me.model_cost_micro_usd, 3_000);
+    assert_eq!(me.personal_cost_micro_usd, 300);
+    assert_eq!(me.compute_cost_micro_usd, 60);
+    assert_eq!(me.compute_sessions, 2);
+    assert_eq!(me.total_cost_micro_usd, 3_060);
+    let me_unknown = me.by_bot.iter().find(|row| row.bot_id.is_none()).unwrap();
+    assert_eq!(
+        (me_unknown.bot_name.as_str(), me_unknown.deleted),
+        ("Unknown", true)
+    );
+    assert_eq!(
+        me.by_model
+            .iter()
+            .find(|row| row.model_name == "epsilon")
+            .and_then(|row| row.provider_id),
+        Some(provider_personal)
+    );
+
+    let filtered = compare(
+        UsageQueryScope::Space,
+        UsageKindFilter::All,
+        space_query(Some(visible_bot)),
+        None,
+    )
+    .await;
+    assert_eq!(filtered.call_count, 2);
+    assert_eq!(filtered.model_cost_micro_usd, 1_500);
+    assert_eq!(filtered.compute_cost_micro_usd, 180);
+    assert_eq!(filtered.compute_sessions, 4);
+
+    let since = compare(
+        UsageQueryScope::Space,
+        UsageKindFilter::All,
+        UsageSummaryQuery {
+            since_micros: Some(1_500),
+            ..space_query(None)
+        },
+        Some(1_500),
+    )
+    .await;
+    assert_eq!(since.call_count, 3);
+    assert_eq!(since.model_cost_micro_usd, 1_050);
+
+    let models_only = compare(
+        UsageQueryScope::Space,
+        UsageKindFilter::Model,
+        UsageSummaryQuery {
+            include_compute: false,
+            ..space_query(None)
+        },
+        None,
+    )
+    .await;
+    assert_eq!(models_only.compute_cost_micro_usd, 0);
+    assert!(models_only.by_computer.is_empty());
+
+    let compute_only = compare(
+        UsageQueryScope::Me,
+        UsageKindFilter::Compute,
+        UsageSummaryQuery {
+            acting_user: Some(caller),
+            since_micros: None,
+            exclude_personal: false,
+            bot: None,
+            include_model: false,
+            include_compute: true,
+            include_member_breakdown: false,
+        },
+        None,
+    )
+    .await;
+    assert_eq!(compute_only.total_cost_micro_usd, 60);
+    assert_eq!(compute_only.call_count, 0);
+    assert!(compute_only.by_model.is_empty());
+}
+
+/// Bounded Question and Vault-request listings return the newest window plus
+/// every still-pending card, which is never truncated away.
+async fn bounded_question_and_vault_lists_keep_pending_cards<F: ContractFixture>() {
+    use neha_record::store::read::history_list_limit;
+
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    let root = Id::new();
+    let questions: Vec<Id> = (0..4).map(|_| Id::new()).collect();
+    let requests: Vec<Id> = (0..4).map(|_| Id::new()).collect();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        json!({"message": root, "chat": chat, "text": "root"}),
+    )];
+    for (index, question) in questions.iter().enumerate() {
+        let run = Id::new();
+        let command = Id::new();
+        let card = Id::new();
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        );
+        let text = format!("Question {index}?");
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": card,
+                    "chat": chat,
+                    "text": text,
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": text},
+                    },
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                json!({
+                    "question": question,
+                    "message": card,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": format!("call-q-{index}"),
+                    "input": {"text": text},
+                }),
+            )
+            .acting(owner),
+        );
+        if index > 0 {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    json!({
+                        "question": question,
+                        "run": run,
+                        "user": owner,
+                        "message": null,
+                        "decision": {"kind": "skipped"},
+                    }),
+                )
+                .acting(owner),
+            );
+        }
+    }
+    for (index, request) in requests.iter().enumerate() {
+        let run = Id::new();
+        let command = Id::new();
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                json!({
+                    "request": request,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": format!("call-v-{index}"),
+                    "kind": "secret",
+                    "name": format!("vault-{index}"),
+                    "label": "Site key",
+                    "purpose": "Use it.",
+                }),
+            )
+            .acting(owner),
+        );
+        if index > 0 {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::VaultDeclined,
+                    Author::User(owner),
+                    json!({"request": request, "run": run, "user": owner}),
+                )
+                .acting(owner),
+            );
+        }
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "bounded-cards", drafts))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+
+    assert_eq!(history_list_limit(None), 200);
+    assert_eq!(history_list_limit(Some(usize::MAX)), 500);
+    assert_eq!(history_list_limit(Some(7)), 7);
+
+    let listed = reader.questions_in(chat, Some(2)).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|question| question.question)
+            .collect::<Vec<_>>(),
+        vec![questions[0], questions[2], questions[3]],
+        "newest two plus the older pending card, deduplicated and oldest first"
+    );
+    assert!(listed[0].pending());
+    assert!(!listed[1].pending() && !listed[2].pending());
+    let all_questions = reader.questions_in(chat, None).await.unwrap();
+    assert_eq!(
+        all_questions
+            .iter()
+            .map(|question| question.question)
+            .collect::<Vec<_>>(),
+        questions
+    );
+
+    let listed = reader
+        .vault_requests_in_chat(owner, chat, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|request| request.request)
+            .collect::<Vec<_>>(),
+        vec![requests[0], requests[2], requests[3]],
+        "newest two plus the older pending Vault card, deduplicated and oldest first"
+    );
+    assert!(listed[0].pending());
+    assert!(!listed[1].pending() && !listed[2].pending());
+    let all_requests = reader
+        .vault_requests_in_chat(owner, chat, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        all_requests
+            .iter()
+            .map(|request| request.request)
+            .collect::<Vec<_>>(),
+        requests
+    );
+}
+
+/// Assignee projection walks every Task across keyset batches, and Outcome
+/// pages stop at the terminal rows their cursor names.
+async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    let root = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        json!({"message": root, "chat": group, "text": "root"}),
+    )];
+    let assigned: Vec<Id> = (0..(READ_BATCH_ROWS + 5)).map(|_| Id::new()).collect();
+    for task in &assigned {
+        drafts.push(EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "assignee": bot,
+                "tags": [],
+                "needs": [],
+                "state": "ready",
+            }),
+        ));
+    }
+    let other_assigned = Id::new();
+    drafts.push(EventDraft::new(
+        EventKind::TaskCreated,
+        Author::User(owner),
+        json!({
+            "task": other_assigned,
+            "group": group,
+            "root_message": root,
+            "owner": owner,
+            "assignee": other_bot,
+            "tags": [],
+            "needs": [],
+            "state": "ready",
+        }),
+    ));
+    let terminal: Vec<Id> = (0..5).map(|_| Id::new()).collect();
+    for (index, task) in terminal.iter().enumerate() {
+        drafts.push(EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "tags": [],
+                "needs": [],
+                "state": "ready",
+            }),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": Id::new(),
+                    "bot": bot,
+                    "by": bot,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task,
+                    "state": if index % 2 == 0 { "completed" } else { "failed" },
+                    "by": bot,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "keyset-tasks", drafts))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+
+    let assignments = reader.tasks_by_assignee(bot).await.unwrap();
+    assert_eq!(assignments.len(), assigned.len());
+    let mut got: Vec<(Id, Id)> = assignments
+        .iter()
+        .map(|assignment| (assignment.task, assignment.group))
+        .collect();
+    let mut expected: Vec<(Id, Id)> = assigned.iter().map(|task| (*task, group)).collect();
+    expected.sort();
+    got.sort();
+    assert_eq!(got, expected);
+    assert!(
+        assignments
+            .windows(2)
+            .all(|pair| pair[0].task < pair[1].task),
+        "assignee keyset pages stay in task_id order"
+    );
+    assert!(
+        reader
+            .tasks_by_assignee(other_bot)
+            .await
+            .unwrap()
+            .iter()
+            .map(|assignment| assignment.task)
+            .collect::<Vec<_>>()
+            == vec![other_assigned]
+    );
+
+    let mut collected = Vec::new();
+    let mut after = None;
+    loop {
+        let page = reader
+            .terminal_tasks_for_owner_page(owner, None, after, 2)
+            .await
+            .unwrap();
+        assert!(page.len() <= 2);
+        if page.is_empty() {
+            break;
+        }
+        for task in &page {
+            assert!(matches!(
+                task.state,
+                neha::record::TaskState::Completed | neha::record::TaskState::Failed
+            ));
+            collected.push((task.changed_seq, task.task));
+        }
+        if page.len() < 2 {
+            break;
+        }
+        after = page.last().map(|task| (task.changed_seq, task.task));
+    }
+    assert_eq!(collected.len(), terminal.len());
+    assert!(
+        collected.windows(2).all(|pair| pair[0] > pair[1]),
+        "keyset pages stay strictly ordered by (changed_seq DESC, task_id DESC)"
+    );
+    let mut unique: Vec<Id> = collected.iter().map(|(_, task)| *task).collect();
+    unique.sort();
+    let mut expected_terminal = terminal.clone();
+    expected_terminal.sort();
+    assert_eq!(unique, expected_terminal);
+
+    let floor = Some(collected[2].0);
+    let floored = reader
+        .terminal_tasks_for_owner_page(owner, floor, None, 32)
+        .await
+        .unwrap();
+    assert_eq!(
+        floored.iter().map(|task| task.task).collect::<Vec<_>>(),
+        collected[..2]
+            .iter()
+            .map(|(_, task)| *task)
+            .collect::<Vec<_>>()
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -10014,6 +11213,12 @@ macro_rules! contract_tests {
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
 
             contract_case!(vault_cold_read_never_returns_an_active_run_as_terminal);
+
+            contract_case!(usage_summary_sql_aggregates_match_row_aggregation);
+
+            contract_case!(bounded_question_and_vault_lists_keep_pending_cards);
+
+            contract_case!(tasks_by_assignee_and_outcome_pages_walk_keyset_batches);
         }
     };
 }
