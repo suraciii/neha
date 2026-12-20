@@ -688,28 +688,31 @@ describe("Space invitation external sign-in", () => {
       .mockReturnValue(
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
       );
-    const signedIn = {
-      id: "a1",
-      email: "ada@example.test",
-      username: null,
-      email_verified: true,
-      display_name: "Ada",
-      is_operator: false,
-      space_quota: 1,
-      status: "active",
-      created_at: 0,
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
-    const view = render(() => (
-      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
-    ));
+    try {
+      const signedIn = {
+        id: "a1",
+        email: "ada@example.test",
+        username: null,
+        email_verified: true,
+        display_name: "Ada",
+        is_operator: false,
+        space_quota: 1,
+        status: "active",
+        created_at: 0,
+      };
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+      const view = render(() => (
+        <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+      ));
 
-    const browser = await view.findByRole("button", { name: "Join in browser" });
-    expect(browser.className).toContain("btn--primary");
-    const desktop = view.getByRole("button", { name: "Open in Neha Desktop" });
-    expect(desktop.className).toContain("btn--quiet");
-    expect(desktop.className).not.toContain("btn--primary");
-    agent.mockRestore();
+      const browser = await view.findByRole("button", { name: "Join in browser" });
+      expect(browser.className).toContain("btn--primary");
+      const desktop = view.getByRole("button", { name: "Open in Neha Desktop" });
+      expect(desktop.className).toContain("btn--quiet");
+      expect(desktop.className).not.toContain("btn--primary");
+    } finally {
+      agent.mockRestore();
+    }
   });
 
   it("treats a coarse, hoverless pointer as a phone browser", async () => {
