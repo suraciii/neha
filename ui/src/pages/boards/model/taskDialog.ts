@@ -1,0 +1,91 @@
+import type {
+  Account,
+  BoardView,
+  Bot,
+  Commands,
+  Computer,
+  Group,
+  OutgoingDraftValues,
+  TaskView,
+  User,
+  VaultEntry,
+  VaultRequest,
+} from "@/shared/api";
+import type { TaskTarget } from "@/shared/lib/domain";
+import type { ActionTarget } from "@/shared/lib/navigation";
+
+// The Task card's public boundary. It opens above whichever list the reader
+// was on and owns its own related-Task trail, page layer, and reply drafts.
+export interface TaskDialogProps {
+  target: TaskTarget;
+  // The card's snapshot, so the first paint names the Task before the dialog's
+  // own reads land. The dialog re-reads authoritative state and never keeps a
+  // stale snapshot over it.
+  initialTask?: TaskView | null;
+  initialTitle?: string | null;
+  account: Account;
+  boards: BoardView[];
+  groups: Group[];
+  users: User[];
+  bots: Bot[];
+  computers: Computer[];
+  credentials: VaultRequest[];
+  vaultEntries: VaultEntry[];
+  approvalDecisions?: () => Record<
+    string,
+    { decided: boolean; lasting?: boolean; outgoingDraft?: OutgoingDraftValues }
+  >;
+  commands: Commands;
+  events: () => number;
+  pageEvents: number;
+  peopleEvents?: number;
+  soloLocal?: boolean;
+  publicPagesEnabled?: boolean;
+  onVaultChanged: () => void;
+  onOpenBotChat: (bot: string) => void;
+  onOpenApprovalsSettings?: () => void;
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // The reader chooses the source explicitly; closing never jumps.
+  onOpenSource: (target: TaskTarget) => void;
+  onClose: () => void;
+  onTaskChanged?: (target: TaskTarget) => void;
+  // Whether the Task currently shown is hidden by the source list's filter.
+  // The dialog only reports this; the list keeps its filter and scroll.
+  outsideFilter?: (taskId: string) => boolean;
+  // Registers the dialog's internal Back handler. Returning true consumes one
+  // system Back step inside the card (page layer or related-Task trail).
+  onRegisterBack?: (handler: () => boolean) => void;
+  // A Board's next personal request, when another one waits for the reader.
+  nextRequest?: { label: string; onOpen: () => void } | null;
+}
+
+export interface BoardScopeMenuProps {
+  label: string;
+  current: { kind: "all" } | { kind: "board"; boardId: string };
+  boards: BoardView[];
+  account: Account;
+  onAllTasks: () => void;
+  onOpenBoard: (boardId: string) => void;
+  onManageBoards: () => void;
+}
+
+export interface AllTasksViewProps {
+  account: Account;
+  boards: BoardView[];
+  archivedBoards: BoardView[];
+  groups: Group[];
+  users: User[];
+  bots: Bot[];
+  commands: Commands;
+  attention: () => import("@/shared/api").AttentionEntry[];
+  events: () => number;
+  openings: () => number;
+  onOpenTask: (task: TaskView, options?: import("@/shared/lib/domain").TaskOpenOptions) => void;
+  onOpenBoard: (boardId: string) => void;
+  onManageBoards: () => void;
+  // The phone's one-surface Back step, matching the other workspace views.
+  // Absent leaves the header without a Back control.
+  onBack?: () => void;
+  onTaskCreated?: (result: import("@/shared/ui/TaskFormSheet").TaskFormResult) => void;
+  soloLocal?: boolean;
+}

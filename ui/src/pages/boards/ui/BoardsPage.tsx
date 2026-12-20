@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type {
   Account,
   AttentionEntry,
@@ -9,16 +9,11 @@ import type {
   Group,
   NotificationScope,
   TaskView,
-  ThreadSummary,
   User,
-  VaultEntry,
-  VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { BoardFocusRequest } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
-import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
-import type { ActionTarget } from "@/shared/lib/navigation";
+import type { BoardFocusRequest, TaskOpenOptions } from "@/shared/lib/domain";
+import { dateTimeLabel } from "@/shared/lib/format";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -26,10 +21,11 @@ import EmptyState from "@/shared/ui/EmptyState";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
-import TaskList from "@/shared/ui/TaskList";
+import type { TaskFormResult } from "@/shared/ui/TaskFormSheet";
 import type { BoardsStatus } from "../model/boards";
+import AllTasksView from "./AllTasksView";
 import BoardFormSheet from "./BoardFormSheet";
-import BoardView from "./BoardView";
+import BoardView, { type BoardTaskReveal } from "./BoardView";
 import "./BoardsPage.css";
 
 export type BoardSection = "boards" | "all-tasks" | "board";
@@ -44,11 +40,12 @@ interface BoardsPageProps {
   publicPagesEnabled?: () => boolean;
   // The Board an open Board view shows, and where a Search result lands.
   boardId: () => string | null;
-  // The Board Task whose Thread is open, as a route step.
-  boardTask: string | null;
-  onOpenBoardTask: (task: string, replace?: boolean) => void;
-  onCloseBoardTask: () => void;
+  // Where a Search result lands inside the open Board, once.
   focus: BoardFocusRequest | null;
+  // A Task to locate and focus in the open Board after a Task card's explicit
+  // source jump closed.
+  reveal?: BoardTaskReveal | null;
+  onClearBoardReveal?: () => void;
   account: () => Account;
   commands: Commands;
   boards: () => Board[];
@@ -63,16 +60,8 @@ interface BoardsPageProps {
   users: () => User[];
   bots: () => Bot[];
   computers: () => Computer[];
-  credentials: () => VaultRequest[];
+  // The caller's answerable requests across readable Boards.
   attention: () => AttentionEntry[];
-  approvalDecisions: () => Record<string, { decided: boolean; lasting?: boolean }>;
-  vaultEntries: () => VaultEntry[];
-  // Re-reads the User's Vault after a Board Credential Card saves or grants.
-  onVaultChanged: () => void;
-  // Opens the Bot's own Chat, where a Control request's Screen is shown.
-  onOpenBotChat: (bot: string) => void;
-  // Opens Settings → Approvals from a waiting Approval Card.
-  onOpenApprovalsSettings?: () => void;
   groups: () => Group[];
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -80,11 +69,11 @@ interface BoardsPageProps {
   onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
   onOpenBoard: (board: string) => void;
   onCloseBoard: () => void;
-  onOpenTask: (task: TaskView) => void;
-  // Moves when the record reports an invitation or member change.
-  peopleEvents?: () => number;
-  // Opens an action Card's target.
-  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // Opens one Task's card above whichever list holds it, without changing the
+  // view or the active conversation.
+  onOpenTask: (task: TaskView, options?: TaskOpenOptions, source?: Board | string | null) => void;
+  // A Task created from the All Tasks view: reread the shell's own Task counts.
+  onTaskCreated?: (result: TaskFormResult) => void;
   // Consumes a Board focus request once the open Board applied it.
   onClearBoardFocus?: () => void;
 }
@@ -99,10 +88,9 @@ export default function BoardsPage(props: BoardsPageProps) {
         {(board) => (
           <BoardView
             boardId={board()}
-            taskId={props.boardTask}
-            onOpenTask={props.onOpenBoardTask}
-            onCloseTask={props.onCloseBoardTask}
             focus={props.focus}
+            reveal={props.reveal ?? null}
+            onClearBoardReveal={props.onClearBoardReveal}
             account={props.account()}
             soloLocal={props.soloLocal?.() === true}
             publicPagesEnabled={props.publicPagesEnabled?.() === true}
@@ -110,13 +98,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             users={props.users()}
             bots={props.bots()}
             computers={props.computers()}
-            credentials={props.credentials()}
             attention={props.attention()}
-            approvalDecisions={props.approvalDecisions}
-            vaultEntries={props.vaultEntries()}
-            onVaultChanged={props.onVaultChanged}
-            onOpenBotChat={props.onOpenBotChat}
-            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
             commands={props.commands}
             events={props.events}
             openings={props.openings()}
@@ -126,8 +108,11 @@ export default function BoardsPage(props: BoardsPageProps) {
             onNotificationMute={props.onNotificationMute}
             refreshBoards={props.refreshBoards}
             onBack={props.onCloseBoard}
-            peopleEvents={props.peopleEvents?.() ?? 0}
-            onOpenAction={props.onOpenAction}
+            onNavigate={props.onNavigate}
+            onOpenBoard={props.onOpenBoard}
+            onOpenTask={(task, options, source) =>
+              props.onOpenTask(task, options, source ?? props.boardId())
+            }
             onClearBoardFocus={props.onClearBoardFocus}
           />
         )}
@@ -150,16 +135,23 @@ export default function BoardsPage(props: BoardsPageProps) {
         />
       </Show>
       <Show when={props.section() === "all-tasks"}>
-        <AllTasks
-          commands={props.commands}
-          boards={() => [...props.boards(), ...props.archivedBoards()]}
+        <AllTasksView
+          account={props.account()}
+          boards={props.boards()}
+          archivedBoards={props.archivedBoards()}
           groups={props.groups()}
-          events={props.events()}
-          openings={props.openings()}
           users={props.users()}
           bots={props.bots()}
-          onNavigate={props.onNavigate}
+          commands={props.commands}
+          attention={props.attention}
+          events={props.events}
+          openings={props.openings}
           onOpenTask={props.onOpenTask}
+          onOpenBoard={props.onOpenBoard}
+          onManageBoards={() => props.onNavigate("boards")}
+          onBack={() => props.onNavigate("chats")}
+          onTaskCreated={props.onTaskCreated}
+          soloLocal={props.soloLocal?.()}
         />
       </Show>
     </>
@@ -316,131 +308,6 @@ function BoardsIndex(props: {
           onCreated={(board) => void created(board)}
         />
       </Show>
-    </section>
-  );
-}
-
-function AllTasks(props: {
-  commands: Commands;
-  boards: () => Board[];
-  groups: Group[];
-  events: number;
-  openings: number;
-  users: User[];
-  bots: Bot[];
-  onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
-  onOpenTask: (task: TaskView) => void;
-  // Moves when the record reports an invitation or member change.
-  peopleEvents?: () => number;
-  // Opens an action Card's target.
-  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
-}) {
-  const [tasks, setTasks] = createSignal<TaskView[]>([]);
-  const [titles, setTitles] = createSignal<Record<string, string>>({});
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  let generation = 0;
-
-  const containerNames = createMemo(() =>
-    Object.fromEntries([
-      ...props.groups.map((group) => [group.id, group.name] as const),
-      ...props.boards().map((board) => [board.board, board.name] as const),
-    ]),
-  );
-
-  async function load(): Promise<void> {
-    const current = ++generation;
-    try {
-      const answer = await props.commands.command("task_list", {});
-      if (current !== generation) return;
-      const rows = Array.isArray(answer) ? answer : [];
-      setTasks(rows);
-      setError(null);
-      const containers = [...new Set(rows.map((task) => task.group))];
-      const answers = await Promise.all(
-        containers.map(async (container) => {
-          try {
-            const summaries = await props.commands.command("group_threads_list", {
-              group: container,
-            });
-            return summaries.map(
-              (summary: ThreadSummary) =>
-                [summary.thread.id, plainPreview(summary.thread.preview)] as const,
-            );
-          } catch {
-            return [] as readonly (readonly [string, string])[];
-          }
-        }),
-      );
-      if (current !== generation) return;
-      setTitles(Object.fromEntries(answers.flat()));
-    } catch (reason) {
-      if (current !== generation) return;
-      setError(messageFor(reason));
-    } finally {
-      if (current === generation) setLoading(false);
-    }
-  }
-
-  createEffect(
-    () => [props.events, props.openings] as const,
-    ([, openings], previous) => {
-      if (previous === undefined || previous[1] !== openings) setLoading(true);
-      void load();
-    },
-  );
-
-  return (
-    <section class="boards-page" aria-label={t("all.title")}>
-      <PageHeader
-        title={t("all.title")}
-        measure="wide"
-        backLabel={t("chat.back")}
-        onBack={() => props.onNavigate("chats")}
-      />
-      <div class="boards-page__body">
-        <Show when={error()}>
-          {(said) => (
-            <Banner
-              tone="error"
-              class="boards-page__empty"
-              action={
-                <Button variant="quiet" onClick={() => void load()}>
-                  {t("boards.retry")}
-                </Button>
-              }
-            >
-              {said()}
-            </Banner>
-          )}
-        </Show>
-        <Show when={!error() && loading()}>
-          <LoadingState class="boards-page__empty" label={t("common.loading")} />
-        </Show>
-        <Show when={!error() && !loading()}>
-          <Show
-            when={tasks().length > 0}
-            fallback={
-              <div class="boards-page__empty">
-                <EmptyState
-                  align="start"
-                  title={t("all.empty")}
-                  description={t("all.empty.text")}
-                />
-              </div>
-            }
-          >
-            <TaskList
-              tasks={tasks()}
-              titles={titles()}
-              groupNames={containerNames()}
-              users={props.users}
-              bots={props.bots}
-              onOpen={props.onOpenTask}
-            />
-          </Show>
-        </Show>
-      </div>
     </section>
   );
 }

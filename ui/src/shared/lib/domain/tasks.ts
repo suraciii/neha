@@ -99,6 +99,42 @@ export function taskExecutor(task: Pick<TaskView, "claimed_by" | "assignee">): s
   return task.claimed_by ?? task.assignee;
 }
 
+// The priority a card reads at inside its lane. To start puts claimable work
+// before work still waiting on prerequisites; Needs attention puts the
+// reader's own requests first, then a failed run, then the remaining blocked
+// work; In progress and Completed keep the caller's order. The lane itself is
+// decided by boardTaskLane, so one rank never crosses lanes.
+export function boardTaskPriority(task: Pick<TaskView, "state">, requests = 0): number {
+  switch (task.state) {
+    case "ready":
+      return 0;
+    case "waiting":
+      return 1;
+    case "failed":
+      return requests > 0 ? 0 : 2;
+    case "blocked":
+      return requests > 0 ? 0 : 3;
+    default:
+      return 0;
+  }
+}
+
+// The stable order cards read in: equal priorities keep the caller's Task
+// order, so a refresh never reshuffles cards that did not change rank.
+export function sortBoardTasks(
+  tasks: readonly TaskView[],
+  requestsOf: (task: TaskView) => number = () => 0,
+): TaskView[] {
+  return tasks
+    .map((task, index) => ({
+      task,
+      index,
+      priority: boardTaskPriority(task, requestsOf(task)),
+    }))
+    .sort((left, right) => left.priority - right.priority || left.index - right.index)
+    .map((entry) => entry.task);
+}
+
 export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
   return titles[task.root_message] ?? titles[task.thread] ?? task.task;
 }

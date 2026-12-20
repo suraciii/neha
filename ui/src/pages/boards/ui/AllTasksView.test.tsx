@@ -1,0 +1,767 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  Account,
+  AttentionEntry,
+  BoardView,
+  Bot,
+  Commands,
+  Group,
+  TaskView,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
+import { botUsageOf } from "@/test/fakeSpace";
+import AllTasksView from "./AllTasksView";
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "member" };
+
+function board(id: string, name: string, overrides: Partial<BoardView> = {}): BoardView {
+  return {
+    board: id,
+    owner: "u1",
+    name,
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+    ...overrides,
+  };
+}
+
+const launch = board("launch", "Launch Board", {
+  members: [{ member: { kind: "bot", id: "bot-1" }, role: "post" }],
+});
+const quiet = board("quiet", "Quiet Board", {
+  owner: "u2",
+  members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+});
+const legacy = board("legacy", "Legacy Board", { standalone: false });
+const oldBoard = board("old", "Old Board", { archived: true });
+
+const designGroup: Group = {
+  id: "g1",
+  owner: "u1",
+  name: "Design Group",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+  status: "idle",
+  active_runs: [],
+} as Group;
+
+function task(id: string, groupId: string, overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    task: id,
+    group: groupId,
+    root_message: `m-${id}`,
+    thread: `m-${id}`,
+    owner: "u1",
+    assignee: null,
+    tags: [],
+    needs: [],
+    state: "blocked",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T00:00:00.000Z",
+    changed_seq: id,
+    ...overrides,
+  };
+}
+
+function threadSummary(id: string, preview: string): ThreadSummary {
+  return { thread: { id, chat: "x", preview }, status: "idle" } as unknown as ThreadSummary;
+}
+
+function bot(id: string, name: string): Bot {
+  return {
+    id,
+    owner: "u1",
+    name,
+    computer: "c1",
+    chat: `chat-${id}`,
+    created: "2026-01-01T00:00:00.000Z",
+    access: { kind: "owner_only" },
+    computer_access: {},
+    manage_bots: false,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+    thinking: null,
+    model: null,
+    response_mode: "mentions",
+    usage: botUsageOf(),
+    skills: [],
+    mcps: [],
+  } as unknown as Bot;
+}
+
+function question(id: string, container: string, message: string, text: string): AttentionEntry {
+  return {
+    kind: "question",
+    question: {
+      question: id,
+      message,
+      run: `run-${id}`,
+      chat: container,
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "call",
+      input: { text, options: ["A", "B"] },
+      decision: null,
+      answer: null,
+      expired: false,
+      closed: false,
+      expires_at: null,
+      seq: "1",
+    },
+    conversation: null,
+    conversationId: container,
+    bot: "b1",
+    botName: "Scout",
+    detail: "",
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function approval(id: string, container: string, run: string, detail: string): AttentionEntry {
+  return {
+    kind: "approval",
+    approval: {
+      approval: id,
+      run,
+      bot: "b1",
+      chat: container,
+      tool: "write_file",
+      summary: detail,
+      reason: "file_write",
+      action: "write",
+      step: 1,
+    },
+    conversation: null,
+    conversationId: container,
+    bot: "b1",
+    botName: "Scout",
+    detail,
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function credential(id: string, container: string, run: string, detail: string): AttentionEntry {
+  return {
+    kind: "credential",
+    request: {
+      request: id,
+      run,
+      chat: container,
+      bot: "b1",
+      kind: "login",
+      name: "example",
+      label: detail,
+      purpose: "",
+      saved: false,
+      declined: false,
+    },
+    conversation: null,
+    conversationId: container,
+    bot: "b1",
+    botName: "Scout",
+    detail,
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function takeover(id: string, container: string, run: string, detail: string): AttentionEntry {
+  return {
+    kind: "takeover",
+    run,
+    wait: { reason: "takeover", request: id },
+    conversation: null,
+    conversationId: container,
+    bot: "b1",
+    botName: "Scout",
+    detail,
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const baseProps = {
+  account,
+  boards: [launch, quiet, legacy],
+  archivedBoards: [oldBoard],
+  groups: [designGroup],
+  users: [] as User[],
+  bots: [] as Bot[],
+  onOpenBoard: () => {},
+  onManageBoards: () => {},
+};
+
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+describe("AllTasksView", () => {
+  it("lists Tasks from Boards and Groups with their source, title, filter, and Task card hand-off", async () => {
+    const rows = [
+      task("t1", "launch", { tags: ["design"] }),
+      task("t2", "g1", { tags: ["review"] }),
+      task("t3", "gone", { state: "ready", tags: [] }),
+      task("t4", "old", { state: "completed", tags: ["archive"] }),
+    ];
+    const order: string[] = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "task_list") {
+        order.push("task_list");
+        expect(args).toEqual({ limit: 500 });
+        return rows;
+      }
+      if (name === "group_threads_list") {
+        if (args.group === "launch") return [threadSummary("m-t1", "Prep launch")];
+        if (args.group === "g1") return [threadSummary("m-t2", "Design review")];
+        if (args.group === "old") return [threadSummary("m-t4", "Old work")];
+        throw new Error("no such container");
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const onOpenTask = vi.fn();
+    const onOpenBoard = vi.fn();
+    const onManageBoards = vi.fn();
+    const onBack = vi.fn();
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={onOpenTask}
+        onOpenBoard={onOpenBoard}
+        onManageBoards={onManageBoards}
+        onBack={onBack}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(4),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+        "Prep launch",
+      ),
+    );
+    // The workspace view keeps its own Back step for the phone's one-surface
+    // layout, matching the Boards index.
+    const back = view.container.querySelector<HTMLButtonElement>(".all-tasks .page__back");
+    if (!back) throw new Error("no All Tasks Back control");
+    flush(() => fireEvent.click(back));
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    // Each card names its source: Board kanban, Group users, archived Board,
+    // and no source for a container this page cannot resolve.
+    expect(
+      view.container.querySelector('[data-task="t1"] .board-lanes__source')?.textContent,
+    ).toContain("Launch Board");
+    expect(
+      view.container.querySelector('[data-task="t2"] .board-lanes__source')?.textContent,
+    ).toContain("Design Group");
+    expect(
+      view.container
+        .querySelector('[data-task="t2"] .board-lanes__source use')
+        ?.getAttribute("href"),
+    ).toContain("i-users");
+    expect(
+      view.container.querySelector('[data-task="t4"] .board-lanes__source')?.textContent,
+    ).toContain("Old Board");
+    const unknown = view.container.querySelector('[data-task="t3"]');
+    expect(unknown?.textContent).toContain("Untitled Task");
+    expect(unknown?.querySelector(".board-lanes__source")).toBeNull();
+    expect(unknown?.querySelector(".board-lanes__labels")).toBeNull();
+    expect(unknown?.textContent).not.toContain("gone");
+    // Overview cards show source instead of labels.
+    expect(view.container.querySelector('[data-task="t1"] .board-lanes__labels')).toBeNull();
+
+    // The scope menu switches to a Board or the Board directory without
+    // changing the list on its own.
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-board-scope-trigger]");
+    if (!trigger) throw new Error("no scope trigger");
+    expect(trigger.textContent).toContain("All Tasks");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("[data-board-scope-item]")].map(
+        (item) => item.dataset.boardScopeItem,
+      ),
+    ).toEqual(["all", "board:launch", "board:quiet", "manage"]);
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-board-scope-item="board:launch"]')!,
+      ),
+    );
+    expect(onOpenBoard).toHaveBeenCalledWith("launch");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-board-scope-item="manage"]')!,
+      ),
+    );
+    expect(onManageBoards).toHaveBeenCalledTimes(1);
+    expect(onOpenTask).not.toHaveBeenCalled();
+
+    // Filter narrows by label; the active filter count is visible on the entry.
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-filter]")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    const designTag = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (chip) => chip.textContent?.trim() === "design",
+    );
+    if (!designTag) throw new Error("no design filter chip");
+    flush(() => fireEvent.click(designTag));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(view.container.querySelector("[data-all-filter]")?.textContent).toContain("1");
+    expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-task="t2"]')).toBeNull();
+
+    // Clicking a card hands the Task to the dialog without changing the view;
+    // the filter and the list scroll stay put.
+    const body = view.container.querySelector<HTMLDivElement>(".all-tasks__body");
+    if (!body) throw new Error("no All Tasks body");
+    body.scrollTop = 140;
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-task="t1"]')!),
+    );
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+    const [openedTask, options] = onOpenTask.mock.calls[0] as [
+      TaskView,
+      {
+        origin?: string;
+        initialTitle?: string;
+        outsideFilter?: (taskId: string) => boolean;
+        onClosed?: (taskId: string) => void;
+      },
+    ];
+    expect(openedTask.task).toBe("t1");
+    expect(options.origin).toBe("overview");
+    expect(options.initialTitle).toBe("Prep launch");
+    // The card's related-Task trail can tell whether a Task is outside the
+    // active filter: the matching Task is inside, a filtered-out one is outside.
+    expect(options.outsideFilter?.("t1")).toBe(false);
+    expect(options.outsideFilter?.("t2")).toBe(true);
+    expect(options.outsideFilter?.("t3")).toBe(true);
+    expect(typeof options.onClosed).toBe("function");
+    expect(onOpenBoard).toHaveBeenCalledTimes(1);
+    expect(body.scrollTop).toBe(140);
+
+    // Closing the Task card restores focus to the card that is still listed,
+    // keeping the active filter.
+    flush(() => options.onClosed?.("t1"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector<HTMLButtonElement>('[data-task="t1"]'),
+      ),
+    );
+    expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
+
+    // New Task opens the overview form with no target selected and only
+    // writable Boards; cancel refreshes the list while keeping filter and scroll.
+    const listCallsBefore = command.mock.calls.filter(([name]) => name === "task_list").length;
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-new-task]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeTruthy());
+    const boardSelect = document.querySelector<HTMLSelectElement>('select[name="task_board"]');
+    if (!boardSelect) throw new Error("no Board picker in overview create");
+    expect(boardSelect.value).toBe("");
+    expect([...boardSelect.options].map((option) => option.textContent?.trim())).toEqual([
+      "Choose a Board",
+      "Launch Board",
+    ]);
+    const cancel = [...document.querySelectorAll<HTMLButtonElement>(".dialog__foot button")].find(
+      (button) => button.textContent?.trim() === "Cancel",
+    );
+    if (!cancel) throw new Error("no Cancel action");
+    body.scrollTop = 90;
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    await waitFor(() =>
+      expect(command.mock.calls.filter(([name]) => name === "task_list").length).toBe(
+        listCallsBefore + 1,
+      ),
+    );
+    expect(body.scrollTop).toBe(90);
+    // The active filter survived the refresh: only the tagged Task remains.
+    expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-task="t3"]')).toBeNull();
+
+    // A Task with an unknown title passes no ID as its initial title.
+    const clear = view.container.querySelector<HTMLButtonElement>(".board-lanes__clear");
+    if (!clear) throw new Error("no filter clear action");
+    flush(() => fireEvent.click(clear));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(4),
+    );
+    onOpenTask.mockClear();
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-task="t3"]')!),
+    );
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+    expect(onOpenTask.mock.calls[0]?.[1]).toMatchObject({ origin: "overview" });
+    expect(onOpenTask.mock.calls[0]?.[1]?.initialTitle).toBeUndefined();
+    // Without a filter nothing sits outside it; the earlier card's closure
+    // reads the current filter too, so it stops calling t2 outside as well.
+    expect(onOpenTask.mock.calls[0]?.[1]?.outsideFilter?.("t3")).toBe(false);
+    expect(options.outsideFilter?.("t2")).toBe(false);
+  });
+
+  it("creates a Task from the overview and reloads the list under the active filter", async () => {
+    let rows = [task("t1", "launch", { tags: ["design"] })];
+    const threadPreviews: Record<string, string> = {
+      "m-t1": "Prep launch",
+      "m-t2": "New design task",
+    };
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "task_list") {
+        if (args.board === "launch") return rows.filter((row) => row.group === "launch");
+        return rows;
+      }
+      if (name === "group_threads_list") {
+        return Object.entries(threadPreviews).map(([id, preview]) => threadSummary(id, preview));
+      }
+      if (name === "task_create") return { task: "t2", message: "m2" };
+      throw new Error(`unexpected ${name}`);
+    });
+    const onTaskCreated = vi.fn();
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        bots={[bot("bot-1", "Scout")]}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+        onTaskCreated={onTaskCreated}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy());
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-filter]")!),
+    );
+    const designTag = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (chip) => chip.textContent?.trim() === "design",
+    );
+    if (!designTag) throw new Error("no design filter chip");
+    flush(() => fireEvent.click(designTag));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    const body = view.container.querySelector<HTMLDivElement>(".all-tasks__body")!;
+    body.scrollTop = 90;
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-new-task]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeTruthy());
+    const boardSelect = document.querySelector<HTMLSelectElement>('select[name="task_board"]');
+    if (!boardSelect) throw new Error("no Board picker");
+    flush(() => fireEvent.change(boardSelect, { target: { value: "launch" } }));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLSelectElement>('select[name="task_assignee"]')?.textContent,
+      ).toContain("Scout"),
+    );
+    const text = document.querySelector<HTMLTextAreaElement>('textarea[name="task_text"]');
+    const tags = document.querySelector<HTMLInputElement>('input[name="task_tags"]');
+    if (!text || !tags) throw new Error("missing Task form fields");
+    flush(() => fireEvent.input(text, { target: { value: "New design task" } }));
+    flush(() => fireEvent.input(tags, { target: { value: "design" } }));
+    rows = [...rows, task("t2", "launch", { tags: ["design"] })];
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Task form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(onTaskCreated).toHaveBeenCalledTimes(1));
+
+    expect(command).toHaveBeenCalledWith("task_create", {
+      group: "launch",
+      text: "New design task",
+      assignee: null,
+      tags: ["design"],
+      needs: [],
+    });
+    expect(onTaskCreated).toHaveBeenCalledWith({
+      task: "t2",
+      message: "m2",
+      board: "launch",
+    });
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(view.container.querySelector('[data-task="t2"]')?.textContent).toContain(
+      "New design task",
+    );
+    // Filter and scroll survived the create and its reload.
+    expect(view.container.querySelector("[data-all-filter]")?.textContent).toContain("1");
+    expect(body.scrollTop).toBe(90);
+  });
+
+  it("projects each answerable request once on the Task its explicit relation names", async () => {
+    const rows = [
+      task("t1", "launch", { active_run: null }),
+      task("t2", "g1", { active_run: "r2" }),
+      task("t3", "launch"),
+      task("t4", "launch", { active_run: "r4" }),
+      task("t5", "launch", { active_run: "r5" }),
+      task("t6", "launch", { state: "failed" }),
+    ];
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return rows;
+      if (name === "group_threads_list") {
+        return rows.map((row) => threadSummary(row.thread, `Title ${row.task}`));
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const [attention, setAttention] = createSignal<AttentionEntry[]>([
+      question("q1", "launch", "m-t1", "Which colour?"),
+      question("q1", "launch", "m-t1", "Which colour?"),
+      question("q2", "launch", "m-t1", "Which size?"),
+      approval("a1", "g1", "r2", "Write the report"),
+      credential("c1", "launch", "r4", "Vault login"),
+      takeover("tk1", "launch", "r5", "Take over the screen"),
+      question("q9", "g1", "m-none", "Orphaned request"),
+    ]);
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={attention}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(6),
+    );
+
+    // The lane counts Tasks; requests still count every item on a Task.
+    expect(
+      view.container.querySelector('[data-lane="attention"] .board-lanes__count')?.textContent,
+    ).toBe("6");
+    expect(
+      [...view.container.querySelectorAll('[data-lane="attention"] [data-task]')].map((card) =>
+        card.getAttribute("data-task"),
+      ),
+    ).toEqual(["t1", "t2", "t4", "t5", "t6", "t3"]);
+
+    const t1 = view.container.querySelector('[data-task="t1"]');
+    expect(t1?.querySelector(".board-lanes__request")?.textContent).toContain("Waiting on you · 2");
+    expect(t1?.querySelector(".board-lanes__preview")?.textContent).toBe("Which colour?");
+    expect(t1?.querySelector(".board-lanes__why")).toBeNull();
+
+    expect(
+      view.container.querySelector('[data-task="t2"] .board-lanes__request')?.textContent,
+    ).toContain("Waiting for your approval");
+    expect(
+      view.container.querySelector('[data-task="t2"] .board-lanes__preview')?.textContent,
+    ).toBe("Write the report");
+    expect(
+      view.container.querySelector('[data-task="t4"] .board-lanes__preview')?.textContent,
+    ).toBe("Vault login");
+    expect(
+      view.container.querySelector('[data-task="t5"] .board-lanes__preview')?.textContent,
+    ).toBe("Take over the screen");
+
+    // A blocked Task with no linked request keeps the plain sentence; the
+    // orphaned request is not guessed onto any card.
+    const t3 = view.container.querySelector('[data-task="t3"]');
+    expect(t3?.querySelector(".board-lanes__request")).toBeNull();
+    expect(t3?.querySelector(".board-lanes__why")?.textContent).toContain("Waiting for a reply");
+    expect(view.container.textContent).not.toContain("Orphaned request");
+    expect(
+      view.container.querySelector('[data-task="t6"] .board-lanes__why')?.textContent,
+    ).toContain("Run failed");
+
+    // Answering a request removes its chip and restores the blocked sentence.
+    flush(() => setAttention([approval("a1", "g1", "r2", "Write the report")]));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t1"] .board-lanes__request')).toBeNull(),
+    );
+    expect(
+      view.container.querySelector('[data-task="t1"] .board-lanes__why')?.textContent,
+    ).toContain("Waiting for a reply");
+    expect(
+      view.container.querySelector('[data-task="t2"] .board-lanes__request')?.textContent,
+    ).toContain("Waiting for your approval");
+  });
+
+  it("shows a recoverable Banner on failure and lists the loaded Tasks on retry", async () => {
+    let fail = true;
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") {
+        if (fail) throw new Error("network down");
+        return [task("t1", "launch")];
+      }
+      if (name === "group_threads_list") return [threadSummary("m-t1", "Prep launch")];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelector(".banner--error")?.textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+    // A failure never presents itself as an empty list.
+    expect(view.container.querySelector(".empty-state")).toBeNull();
+    expect(view.container.querySelector(".board-lanes")).toBeNull();
+
+    fail = false;
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-retry]")!),
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy());
+    expect(view.container.querySelector(".banner--error")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+        "Prep launch",
+      ),
+    );
+  });
+
+  it("re-reads when events or openings move, and ignores a slower earlier answer", async () => {
+    const gates: Array<ReturnType<typeof deferred<TaskView[]>>> = [];
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") {
+        calls += 1;
+        if (calls === 1) return [task("t0", "launch")];
+        const gate = deferred<TaskView[]>();
+        gates.push(gate);
+        return gate.promise;
+      }
+      if (name === "group_threads_list") return [];
+      throw new Error(`unexpected ${name}`);
+    });
+    const [events, setEvents] = createSignal(0);
+    const [openings, setOpenings] = createSignal(0);
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={events}
+        openings={openings}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="t0"]')).toBeTruthy());
+
+    flush(() => setEvents(1));
+    await waitFor(() => expect(gates).toHaveLength(1));
+    flush(() => setOpenings(1));
+    await waitFor(() => expect(gates).toHaveLength(2));
+
+    // The newer read lands first; the older answer arrives late and is dropped.
+    gates[1]!.resolve([task("t-new", "launch")]);
+    await waitFor(() => expect(view.container.querySelector('[data-task="t-new"]')).toBeTruthy());
+    gates[0]!.resolve([task("t-stale", "launch")]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.container.querySelector('[data-task="t-stale"]')).toBeNull();
+    expect(view.container.querySelector('[data-task="t-new"]')).toBeTruthy();
+  });
+
+  it("pages through the full task_list with after_task", async () => {
+    const firstPage = Array.from({ length: 500 }, (_, index) =>
+      task(`p-${String(index).padStart(3, "0")}`, "launch", { state: "ready" }),
+    );
+    const lastTask = task("last", "launch", { state: "ready" });
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "task_list") {
+        if (args.after_task === undefined) return firstPage;
+        if (args.after_task === "p-499") return [lastTask];
+        return [];
+      }
+      if (name === "group_threads_list") return [];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="last"]')).toBeTruthy());
+    expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(501);
+    expect(command).toHaveBeenCalledWith("task_list", { limit: 500 });
+    expect(command).toHaveBeenCalledWith("task_list", {
+      limit: 500,
+      after_task: "p-499",
+    });
+    // A complete read hides the partial-list note.
+    expect(view.container.querySelector(".all-tasks__banner")).toBeNull();
+  });
+
+  it("hides New Task without a writable target and shows the overview empty state", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return [];
+      if (name === "group_threads_list") return [];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        boards={[quiet, legacy]}
+        archivedBoards={[oldBoard]}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector(".empty-state")).toBeTruthy());
+    expect(view.container.querySelector(".empty-state")?.textContent).toContain(
+      "No readable Tasks yet.",
+    );
+    expect(view.container.querySelector(".empty-state")?.textContent).toContain(
+      "Tasks you can read in your Groups and Boards appear here.",
+    );
+    expect(view.container.querySelector("[data-all-new-task]")).toBeNull();
+    // Filter stays reachable so the empty list can still open its panel.
+    expect(view.container.querySelector("[data-all-filter]")).toBeTruthy();
+  });
+});

@@ -6,6 +6,10 @@ export {
   boardRequestsFor,
   canUseBoardRequests,
   locateBoardRequestTask,
+  locateRequestTask,
+  type TaskRequestItem,
+  type TaskRequestKind,
+  taskRequestEntries,
 } from "./boardRequests";
 export {
   assignableBoardBots,
@@ -50,12 +54,21 @@ export {
 } from "./modelMetadata";
 export { isSoloOwnerBoard, isSoloOwnerContainer, isSoloOwnerGroup } from "./soloContainer";
 export {
+  type TaskOpenOptions,
+  type TaskOpenOrigin,
+  type TaskSourceKind,
+  type TaskTarget,
+  taskTargetFor,
+} from "./taskCard";
+export {
   assignableBots,
   BOARD_TASK_LANES,
   type BoardTaskLane,
   boardTaskLane,
+  boardTaskPriority,
   noTaskFilter,
   openNeeds,
+  sortBoardTasks,
   TASK_STATES,
   type TaskFilter,
   taskExecutor,

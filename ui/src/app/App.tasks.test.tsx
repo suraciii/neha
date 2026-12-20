@@ -132,7 +132,7 @@ async function openGroup(
 }
 
 function taskRows(view: View): HTMLElement[] {
-  return [...view.container.querySelectorAll<HTMLElement>(".task-list__row")];
+  return [...view.container.querySelectorAll<HTMLElement>(".board-lanes__card")];
 }
 
 describe("App Tasks and Boards", () => {
@@ -211,11 +211,14 @@ describe("App Tasks and Boards", () => {
         { message: "m1", board: "board2", assignee: "b2", tags: ["promoted"], needs: [] },
       ]),
     );
-    // Promotion navigates to the target Board's new Task Thread without altering the Group message.
+    // Promotion opens the target Board and the new Task's card without altering
+    // the Group message.
     await waitFor(() =>
-      expect(element(view, ".board-view .page__titles h1").textContent).toBe("Beta Board"),
+      expect(element(view, ".board-view [data-board-scope-trigger]").textContent).toContain(
+        "Beta Board",
+      ),
     );
-    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".task-dialog")).toBeTruthy());
     expect(space.groupMessages.find((message) => message.id === "m1")?.text).toBe(
       "Original root text",
     );
@@ -346,7 +349,7 @@ describe("App Tasks and Boards", () => {
     expect(turnActions.querySelector("button:not(.chat__reply)")).toBeNull();
   });
 
-  it("lists every readable Task in All Tasks and opens its Group Thread", async () => {
+  it("lists every readable Task in All Tasks and opens its Task card without changing the Group", async () => {
     const second = groupFixture({ id: "g2", name: "Second" });
     space.groups = [groupFixture(), second];
     space.groupMessages = [
@@ -361,9 +364,30 @@ describe("App Tasks and Boards", () => {
     const view = await openChat();
     await chooseWorkspace(view, "All Tasks");
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
-    expect(element(view, ".boards-page").textContent).toContain("First task");
-    expect(element(view, ".boards-page").textContent).toContain("Second task");
-    flush(() => fireEvent.click(element(view, '[aria-label="Open Task: Second task"]')));
+    await waitFor(() => expect(element(view, ".all-tasks").textContent).toContain("First task"));
+    expect(element(view, ".all-tasks").textContent).toContain("Second task");
+    flush(() => fireEvent.click(element(view, '[data-task="t2"]')));
+    await waitFor(() => expect(document.querySelector(".task-dialog")).toBeTruthy());
+    const dialog = document.querySelector<HTMLElement>(".task-dialog")!;
+    expect(dialog.dataset.task).toBe("t2");
+    expect(dialog.dataset.sourceKind).toBe("group");
+    expect(dialog.querySelector(".task-dialog__title")?.textContent).toBe("Second task");
+    // Opening the card leaves the All Tasks view and active Chat alone.
+    expect(element(view, ".all-tasks")).toBeTruthy();
+    expect(view.container.querySelector(".chat__name--group")).toBeNull();
+
+    // Only the card's explicit Group jump changes the active conversation.
+    const more = document.querySelector<HTMLButtonElement>(".task-dialog__more");
+    if (more === null) throw new Error("no More control on the Task card");
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-action="open-source"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-task-action="open-source"]')!,
+      ),
+    );
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Second"),
     );
@@ -426,9 +450,9 @@ describe("App Tasks and Boards", () => {
     });
     await waitFor(() => expect(taskRows(view)).toHaveLength(0));
     await waitFor(() =>
-      expect(element(view, ".boards-page").textContent).toContain("No readable Tasks yet"),
+      expect(element(view, ".all-tasks").textContent).toContain("No readable Tasks yet"),
     );
-    const empty = element(view, ".boards-page__empty");
+    const empty = element(view, ".board-lanes__empty");
     expect(empty.textContent).toContain(
       "Tasks you can read in your Groups and Boards appear here.",
     );

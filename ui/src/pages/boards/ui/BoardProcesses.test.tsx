@@ -9,8 +9,8 @@ import type {
   TaskView,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import BoardThread from "./BoardThread";
 import BoardView from "./BoardView";
+import TaskDialog from "./TaskDialog";
 
 type Session = CommandResultMap["process_session_list"]["sessions"][number];
 
@@ -75,6 +75,9 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
       case "board_show":
         return boardFixture();
       case "task_list":
+      case "task_show":
+        if (name === "task_show") return taskFixture();
+        return [];
       case "group_threads_list":
       case "file_list":
       case "conversation_read":
@@ -118,19 +121,12 @@ function view(commands: Commands) {
   return render(() => (
     <BoardView
       boardId={board.board}
-      taskId={null}
-      onOpenTask={vi.fn()}
-      onCloseTask={vi.fn()}
       focus={null}
       account={account}
       boards={[board]}
       users={[]}
       bots={[]}
       computers={[]}
-      credentials={[]}
-      vaultEntries={[]}
-      onVaultChanged={vi.fn()}
-      onOpenBotChat={vi.fn()}
       commands={commands}
       events={() => 0}
       openings={0}
@@ -140,6 +136,9 @@ function view(commands: Commands) {
       onNotificationMute={async () => true}
       refreshBoards={async () => true}
       onBack={vi.fn()}
+      onNavigate={vi.fn()}
+      onOpenBoard={vi.fn()}
+      onOpenTask={vi.fn()}
     />
   ));
 }
@@ -148,25 +147,24 @@ function thread(commands: Commands) {
   const board = boardFixture();
   const task = taskFixture();
   return render(() => (
-    <BoardThread
-      board={board}
-      boards={[board]}
-      task={task}
-      title="Test the board"
+    <TaskDialog
+      target={{ container: "board1", kind: "board", task: "t1", thread: "m1" }}
+      initialTask={task}
+      initialTitle="Test the board"
       account={account}
+      boards={[board]}
+      groups={[]}
       users={[]}
       bots={[]}
       computers={[]}
-      files={{}}
       credentials={[]}
       vaultEntries={[]}
-      onVaultChanged={vi.fn()}
-      onOpenBotChat={vi.fn()}
-      tasks={[task]}
-      titles={{}}
       commands={commands}
       events={() => 0}
       pageEvents={0}
+      onVaultChanged={vi.fn()}
+      onOpenBotChat={vi.fn()}
+      onOpenSource={vi.fn()}
       onClose={vi.fn()}
       onTaskChanged={vi.fn()}
     />
@@ -228,19 +226,19 @@ describe("Board background processes", () => {
     expect(screen.container.querySelector(".chat__processes")).toBeNull();
   });
 
-  it("names the Board's container and the Task Thread in a Board Thread bar", async () => {
+  it("names the Board's container and the Task Thread in a Task card bar", async () => {
     const commands = commandsFor(() => [session()]);
-    const screen = thread(commands);
+    thread(commands);
 
     await waitFor(() =>
-      expect(screen.container.querySelector(".board-thread .chat__processes")).not.toBeNull(),
+      expect(document.querySelector(".task-dialog .chat__processes")).not.toBeNull(),
     );
     // A Task Thread's processes carry the Board container and its own Thread.
     expect(commands.command).toHaveBeenCalledWith("process_session_list", {
       chat: "board1",
       thread: "m1",
     });
-    expect(screen.container.querySelector(".chat__processes-count")?.textContent).toBe("1");
+    expect(document.querySelector(".task-dialog .chat__processes-count")?.textContent).toBe("1");
   });
 
   it("keeps a Board process's open output in the pill across a live wake", async () => {
@@ -276,13 +274,11 @@ describe("Board background processes", () => {
 
   it("lets a Board Thread reader inspect a process in place", async () => {
     const commands = commandsFor(() => [session()]);
-    const screen = thread(commands);
+    thread(commands);
     await waitFor(() =>
-      expect(screen.container.querySelector(".board-thread .chat__processes")).not.toBeNull(),
+      expect(document.querySelector(".task-dialog .chat__processes")).not.toBeNull(),
     );
-    fireEvent.click(
-      screen.container.querySelector<HTMLButtonElement>(".board-thread .chat__processes")!,
-    );
+    fireEvent.click(document.querySelector<HTMLButtonElement>(".task-dialog .chat__processes")!);
     const panel = await waitFor(() => {
       const found = document.querySelector<HTMLElement>(".chat__processes-panel");
       if (!found) throw new Error("the process panel did not open");
@@ -299,17 +295,5 @@ describe("Board background processes", () => {
     await waitFor(() =>
       expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
     );
-  });
-
-  it("keeps the docked Thread's send action at the end of its composer", async () => {
-    const commands = commandsFor(() => []);
-    const screen = thread(commands);
-    // The head's controls and the composer's send row are separate rows, so a
-    // docked-pane wrap for the head cannot move the send button.
-    expect(screen.container.querySelector(".board-thread__head-actions")).not.toBeNull();
-    await waitFor(() =>
-      expect(screen.container.querySelector(".board-thread__composer-actions")).not.toBeNull(),
-    );
-    expect(screen.container.querySelector(".board-thread__actions")).toBeNull();
   });
 });

@@ -6,6 +6,8 @@ import {
   boardRequestsByBoard,
   boardRequestsFor,
   locateBoardRequestTask,
+  locateRequestTask,
+  taskRequestEntries,
 } from "./boardRequests";
 
 const account: Account = {
@@ -159,5 +161,59 @@ describe("Board requests", () => {
   it("uses the authoritative request identity", () => {
     expect(attentionId(question())).toBe("q1");
     expect(attentionId(takeover())).toBe("takeover1");
+  });
+
+  it("locates a Group Task from the same explicit Thread or Run relation", () => {
+    const groupTask = task("g1", { group: "group1", thread: "thread-g1" });
+    const base = question() as Extract<AttentionEntry, { kind: "question" }>;
+    const entry = question({
+      conversationId: "group1",
+      question: { ...base.question, chat: "group1", message: "thread-g1" },
+    });
+    expect(locateRequestTask(entry, [task("other"), groupTask])?.task).toBe("g1");
+    // The same explicit Thread in a different container is not this request's Task.
+    expect(
+      locateRequestTask(entry, [task("b1", { group: "board1", thread: "thread-g1" })]),
+    ).toBeNull();
+  });
+
+  it("projects one request identity once and keeps several requests on one Task", () => {
+    const first = question();
+    const second = question({
+      question: {
+        ...(first as Extract<AttentionEntry, { kind: "question" }>).question,
+        question: "q2",
+        input: { text: "Which colour?", options: ["A", "B"] },
+      },
+    });
+    const approval = {
+      kind: "approval",
+      approval: {
+        approval: "a1",
+        run: "r9",
+        bot: "b1",
+        chat: "board1",
+        thread: "thread-t1",
+        action: "write",
+        step: 1,
+        tool: "write_file",
+        summary: "Write the report",
+        reason: "file_write",
+      },
+      conversation: null,
+      conversationId: "board1",
+      bot: "b1",
+      botName: "Scout",
+      detail: "Write the report",
+      waitingOn: "u1",
+    } as unknown as AttentionEntry;
+    const rows = [task("t1", { root_message: "m1", thread: "m1", active_run: "r9" }), task("t2")];
+    const grouped = taskRequestEntries([first, first, second, approval], rows);
+
+    expect(grouped.t2).toBeUndefined();
+    expect(grouped.t1?.map((item) => item.id)).toEqual(["q1", "q2", "a1"]);
+    expect(grouped.t1?.map((item) => item.kind)).toEqual(["question", "question", "approval"]);
+    expect(grouped.t1?.[0]?.summary).toBe("Which one?");
+    expect(grouped.t1?.[2]?.summary).toBe("Write the report");
   });
 });

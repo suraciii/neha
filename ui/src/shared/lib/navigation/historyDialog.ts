@@ -8,6 +8,20 @@ function newSession(): string {
   return globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
 }
 
+// A dialog that takes over the current entry from another dialog (a Task card
+// succeeding a request queue or waiting sheet) clears that dialog's markers so
+// the replaced step cannot be reopened or read as still open.
+function withoutDialogMarkers(state: HistoryState): HistoryState {
+  const next = { ...state };
+  for (const key of Object.keys(next)) {
+    if (key === "nehaDialog" || (key.startsWith("neha") && next[key] === true)) {
+      delete next[key];
+      delete next[`${key}Session`];
+    }
+  }
+  return next;
+}
+
 // One modal that a phone's Back closes before the surface below it. The
 // marker rides on the route's existing Screen fields, so the Android shell
 // keeps treating the entry as the same surface, not as the app root. The
@@ -17,25 +31,40 @@ export function createHistoryDialog({
   isMobile,
   key,
   onClose,
+  onBack,
+  onStaleStep,
 }: {
   isMobile: () => boolean;
   key: string;
   // Runs when the User closes the dialog through its Close control or a
   // phone's system Back. `leave` and `dismiss` are surface changes, not closes.
   onClose?: () => void;
+  // Runs when a system Back would leave the dialog's own step. Returning true
+  // consumes that Back for a layer inside the dialog: the step is put back so
+  // the dialog stays open over the screen beneath it. Returning false closes
+  // the dialog as usual.
+  onBack?: () => boolean;
+  // Runs when a Back or Forward lands on a recorded step of this dialog while
+  // it is closed. Returning true drops that stale marker instead of reopening
+  // the dialog, for a dialog whose open state lives elsewhere and closed when
+  // another surface moved over its step.
+  onStaleStep?: () => boolean;
 }) {
   const marker = `neha${key}`;
   const stamp = `neha${key}Session`;
   const session = newSession();
+  // The state under the dialog's step, kept so a consumed Back can put the
+  // dialog's step back over the same screen.
+  let baseState: HistoryState | null = null;
 
   function recorded(): boolean {
     const state = history.state as HistoryState | null;
     return state?.[stamp] === session && state?.[marker] === true;
   }
 
-  function markedState(): HistoryState {
+  function markedState(base: HistoryState | null = baseState): HistoryState {
     return {
-      ...((history.state ?? {}) as HistoryState),
+      ...((base ?? history.state ?? {}) as HistoryState),
       // Android's root test reads this marker: a dialog over the Chats root
       // still has an app step to return to, not the app's entry step.
       nehaDialog: true,
@@ -56,10 +85,23 @@ export function createHistoryDialog({
   let disposed = false;
   let closing = false;
 
-  function show(): void {
-    if (disposed || open()) return;
-    setOpen(true);
-    if (isMobile() && !recorded()) history.pushState(markedState(), "");
+  // Opens the dialog and gives a phone one history step for it. `replace`
+  // hands the dialog the current entry instead of adding a step, for a task
+  // card that succeeds the queue or sheet whose step was already the current
+  // one.
+  function show(options: { replace?: boolean } = {}): void {
+    if (disposed) return;
+    const wasOpen = open();
+    if (!wasOpen) setOpen(true);
+    if (!isMobile() || recorded()) return;
+    if (options.replace === true) {
+      baseState = withoutDialogMarkers((history.state ?? {}) as HistoryState);
+      history.replaceState(markedState(baseState), "");
+      return;
+    }
+    if (wasOpen) return;
+    baseState = { ...((history.state ?? {}) as HistoryState) };
+    history.pushState(markedState(baseState), "");
   }
 
   // User-initiated close: a phone steps back over the dialog it opened, so
@@ -82,6 +124,7 @@ export function createHistoryDialog({
   function leave(): void {
     if (disposed) return;
     setOpen(false);
+    baseState = null;
     if (recorded()) history.replaceState(withoutMarker(), "");
   }
 
@@ -90,12 +133,24 @@ export function createHistoryDialog({
   function dismiss(): void {
     if (disposed) return;
     setOpen(false);
+    baseState = null;
   }
 
   function onPopState(): void {
     const wasOpen = open();
+    const wasClosing = closing;
     closing = false;
     const next = recorded();
+    if (wasOpen && !next && !wasClosing && onBack?.() === true) {
+      // An inner layer consumed the Back: put the dialog's own step back over
+      // the screen it was opened from.
+      history.pushState(markedState(), "");
+      return;
+    }
+    if (!wasOpen && next && onStaleStep?.() === true) {
+      history.replaceState(withoutMarker(), "");
+      return;
+    }
     setOpen(next);
     if (wasOpen && !next) onClose?.();
   }
