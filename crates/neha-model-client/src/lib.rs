@@ -9,6 +9,9 @@ use std::time::Duration;
 const MAX_ATTEMPTS: u32 = 5;
 const BASE_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
+/// How often an in-flight attempt or retry wait asks the Run guard whether the
+/// Run was stopped, its budget spent, or the Pod is draining.
+const GUARD_POLL: Duration = Duration::from_millis(50);
 
 /// The longest one Model attempt may take: the client timeout of a single
 /// Provider call.
@@ -461,7 +464,7 @@ impl ModelClient {
     /// jittered exponential backoff, honoring `Retry-After` when it is in
     /// range. A rejected or oversized request is not retried.
     pub async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, None, None).await
+        self.chat_instrumented(request, None, None, None).await
     }
 
     /// Sends a request while checking a Run budget before every Provider attempt.
@@ -470,7 +473,8 @@ impl ModelClient {
         request: ChatRequest<'_>,
         guard: &(dyn Fn() -> Result<(), String> + Send + Sync),
     ) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, Some(guard), None).await
+        self.chat_instrumented(request, Some(guard), Some(guard), None)
+            .await
     }
 
     /// Sends a request while enforcing an optional Run budget guard and an
@@ -482,13 +486,31 @@ impl ModelClient {
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, guard, meter).await
+        self.chat_instrumented(request, guard, guard, meter).await
+    }
+
+    /// Sends a request with separate guards for the boundaries between
+    /// attempts and the in-flight stream.
+    ///
+    /// `guard` is checked before an attempt and while a retry waits; `abort`
+    /// is checked while a Provider attempt is streaming, so an in-flight stop
+    /// can end it promptly without making the wall-clock budget act before its
+    /// next safe point. `None` falls back to `guard`.
+    pub async fn chat_with_controls_and_abort(
+        &self,
+        request: ChatRequest<'_>,
+        guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        meter: Option<&dyn neha::billing::UsageMeter>,
+    ) -> Result<ChatReply, ModelError> {
+        self.chat_instrumented(request, guard, abort, meter).await
     }
 
     async fn chat_instrumented(
         &self,
         request: ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         use tracing::Instrument as _;
@@ -503,7 +525,7 @@ impl ModelClient {
         );
         let started = std::time::Instant::now();
         let result = self
-            .chat_inner(&request, guard, meter)
+            .chat_inner(&request, guard, abort, meter)
             .instrument(span.clone())
             .await;
         let elapsed = started.elapsed();
@@ -581,6 +603,7 @@ impl ModelClient {
         &self,
         request: &ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
@@ -635,7 +658,30 @@ impl ModelClient {
                     }
                 });
             }
-            match self.attempt(request).await {
+            // The Provider attempt can stream for up to its client timeout.
+            // Polling the in-flight abort while it runs lets a stop abort the
+            // HTTP request and its stream promptly instead of holding the Bot's
+            // lane until the attempt ends. The Run budget stays on `guard`, so
+            // it is checked between attempts and during retry waits rather than
+            // cutting a streaming reply off before its next safe point.
+            let outcome = match abort.or(guard) {
+                Some(abort) => {
+                    let mut attempt = Box::pin(self.attempt(request));
+                    loop {
+                        tokio::select! {
+                            biased;
+                            result = attempt.as_mut() => break result,
+                            _ = tokio::time::sleep(GUARD_POLL) => {
+                                if let Err(message) = abort() {
+                                    break Err(ModelError::BudgetExceeded(message));
+                                }
+                            }
+                        }
+                    }
+                }
+                None => self.attempt(request).await,
+            };
+            match outcome {
                 Ok(mut reply) => {
                     if let Some(meter) = meter {
                         meter
@@ -686,7 +732,6 @@ impl ModelClient {
                             // Poll the guard during long retry backoffs (such as
                             // Retry-After) so a Pod drain or spent budget stops
                             // waiting instead of sleeping out the whole delay.
-                            const GUARD_POLL: Duration = Duration::from_millis(250);
                             while !remaining.is_zero() {
                                 let step = remaining.min(GUARD_POLL);
                                 tokio::time::sleep(step).await;
@@ -1177,6 +1222,15 @@ fn truncate_detail(text: &str) -> String {
     short
 }
 
+/// Returns the plain text a truncated reply generated before its limit.
+///
+/// Whitespace alone is no partial answer: the Run fails the same way it did
+/// before partial text was kept. The text stays as generated, so the reader
+/// sees exactly what the Model wrote.
+pub(crate) fn partial_text(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// Adds the `/v1` troubleshooting hint to an OpenAI 404.
 ///
 /// A gateway's OpenAI-compatible base usually ends in `/v1`; a base without it
@@ -1471,6 +1525,9 @@ pub enum ModelError {
         usage: Usage,
         /// Exact call cost natively reported by the Provider, if any.
         reported_cost_micro_usd: Option<u64>,
+        /// The plain text generated before the limit; incomplete tool-call
+        /// arguments are never part of it.
+        partial_text: Option<String>,
     },
     /// The provider filtered the reply.
     #[error("the Provider filtered the reply")]
@@ -2058,6 +2115,220 @@ mod tests {
         assert!(
             error.is_err_and(|error| error.is_budget_exceeded()),
             "the refusal is the call's outcome"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_during_the_stream_aborts_the_attempt() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let seen = Arc::clone(&arrived);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.notify_one();
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(futures_util::stream::pending::<
+                            Result<axum::body::Bytes, std::io::Error>,
+                        >()))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let refused = Arc::new(AtomicBool::new(false));
+        let guard_refused = Arc::clone(&refused);
+        let guard = move || {
+            if guard_refused.load(Ordering::SeqCst) {
+                Err("the Run was stopped".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+
+        let mut chat = Box::pin(client.chat_with_guard(request(&base, "sk-test"), &guard));
+        tokio::select! {
+            _ = chat.as_mut() => panic!("the stream stays open until the guard refuses"),
+            _ = arrived.notified() => {}
+        }
+        refused.store(true, Ordering::SeqCst);
+
+        let error = tokio::time::timeout(Duration::from_secs(2), chat)
+            .await
+            .expect("a stop aborts the in-flight stream promptly")
+            .expect_err("the refused guard ends the call");
+        assert!(
+            error.is_budget_exceeded(),
+            "the stop is the call's outcome: {error}"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_budget_guard_does_not_cut_an_in_flight_attempt_short() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let seen = Arc::clone(&arrived);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.notify_one();
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    event_stream(sse(&[
+                        json!({
+                            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]
+                        }),
+                        json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}),
+                    ]))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let over_budget = Arc::new(AtomicBool::new(false));
+        let guard_flag = Arc::clone(&over_budget);
+        let guard = move || {
+            if guard_flag.load(Ordering::SeqCst) {
+                Err("I stopped this run at its next safe point because it reached its wall-clock limit: 24h elapsed (limit: 24h).".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let abort = || Ok(());
+        let mut chat = Box::pin(client.chat_with_controls_and_abort(
+            request(&base, "sk-test"),
+            Some(&guard),
+            Some(&abort),
+            None,
+        ));
+        tokio::select! {
+            _ = chat.as_mut() => panic!("the attempt ends only after the Provider answers"),
+            _ = arrived.notified() => {}
+        }
+        over_budget.store(true, Ordering::SeqCst);
+        let reply = tokio::time::timeout(Duration::from_secs(2), chat)
+            .await
+            .expect("an in-flight request outlives the budget check")
+            .expect("the Provider answer is accepted");
+        assert_eq!(reply.text, "ok");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_abort_guard_stops_the_stream_while_the_budget_allows_it() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let seen = Arc::clone(&arrived);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.notify_one();
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(futures_util::stream::pending::<
+                            Result<axum::body::Bytes, std::io::Error>,
+                        >()))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let refused = Arc::new(AtomicBool::new(false));
+        let abort_flag = Arc::clone(&refused);
+        let guard = || Ok(());
+        let abort = move || {
+            if abort_flag.load(Ordering::SeqCst) {
+                Err("the Run was stopped".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let mut chat = Box::pin(client.chat_with_controls_and_abort(
+            request(&base, "sk-test"),
+            Some(&guard),
+            Some(&abort),
+            None,
+        ));
+        tokio::select! {
+            _ = chat.as_mut() => panic!("the stream stays open until the abort guard refuses"),
+            _ = arrived.notified() => {}
+        }
+        refused.store(true, Ordering::SeqCst);
+        let error = tokio::time::timeout(Duration::from_secs(2), chat)
+            .await
+            .expect("an in-flight stop aborts promptly")
+            .expect_err("the abort guard ends the call");
+        assert!(error.is_budget_exceeded());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_during_a_retry_wait_returns_promptly() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let refused = Arc::new(AtomicBool::new(false));
+        let refused_in_handler = Arc::clone(&refused);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                let refused = Arc::clone(&refused_in_handler);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    refused.store(true, Ordering::SeqCst);
+                    Response::builder()
+                        .status(StatusCode::TOO_MANY_REQUESTS)
+                        .header(reqwest::header::RETRY_AFTER, "30")
+                        .body(Body::from("slow down"))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let mut client = ModelClient::fast_retry().unwrap();
+        // Long enough to observe a real wait: the guard must end it instead of
+        // sleeping out the Retry-After while the stopped Run holds its lane.
+        client.policy.max_delay = Duration::from_secs(30);
+        client.policy.base_delay = Duration::from_secs(30);
+        let guard_refused = Arc::clone(&refused);
+        let guard = move || {
+            if guard_refused.load(Ordering::SeqCst) {
+                Err("the Run was stopped".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.chat_with_guard(request(&base, "sk-test"), &guard),
+        )
+        .await
+        .expect("a stop ends the retry wait promptly")
+        .expect_err("the refused guard ends the call");
+        assert!(
+            error.is_budget_exceeded(),
+            "the stop is the call's outcome: {error}"
         );
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         task.abort();

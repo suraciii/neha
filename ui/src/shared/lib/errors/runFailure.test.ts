@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunActivity } from "@/shared/api";
 import {
+  failureCodeOf,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
@@ -43,6 +44,34 @@ describe("failureLooksLikeModel", () => {
     ]) {
       expect(failureLooksLikeModel(failure), String(failure)).toBe(false);
     }
+  });
+});
+
+describe("failureCodeOf", () => {
+  it("prefers the record's stable code", () => {
+    expect(failureCodeOf("auth_failed", "anything")).toBe("auth_failed");
+    expect(failureCodeOf("truncated", null)).toBe("truncated");
+  });
+
+  it("recognizes the English failure text of an older record", () => {
+    expect(
+      failureCodeOf(null, "I could not answer: the Provider cut the reply at its output limit"),
+    ).toBe("truncated");
+    expect(
+      failureCodeOf(undefined, "the Provider closed the stream before the reply was complete"),
+    ).toBe("stream_ended");
+    expect(failureCodeOf(null, "The Model returned an empty reply.")).toBe("empty_reply");
+    expect(
+      failureCodeOf(null, "the Provider rejected the credential (HTTP 401): invalid API key"),
+    ).toBe("auth_failed");
+    expect(failureCodeOf("future_code", "the Provider filtered the reply")).toBe("filtered");
+  });
+
+  it("leaves a tool, stop, or unknown English failure alone", () => {
+    expect(failureCodeOf(null, "the shell exited with code 1")).toBeNull();
+    expect(failureCodeOf(null, "the provider rejected the model request")).toBeNull();
+    expect(failureCodeOf(null, null)).toBeNull();
+    expect(failureCodeOf(null, "")).toBeNull();
   });
 });
 

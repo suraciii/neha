@@ -2819,6 +2819,7 @@ impl RunRow {
             standing_manual: boolean(self.standing_manual)?,
             standing_instruction: None,
             session_time_zone: None,
+            locale: None,
             budget_deadline: None,
             message: id(self.message_id)?,
             thread_id: optional_id(self.thread_id)?,

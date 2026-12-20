@@ -4,6 +4,7 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import VendorPicker from "@/shared/ui/VendorPicker";
@@ -121,6 +122,26 @@ export default function CustomEndpointStep(props: { model: ProviderConnectModel 
             </Show>
           </div>
         )}
+      </Show>
+      {/* Discovered Models take their capabilities from the endpoint and the
+          catalog; a manual declaration is where a sparse reads_images
+          override can be sent with the Model. */}
+      <Show when={m.pickedNames().length === 0}>
+        <Checkbox
+          name="reads_images"
+          checked={m.readsImages()}
+          onChange={(checked) => {
+            m.touchCustom();
+            m.setReadsImages(checked);
+            m.setManualOverrides((current) => {
+              const next = { ...current };
+              next.reads_images = checked;
+              return next;
+            });
+          }}
+        >
+          <span>{t("setup.readsImages")}</span>
+        </Checkbox>
       </Show>
     </>
   );

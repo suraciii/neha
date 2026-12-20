@@ -466,9 +466,8 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
         .expect("the request carries its Messages");
     assert!(
         messages.iter().any(|message| message["role"] == "tool"
-            && message["content"].as_str() == Some(
-                "screenshot 2x2 (a JPEG)\n[this Model does not read images; use shell tools to inspect it]"
-            )),
+            && message["content"].as_str()
+                == Some("screenshot 2x2 (a JPEG)\n[this Model does not read images]")),
         "the recorded screenshot's text reaches the text-only Model: {resumed}"
     );
     assert!(

@@ -5,11 +5,13 @@ import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectFormProps,
   type ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
+import "./ChatModelOnboarding.css";
 
 export interface ChatModelOnboardingProps {
   bot: Bot;
@@ -160,6 +162,11 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
       class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
       data-chat-onboarding={props.readiness}
     >
+      <Show when={!props.hasMessages}>
+        <div class="chat-onboarding__locale" data-onboarding-locale>
+          <LocaleSwitch />
+        </div>
+      </Show>
       <div class="chat-onboarding__turn">
         <div class="chat-onboarding__body">
           <div class="chat-onboarding__bubble">
@@ -203,6 +210,11 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
       }`}
       data-chat-onboarding="needs_setup"
     >
+      <Show when={!props.hasMessages}>
+        <div class="chat-onboarding__locale" data-onboarding-locale>
+          <LocaleSwitch />
+        </div>
+      </Show>
       <div class="chat-welcome">
         <Show when={!props.hasMessages}>
           <div class="chat-welcome__avatar">

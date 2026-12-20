@@ -782,10 +782,15 @@ const core: Record<CoreKey, string> = {
   "settings.models.pricing.output": "输出",
   "settings.models.pricing.title": "价格（USD / 1M Token）",
   "settings.models.providerModels": "{count} 个模型",
+  "settings.models.quick.alias": "{name}（{alias}）",
   "settings.models.quick.all": "全部模型提供商",
   "settings.models.quick.empty": "没有匹配“{query}”的模型提供商。",
   "settings.models.quick.popular": "常用",
+  "settings.models.quick.remaining":
+    "还有 {count} 家提供商，输入名称即可搜索，或直接连接自定义端点",
   "settings.models.quick.search": "搜索全部模型提供商",
+  "settings.models.quick.searchPlaceholder":
+    "搜索提供商或模型，如 豆包、千问、DeepSeek、OpenRouter…",
   "settings.people.role.admin": "管理员",
   "settings.people.role.done": "角色已更新",
   "settings.people.role.makeAdmin": "设为管理员",
@@ -832,6 +837,7 @@ const core: Record<CoreKey, string> = {
   "setup.provider.mode": "连接方式",
   "setup.provider.more": "更多提供商…",
   "setup.provider.required": "请输入地址、API 密钥和模型名称。",
+  "setup.readsImages": "支持读取图片",
   "spaces.add.button": "添加 Space…",
   "spaces.add.connect": "连接",
   "spaces.add.connecting": "正在连接…",

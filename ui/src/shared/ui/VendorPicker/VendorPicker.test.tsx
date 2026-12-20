@@ -110,4 +110,46 @@ describe("VendorPicker", () => {
     flush(() => fireEvent.click(trigger));
     expect(document.querySelector(".combobox__popover")).toBeNull();
   });
+
+  it("finds a vendor by its Chinese brand alias", async () => {
+    const [value, setValue] = createSignal("");
+    const view = render(() => (
+      <VendorPicker
+        name="vendor"
+        ariaLabel="Provider"
+        emptyLabel="None"
+        options={[
+          { value: "volcengine", label: "Volcengine Ark" },
+          { value: "alibaba-cn", label: "Alibaba (China)" },
+        ]}
+        value={value()}
+        onChange={setValue}
+      />
+    ));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Provider" })));
+    const search = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    flush(() => fireEvent.input(search, { target: { value: "豆包" } }));
+    const matches = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(matches.map((item) => item.textContent)).toEqual(["Volcengine Ark"]);
+    flush(() => fireEvent.keyDown(search, { key: "Enter" }));
+    expect(value()).toBe("volcengine");
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Provider" })));
+    const reopened = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    flush(() => fireEvent.input(reopened, { target: { value: "千问" } }));
+    expect(
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["Alibaba (China)"]);
+  });
 });

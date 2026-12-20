@@ -112,7 +112,7 @@ export function vendorDocUrl(
 // Chinese brand names and common aliases, matched case-insensitively beside
 // the vendor id and English catalog name. Keeping them here means a search
 // for “智谱”, “豆包”, or “通义” finds the same card as the English name.
-const VENDOR_ALIASES: Readonly<Record<string, readonly string[]>> = {
+export const VENDOR_ALIASES: Readonly<Record<string, readonly string[]>> = {
   deepseek: ["深度求索"],
   "alibaba-cn": ["阿里云百炼", "百炼", "通义", "通义千问", "千问", "qwen", "阿里云", "dashscope"],
   "moonshotai-cn": ["月之暗面", "kimi", "moonshot"],
@@ -138,4 +138,26 @@ export function vendorMatchesQuery(
     ...(VENDOR_ALIASES[vendor.id] ?? []),
   ];
   return terms.some((term) => term.toLowerCase().includes(needle));
+}
+
+// The alias a search matched when the card's own name does not carry the
+// query. An exact alias wins over a longer one, so “千问” names 千问 rather
+// than its longer 通义千问 form; the card renders it in parentheses only while
+// this search is active, never as a fixed subtitle.
+export function vendorMatchedAlias(
+  vendor: Pick<CatalogVendor, "id" | "name">,
+  query: string,
+  language: Locale = locale(),
+): string | null {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return null;
+  if (vendorDisplayName(vendor, language).toLowerCase().includes(needle)) return null;
+  const matches = (VENDOR_ALIASES[vendor.id] ?? []).filter((alias) =>
+    alias.toLowerCase().includes(needle),
+  );
+  if (matches.length === 0) return null;
+  return (
+    matches.find((alias) => alias.toLowerCase() === needle) ??
+    matches.reduce((shortest, alias) => (alias.length < shortest.length ? alias : shortest))
+  );
 }

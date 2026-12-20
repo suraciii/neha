@@ -46,9 +46,7 @@ pub use approval::{
 pub use approval_card::ReasoningRedactor;
 #[cfg(any(test, feature = "test-support"))]
 pub use compaction::snapshot_bot_replied_since;
-pub use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
-};
+pub use compaction::{Compactor, FlushedNote, mid_run_cut, summary_message, summary_up_to_at};
 pub use guards::{bound_ssh_decision_holds, draining_refusal, exceeded_budget};
 pub use handoff::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 pub use log::RunLog;
@@ -83,12 +81,44 @@ pub fn finish_run(
     external_taint: Option<bool>,
     subagents_pending: bool,
 ) -> EventDraft {
+    finish_run_with_code(
+        bot,
+        acting,
+        run,
+        status,
+        reply,
+        usage,
+        error,
+        None,
+        tainted,
+        external_taint,
+        subagents_pending,
+    )
+}
+
+/// Builds the one terminal event every finished Run records, naming the
+/// stable failure class a client can localize.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_run_with_code(
+    bot: Id,
+    acting: Id,
+    run: Id,
+    status: neha_record::state::RunStatus,
+    reply: Option<Id>,
+    usage: neha::usage::Usage,
+    error: Option<String>,
+    error_code: Option<neha::model::RunFailureCode>,
+    tainted: Option<bool>,
+    external_taint: Option<bool>,
+    subagents_pending: bool,
+) -> EventDraft {
     let data = RunFinished {
         run,
         status,
         reply,
         usage: Some(usage),
         error,
+        error_code: error_code.map(|code| code.as_str().to_owned()),
         tainted,
         // Every Run this version ends records its external level explicitly.
         // A caller with no better answer passes `None`, which is stored as

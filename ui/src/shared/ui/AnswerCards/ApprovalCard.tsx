@@ -104,6 +104,12 @@ const COMMAND_TOOLS = new Set(["shell", "run_skill_script"]);
 // The built-in tools whose action reaches a file.
 const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
 
+// The built-in tools that can be proven read-only for a first-use Local card:
+// reading a file or listing/reading with the shell. A shell command the Space
+// proved read-only carries no `not_undoable` caution; write and execute tools
+// keep that caution and keep the risk disclosure.
+const READ_ONLY_FIRST_USE_TOOLS = new Set(["list_files", "read_file", "shell"]);
+
 // The three cautions the card can show, each with the sentence the reader
 // reads beside it. The record owns the vocabulary; the card owns the words.
 const CAUTIONS: Record<Caution, MessageKey> = {
@@ -111,6 +117,15 @@ const CAUTIONS: Record<Caution, MessageKey> = {
   changes_security: "approval.caution.changesSecurity",
   shares_data: "approval.caution.sharesData",
 };
+
+function isReadOnlyFirstUse(approval: Approval): boolean {
+  return (
+    approval.reason === "first_use_local" &&
+    !approval.server &&
+    READ_ONLY_FIRST_USE_TOOLS.has(approval.tool) &&
+    !cautionsOf(approval).includes("not_undoable")
+  );
+}
 
 // The sentence the card opens with. It is about the Bot and what it asks to
 // do. A tool a server owns is named by the server's identity, whatever the
@@ -301,6 +316,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // that lasting answer second, and a card offering no lasting answer only
   // allows once.
   const firstUse = () => props.approval.reason === "first_use_local";
+  // The first use of a Local Computer stays a first-use card under the same
+  // consent gate; only its sentence turns gentle when the Space proved the
+  // action read-only by omitting the `not_undoable` caution.
+  const readOnlyFirstUse = () => isReadOnlyFirstUse(props.approval);
 
   // The action's summary, in the Space's own words and with its own bound: a
   // summary over 4096 bytes says how many bytes it left out, and that sentence
@@ -332,13 +351,27 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
     const computer = targetName();
     return firstUse()
-      ? computer !== null
-        ? lastingOffered()
-          ? t("chat.approval.reason.firstUseNamed", { name: props.botName, computer })
-          : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
-        : lastingOffered()
-          ? t("chat.approval.reason.firstUse", { name: props.botName })
-          : t("chat.approval.reason.firstUseOnce", { name: props.botName })
+      ? readOnlyFirstUse()
+        ? computer !== null
+          ? lastingOffered()
+            ? t("chat.approval.reason.firstUseReadOnlyNamed", {
+                name: props.botName,
+                computer,
+              })
+            : t("chat.approval.reason.firstUseReadOnlyOnceNamed", {
+                name: props.botName,
+                computer,
+              })
+          : lastingOffered()
+            ? t("chat.approval.reason.firstUseReadOnly", { name: props.botName })
+            : t("chat.approval.reason.firstUseReadOnlyOnce", { name: props.botName })
+        : computer !== null
+          ? lastingOffered()
+            ? t("chat.approval.reason.firstUseNamed", { name: props.botName, computer })
+            : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
+          : lastingOffered()
+            ? t("chat.approval.reason.firstUse", { name: props.botName })
+            : t("chat.approval.reason.firstUseOnce", { name: props.botName })
       : approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
         : approval.reason === "first_app_control"

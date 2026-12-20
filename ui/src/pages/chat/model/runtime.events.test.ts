@@ -657,3 +657,146 @@ describe("the runtime's stopped row across sessions and Chats", () => {
     expect(value.stoppedActivity()).toBeNull();
   });
 });
+
+describe("stopping a Conversation's remaining work", () => {
+  const chat = {
+    id: "h1",
+    owner: "u1",
+    bot: "b1",
+    status: "failed",
+    active_run: null,
+    plan: null,
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+      { subagent: "s2", title: "Review", status: "queued", run: "sub2", can_stop: true },
+    ],
+  } as unknown as Chat;
+
+  const card = (approval: string, run: string) =>
+    ({
+      approval,
+      run,
+      bot: "b1",
+      chat: "h1",
+      action: `act-${approval}`,
+      step: 1,
+      tool: "shell",
+      summary: "rm -rf",
+      reason: "rule",
+      rule: null,
+    }) as unknown as Approval;
+
+  it("stops a live Subagent after its main Run failed and clears its Card", async () => {
+    const fixture = runtime({
+      state: {
+        chats: [chat],
+        activeChat: chat,
+        runs: { h1: { active: {}, last: "failed" } },
+        pending: { a1: card("a1", "sub1"), a2: card("a2", "sub2") },
+      },
+    });
+    await fixture.value.selectChat(chat);
+    flush();
+    expect(fixture.value.canStop()).toBe(true);
+    await fixture.value.stopRun();
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("run_stop", { run: "sub1" }),
+    );
+    expect(
+      fixture.chatState.pending.a1,
+      "the stopped Subagent's Card leaves with the stop answer",
+    ).toBeUndefined();
+    expect(
+      fixture.chatState.pending.a2,
+      "a live sibling Subagent is another branch and keeps its Card",
+    ).toBeDefined();
+  });
+
+  it("clears the Cards of the Subagents a stopped main Run cascades", async () => {
+    const live = { ...chat, status: "working", active_run: "main" } as unknown as Chat;
+    const fixture = runtime({
+      state: {
+        chats: [live],
+        activeChat: live,
+        runs: { h1: { active: { main: "running" }, last: null } },
+        pending: { a1: card("a1", "sub1"), a2: card("a2", "sub2") },
+      },
+      runShow: {
+        id: "main",
+        chat: "h1",
+        bot: "b1",
+        acting: "u1",
+        command: "c1",
+        origin: "user",
+        quiet: false,
+        message: "m1",
+        delivered: true,
+        seq: "1",
+        status: "running",
+        reply: null,
+        usage: null,
+        usage_seq: "1",
+        error: null,
+        approval: null,
+        vault_request: null,
+        question: null,
+        cwd: null,
+        steps: [],
+        actions: [],
+        plan: [],
+      } as unknown as RunView,
+    });
+    await fixture.value.selectChat(live);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("main"));
+    await fixture.value.stopRun();
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("run_stop", { run: "main" }),
+    );
+    expect(fixture.chatState.pending.a1).toBeUndefined();
+    expect(fixture.chatState.pending.a2).toBeUndefined();
+  });
+
+  it("restarts the active clock when a waiting Run resumes", async () => {
+    const live = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({
+      state: {
+        chats: [live],
+        activeChat: live,
+        runs: { h1: { active: {}, last: null } },
+      },
+    });
+    await fixture.value.selectChat(live);
+    flush();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    expect(fixture.value.shownActivity()?.startedAt).toBe("2026-01-01T00:00:00.000Z");
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.run.waiting",
+          { run: "r1", reason: "control", text: null, answer: null, request: null },
+          "6",
+        ),
+      );
+    flush();
+    expect(fixture.value.shownActivity()).toBeNull();
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.run.resumed", { run: "r1", reason: "control", instruction: "continue" }, "7"),
+      );
+    flush();
+    const resumed = fixture.value.shownActivity()?.startedAt ?? "";
+    expect(Date.parse(resumed)).toBeGreaterThan(Date.parse("2026-01-01T00:00:00.000Z"));
+  });
+});

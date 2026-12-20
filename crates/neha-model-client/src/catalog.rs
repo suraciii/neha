@@ -690,8 +690,9 @@ impl CatalogProvider {
     /// A Model that calls tools is preferred; among those a general Model
     /// leads a specialized vertical Model (`-legal`, `-healthcare`, ...), the
     /// vendor's own main line leads the partner families it hosts, and a
-    /// mainline variant leads fast or experimental variants. Newer release
-    /// dates, image support, and the larger id break ties. Without a
+    /// mainline variant leads fast or experimental variants. At the same tier
+    /// a Model that reads images leads a text-only one; newer release dates
+    /// and the larger id then break ties. Without a
     /// tool-calling Model the vendor has no default.
     #[must_use]
     pub fn default_model_name(&self) -> Option<String> {
@@ -757,7 +758,10 @@ pub struct DefaultModelCandidate<'a> {
 ///    hosts, and Zhipu AI's GLM leads its hosted families.
 /// 3. A mainline variant leads fast (`flash`, `lite`, `mini`, ...) and
 ///    experimental (`evolving`, `exp`, ...) variants.
-/// 4. A newer release date, image support, and then the larger id break ties.
+/// 4. A Model that reads images leads a text-only Model at the same tier, then
+///    a newer release date and the larger id break ties. Callers compare only
+///    tool-calling candidates, so an image-reading Model that calls tools
+///    wins a tier.
 #[must_use]
 pub fn compare_default_models(
     vendor: Option<&str>,
@@ -776,8 +780,8 @@ pub fn compare_default_models(
     // A lower rank tuple is better, so reverse that part of the comparison.
     rank(&right_label)
         .cmp(&rank(&left_label))
-        .then_with(|| left.release_date.cmp(&right.release_date))
         .then_with(|| left.reads_images.cmp(&right.reads_images))
+        .then_with(|| left.release_date.cmp(&right.release_date))
         .then_with(|| left.id.cmp(right.id))
 }
 

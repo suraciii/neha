@@ -298,6 +298,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             cwd_writable: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await?;
@@ -627,6 +628,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 reply_to,
                 in_flight_mode: in_flight_override(in_flight_mode.as_deref(), steer, queue),
                 app_context: Vec::new(),
+                locale: None,
             });
             let answer = client::command_message_send(&credential, command).await?;
             let result: MessageSendResult = match answer {

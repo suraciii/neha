@@ -110,6 +110,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
                 cwd_writable: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await["message"]
@@ -186,6 +187,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
                 cwd_writable: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await["message"]
@@ -295,6 +297,7 @@ async fn send_message(socket: &mut Socket, group: Id, reply_to: Option<Id>, text
             cwd_writable: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -528,6 +531,7 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
                 cwd_writable: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await["message"]

@@ -4180,6 +4180,8 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
             text: reply.clone(),
             usage: neha::usage::Usage::default(),
             succeeded: false,
+            error_code: None,
+            error: None,
         },
         &space.plane.runs,
         None,

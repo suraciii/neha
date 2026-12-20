@@ -701,6 +701,24 @@ const app: Record<AppKey, string> = {
   "chat.activity.planDoing": "{title} · {done}/{total}",
   "chat.activity.progress": "已完成 {done}/{total}",
   "chat.activity.reason": "失败原因：{reason}",
+  "chat.failure.auth_failed":
+    "提供商拒绝了这个模型的凭证。请到「设置 → 模型」检查或更换 API 密钥。",
+  "chat.failure.budget_exceeded": "这次运行达到了使用上限。请调整限制或拆分任务后重试。",
+  "chat.failure.context_too_long":
+    "这次对话超出了当前模型的上下文长度。请开始新对话或减少附件后重试。",
+  "chat.failure.empty_reply": "模型没有返回任何内容。请重试，或换一种说法。",
+  "chat.failure.filtered": "回复被提供商的内容过滤拦截了。请调整提问内容后重试。",
+  "chat.failure.provider_unavailable":
+    "提供商暂时不可用或返回了异常响应。请稍后重试；如果持续失败，请检查提供商状态或切换模型。",
+  "chat.failure.quota_exceeded": "当前额度不足，暂时无法调用模型。请联系 Space 管理员或切换模型。",
+  "chat.failure.rate_limited": "提供商正在限流，请稍等片刻后重试。",
+  "chat.failure.request_rejected": "提供商拒绝了这个请求。请检查模型设置或稍后重试。",
+  "chat.failure.stream_ended":
+    "提供商的回复在完成前中断了。请重试；如果反复中断，请检查网络或切换模型。",
+  "chat.failure.truncated":
+    "回复达到当前模型的单次输出上限，没有保留可展示的内容；你可以发送「继续」或分批处理。",
+  "chat.failure.truncated.partial":
+    "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
   "chat.activity.running": "进行中",
   "chat.activity.screen.cursorPosition": "光标位置",
   "chat.activity.screen.doubleClick": "双击",
@@ -756,6 +774,14 @@ const app: Record<AppKey, string> = {
     "{name} 会在该电脑上直接读写文件和运行命令。本次确认仅生效一次。",
   "chat.approval.reason.firstUseOnceNamed":
     "{name} 将在 {computer} 上直接读写文件和运行命令。本次确认仅生效一次。",
+  "chat.approval.reason.firstUseReadOnly":
+    "{name} 首次访问这台电脑（本次仅查看内容）。如果选择始终允许，之后它会在这台电脑上自主读写文件和运行命令。",
+  "chat.approval.reason.firstUseReadOnlyNamed":
+    "{name} 首次访问 {computer}（本次仅查看内容）。如果选择始终允许，之后它会在 {computer} 上自主读写文件和运行命令。",
+  "chat.approval.reason.firstUseReadOnlyOnce":
+    "{name} 首次访问这台电脑（本次仅查看内容）。本次确认仅生效一次。",
+  "chat.approval.reason.firstUseReadOnlyOnceNamed":
+    "{name} 首次访问 {computer}（本次仅查看内容）。本次确认仅生效一次。",
   "chat.approval.reason.grant": "这个动作要写你尚未授权的文件夹。",
   "chat.approval.reason.readGrant": "这个动作要读取你尚未授权的文件夹。",
   "chat.approval.reason.review": "自动审批认为需要确认：{reason}",
@@ -771,6 +797,7 @@ const app: Record<AppKey, string> = {
   "chat.attachments.label": "附件",
   "chat.attachments.limit": "一次最多添加 10 个文件。",
   "chat.attachments.imagesIgnored": "当前模型只处理文字，图片可能不会被理解。",
+  "chat.attachments.switchModel": "切换模型",
   "chat.attachment.remove": "移除 {name}",
   "chat.back": "返回聊天列表",
   "chat.background.count.one": "{count} 个子任务",

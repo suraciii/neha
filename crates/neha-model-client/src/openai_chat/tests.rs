@@ -237,8 +237,71 @@ async fn a_length_finish_releases_no_tool_call() {
     let error = client.chat(request(&base, "sk-test")).await;
 
     match error {
-        Err(ModelError::Truncated { usage, .. }) => {
+        Err(ModelError::Truncated {
+            usage,
+            partial_text,
+            ..
+        }) => {
             assert_eq!(usage.budgeted(), 52);
+            assert_eq!(partial_text, None, "the cut tool call is no reply text");
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_length_finish_keeps_generated_text_and_skips_partial_tool_arguments() {
+    let first = serde_json::json!({"choices":[{"delta":{"content":"Partial "}}]});
+    let second = serde_json::json!({"choices":[{"delta":{"content":"answer"}}]});
+    let cut = serde_json::json!({"choices":[{
+        "delta": {
+            "content": "!",
+            "tool_calls":[{
+                "index": 0,
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "write_file", "arguments": "{\"path\":\"a.txt\""},
+            }],
+        },
+        "finish_reason": "length",
+    }]});
+    let usage = serde_json::json!({"choices":[],"usage":{
+        "prompt_tokens": 40,
+        "completion_tokens": 12,
+    }});
+    let sse = format!(
+        "data: {first}\n\ndata: {second}\n\ndata: {cut}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+    );
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let sse = sse.clone();
+            async move {
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(request(&base, "sk-test")).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            usage,
+            partial_text,
+            ..
+        }) => {
+            assert_eq!(usage.budgeted(), 52);
+            assert_eq!(
+                partial_text.as_deref(),
+                Some("Partial answer!"),
+                "the generated text survives the cut, including the cut chunk"
+            );
         }
         other => panic!("expected a truncated stream, got {other:?}"),
     }

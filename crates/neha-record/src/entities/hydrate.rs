@@ -299,6 +299,7 @@ fn hydrate_hot_projections(
             standing_manual: dto.standing_manual,
             standing_instruction: dto.standing_instruction,
             session_time_zone: dto.session_time_zone,
+            locale: dto.locale,
             message: dto.message,
             thread_id: dto.thread_id,
             subagent: dto.subagent,

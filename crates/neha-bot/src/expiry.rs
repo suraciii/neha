@@ -638,6 +638,7 @@ mod tests {
             actions: Vec::new(),
             plan: Vec::new(),
             waiting: None,
+            locale: None,
         };
         assert!(!state.attended(&run));
         assert_eq!(
@@ -703,6 +704,7 @@ mod tests {
             actions: Vec::new(),
             plan: Vec::new(),
             waiting: None,
+            locale: None,
         }
     }
 

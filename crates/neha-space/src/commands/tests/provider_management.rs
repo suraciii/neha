@@ -2033,6 +2033,66 @@ async fn a_named_refresh_says_it_read_local_metadata() {
 }
 
 #[tokio::test]
+async fn custom_metadata_reference_finds_an_unlisted_vision_model_and_keeps_overrides() {
+    neha_model_client::catalog::force_full_seed_for_test();
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let add = |overrides: ModelOverrides| ProviderAdd {
+        name: None,
+        declarations: vec![ModelDeclaration {
+            name: "deepseek-v4.1-flash".to_owned(),
+            overrides,
+        }],
+        metadata_vendor: Some("deepseek".to_owned()),
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url: "http://127.0.0.1:9/v1".to_owned(),
+        api_key: "sk-test".to_owned(),
+        models: Vec::new(),
+        default_model: Some("deepseek-v4.1-flash".to_owned()),
+        thinking: None,
+        vendor: None,
+        discover: false,
+        selected_models: Vec::new(),
+        enabled_models: Vec::new(),
+        personal: false,
+    };
+
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:deepseek-vision-reference".to_owned(),
+        add(ModelOverrides::default()),
+    )
+    .await
+    .expect("the declared Model resolves through the catalog reference");
+    let model = &outcome.result["models"][0];
+    assert_eq!(model["reads_images"], json!(true));
+    assert_eq!(model["tools"], json!(true));
+    assert_eq!(model["context_limit"], json!(1_000_000));
+    assert_eq!(model["max_output"], json!(384_000));
+    assert_eq!(model["field_sources"]["reads_images"], json!("catalog"));
+
+    let explicit = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:deepseek-vision-override".to_owned(),
+        add(ModelOverrides {
+            reads_images: Some(false),
+            ..ModelOverrides::default()
+        }),
+    )
+    .await
+    .expect("an explicit override still resolves");
+    assert_eq!(
+        explicit.result["models"][0]["reads_images"],
+        json!(false),
+        "a manual reads_images choice is never replaced by catalog metadata"
+    );
+}
+
+#[tokio::test]
 async fn a_replayed_refresh_keeps_the_source_it_recorded() {
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;

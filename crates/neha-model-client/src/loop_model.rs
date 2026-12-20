@@ -8,7 +8,7 @@ use std::sync::Arc;
 use neha::usage::ProviderScope;
 
 use neha::billing::{DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE, UsageMeter};
-use neha::model::NON_VISION_PICTURE_NOTE;
+use neha::model::{NON_VISION_PICTURE_NOTE, RunFailureCode};
 
 use super::{
     ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
@@ -30,6 +30,7 @@ pub struct SpaceModel<'a> {
     /// replayed tool pictures alike.
     reads_images: bool,
     budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    abort: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     meter: Option<Arc<dyn UsageMeter>>,
     /// The stable cache-affinity key this Conversation sends.
     cache_key: Option<String>,
@@ -61,6 +62,7 @@ impl<'a> SpaceModel<'a> {
             // resolved Model capability explicitly.
             reads_images: true,
             budget: None,
+            abort: None,
             meter: None,
             cache_key: None,
         }
@@ -87,6 +89,16 @@ impl<'a> SpaceModel<'a> {
         guard: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
     ) -> Self {
         self.budget = Some(guard);
+        self
+    }
+
+    /// Aborts a streaming Provider attempt when this guard refuses.
+    #[must_use]
+    pub fn with_abort_guard(
+        mut self,
+        guard: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
+    ) -> Self {
+        self.abort = Some(guard);
         self
     }
 
@@ -133,6 +145,38 @@ fn is_safe_deployment_model_error(error: &ModelError) -> bool {
         | ModelError::Protocol { .. }
         | ModelError::Provider(_)
         | ModelError::Request { .. } => false,
+    }
+}
+
+/// Names the stable failure class a client can localize for one Model error.
+fn run_failure_code(error: &ModelError) -> Option<RunFailureCode> {
+    match error {
+        ModelError::Retried { source, .. } => run_failure_code(source),
+        ModelError::Truncated { .. } => Some(RunFailureCode::Truncated),
+        ModelError::Filtered { .. } => Some(RunFailureCode::Filtered),
+        ModelError::StreamEnded { .. } => Some(RunFailureCode::StreamEnded),
+        ModelError::Empty { .. } => Some(RunFailureCode::EmptyReply),
+        ModelError::ContextTooLarge => Some(RunFailureCode::ContextTooLong),
+        ModelError::RateLimited { .. } => Some(RunFailureCode::RateLimited),
+        ModelError::Unauthorized { .. } => Some(RunFailureCode::AuthFailed),
+        ModelError::Server { .. }
+        | ModelError::Transport { .. }
+        | ModelError::ProviderStream { .. }
+        | ModelError::Protocol { .. }
+        | ModelError::Provider(_) => Some(RunFailureCode::ProviderUnavailable),
+        ModelError::Request { .. } => Some(RunFailureCode::RequestRejected),
+        ModelError::BudgetExceeded(_) => Some(RunFailureCode::BudgetExceeded),
+        ModelError::QuotaExceeded(_) => Some(RunFailureCode::QuotaExceeded),
+        ModelError::Thinking(_) => None,
+    }
+}
+
+/// Returns the plain text a truncated reply generated, if it generated any.
+fn truncated_text(error: &ModelError) -> Option<String> {
+    match error {
+        ModelError::Truncated { partial_text, .. } => partial_text.clone(),
+        ModelError::Retried { source, .. } => truncated_text(source),
+        _ => None,
     }
 }
 
@@ -228,7 +272,7 @@ impl neha::model::Model for SpaceModel<'_> {
             let meter_ref = self.meter.as_deref();
             let outcome = self
                 .client
-                .chat_with_controls(request, self.budget, meter_ref)
+                .chat_with_controls_and_abort(request, self.budget, self.abort, meter_ref)
                 .await;
             let reply = match outcome {
                 Ok(reply) => reply,
@@ -270,9 +314,19 @@ impl neha::model::Model for SpaceModel<'_> {
                     } else {
                         (error.code(), scrubbed_detail)
                     };
+                    // A sanitized Deployment failure names no upstream class:
+                    // the User can only retry or ask the Operator, whatever
+                    // the hidden upstream cause was.
+                    let error_code = if is_deployment && !is_safe_deployment_model_error(&error) {
+                        Some(RunFailureCode::ProviderUnavailable)
+                    } else {
+                        run_failure_code(&error)
+                    };
                     return Err(neha::model::ModelFailure {
                         code,
                         detail,
+                        partial_text: truncated_text(&error),
+                        error_code,
                         usage: failure_usage,
                         context_too_large: error.context_too_large(),
                         budget_exceeded: error.is_budget_exceeded(),
@@ -403,7 +457,7 @@ mod tests {
             assert_eq!(request["messages"].as_array().unwrap().len(), 2);
             assert_eq!(
                 request["messages"][1]["content"],
-                "image: photo.png (PNG, 2x2, 80 bytes)\n[this Model does not read images; use shell tools to inspect it]",
+                "image: photo.png (PNG, 2x2, 80 bytes)\n[this Model does not read images]",
                 "live={}",
                 !replayed
             );
@@ -490,13 +544,12 @@ mod tests {
         let text_only = requests[1].to_string();
         assert!(!text_only.contains("image_url"), "{text_only}");
         assert_eq!(
-            requests[1]["messages"][0]["content"],
-            "see these\n[this Model does not read images; use shell tools to inspect it]",
+            requests[1]["messages"][0]["content"], "see these\n[this Model does not read images]",
             "a turn with several pictures gets one note"
         );
         assert_eq!(
             requests[1]["messages"][2]["content"],
-            "two shots\n[this Model does not read images; use shell tools to inspect it]"
+            "two shots\n[this Model does not read images]"
         );
         task.abort();
     }
@@ -735,6 +788,169 @@ mod tests {
         assert!(!detail.contains("secretpass"), "{detail}");
         assert!(!detail.contains("rawtok"), "{detail}");
         assert!(detail.contains("[redacted]"), "{detail}");
+        task.abort();
+    }
+
+    #[test]
+    fn a_model_failure_names_the_stable_run_failure_code() {
+        use super::run_failure_code;
+        use crate::{ModelError, TransportKind};
+        use neha::model::RunFailureCode;
+        use neha::usage::Usage;
+
+        let usage = Usage::default();
+        let cases: Vec<(ModelError, Option<RunFailureCode>)> = vec![
+            (
+                ModelError::Truncated {
+                    usage,
+                    reported_cost_micro_usd: None,
+                    partial_text: Some("partial".to_owned()),
+                },
+                Some(RunFailureCode::Truncated),
+            ),
+            (
+                ModelError::Filtered {
+                    usage,
+                    reported_cost_micro_usd: None,
+                },
+                Some(RunFailureCode::Filtered),
+            ),
+            (
+                ModelError::StreamEnded {
+                    usage,
+                    reported_cost_micro_usd: None,
+                },
+                Some(RunFailureCode::StreamEnded),
+            ),
+            (
+                ModelError::Empty {
+                    usage,
+                    reported_cost_micro_usd: None,
+                },
+                Some(RunFailureCode::EmptyReply),
+            ),
+            (
+                ModelError::ContextTooLarge,
+                Some(RunFailureCode::ContextTooLong),
+            ),
+            (
+                ModelError::RateLimited {
+                    retry_after: None,
+                    status: 429,
+                    detail: "slow down".to_owned(),
+                },
+                Some(RunFailureCode::RateLimited),
+            ),
+            (
+                ModelError::Unauthorized {
+                    status: 401,
+                    detail: "bad key".to_owned(),
+                },
+                Some(RunFailureCode::AuthFailed),
+            ),
+            (
+                ModelError::Server {
+                    retry_after: None,
+                    status: 503,
+                    detail: "down".to_owned(),
+                },
+                Some(RunFailureCode::ProviderUnavailable),
+            ),
+            (
+                ModelError::Transport {
+                    kind: TransportKind::Dns,
+                    detail: "no dns".to_owned(),
+                },
+                Some(RunFailureCode::ProviderUnavailable),
+            ),
+            (
+                ModelError::ProviderStream {
+                    message: "boom".to_owned(),
+                    retryable: true,
+                    usage,
+                    reported_cost_micro_usd: None,
+                },
+                Some(RunFailureCode::ProviderUnavailable),
+            ),
+            (
+                ModelError::Retried {
+                    usage,
+                    source: Box::new(ModelError::ContextTooLarge),
+                },
+                Some(RunFailureCode::ContextTooLong),
+            ),
+            (
+                ModelError::Protocol {
+                    usage,
+                    reported_cost_micro_usd: None,
+                },
+                Some(RunFailureCode::ProviderUnavailable),
+            ),
+            (
+                ModelError::Provider("bad reply".to_owned()),
+                Some(RunFailureCode::ProviderUnavailable),
+            ),
+            (
+                ModelError::Request {
+                    status: 400,
+                    detail: "bad request".to_owned(),
+                    body: "{}".to_owned(),
+                },
+                Some(RunFailureCode::RequestRejected),
+            ),
+            (ModelError::Thinking("unsupported".to_owned()), None),
+            (
+                ModelError::BudgetExceeded("run budget".to_owned()),
+                Some(RunFailureCode::BudgetExceeded),
+            ),
+            (
+                ModelError::QuotaExceeded("monthly quota".to_owned()),
+                Some(RunFailureCode::QuotaExceeded),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(run_failure_code(&error), expected, "{error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_truncated_reply_carries_its_text_and_stable_code() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: [DONE]\n\n",
+                ))
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            "sk-test",
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        );
+
+        let failure = neha::model::Model::complete(&model, request())
+            .await
+            .expect_err("a cut reply fails the call");
+
+        assert_eq!(failure.partial_text.as_deref(), Some("Partial answer"));
+        assert_eq!(
+            failure.error_code,
+            Some(neha::model::RunFailureCode::Truncated)
+        );
+        assert!(
+            failure.detail.contains("output limit"),
+            "{}",
+            failure.detail
+        );
         task.abort();
     }
 }

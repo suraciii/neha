@@ -4365,6 +4365,7 @@ mod tests {
             standing_manual: false,
             standing_instruction: None,
             session_time_zone: None,
+            locale: None,
         };
         store
             .append(AppendRequest::new(

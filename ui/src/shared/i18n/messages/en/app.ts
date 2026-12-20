@@ -727,6 +727,29 @@ const app = {
   "chat.activity.planDoing": "{title} · {done}/{total}",
   "chat.activity.progress": "{done} of {total} done",
   "chat.activity.reason": "Why it failed: {reason}",
+  "chat.failure.auth_failed":
+    "The Provider rejected this Model's credential. Check or replace the API key in Settings → Models.",
+  "chat.failure.budget_exceeded":
+    "This Run reached its usage limit. Raise the limit or split the task and try again.",
+  "chat.failure.context_too_long":
+    "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
+  "chat.failure.empty_reply":
+    "The Model returned an empty reply. Try again or rephrase your request.",
+  "chat.failure.filtered": "The Provider filtered the reply. Adjust your message and try again.",
+  "chat.failure.provider_unavailable":
+    "The Provider is temporarily unavailable or returned an unexpected reply. Try again later; if it keeps failing, check the Provider status or switch models.",
+  "chat.failure.quota_exceeded":
+    "There is not enough quota to call the Model. Ask the Space Admin or switch models.",
+  "chat.failure.rate_limited":
+    "The Provider is rate-limiting requests. Wait a moment and try again.",
+  "chat.failure.request_rejected":
+    "The Provider rejected the request. Check the Model settings or try again.",
+  "chat.failure.stream_ended":
+    "The Provider's reply stream ended before it was complete. Try again; if it keeps happening, check your connection or switch models.",
+  "chat.failure.truncated":
+    'Reply reached this Model\'s output limit and nothing could be kept; reply "continue" or split into smaller steps.',
+  "chat.failure.truncated.partial":
+    'Reply reached this Model\'s output limit. The generated portion is kept above; reply "continue" or split into smaller steps.',
   "chat.activity.running": "Running",
   "chat.activity.screen.cursorPosition": "cursor position",
   "chat.activity.screen.doubleClick": "double click",
@@ -786,6 +809,14 @@ const app = {
     "{name} will read and write files and run commands directly on this computer. This applies once.",
   "chat.approval.reason.firstUseOnceNamed":
     "{name} will read and write files and run commands directly on {computer}. This applies once.",
+  "chat.approval.reason.firstUseReadOnly":
+    "{name} is accessing this computer for the first time (read-only). Choosing Always allow lets it read/write files and run commands here.",
+  "chat.approval.reason.firstUseReadOnlyNamed":
+    "{name} is accessing {computer} for the first time (read-only). Choosing Always allow lets it read/write files and run commands on {computer}.",
+  "chat.approval.reason.firstUseReadOnlyOnce":
+    "{name} is accessing this computer for the first time (read-only). This applies once.",
+  "chat.approval.reason.firstUseReadOnlyOnceNamed":
+    "{name} is accessing {computer} for the first time (read-only). This applies once.",
   "chat.approval.reason.grant": "This action writes outside the folders you granted.",
   "chat.approval.reason.readGrant": "This action reads a folder you have not granted.",
   "chat.approval.reason.review": "Auto review asks: {reason}",
@@ -803,6 +834,7 @@ const app = {
   "chat.attachments.limit": "You can attach up to 10 files at a time.",
   "chat.attachments.imagesIgnored":
     "This model works with text only, so images may not be understood.",
+  "chat.attachments.switchModel": "Switch model",
   "chat.attachment.remove": "Remove {name}",
   "chat.back": "Back to Chats",
   "chat.background.count.one": "{count} Subagent",

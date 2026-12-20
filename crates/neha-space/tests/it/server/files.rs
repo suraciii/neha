@@ -631,6 +631,7 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         ),
     )
@@ -1007,6 +1008,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,

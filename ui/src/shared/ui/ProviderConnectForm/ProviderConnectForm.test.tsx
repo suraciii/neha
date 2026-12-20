@@ -10,8 +10,10 @@ import {
   type ProviderTestResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { popularVendorOrder } from "@/shared/lib/domain";
 import ProviderConnectForm, {
   type CustomProviderInput,
+  customProviderArguments,
   type ProviderConnectInput,
   vendorConnectArguments,
 } from "./ProviderConnectForm";
@@ -619,6 +621,68 @@ describe("ProviderConnectForm", () => {
     expect(ids()).toEqual(["vendor:alibaba", "vendor:alibaba-cn"]);
   });
 
+  it("opens More providers on a calm common list and names only a matched alias", async () => {
+    setLocale("zh-CN");
+    const longTail = Array.from({ length: 10 }, (_, index) =>
+      vendor(`zeta-${index}`, `Zeta ${index}`),
+    );
+    const view = form({ vendors: [...zhDirectory, ...longTail], onboarding: true });
+    const ids = () =>
+      [...view.container.querySelectorAll(".provider-catalog__grid .provider-catalog__card")].map(
+        (card) => card.getAttribute("name"),
+      );
+    const names = () =>
+      [
+        ...view.container.querySelectorAll(".provider-catalog__grid .provider-catalog__card-name"),
+      ].map((name) => name.textContent?.trim());
+    const search = () =>
+      view.container.querySelector<HTMLInputElement>('input[name="vendor_search"]');
+
+    // The daily quick choices stay clean names with no fixed alias subtitles.
+    expect(
+      [
+        ...view.container.querySelectorAll(".provider-quick__choices .provider-catalog__card-name"),
+      ].map((name) => name.textContent?.trim()),
+    ).toContain("火山方舟");
+    expect(view.container.textContent).not.toContain("火山方舟（豆包）");
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "更多提供商…" })));
+    await Promise.resolve();
+    expect(document.activeElement).toBe(search());
+    expect(search()?.placeholder).toBe("搜索提供商或模型，如 豆包、千问、DeepSeek、OpenRouter…");
+    // The expanded list keeps the familiar order and never dumps the long tail.
+    expect(ids()).toEqual(popularVendorOrder("zh-CN").map((id) => `vendor:${id}`));
+    expect(names()).toContain("火山方舟");
+    expect(names()).toContain("阿里云百炼");
+    expect(view.container.textContent).not.toContain("Zeta 0");
+    expect(view.container.textContent).toContain(
+      "还有 11 家提供商，输入名称即可搜索，或直接连接自定义端点",
+    );
+
+    input(view.container, "vendor_search", "豆包");
+    expect(ids()).toEqual(["vendor:volcengine"]);
+    expect(names()).toEqual(["火山方舟（豆包）"]);
+    input(view.container, "vendor_search", "千问");
+    expect(ids()).toEqual(["vendor:alibaba-cn"]);
+    expect(names()).toEqual(["阿里云百炼（千问）"]);
+    // Any query still searches the full catalog, including the hidden tail.
+    input(view.container, "vendor_search", "Zeta 3");
+    expect(ids()).toEqual(["vendor:zeta-3"]);
+    expect(names()).toEqual(["Zeta 3"]);
+
+    // English keeps its own order and parenthesis style around the alias.
+    flush(() => setLocale("en-US"));
+    input(view.container, "vendor_search", "");
+    expect(search()?.placeholder).toBe(
+      "Search Providers or Models, like Doubao, Qwen, DeepSeek, OpenRouter…",
+    );
+    expect(view.container.textContent).toContain(
+      "17 more Providers. Type a name to search, or connect a custom endpoint directly.",
+    );
+    input(view.container, "vendor_search", "豆包");
+    expect(names()).toEqual(["Volcengine Ark (豆包)"]);
+  });
+
   it("opens domestic key consoles in Chinese and keeps catalog docs in English", () => {
     setLocale("zh-CN");
     const view = form({ vendors: zhDirectory, initialVendor: "alibaba-cn" });
@@ -631,6 +695,54 @@ describe("ProviderConnectForm", () => {
 
     flush(() => setLocale("en-US"));
     expect(docLink()?.href).toBe("https://cloud.siliconflow.com/models");
+  });
+
+  it("lets a custom endpoint declare that its manually entered Models read images", async () => {
+    const view = form({ initialMode: "custom" });
+    const box = () => view.container.querySelector<HTMLInputElement>('input[name="reads_images"]');
+    expect(box()?.checked).toBe(false);
+    expect(view.getByLabelText("Reads images")).toBe(box());
+
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    expect(view.submitted()?.overrides).toEqual({});
+
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    if (!box()) throw new Error("no reads_images checkbox");
+    flush(() => fireEvent.click(box() as HTMLInputElement));
+    expect(box()?.checked).toBe(true);
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(2));
+    expect(view.submitted()?.overrides).toEqual({ reads_images: true });
+
+    // The wire declaration states the same sparse override.
+    const args = customProviderArguments({
+      baseUrl: "https://api.acme.test/v1",
+      apiKey: "sk-test",
+      protocol: "chat_completions",
+      metadataVendor: null,
+      model: "acme-chat",
+      overrides: view.submitted()?.overrides,
+    });
+    expect(args.declarations).toEqual([{ name: "acme-chat", overrides: { reads_images: true } }]);
+    expect(args.discover).toBeUndefined();
+
+    // Unchecking states the explicit opposite instead of silently inheriting.
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    if (!box()) throw new Error("no reads_images checkbox");
+    flush(() => fireEvent.click(box() as HTMLInputElement));
+    flush(() => fireEvent.click(box() as HTMLInputElement));
+    expect(box()?.checked).toBe(false);
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(3));
+    expect(view.submitted()?.overrides).toEqual({ reads_images: false });
   });
 
   it("turns only the field that failed red", () => {

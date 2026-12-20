@@ -1092,6 +1092,7 @@ async fn a_worker_is_created_and_started_on_demand() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     };
     let sent = command(&mut socket, CommandCall::MessageSend(chat_run)).await;
     let chat_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
@@ -1127,6 +1128,7 @@ async fn a_worker_is_created_and_started_on_demand() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2070,6 +2072,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2200,6 +2203,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2979,6 +2983,7 @@ async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -3438,6 +3443,7 @@ async fn a_hosted_approval_does_not_start_the_worker_until_allowed() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -5367,6 +5373,7 @@ async fn a_drained_computer_answers_a_computer_tool_without_starting() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -5478,6 +5485,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -5969,6 +5977,7 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -6105,6 +6114,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -6308,6 +6318,7 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -6416,6 +6427,7 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

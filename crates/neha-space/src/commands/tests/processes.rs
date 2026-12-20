@@ -2089,6 +2089,7 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

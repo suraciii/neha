@@ -445,14 +445,15 @@ pub fn specs() -> Vec<ToolSpec> {
 
 /// The optional `summary` property broad built-in tools advertise.
 ///
-/// It carries a short intent phrase for live progress; [`parse`] accepts and
-/// drops it so it never enters an execution call.
+/// It carries a short intent phrase shown live on the User's progress bar and
+/// approval cards; [`parse`] accepts and drops it so it never enters an
+/// execution call.
 fn summary_schema() -> serde_json::Value {
     json!({
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_SUMMARY_CHARS,
-        "description": "Optional short 2-8 word intent in the user's language (no raw commands or secrets), shown as live progress."
+        "description": "Optional short intent phrase shown live on the user's progress bar and approval cards. Write it in the user's current language; never include a raw command or secret."
     })
 }
 
@@ -1189,7 +1190,7 @@ fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                         "type": "boolean",
                         "description": "Keep it running after this Run ends."
                     },
-                    "label": {"type": "string", "description": "Short name the user sees."},
+                    "label": {"type": "string", "description": "Short intent phrase shown live on the user's progress bar, process list, and approval cards. Write it in the user's current language; never include a raw command or secret."},
                     "notify_on_exit": {
                         "type": "boolean",
                         "description": "Wake this chat on exit. Default true."
@@ -5174,6 +5175,18 @@ mod tests {
             spec(SHELL).parameters["required"],
             serde_json::json!(["command"])
         );
+        let shell = spec(SHELL);
+        let summary = shell.parameters["properties"]["summary"]["description"]
+            .as_str()
+            .expect("the shell summary description");
+        assert!(summary.contains("progress bar"), "{summary}");
+        assert!(summary.contains("approval cards"), "{summary}");
+        assert!(summary.contains("user's current language"), "{summary}");
+        assert!(
+            summary.contains("never include a raw command or secret"),
+            "{summary}"
+        );
+        assert!(!summary.contains("2-8"), "{summary}");
         assert_eq!(
             spec(SCREEN_ACT).parameters["required"],
             serde_json::json!(["actions"])
@@ -5189,7 +5202,7 @@ mod tests {
         );
         assert_eq!(
             start.parameters["properties"]["label"],
-            serde_json::json!({"type": "string", "description": "Short name the user sees."})
+            serde_json::json!({"type": "string", "description": "Short intent phrase shown live on the user's progress bar, process list, and approval cards. Write it in the user's current language; never include a raw command or secret."})
         );
         assert_eq!(start.parameters["required"], serde_json::json!(["command"]));
     }

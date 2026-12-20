@@ -843,6 +843,38 @@ fn an_old_message_and_run_decode_without_group_fields() {
         panic!("the old queued Run still decodes");
     };
     assert!(queued.settles_command);
+    assert_eq!(queued.locale, None);
+}
+
+#[test]
+fn a_queued_run_keeps_an_optional_locale_without_changing_old_records() {
+    let mut value = serde_json::json!({
+        "run": Id::new(),
+        "chat": Id::new(),
+        "bot": Id::new(),
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    let old = EventKind::RunQueued.decode(&value).unwrap();
+    let EventData::RunQueued(old) = old else {
+        panic!("the old queued Run still decodes");
+    };
+    assert_eq!(
+        serde_json::to_value(&old).unwrap().get("locale"),
+        None,
+        "a Run without a locale omits the additive field"
+    );
+
+    value["locale"] = serde_json::json!("zh-CN");
+    let queued = EventKind::RunQueued.decode(&value).unwrap();
+    let EventData::RunQueued(queued) = queued else {
+        panic!("a queued Run with a locale decodes");
+    };
+    assert_eq!(queued.locale.as_deref(), Some("zh-CN"));
+    assert_eq!(
+        EventKind::RunQueued.decode(&value).unwrap(),
+        EventData::RunQueued(queued)
+    );
 }
 
 #[test]

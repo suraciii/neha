@@ -1,0 +1,19 @@
+@layer pages {
+  /* First-run onboarding is the one place the client floats the language
+     choice in the Chat stream: once a Model is connected the onboarding
+     turn clears and the everyday Chat keeps no extra control. The reserved
+     top padding keeps a tall first-run form from sliding under the switch. */
+  .chat-onboarding {
+    position: relative;
+  }
+
+  .chat-onboarding:has(> .chat-onboarding__locale) {
+    padding-top: calc(var(--sp-3) + var(--h-ctl-md) + var(--sp-3));
+  }
+
+  .chat-onboarding__locale {
+    position: absolute;
+    inset-block-start: var(--sp-3);
+    inset-inline-end: var(--chat-gutter);
+  }
+}

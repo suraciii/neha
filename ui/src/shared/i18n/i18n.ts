@@ -108,9 +108,46 @@ function matchSupportedLocale(value: string | null | undefined): Locale | null {
   return null;
 }
 
+// The mainland and Chinese-region time zones whose readers expect Chinese on
+// a first open, even when the OS or browser reports only a neutral locale tag
+// such as `C`, `POSIX`, or an empty language list.
+export const CHINESE_TIME_ZONES: readonly string[] = [
+  "Asia/Shanghai",
+  "Asia/Chongqing",
+  "Asia/Harbin",
+  "Asia/Urumqi",
+  "Asia/Hong_Kong",
+  "Asia/Macau",
+  "Asia/Taipei",
+];
+
+const CHINESE_TIME_ZONE_SET = new Set(CHINESE_TIME_ZONES.map((zone) => zone.toLowerCase()));
+const NEUTRAL_LANGUAGE_TAG = /^(?:c|posix)(?:[._].*)?$/;
+
+function neutralLanguageTag(value: string | null | undefined): boolean {
+  if (typeof value !== "string") return true;
+  const lower = value.trim().toLowerCase();
+  return lower === "" || NEUTRAL_LANGUAGE_TAG.test(lower);
+}
+
+function deviceTimeZone(): string | null {
+  try {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === "string" ? zone : null;
+  } catch {
+    return null;
+  }
+}
+
+function isChineseTimeZone(value: string | null): boolean {
+  return value !== null && CHINESE_TIME_ZONE_SET.has(value.trim().toLowerCase());
+}
+
 // The device's own preference, in the order the browser lists it. A browser
 // whose first language the client does not translate keeps looking rather than
-// falling straight to English.
+// falling straight to English. A neutral or missing list still has no
+// preference, so a Chinese-region time zone is the last language signal;
+// an explicit `en-*` preference always stays English.
 export function detectBrowserLocale(): Locale {
   const languages =
     typeof navigator === "undefined"
@@ -120,11 +157,13 @@ export function detectBrowserLocale(): Locale {
         : typeof navigator.language === "string"
           ? [navigator.language]
           : [];
+  let neutral = true;
   for (const language of languages) {
     const matched = matchSupportedLocale(language);
     if (matched !== null) return matched;
+    if (!neutralLanguageTag(language)) neutral = false;
   }
-  return "en-US";
+  return neutral && isChineseTimeZone(deviceTimeZone()) ? "zh-CN" : "en-US";
 }
 
 const stored = storedLocale();

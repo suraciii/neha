@@ -1275,6 +1275,12 @@ pub struct RunView {
     /// The creating session's IANA time zone.
     #[serde(skip)]
     pub session_time_zone: Option<String>,
+    /// The UI locale the User reads, when the Run was queued from a Client.
+    ///
+    /// Only a supported locale is recorded. It configures the prompt's tool
+    /// label language and is not part of the wire view.
+    #[serde(skip)]
+    pub locale: Option<String>,
     /// The wall-clock deadline chosen for this run's origin.
     #[serde(skip)]
     pub budget_deadline: Option<Timestamp>,

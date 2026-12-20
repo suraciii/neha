@@ -24,7 +24,7 @@ use neha_record::state::{RunView, State};
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
-use crate::approval::cautions_for_call;
+use crate::approval::cautions_for_call_for;
 use crate::memory::{MemoryWrite, plan_memory_with_entries};
 use crate::ports::BotToolFailureStatus;
 
@@ -338,7 +338,17 @@ impl Recorder for RunRecorder<'_> {
                     noted = true;
                 }
             } else {
-                steer.pictures = budget.load_files(&files, self.log.blobs()).await;
+                let loaded = budget.load_files(&files, self.log.blobs()).await;
+                steer.pictures = loaded.pictures;
+                for file in &files {
+                    if crate::run::prompt::is_vision_image(&file.media_type) {
+                        crate::run::prompt::mark_inline_picture_pointer(
+                            &mut steer.text,
+                            file,
+                            &loaded.attached,
+                        );
+                    }
+                }
             }
             steers.push(steer);
         }
@@ -921,7 +931,7 @@ impl Recorder for RunRecorder<'_> {
                         call.tool.clone(),
                         approval_summary(call, card.cwd.as_deref(), card.path_style),
                         card.reason,
-                        cautions_for_call(&call.tool, &call.arguments),
+                        cautions_for_call_for(&call.tool, &call.arguments, card.path_style),
                     )
                 };
                 record_approval_requested(
@@ -1946,6 +1956,7 @@ impl Recorder for RunRecorder<'_> {
         _step: u32,
         messages: &[LoopMessage],
         tools: &[neha_loop::model::ToolSpec],
+        retain_tokens: u32,
     ) -> Result<Option<neha_loop::Compaction>, LoopError> {
         // A Subagent has no Chat history to compact: its context is only its
         // delegated input, and Phase 1 leaves pruning to the loop.
@@ -2025,7 +2036,7 @@ impl Recorder for RunRecorder<'_> {
         // Chat Messages in the prompt. Only that prefix is summarized; every
         // run turn stays in the projection so a resume can rebuild it.
         let first = usize::from(prior.is_some());
-        let Some((cut, summarized)) = mid_run_cut(messages, visible, first) else {
+        let Some((cut, summarized)) = mid_run_cut(messages, visible, first, retain_tokens) else {
             return Ok(None);
         };
         if self.log.attempted.swap(true, Ordering::SeqCst) {
@@ -2053,7 +2064,21 @@ impl Recorder for RunRecorder<'_> {
                 .write_notes(&self.compactor, &flush_messages, tools, &catalog)
                 .await;
         }
-        let Some(summary) = self.compactor.summarize(&messages[1..cut]).await else {
+        // The summary replays the Run's own system prompt, offered tools, and
+        // the messages before the cut, then appends its instruction, so the
+        // Provider's warm KV cache is reused instead of inserting a new system
+        // prompt at the front of the request.
+        let Some(summary) = self
+            .compactor
+            .summarize(
+                messages
+                    .first()
+                    .filter(|message| message.role == LoopRole::System),
+                &messages[1..cut],
+                tools,
+            )
+            .await
+        else {
             return Ok(None);
         };
         self.log

@@ -29,21 +29,53 @@
     storedLocale = null;
   }
 
+  // A neutral locale (`C`, `POSIX`, or an empty list) leaves the language
+  // unstated; these Chinese-region time zones then stand in as the reader's
+  // language signal. An explicit `en-*` tag still keeps English.
+  var CHINESE_TIME_ZONES = {
+    "asia/shanghai": true,
+    "asia/chongqing": true,
+    "asia/harbin": true,
+    "asia/urumqi": true,
+    "asia/hong_kong": true,
+    "asia/macau": true,
+    "asia/taipei": true,
+  };
+  var NEUTRAL_LANGUAGE_TAG = /^(?:c|posix)(?:[._].*)?$/;
+
+  function neutralLanguageTag(tag) {
+    return tag === "" || NEUTRAL_LANGUAGE_TAG.test(tag);
+  }
+
+  function chineseTimeZone() {
+    var zone;
+    try {
+      zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return typeof zone === "string" && CHINESE_TIME_ZONES[zone.trim().toLowerCase()] === true;
+    } catch {
+      return false;
+    }
+  }
+
   // The device language in the browser's own preference order. Older code
   // read only navigator.language, and matched "zh" without allowing "zh_CN".
   function browserLocale() {
     var languages = navigator.languages;
     var index;
     var tag;
+    var neutral = true;
     if (!languages || !languages.length) {
       languages = navigator.language ? [navigator.language] : [];
     }
     for (index = 0; index < languages.length; index += 1) {
-      tag = String(languages[index] || "").toLowerCase();
+      tag = String(languages[index] || "")
+        .trim()
+        .toLowerCase();
       if (/^zh(?:$|[-_])/.test(tag)) return "zh-CN";
       if (/^en(?:$|[-_])/.test(tag)) return "en-US";
+      if (!neutralLanguageTag(tag)) neutral = false;
     }
-    return "en-US";
+    return neutral && chineseTimeZone() ? "zh-CN" : "en-US";
   }
 
   var zh =

@@ -40,6 +40,9 @@ pub struct PendingRun {
     pub subagent: Option<Id>,
     /// The delegated request a Subagent Run reads instead of the Chat history.
     pub input: Option<String>,
+    /// The UI locale the User reads, when the send that queued the Run named
+    /// one.
+    pub locale: Option<String>,
     /// The command to confirm when the run finishes.
     pub command: Id,
     /// Whether this Run settles the command that queued it.
@@ -322,6 +325,7 @@ pub async fn resume_pending_with_billing(
         message: run.message,
         subagent: run.subagent,
         input: run.input.clone(),
+        locale: run.locale.clone(),
         command: run.command,
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
@@ -414,6 +418,13 @@ pub async fn fail_queued_run(
             pending_approval.as_ref(),
         )
     }) {
+        drafts.push(expired);
+    }
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::drafts::close_pending_question_draft(&state, run.id))
+    {
         drafts.push(expired);
     }
     if let (Some(reply), Some(text)) = (&reply, &text) {
@@ -538,6 +549,28 @@ pub async fn fail_run(
     fail_run_locked(store, state, run, text, error).await
 }
 
+/// Records a Run that failed inside its own execution as failed.
+///
+/// The queue calls this when an executor returned an error instead of an
+/// outcome: without an end the Run would stay `Running` until the stale sweep.
+/// The Bot's gate is taken before the re-check, so a stop that recorded the
+/// end first wins and this writes nothing; otherwise the Run ends as
+/// `Failed`, its pending approval and Question expire in the same batch, and
+/// the queue can move on to the work behind it.
+pub async fn fail_run_after_error(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &RunView,
+    text: &str,
+    error: &str,
+    runs: &RunQueue,
+) -> Result<(), BotError> {
+    let _gate = runs.gate(run.bot).await;
+    fail_run_locked(store, state, run, text, error)
+        .await
+        .map(|_| ())
+}
+
 /// Writes a failed Run while the caller holds the Bot gate.
 ///
 /// The stale-run sweep uses this to recheck the pump and the record under the
@@ -583,6 +616,13 @@ pub async fn fail_run_locked(
             pending_approval.as_ref(),
         )
     }) {
+        drafts.push(expired);
+    }
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::drafts::close_pending_question_draft(&state, run.id))
+    {
         drafts.push(expired);
     }
     if let Some(reply) = reply {
@@ -829,6 +869,7 @@ mod tests {
         PendingRun {
             subagent: None,
             input: None,
+            locale: None,
             run: Id::new(),
             chat: ConversationView::Chat(ChatView {
                 id: chat,

@@ -2,7 +2,7 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { RunActivity, ToolAction, Usage } from "@/shared/api";
 import { createRunActivity } from "./runActivity";
-import { failActivity, stopActivity } from "./runs";
+import { failActivity, outcomeFrom, stopActivity } from "./runs";
 import { screenIntentOf } from "./screenIntent";
 
 function runtime() {
@@ -334,6 +334,21 @@ describe("live action evidence and Run state", () => {
       at: "2026-01-01T00:00:02.000Z",
       resultHint: "exit 2",
     });
+  });
+
+  it("carries a Run failure's stable code from its end event into the frozen activity", () => {
+    const outcome = outcomeFrom({
+      status: "failed",
+      error: "I could not answer: the Provider cut the reply at its output limit",
+      error_code: "truncated",
+    });
+    expect(outcome.errorCode).toBe("truncated");
+
+    const failed = failActivity(emptyActivity(), "r1", outcome.error, [], null, outcome.errorCode);
+    expect(failed.errorCode).toBe("truncated");
+    expect(failed.error).toContain("cut the reply at its output limit");
+    expect(failActivity(emptyActivity(), "r1", "boom", [], null, null).errorCode).toBeNull();
+    expect(stopActivity({ ...failed, errorCode: "truncated" }, "r1").errorCode).toBeNull();
   });
 
   it("registers Subagent key nodes on the parent Run and tracks their state", () => {

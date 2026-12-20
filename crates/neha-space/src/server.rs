@@ -1524,6 +1524,7 @@ pub mod test_support {
             actions: Vec::new(),
             plan: Vec::new(),
             waiting: None,
+            locale: None,
         };
         server
             .state
@@ -2467,6 +2468,7 @@ pub mod test_support {
                     subagent_title: None,
                     subagent_parent: None,
                     input: None,
+                    locale: None,
                 });
         }
         running.server.process_sessions().opened(

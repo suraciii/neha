@@ -840,10 +840,15 @@ const core = {
   "settings.models.pricing.output": "Output",
   "settings.models.pricing.title": "Pricing (USD per 1M tokens)",
   "settings.models.providerModels": "{count} Models",
+  "settings.models.quick.alias": "{name} ({alias})",
   "settings.models.quick.all": "All Providers",
   "settings.models.quick.empty": "No Provider matches ‘{query}’.",
   "settings.models.quick.popular": "Popular",
+  "settings.models.quick.remaining":
+    "{count} more Providers. Type a name to search, or connect a custom endpoint directly.",
   "settings.models.quick.search": "Search all Providers",
+  "settings.models.quick.searchPlaceholder":
+    "Search Providers or Models, like Doubao, Qwen, DeepSeek, OpenRouter…",
   "settings.people.role.admin": "Admin",
   "settings.people.role.done": "Role saved",
   "settings.people.role.makeAdmin": "Make Admin",
@@ -892,6 +897,7 @@ const core = {
   "setup.provider.mode": "Connection method",
   "setup.provider.more": "More providers…",
   "setup.provider.required": "Enter an address, an API key, and a Model name.",
+  "setup.readsImages": "Reads images",
   "spaces.add.button": "Add a Space…",
   "spaces.add.connect": "Connect",
   "spaces.add.connecting": "Connecting…",

@@ -38,6 +38,8 @@ pub struct QueuedSubagent {
     /// The parent Message the child answers.
     pub message: Id,
     pub session_time_zone: Option<String>,
+    /// The UI locale the parent Run reads, inherited by the child.
+    pub locale: Option<String>,
     pub subagent: Id,
     pub title: String,
     /// The Run that owns the child.
@@ -57,6 +59,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         bot,
         message,
         session_time_zone,
+        locale,
         subagent,
         title,
         parent,
@@ -80,6 +83,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         standing_manual: false,
         standing_instruction: None,
         session_time_zone,
+        locale,
         subagent: Some(subagent),
         subagent_title: Some(title),
         subagent_parent: Some(parent),

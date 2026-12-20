@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyDesktopLocale,
   applyRequestedLocale,
+  CHINESE_TIME_ZONES,
   catalogs,
   detectBrowserLocale,
   locale,
@@ -55,6 +56,141 @@ function installBridge(value: unknown): () => void {
 }
 
 type SentLocale = [string | null, { initial?: boolean } | undefined];
+
+// Replaces the no-argument Intl formatter, which is how the client asks the
+// device for its zone, while explicit zones keep the real ICU rules.
+function mockDeviceTimeZone(read: () => string | null): () => void {
+  const original = Intl.DateTimeFormat;
+  const replacement = function (
+    this: unknown,
+    locale?: string | string[],
+    options?: Intl.DateTimeFormatOptions,
+  ) {
+    if (locale === undefined && options === undefined) {
+      const timeZone = read();
+      if (timeZone === null) throw new Error("The device cannot name a time zone.");
+      return { resolvedOptions: () => ({ timeZone }) };
+    }
+    return locale === undefined ? new original() : new original(locale, options);
+  };
+  Object.defineProperty(Intl, "DateTimeFormat", {
+    configurable: true,
+    writable: true,
+    value: replacement,
+  });
+  return () => {
+    Object.defineProperty(Intl, "DateTimeFormat", {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
+  };
+}
+
+function withBrowserLanguages(
+  languages: string[] | undefined,
+  language: string | undefined,
+  run: () => void,
+): void {
+  const languagesDescriptor = Object.getOwnPropertyDescriptor(window.navigator, "languages");
+  const languageDescriptor = Object.getOwnPropertyDescriptor(window.navigator, "language");
+  try {
+    Object.defineProperty(window.navigator, "languages", {
+      configurable: true,
+      value: languages,
+    });
+    Object.defineProperty(window.navigator, "language", {
+      configurable: true,
+      value: language,
+    });
+    run();
+  } finally {
+    if (languagesDescriptor) {
+      Object.defineProperty(window.navigator, "languages", languagesDescriptor);
+    } else {
+      Reflect.deleteProperty(window.navigator, "languages");
+    }
+    if (languageDescriptor) {
+      Object.defineProperty(window.navigator, "language", languageDescriptor);
+    } else {
+      Reflect.deleteProperty(window.navigator, "language");
+    }
+  }
+}
+
+function detectedLocale(
+  languages: string[] | undefined,
+  language: string | undefined,
+  timeZone: string | null,
+): "en-US" | "zh-CN" {
+  const restore = mockDeviceTimeZone(() => timeZone);
+  try {
+    let detected: "en-US" | "zh-CN" = "en-US";
+    withBrowserLanguages(languages, language, () => {
+      detected = detectBrowserLocale();
+    });
+    return detected;
+  } finally {
+    restore();
+  }
+}
+
+type BootProbeOptions = {
+  stored?: string | null;
+  languages?: string[];
+  language?: string;
+  timeZone: string | null;
+};
+
+// Runs the real pre-hydration loader script against the page objects it reads,
+// so a change to its locale rule fails here rather than a copy of the rule.
+function probeBootLocale(options: BootProbeOptions): { lang: string; label: string } {
+  const source = readFileSync(resolve(process.cwd(), "public/boot.js"), "utf8");
+  const documentElement = { lang: "" };
+  const label = { textContent: "" };
+  const detail = { textContent: "" };
+  const retry = { hidden: true, textContent: "", addEventListener: () => {} };
+  const boot = {
+    classList: { toggle: () => {} },
+    setAttribute: () => {},
+    remove: () => {},
+  };
+  const document = {
+    readyState: "complete",
+    documentElement,
+    getElementById: (id: string) => {
+      if (id === "boot") return boot;
+      if (id === "boot-label") return label;
+      if (id === "boot-detail") return detail;
+      if (id === "boot-retry") return retry;
+      return null;
+    },
+    querySelector: () => null,
+    addEventListener: () => {},
+  };
+  const window = {
+    localStorage: {
+      getItem: (key: string) => (key === "neha.locale" ? (options.stored ?? null) : null),
+    },
+    addEventListener: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    location: { reload: () => {} },
+  };
+  const navigator = { languages: options.languages, language: options.language };
+  class FakeDateTimeFormat {
+    resolvedOptions() {
+      if (options.timeZone === null) throw new Error("The device cannot name a time zone.");
+      return { timeZone: options.timeZone };
+    }
+  }
+  new Function("window", "document", "navigator", "Intl", source)(window, document, navigator, {
+    DateTimeFormat: FakeDateTimeFormat,
+  });
+  return { lang: documentElement.lang, label: label.textContent };
+}
 
 describe("i18n", () => {
   it("interpolates names", () => {
@@ -168,6 +304,7 @@ describe("i18n", () => {
       "Android",
       "Cloudflare",
       "Caddy",
+      "DeepSeek",
       "DNS",
       "Docker",
       "dsh",
@@ -180,6 +317,7 @@ describe("i18n", () => {
       "Linear",
       "macOS",
       "Notion",
+      "OpenRouter",
       "pi",
       "relay",
       "Sentry",
@@ -520,6 +658,73 @@ describe("i18n", () => {
       if (language) Object.defineProperty(window.navigator, "language", language);
       else Reflect.deleteProperty(window.navigator, "language");
     }
+  });
+
+  it("falls back to Chinese only for neutral browser languages in a Chinese-region zone", () => {
+    expect([...CHINESE_TIME_ZONES]).toEqual([
+      "Asia/Shanghai",
+      "Asia/Chongqing",
+      "Asia/Harbin",
+      "Asia/Urumqi",
+      "Asia/Hong_Kong",
+      "Asia/Macau",
+      "Asia/Taipei",
+    ]);
+    for (const zone of CHINESE_TIME_ZONES) {
+      expect(detectedLocale(["C"], undefined, zone), zone).toBe("zh-CN");
+    }
+    expect(detectedLocale(["C"], undefined, "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale(["POSIX"], undefined, "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale(["C.UTF-8"], undefined, "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale([], "C", "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale([], undefined, "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale(undefined, undefined, "Asia/Shanghai")).toBe("zh-CN");
+    expect(detectedLocale(["C"], undefined, "America/New_York")).toBe("en-US");
+    expect(detectedLocale(["C"], undefined, "UTC")).toBe("en-US");
+    expect(detectedLocale(["C"], undefined, null)).toBe("en-US");
+
+    // An explicit English preference or a real non-Chinese language keeps English.
+    expect(detectedLocale(["en-US"], undefined, "Asia/Shanghai")).toBe("en-US");
+    expect(detectedLocale(["en-GB", "zh-CN"], undefined, "Asia/Shanghai")).toBe("en-US");
+    expect(detectedLocale(["ja-JP"], undefined, "Asia/Shanghai")).toBe("en-US");
+    expect(detectedLocale(["fr-FR", "zh-Hans-CN"], undefined, "Asia/Shanghai")).toBe("zh-CN");
+  });
+
+  it("gives the pre-hydration boot screen the same neutral-language time-zone fallback", () => {
+    const chineseBoot = probeBootLocale({
+      stored: null,
+      languages: ["C"],
+      timeZone: "Asia/Shanghai",
+    });
+    expect(chineseBoot).toEqual({ lang: "zh-CN", label: "正在打开 Space…" });
+    for (const zone of CHINESE_TIME_ZONES) {
+      expect(
+        probeBootLocale({ stored: null, languages: ["POSIX"], timeZone: zone }).lang,
+        zone,
+      ).toBe("zh-CN");
+    }
+    expect(
+      probeBootLocale({ stored: null, languages: [], language: "C", timeZone: "Asia/Taipei" }).lang,
+    ).toBe("zh-CN");
+    expect(
+      probeBootLocale({ stored: null, languages: undefined, timeZone: "Asia/Shanghai" }).lang,
+    ).toBe("zh-CN");
+    expect(
+      probeBootLocale({ stored: null, languages: ["en-US"], timeZone: "Asia/Shanghai" }).lang,
+    ).toBe("en-US");
+    expect(
+      probeBootLocale({ stored: null, languages: ["C"], timeZone: "America/New_York" }).lang,
+    ).toBe("en-US");
+    expect(
+      probeBootLocale({ stored: null, languages: ["ja-JP"], timeZone: "Asia/Shanghai" }).lang,
+    ).toBe("en-US");
+    // A saved language always wins over both the device list and the zone.
+    expect(
+      probeBootLocale({ stored: "en-US", languages: ["C"], timeZone: "Asia/Shanghai" }).lang,
+    ).toBe("en-US");
+    expect(
+      probeBootLocale({ stored: "zh-CN", languages: ["en-US"], timeZone: "America/New_York" }).lang,
+    ).toBe("zh-CN");
   });
 
   it("keeps a chosen language or returns to following the system", () => {

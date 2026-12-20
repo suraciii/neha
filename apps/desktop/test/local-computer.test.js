@@ -592,7 +592,13 @@ test("the native menu follows the daemon without a Stop for this computer", {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const electron = {
-    app: { requestSingleInstanceLock: () => false, quit() {}, getPath: () => home },
+    app: {
+      requestSingleInstanceLock: () => false,
+      quit() {},
+      getPath: () => home,
+      getLocale: () => "en-US",
+      getPreferredSystemLanguages: () => ["en-US"],
+    },
     protocol: { registerSchemesAsPrivileged() {} },
     Menu: {
       buildFromTemplate: (value) => value,

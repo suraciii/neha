@@ -566,3 +566,60 @@ describe("chat selectors", () => {
     );
   });
 });
+
+describe("stopping a Conversation's remaining work", () => {
+  it("offers Stop for a live Subagent or Waiting Run after the main Run ended", () => {
+    inRoot(
+      () => {
+        const current = chat("h1", {
+          status: "failed",
+          active_run: null,
+          background: [
+            {
+              subagent: "s1",
+              title: "Research",
+              status: "running",
+              run: "sub1",
+              can_stop: true,
+            },
+          ],
+        });
+        return setup({
+          activeChat: current,
+          runs: { h1: { active: {}, last: "failed" } },
+        });
+      },
+      ({ selectors, setChatState }) => {
+        expect(selectors.canStop()).toBe(true);
+
+        // Another reader's Subagent in a Group is not this reader's target.
+        setChatState((draft) => {
+          draft.activeChat = null;
+          draft.activeGroup = group("g1", {
+            background: [
+              {
+                subagent: "s2",
+                title: "Other",
+                status: "running",
+                run: "sub2",
+                can_stop: false,
+              },
+            ],
+          } as Partial<Group>);
+        });
+        flush();
+        expect(selectors.canStop()).toBe(false);
+
+        // A Waiting main Run that still holds the Chat stays stoppable when
+        // the page follows nothing for it.
+        setChatState((draft) => {
+          draft.activeGroup = null;
+          draft.activeChat = chat("h1", { status: "waiting", background: [] });
+          draft.runs.h1 = { active: { r2: "waiting" }, last: null };
+        });
+        flush();
+        expect(selectors.canStop()).toBe(true);
+      },
+    );
+  });
+});

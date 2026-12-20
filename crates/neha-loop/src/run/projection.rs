@@ -6,16 +6,41 @@ use crate::model::{Message, Role, ToolSpec};
 
 use super::Compaction;
 
-/// The tokens one request may spend on input before it must be trimmed.
+/// The reply tokens a window reserves: a quarter of the window (at least one
+/// token), capped by the Model's maximum output, so a window of four tokens or
+/// more keeps at least three quarters for input.
 ///
-/// A window that cannot hold its own maximum output leaves no room for input,
-/// so no conversation can be trimmed into it.
-fn input_budget(context_window: u32, max_output: u32) -> Option<u32> {
-    if context_window == 0 || context_window <= max_output {
+/// A window of one token or less cannot hold both a token of input and a
+/// token of output, so it has no reserve to compute.
+fn effective_output_reserve(context_window: u32, max_output: u32) -> Option<u32> {
+    if context_window <= 1 {
         return None;
     }
 
-    Some(context_window - max_output)
+    Some(max_output.min((context_window / 4).max(1)))
+}
+
+/// The tokens one request may spend on input before it must be trimmed.
+///
+/// The budget leaves the Model's output reservation free; a window of one
+/// token or less has no input space to trim into.
+#[must_use]
+pub fn input_budget(context_window: u32, max_output: u32) -> Option<u32> {
+    let reserve = effective_output_reserve(context_window, max_output)?;
+
+    Some(context_window - reserve)
+}
+
+/// The tokens of recent Chat history a pressure compaction keeps raw.
+///
+/// Sixteen percent of the input budget, matching the default retention ratio
+/// of DSH's compaction policy. `None` means the window has no input budget.
+#[must_use]
+pub fn retain_tokens(context_window: u32, max_output: u32) -> Option<u32> {
+    let budget = input_budget(context_window, max_output)?;
+    let retained = u64::from(budget) * 16 / 100;
+
+    Some(u32::try_from(retained).unwrap_or(u32::MAX))
 }
 
 /// Returns the tokens a Provider counts as input: everything but the reply.
@@ -137,31 +162,40 @@ pub fn estimate_tokens_with_system(
     )
 }
 
-/// The token budget above which a conversation compacts.
+/// The token budget above which a conversation prunes and compacts.
 ///
-/// A window with no headroom over its own maximum output compacts at its
-/// input budget; otherwise the budget is the smaller of 80% of the window and
-/// the window minus the maximum output minus the 65536-token reserve. `None`
-/// means the window cannot hold its own maximum output, so there is no input
-/// space to compact into and the request is not compacted.
+/// The pressure threshold is the smaller of 80% of the window and the input
+/// budget left after a headroom reserve capped at 65536 tokens and scaled to
+/// one eighth of the window. The pressure threshold is positive and strictly
+/// below the input budget; `None` means the window cannot hold such a threshold
+/// (a window of one token or less, or one whose reserve leaves a single token
+/// for input), so the request is not compacted.
 #[must_use]
 pub fn context_threshold(context_window: u32, max_output: u32) -> Option<u32> {
-    let budget = input_budget(context_window, max_output)?;
-    let headroom = max_output.saturating_add(65_536);
-    if context_window <= headroom {
-        return Some(budget);
+    let reserve = effective_output_reserve(context_window, max_output)?;
+    let budget = context_window - reserve;
+    let ceiling = budget.checked_sub(1)?;
+    if ceiling == 0 {
+        // A single input token cannot carry a positive threshold below it.
+        return None;
     }
+    let headroom = 65_536.min(context_window / 8);
     let eighty_percent = u32::try_from(u64::from(context_window) * 4 / 5).unwrap_or(u32::MAX);
+    let threshold = eighty_percent.min(
+        context_window
+            .saturating_sub(reserve)
+            .saturating_sub(headroom),
+    );
 
-    Some(eighty_percent.min(context_window - headroom))
+    Some(threshold.clamp(1, ceiling))
 }
 
 /// Whether a run may compact at all in this window.
 ///
 /// An unknown window may still be too small for the request the Provider
 /// refused, so the run makes one cut and compares the result. A known window
-/// that cannot hold its own maximum output has no input space to compact
-/// into: a Provider error then ends the run unchanged.
+/// with no positive threshold below its input budget has no pressure point to
+/// compact into: a Provider error then ends the run unchanged.
 pub(super) fn may_compact(context_window: u32, max_output: u32) -> bool {
     context_window == 0 || context_threshold(context_window, max_output).is_some()
 }
@@ -257,6 +291,144 @@ pub const KEPT_TOOL_RESULTS: usize = 3;
 /// the tool that reads the original back.
 const PRUNED_TOOL_RESULT: &str = "tool result removed from context; call ";
 
+/// The characters above which an old tool result's middle is clipped.
+const TOOL_RESULT_CLIP_CHARS: usize = 8_192;
+
+/// The characters an old tool result keeps from its start when clipped.
+const TOOL_RESULT_HEAD_CHARS: usize = 4_096;
+
+/// The characters an old tool result keeps from its end when clipped.
+const TOOL_RESULT_TAIL_CHARS: usize = 1_024;
+
+/// The marker an old tool result carries where its clipped middle was.
+const TOOL_RESULT_MIDDLE_PRUNED: &str = "\n\n[... tool result middle pruned ...]\n\n";
+
+/// Returns the indices of the tool results older than the newest kept ones.
+fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
+    let results: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == Role::Tool)
+        .map(|(index, _)| index)
+        .collect();
+    let removable = results.len().saturating_sub(KEPT_TOOL_RESULTS);
+
+    results[..removable].to_vec()
+}
+
+/// Replaces one old tool result with the placeholder naming its call and the
+/// tool that reads the original back.
+///
+/// A picture is part of the result's body: it drops with the text, so an old
+/// screenshot costs nothing in the request.
+fn replace_tool_result(message: &mut Message) {
+    let call = message.tool_call_id.clone().unwrap_or_default();
+    message.content = Some(format!(
+        "[{PRUNED_TOOL_RESULT}{call} — use read_history(call_id=\"{call}\") if you need it again]"
+    ));
+    message.pictures.clear();
+}
+
+/// Clips one old tool result longer than the clip threshold to its head and
+/// tail, keeping whole Unicode characters. Returns whether it changed.
+fn clip_tool_result(message: &mut Message) -> bool {
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    let chars = content.chars().count();
+    if chars <= TOOL_RESULT_CLIP_CHARS {
+        return false;
+    }
+    let head: String = content.chars().take(TOOL_RESULT_HEAD_CHARS).collect();
+    let tail: String = content
+        .chars()
+        .skip(chars - TOOL_RESULT_TAIL_CHARS)
+        .collect();
+    message.content = Some(format!("{head}{TOOL_RESULT_MIDDLE_PRUNED}{tail}"));
+    message.pictures.clear();
+
+    true
+}
+
+/// Returns the candidate projection with its estimate under `anchor`.
+fn projection_of(messages: &[Message], tools: &[ToolSpec], anchor: Option<&Anchor>) -> Projection {
+    let projection = messages.to_vec();
+    let estimate = estimate_projection(&projection, tools, anchor);
+
+    Projection {
+        messages: projection,
+        estimate,
+    }
+}
+
+/// Replaces old tool results with placeholders, oldest first, until the
+/// projection fits `budget` or no old result remains.
+fn trim_for_budget(
+    mut projection: Projection,
+    tools: &[ToolSpec],
+    anchor: Option<&Anchor>,
+    budget: u32,
+) -> Projection {
+    if projection.estimate < budget {
+        return projection;
+    }
+    for index in old_tool_result_indices(&projection.messages) {
+        replace_tool_result(&mut projection.messages[index]);
+        // A replacement after the anchored prefix keeps the Provider's count;
+        // one inside it invalidates the anchor, and the candidate is counted
+        // from zero again.
+        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        if projection.estimate < budget {
+            break;
+        }
+    }
+
+    projection
+}
+
+/// Prunes old tool results without a Model call until the projection fits
+/// `threshold` or no old result remains.
+///
+/// The newest [`KEPT_TOOL_RESULTS`] results stay raw. Older results longer than
+/// the clip threshold first lose their middle, keeping a head and a tail; when
+/// the projection still reaches `threshold`, old results become placeholders,
+/// oldest first, until it fits or none remain. Each replacement re-estimates
+/// against the anchor, so an edit inside the anchored prefix restarts the
+/// count and one after it keeps the Provider's count.
+fn prune_tool_results_until(
+    mut projection: Projection,
+    tools: &[ToolSpec],
+    anchor: Option<&Anchor>,
+    threshold: u32,
+) -> Projection {
+    if projection.estimate < threshold {
+        return projection;
+    }
+    let old = old_tool_result_indices(&projection.messages);
+    if old.is_empty() {
+        return projection;
+    }
+    let mut clipped = false;
+    for &index in &old {
+        clipped |= clip_tool_result(&mut projection.messages[index]);
+    }
+    if clipped {
+        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        if projection.estimate < threshold {
+            return projection;
+        }
+    }
+    for &index in &old {
+        replace_tool_result(&mut projection.messages[index]);
+        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        if projection.estimate < threshold {
+            break;
+        }
+    }
+
+    projection
+}
+
 /// Projects one request: old tool results become placeholders until the input
 /// fits, and the estimate says what the projection costs.
 ///
@@ -271,63 +443,42 @@ pub(super) fn project(
     context_window: u32,
     max_output: u32,
 ) -> Projection {
-    let mut projection = messages.to_vec();
-    // The Provider's count covers the request it saw, placeholders included.
-    // It is reused only while the candidate projection's prefix is
-    // byte-for-byte what that request sent; otherwise the estimate starts
-    // from the current text. The check runs on the candidate, not the raw
-    // Messages: a trim can restore the exact placeholder prefix the Provider
-    // counted, and then the count still covers it.
-    let mut estimate = estimate_projection(&projection, tools, anchor);
+    let projection = projection_of(messages, tools, anchor);
     let Some(budget) = input_budget(context_window, max_output) else {
-        return Projection {
-            messages: projection,
-            estimate,
-        };
+        return projection;
     };
-    if estimate < budget {
-        return Projection {
-            messages: projection,
-            estimate,
-        };
-    }
-    // The three most recent results always stay; the older ones become
-    // placeholders, oldest first, until the input fits its budget. A replaced
-    // prefix invalidates the anchor, so the estimate restarts over the
-    // projection.
-    let results: Vec<usize> = projection
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| message.role == Role::Tool)
-        .map(|(index, _)| index)
-        .collect();
-    let Some(removable) = results.len().checked_sub(KEPT_TOOL_RESULTS) else {
-        return Projection {
-            messages: projection,
-            estimate,
-        };
-    };
-    for &index in &results[..removable] {
-        let call = projection[index].tool_call_id.clone().unwrap_or_default();
-        projection[index].content = Some(format!(
-            "[{PRUNED_TOOL_RESULT}{call} — use read_history(call_id=\"{call}\") if you need it again]"
-        ));
-        // A picture is part of the result's body: a pruned result drops it
-        // with the text, so an old screenshot costs nothing in the request.
-        projection[index].pictures.clear();
-        // A replacement after the anchored prefix keeps the Provider's count;
-        // one inside it invalidates the anchor, and the candidate is counted
-        // from zero again.
-        estimate = estimate_projection(&projection, tools, anchor);
-        if estimate < budget {
-            break;
-        }
-    }
 
-    Projection {
-        messages: projection,
-        estimate,
+    trim_for_budget(projection, tools, anchor, budget)
+}
+
+/// Projects one request at its pressure point and its hard input budget.
+///
+/// When the estimate reaches the window's pressure threshold, old
+/// tool results are pruned without a Model call first: the newest
+/// [`KEPT_TOOL_RESULTS`] stay raw, longer old results lose their middle, and
+/// when the projection still reaches the threshold the old results become
+/// placeholders. A projection that still reaches the threshold is left for the
+/// loop to summarize; one that does not is sent without a summary. The hard
+/// input budget still trims old results to placeholders when the pressure pass
+/// did not run or was not enough for the window.
+pub(super) fn project_for_request(
+    messages: &[Message],
+    tools: &[ToolSpec],
+    anchor: Option<&Anchor>,
+    context_window: u32,
+    max_output: u32,
+) -> Projection {
+    let mut projection = projection_of(messages, tools, anchor);
+    if let Some(threshold) = context_threshold(context_window, max_output)
+        && projection.estimate >= threshold
+    {
+        projection = prune_tool_results_until(projection, tools, anchor, threshold);
     }
+    let Some(budget) = input_budget(context_window, max_output) else {
+        return projection;
+    };
+
+    trim_for_budget(projection, tools, anchor, budget)
 }
 
 /// Returns a copy of `messages` with old tool results pruned to placeholders
@@ -368,7 +519,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Anchor, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars, project,
+        Anchor, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
+        project, project_for_request,
     };
     use crate::model::{Message, ToolCall, ToolSpec};
 
@@ -381,17 +533,41 @@ mod tests {
     }
 
     #[test]
-    fn the_context_threshold_keeps_the_output_and_reserve_it_needs() {
-        // A large window compacts at 80% or at the window minus its output and
-        // the 65536-token reserve, whichever is smaller.
-        assert_eq!(context_threshold(200_000, 8_192), Some(126_272));
-        assert_eq!(context_threshold(1_000_000, 8_192), Some(800_000));
-        // A window that cannot hold its own maximum output has no input room,
-        // so there is nothing to compact into.
-        assert_eq!(context_threshold(100, 200), None);
-        // A window with no headroom over the reserve compacts at its input
+    fn the_context_threshold_scales_with_the_window_and_its_output_reserve() {
+        // The output reserve is capped at a quarter of the window and the
+        // headroom at 65536 tokens (one eighth of the window once it is small).
+        // 1M window with a 384K output: 1M - 250K - 65536.
+        assert_eq!(context_threshold(1_000_000, 384_000), Some(684_464));
+        // 256K output on a 256K window still leaves three quarters for input.
+        assert_eq!(context_threshold(256_000, 256_000), Some(160_000));
+        // 200K window and 131K output (GLM-5.1): 80% is larger than the
+        // remaining budget after the reserve and headroom.
+        assert_eq!(context_threshold(200_000, 131_000), Some(125_000));
+        // 128K window and 8K output: 80% of the window is the smaller bound.
+        assert_eq!(context_threshold(128_000, 8_000), Some(102_400));
+        // A window with no input room has no threshold.
+        assert_eq!(context_threshold(0, 0), None);
+        assert_eq!(context_threshold(1, 0), None);
+        assert_eq!(context_threshold(1, 1), None);
+        assert_eq!(super::effective_output_reserve(0, 9), None);
+        assert_eq!(super::effective_output_reserve(1, 9), None);
+        assert_eq!(
+            super::effective_output_reserve(256_000, 256_000),
+            Some(64_000)
+        );
+        // A tiny window keeps a positive threshold strictly below its input
         // budget.
-        assert_eq!(context_threshold(1_000, 100), Some(900));
+        assert_eq!(super::input_budget(100, 200), Some(75));
+        assert_eq!(context_threshold(100, 200), Some(63));
+        assert_eq!(context_threshold(1_000, 100), Some(775));
+        assert_eq!(context_threshold(5, 100), Some(3));
+        assert_eq!(context_threshold(2, 1), None);
+        // The reserve, input budget, and retained tail share one formula.
+        assert_eq!(super::input_budget(1_000_000, 384_000), Some(750_000));
+        assert_eq!(super::input_budget(256_000, 256_000), Some(192_000));
+        assert_eq!(super::retain_tokens(128_000, 8_000), Some(19_200));
+        assert_eq!(super::retain_tokens(1_000_000, 384_000), Some(120_000));
+        assert_eq!(super::retain_tokens(1, 1), None);
     }
 
     #[test]
@@ -486,9 +662,9 @@ mod tests {
             Message::tool_result("call-c", "C".repeat(10)),
             Message::tool_result("call-d", "D".repeat(10)),
         ];
-        // A window of 6,900 tokens with a 5,000-token output leaves 1,900 for
+        // A window of 5,000 tokens with a 5,000-token output leaves 3,750 for
         // input.
-        let (window, max_output) = (6_900, 5_000);
+        let (window, max_output) = (5_000, 5_000);
         let first = project(&messages, &tools, None, window, max_output);
         let placeholder = first.messages[2].content.as_deref().unwrap();
         assert!(
@@ -565,7 +741,7 @@ mod tests {
         // The previous request cost the Provider 1,800 input tokens. This step
         // appends four tool results; trimming the oldest leaves 730 characters
         // after the anchored prefix, so the estimate is 1,800 + 182 = 1,982 and
-        // the step is over its 1,900-token compaction threshold. Counting the
+        // the step is over its 1,680-token compaction threshold. Counting the
         // whole text from zero again would hide the overage.
         let tools = probe_tools();
         let mut messages = vec![Message::system("system"), Message::user("go")];
@@ -595,9 +771,10 @@ mod tests {
             "the anchor still covers the prefix before the trimmed result"
         );
         assert!(
-            projection.estimate > 1_900,
-            "the 1,900-token compaction threshold sees the step as over"
+            projection.estimate > 1_680,
+            "the compaction threshold sees the step as over"
         );
+        assert_eq!(context_threshold(2_100, 100), Some(1_680));
         assert_ne!(
             projection.estimate,
             estimate_tokens(&projection.messages, &tools),
@@ -623,7 +800,7 @@ mod tests {
             tokens: 5_000,
             prefix: messages.iter().map(fingerprinted).collect(),
         };
-        let projection = project(&messages, &tools, Some(&anchor), 6_900, 5_000);
+        let projection = project(&messages, &tools, Some(&anchor), 6_000, 6_000);
 
         assert!(
             projection.messages[2]
@@ -648,7 +825,7 @@ mod tests {
         // placeholder this step restores at the same position. The Provider
         // counted 4,350 input tokens for that request; the step appends one
         // call and result (108 characters, 27 tokens), so the candidate is
-        // 4,377 tokens: over the 4,364-token threshold. Counting the whole
+        // 4,377 tokens: over the 4,320-token threshold. Counting the whole
         // text from zero would report 1,083 and skip the compaction.
         let tools = vec![ToolSpec {
             name: "shell".to_owned(),
@@ -668,9 +845,9 @@ mod tests {
             ));
             raw.push(Message::tool_result(id, content));
         }
-        // The first step's raw text is over the 69,900-token input budget, so
+        // The first step's raw text is over the 5,300-token input budget, so
         // its oldest result becomes a placeholder.
-        let first = project(&raw, &tools, None, 70_000, 100);
+        let first = project(&raw, &tools, None, 5_400, 100);
         assert!(
             first.messages[3]
                 .content
@@ -692,7 +869,7 @@ mod tests {
             vec![call("call-e", "shell", json!({}))],
         ));
         next.push(Message::tool_result("call-e", "e".repeat(89)));
-        let second = project(&next, &tools, Some(&anchor), 70_000, 100);
+        let second = project(&next, &tools, Some(&anchor), 5_400, 100);
 
         assert!(
             second.messages[3]
@@ -708,19 +885,121 @@ mod tests {
             anchor.prefix[3],
             "the restored placeholder is the prefix the Provider counted"
         );
-        assert_eq!(context_threshold(70_000, 100), Some(4_364));
+        assert_eq!(context_threshold(5_400, 100), Some(4_320));
         assert_eq!(
             second.estimate, 4_377,
             "the Provider's count plus the 27 appended tokens"
         );
         assert!(
-            second.estimate > 4_364,
+            second.estimate > 4_320,
             "the step is over the compaction threshold"
         );
         assert_eq!(
             estimate_tokens(&second.messages, &tools),
             1_083,
             "counting the whole text from zero would hide the overage"
+        );
+    }
+
+    #[test]
+    fn the_pressure_threshold_clips_old_tool_results_before_a_placeholder() {
+        let tools = probe_tools();
+        let raw = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::tool_result("call-a", "A".repeat(9_000)),
+            Message::tool_result("call-b", "B".repeat(9_000)),
+            Message::tool_result("call-c", "C".repeat(9_000)),
+            Message::tool_result("call-d", "D".repeat(9_000)),
+        ];
+        // A window of 11,000 tokens with a 1,000-token output leaves 10,000
+        // for input and prunes at 8,625; clipping the oldest result to
+        // 4,096 + 1,024 characters is enough to fit.
+        assert_eq!(context_threshold(11_000, 1_000), Some(8_625));
+        assert_eq!(super::input_budget(11_000, 1_000), Some(10_000));
+        let projection = project_for_request(&raw, &tools, None, 11_000, 1_000);
+        assert_eq!(projection.estimate, 8_050);
+        let clipped = projection.messages[2].content.as_deref().unwrap();
+        assert!(clipped.starts_with(&"A".repeat(4_096)));
+        assert!(clipped.ends_with(&"A".repeat(1_024)));
+        assert!(clipped.contains("[... tool result middle pruned ...]"));
+        assert!(!clipped.contains("read_history"));
+        for (index, letter) in [(3, 'B'), (4, 'C'), (5, 'D')] {
+            assert_eq!(
+                projection.messages[index].content.as_deref(),
+                Some(letter.to_string().repeat(9_000).as_str()),
+                "the three newest results stay raw"
+            );
+        }
+        assert_eq!(
+            raw[2].content.as_deref(),
+            Some("A".repeat(9_000).as_str()),
+            "the raw Messages are never mutated"
+        );
+
+        // A window of 10,000 tokens with a 1,000-token output leaves 9,000 for
+        // input and prunes at 7,750; the clipped result still exceeds that, so
+        // the old result becomes a placeholder.
+        assert_eq!(context_threshold(10_000, 1_000), Some(7_750));
+        let projection = project_for_request(&raw, &tools, None, 10_000, 1_000);
+        assert!(
+            projection.estimate < 7_750,
+            "the placeholder brings the projection under the threshold: {}",
+            projection.estimate
+        );
+        let placeholder = projection.messages[2].content.as_deref().unwrap();
+        assert!(placeholder.starts_with("[tool result removed from context; call call-a"));
+        assert!(placeholder.contains(r#"read_history(call_id="call-a")"#));
+        for (index, letter) in [(3, 'B'), (4, 'C'), (5, 'D')] {
+            assert_eq!(
+                projection.messages[index].content.as_deref(),
+                Some(letter.to_string().repeat(9_000).as_str()),
+                "the three newest results stay raw"
+            );
+        }
+        assert_eq!(raw[2].content.as_deref(), Some("A".repeat(9_000).as_str()));
+    }
+
+    #[test]
+    fn a_pressure_clip_inside_the_anchor_prefix_invalidates_the_anchored_count() {
+        let tools = probe_tools();
+        let messages = vec![
+            Message::system("system"),
+            Message::user("u".repeat(3_000)),
+            Message::tool_result("call-a", "A".repeat(12_000)),
+            Message::tool_result("call-b", "B".repeat(10)),
+            Message::tool_result("call-c", "C".repeat(10)),
+            Message::tool_result("call-d", "D".repeat(10)),
+        ];
+        let anchor = Anchor {
+            tokens: 5_000,
+            prefix: messages.iter().map(fingerprinted).collect(),
+        };
+        // A window of 6,000 tokens with a 5,000-token output prunes at 3,750.
+        // The anchored count starts at 5,000 and clipping the old result
+        // inside the prefix invalidates it, so the estimate restarts from
+        // zero over the clipped projection.
+        assert_eq!(context_threshold(6_000, 5_000), Some(3_750));
+        let projection = project_for_request(&messages, &tools, Some(&anchor), 6_000, 5_000);
+        assert!(
+            projection.messages[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("[... tool result middle pruned ...]"),
+            "the old result is clipped: {:?}",
+            projection.messages[2].content
+        );
+        assert_eq!(
+            projection.estimate,
+            estimate_tokens(&projection.messages, &tools),
+            "a replacement inside the prefix invalidates the anchored count"
+        );
+        assert_ne!(projection.estimate, 5_000);
+        assert_eq!(
+            messages[2].content.as_deref(),
+            Some("A".repeat(12_000).as_str()),
+            "the raw Messages are never mutated"
         );
     }
 }

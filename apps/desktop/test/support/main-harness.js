@@ -252,6 +252,11 @@ function loadMain(t, options = {}) {
     app: {
       isPackaged: false,
       getVersion: () => "0.0.0",
+      // Electron always exposes the OS language readers; default them to
+      // English so cases that do not stub a language stay independent of the
+      // host machine's locale and time zone.
+      getLocale: () => "en-US",
+      getPreferredSystemLanguages: () => ["en-US"],
       requestSingleInstanceLock: () => true,
       on: (name, handler) => handlers.set(name, handler),
       once: () => {},

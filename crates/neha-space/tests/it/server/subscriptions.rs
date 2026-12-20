@@ -649,6 +649,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             })
             .unwrap()
@@ -716,6 +717,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1034,6 +1036,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             })
             .unwrap()

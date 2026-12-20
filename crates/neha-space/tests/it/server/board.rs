@@ -227,6 +227,7 @@ async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_foll
             all_bots: false,
             in_flight_mode: None,
             app_context: vec![],
+            locale: None,
         }),
     )
     .await;
@@ -474,6 +475,7 @@ async fn standalone_board_canvas_edit_tool_saves_overview_for_a_manager() {
             all_bots: false,
             in_flight_mode: None,
             app_context: vec![],
+            locale: None,
         }),
     )
     .await;
@@ -1016,6 +1018,7 @@ async fn board_task_question_answered_by_group_message_unblocks_task() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2319,8 +2322,6 @@ async fn assert_settled_over_a_child_card(
     card: &Value,
     state: &str,
 ) {
-    let settled = wait_task_state(socket, task, state).await;
-    assert_eq!(settled["active_run"], json!(null));
     assert_eq!(
         wait_status(socket, child, "cancelled").await["status"],
         "cancelled"
@@ -2354,6 +2355,27 @@ async fn assert_settled_over_a_child_card(
         transition.command, parent_end.command,
         "the Task settles in the transaction that ended its parent"
     );
+    assert!(
+        transition.data.get("run").is_none_or(Value::is_null),
+        "the settlement releases the binding"
+    );
+    let settled = task_show(socket, task).await;
+    if state == "ready" {
+        // Ending the parent also ends its child, so the Bot can become free
+        // and the Board may immediately claim the still-ready Task again and
+        // carry it on. The stopped binding is released and never comes back.
+        assert_ne!(
+            settled["active_run"],
+            json!(run),
+            "the stopped binding is no longer the Task's active Run"
+        );
+        if settled["state"] == json!("ready") {
+            assert_eq!(settled["active_run"], json!(null));
+        }
+    } else {
+        assert_eq!(settled["state"], json!(state));
+        assert_eq!(settled["active_run"], json!(null));
+    }
     assert_eq!(
         events
             .iter()
@@ -2439,10 +2461,12 @@ async fn stopping_the_parent_settles_a_task_blocked_on_its_childs_card() {
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
     assert_eq!(stopped["status"], "cancelled");
     assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "ready").await;
-    assert_eq!(
-        task_states(&task_state_events(&running, task).await),
-        vec!["claimed", "blocked", "ready"],
-        "the Task returns to the Board without a reclaim on the way"
+    let state_events = task_state_events(&running, task).await;
+    let states = task_states(&state_events);
+    assert!(
+        states.starts_with(&["claimed", "blocked", "ready"])
+            && (states.len() == 3 || states[3] == "claimed"),
+        "the Task returns to the Board; a fresh claim may follow the cascade: {states:?}"
     );
 
     provider_task.abort();
@@ -2651,9 +2675,35 @@ async fn stopping_the_bound_run_stops_the_board_tasks_subagent() {
         "cancelled",
         "stopping a Board Task Run stops its child lanes"
     );
+    let events = live_record(&running).await;
+    let released = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskStateChanged
+                && event.data["task"] == json!(task)
+                && event.data["state"] == json!("ready")
+        })
+        .expect("the stopped binding releases the Task back to the Board");
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(run)
+                && event.data["status"] != json!("succeeded")
+        })
+        .expect("the bound Run ended");
     assert_eq!(
-        wait_task_state(&mut socket, task, "ready").await["state"],
-        "ready"
+        released.command, parent_end.command,
+        "the Task returns to the Board in the transaction that ended its binding"
+    );
+    // The cascade frees the Bot, so the Board may already have claimed the
+    // released Task again or let that fresh claim finish. The stopped Run
+    // must not be its binding any more.
+    let settled = task_show(&mut socket, task).await;
+    assert_ne!(
+        settled["active_run"],
+        json!(run),
+        "the stopped binding is no longer the Task's active Run: {settled}"
     );
 
     provider_task.abort();
@@ -2998,6 +3048,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -3544,6 +3595,7 @@ async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -3643,6 +3695,7 @@ async fn board_manage_stop_covers_only_the_binding_claim() {
                 all_bots: false,
                 in_flight_mode: Some(neha::record::InFlightMode::Queue),
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -3663,6 +3716,7 @@ async fn board_manage_stop_covers_only_the_binding_claim() {
                 all_bots: false,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -4097,6 +4151,7 @@ async fn an_ordinary_run_consumes_its_own_subagent_after_the_task_ends() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -4186,6 +4241,7 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
             all_bots: true,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -4370,6 +4426,7 @@ async fn a_user_message_resets_a_board_tasks_delivery_budget() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -4839,15 +4896,46 @@ async fn board_stop_authority_ends_with_the_binding() {
     // The User the Run acts for stops it under the ordinary rule.
     let stopped = command(&mut member_socket, Id::new(), CommandCall::RunStop { run }).await;
     assert_eq!(stopped["status"], "cancelled");
-    assert_eq!(
-        task_state_events(&running, task).await.len(),
-        before,
-        "stopping a released Run writes no Task transition"
+    let after_events = task_state_events(&running, task).await;
+    let after_states: Vec<Value> = after_events
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    // Stopping the released Run also ends its child Subagent, so the Bot can
+    // become free and the Board may claim the still-ready Task again. That new
+    // claim is not a transition of the stopped binding; the stop itself never
+    // fails, completes, or releases the Task.
+    assert!(
+        after_events.len() <= before + 1,
+        "stopping a released Run adds at most a fresh claim: {after_states:?}"
     );
-    assert_eq!(
-        task_show(&mut owner_socket, task).await["state"],
-        json!("ready")
+    assert!(
+        after_states[before..]
+            .iter()
+            .all(|state| state == "claimed"),
+        "stopping a released Run does not fail or settle the Task: {after_states:?}"
     );
+    let current = task_show(&mut owner_socket, task).await;
+    if after_events.len() == before {
+        // A fresh claim may land between the two reads after the event list
+        // was taken; either way the stopped binding is not active.
+        assert!(
+            (current["state"] == json!("ready") && current["active_run"].is_null())
+                || (current["state"] == json!("claimed")
+                    && current["active_run"].is_string()
+                    && current["active_run"] != json!(run)),
+            "a released Task is ready or freshly claimed: {current}"
+        );
+    } else {
+        let claimed = after_events.last().expect("the fresh claim event");
+        assert_eq!(current["state"], json!("claimed"));
+        assert_eq!(current["active_run"], claimed.data["run"]);
+        assert_ne!(
+            current["active_run"],
+            json!(run),
+            "a new Run owns the claim"
+        );
+    }
     let subagent = subagent_of(&running, wait_for_subagents(&running, group, 1).await[0]).await;
     command(
         &mut member_socket,
@@ -4924,6 +5012,7 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
             all_bots: true,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -5013,6 +5102,7 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
             all_bots: false,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

@@ -66,6 +66,17 @@ function wire(main) {
   return { sent, launcher, picker, root, space };
 }
 
+/** Stubs Electron's OS language readers so a case never depends on the host locale or zone. */
+function stubSystemLanguage(main, preferred = ["en-US"], fallback = "en-US") {
+  vm.runInContext(
+    `
+      app.getPreferredSystemLanguages = () => ${JSON.stringify(preferred)};
+      app.getLocale = () => ${JSON.stringify(fallback)};
+    `,
+    main.context,
+  );
+}
+
 /** The preference broadcasts one view received. */
 function preferenceEvents(list) {
   return list.filter(([channel]) => channel === CHANNELS.preferencesChanged);
@@ -146,8 +157,63 @@ test("a cold start reads the system language list before app.getLocale()", (t) =
   );
 });
 
+test("a neutral OS language uses a Chinese time zone while an explicit en-* stays English", (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const pages = wire(main);
+  // The pure locale module reads the host's Intl; stand in for the device zone.
+  const OriginalDateTimeFormat = Intl.DateTimeFormat;
+  let zone = "Asia/Shanghai";
+  class HostDateTimeFormat extends OriginalDateTimeFormat {
+    constructor(locale, options) {
+      if (locale === undefined && options === undefined) {
+        super("en-US", { timeZone: zone });
+      } else {
+        super(locale, options);
+      }
+    }
+  }
+  Object.defineProperty(Intl, "DateTimeFormat", {
+    configurable: true,
+    writable: true,
+    value: HostDateTimeFormat,
+  });
+  try {
+    vm.runInContext(
+      `
+        app.getPreferredSystemLanguages = () => ["C"];
+        app.getLocale = () => "POSIX";
+      `,
+      main.context,
+    );
+    const chinese = plain(handlers.get(CHANNELS.getPreferences)(pages.launcher));
+    assert.equal(chinese.systemLocale, "zh-CN");
+    assert.equal(chinese.systemTimeZone, "Asia/Shanghai");
+
+    // An explicit English preference still wins inside the same Chinese zone.
+    vm.runInContext('app.getPreferredSystemLanguages = () => ["en-GB"];', main.context);
+    const english = plain(handlers.get(CHANNELS.getPreferences)(pages.launcher));
+    assert.equal(english.systemLocale, "en-US");
+    assert.equal(english.systemTimeZone, "Asia/Shanghai");
+
+    // A neutral list in a non-Chinese zone still falls back to English.
+    zone = "America/New_York";
+    vm.runInContext('app.getPreferredSystemLanguages = () => ["POSIX"];', main.context);
+    const neutral = plain(handlers.get(CHANNELS.getPreferences)(pages.launcher));
+    assert.equal(neutral.systemLocale, "en-US");
+    assert.equal(neutral.systemTimeZone, "America/New_York");
+  } finally {
+    Object.defineProperty(Intl, "DateTimeFormat", {
+      configurable: true,
+      writable: true,
+      value: OriginalDateTimeFormat,
+    });
+  }
+});
+
 test("setLocale and setTimeZone persist and broadcast to every view but the root", (t) => {
   const main = loadMain(t);
+  stubSystemLanguage(main);
   const handlers = register(main);
   const pages = wire(main);
 
@@ -198,6 +264,7 @@ test("saved preferences survive a restart on a new Local Space port", (t) => {
   // A new launch keeps <userData> and gets a new random port, so its page
   // origin differs while the saved file is the same.
   const second = loadMain(t);
+  stubSystemLanguage(second);
   fs.writeFileSync(path.join(second.home, "desktop-space.json"), persisted);
   vm.runInContext("model = readModel();", second.context);
   const secondHandlers = register(second);

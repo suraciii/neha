@@ -27,6 +27,7 @@ import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
+import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
@@ -914,6 +915,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const bot = () => (props.group ? props.identity.botOf(activity().bot ?? "") : props.bot);
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
+    // A truncated reply keeps its generated text as the Run's Bot Message. A
+    // Run with no generated text leaves its failure sentence there instead, so
+    // that sentence must not count as kept content for the activity card.
+    const hasReply = (runId: string) =>
+      props.messages.some(
+        (message) =>
+          message.author.kind === "bot" &&
+          (message.run === runId || message.run_summary?.run === runId) &&
+          message.text !== activity().error,
+      );
     return (
       <ActivityCard
         activity={activity()}
@@ -943,6 +954,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         files={props.files}
         failed={!stopped && props.status.failed()}
         stopped={stopped}
+        hasReply={hasReply(run())}
         showBot={!!props.group}
         jobline={jobline}
         onOpenSettingsModels={props.onOpenModelsSettings}
@@ -1277,6 +1289,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const questionCard = () =>
               message.card?.kind === "question" && Boolean(message.card?.question);
             const hasBubble = () => !!message.text && !questionCard();
+            // A Bot Message that records a failure keeps its raw text in the
+            // record and for copying; the bubble explains it in the reader's
+            // language. A truncated reply keeps its generated prose as the
+            // Message, which reads as prose and is never replaced.
+            const shownText = () => {
+              if (!isBot() || message.run === null) return message.text;
+              const runActivity = activities().find((entry) => entry.run === message.run);
+              if (runActivity && !runActivity.failed) return message.text;
+              const code =
+                runActivity?.failed &&
+                runActivity.error !== null &&
+                message.text === runActivity.error
+                  ? failureCodeOf(runActivity.errorCode, runActivity.error)
+                  : failureCodeOf(undefined, message.text);
+              return code === null ? message.text : t(failureKey(code));
+            };
             const summary = () => {
               const entry = message.run_summary;
               if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
@@ -1449,7 +1477,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 when={isBot()}
                                 fallback={<p class="chat__text">{message.text}</p>}
                               >
-                                <Markdown text={message.text} />
+                                <Markdown text={shownText()} />
                               </Show>
                             </div>
                           </Show>
@@ -1817,19 +1845,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A failure or stop belongs with the Messages, not the next draft.
   const singleLive = () =>
     singleChat() &&
-    (waitingOnUser() ||
-      liveActivities().length > 0 ||
-      (props.conversationLoaded && !props.status.failed() && props.canStop));
+    (waitingOnUser() || liveActivities().length > 0 || (props.conversationLoaded && props.canStop));
+  // A failed main Run still leaves the stop for its background Subagents
+  // reachable; the failure itself stays with the Messages.
+  const liveShown = () =>
+    props.conversationLoaded &&
+    (!props.status.failed() || (singleChat() && props.canStop)) &&
+    (props.group ? liveActivities().length > 0 : singleLive());
   return (
     <>
       <Stream />
-      <Show
-        when={
-          props.conversationLoaded &&
-          !props.status.failed() &&
-          (props.group ? liveActivities().length > 0 : singleLive())
-        }
-      >
+      <Show when={liveShown()}>
         <div class="chat__live" ref={(element) => (liveEl = element)}>
           <Show
             when={singleChat()}

@@ -20,6 +20,7 @@ const firstUse: Approval = {
   reason: "first_use_local",
   rule: null,
   path_style: "posix",
+  cautions: ["not_undoable"],
 };
 
 // The Computers a Chat can name: its Bot's Hosted Home Computer and a Local
@@ -456,6 +457,7 @@ describe("ApprovalCard", () => {
       summary: "docs: shell: run a search",
       reason: "first_mcp_call",
       lasting_scope: { server: { server: "docs" } },
+      cautions: [],
     });
 
     expect(element(screen.container, ".approval__head h2").textContent).toBe(
@@ -469,7 +471,7 @@ describe("ApprovalCard", () => {
   });
 
   it("shows one chip for each caution and none when the record names none", () => {
-    const none = card(firstUse);
+    const none = card({ ...firstUse, cautions: [] });
     expect(none.container.querySelector(".approval__cautions")).toBeNull();
 
     const some = card({
@@ -902,6 +904,83 @@ describe("ApprovalCard", () => {
     await waitFor(() =>
       expect(element(unnamed.container, ".approval__head h2").textContent).toBe(
         "允许 Scout 使用这台电脑？",
+      ),
+    );
+  });
+
+  it("uses gentle read-only copy for a first-use action without not_undoable", async () => {
+    const scope = { local_computer: { computer: "c1" } };
+    const lasting = {
+      ...firstUse,
+      tool: "read_file",
+      summary: "read_file: notes.txt",
+      cautions: [],
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    } satisfies Approval;
+    const once = card({ ...lasting, path_style: undefined });
+    expect(element(once.container, ".approval__reason").textContent).toBe(
+      "Scout is accessing this computer for the first time (read-only). This applies once.",
+    );
+    expect(once.container.querySelector(".approval__caution")).toBeNull();
+
+    const listed = card(lasting);
+    expect(element(listed.container, ".approval__reason").textContent).toBe(
+      "Scout is accessing this computer for the first time (read-only). Choosing Always allow lets it read/write files and run commands here.",
+    );
+    expect(listed.container.querySelector(".approval__cautions")).toBeNull();
+
+    const namedScope = { local_computer: { computer: "c4" } };
+    const named = card(
+      {
+        ...lasting,
+        tool: "list_files",
+        computer: "c4",
+        lasting_scope: namedScope,
+        lasting_scope_display: namedScope,
+      },
+      false,
+      true,
+      computers,
+    );
+    expect(element(named.container, ".approval__reason").textContent).toBe(
+      "Scout is accessing pluto for the first time (read-only). Choosing Always allow lets it read/write files and run commands on pluto.",
+    );
+
+    // A tool that is not proven read-only keeps the risk disclosure even when
+    // an old record carries no caution.
+    const transfer = card({
+      ...lasting,
+      tool: "transfer_file",
+      cautions: [],
+      summary: "transfer_file",
+    });
+    expect(element(transfer.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on this computer.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    const chinese = card(lasting);
+    await waitFor(() =>
+      expect(element(chinese.container, ".approval__reason").textContent).toBe(
+        "Scout 首次访问这台电脑（本次仅查看内容）。如果选择始终允许，之后它会在这台电脑上自主读写文件和运行命令。",
+      ),
+    );
+    const chineseNamed = card(
+      {
+        ...lasting,
+        computer: "c4",
+        tool: "list_files",
+        lasting_scope: namedScope,
+        lasting_scope_display: namedScope,
+      },
+      false,
+      true,
+      computers,
+    );
+    await waitFor(() =>
+      expect(element(chineseNamed.container, ".approval__reason").textContent).toBe(
+        "Scout 首次访问 pluto（本次仅查看内容）。如果选择始终允许，之后它会在 pluto 上自主读写文件和运行命令。",
       ),
     );
   });

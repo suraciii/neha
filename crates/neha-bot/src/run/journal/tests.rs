@@ -24,12 +24,61 @@ fn finish_run_builds_one_decodable_terminal_event() {
     assert_eq!(draft.kind, EventKind::RunFinished);
     assert_eq!(draft.author, Author::Bot(bot));
     assert_eq!(draft.acting, Some(acting));
+    assert!(
+        draft.data.get("error_code").is_none(),
+        "a success carries no failure code: {}",
+        draft.data
+    );
     let decoded: RunFinished = serde_json::from_value(draft.data).unwrap();
     assert_eq!(decoded.run, run);
     assert_eq!(decoded.status, neha_record::state::RunStatus::Succeeded);
     assert_eq!(decoded.reply, Some(reply));
     assert_eq!(decoded.usage, Some(usage));
     assert_eq!(decoded.error, None);
+    assert_eq!(decoded.error_code, None);
+}
+
+#[test]
+fn finish_run_records_a_failure_code_and_an_old_record_still_decodes() {
+    use neha::model::RunFailureCode;
+    use neha::record::RunFinished;
+
+    let bot = neha::id::Id::new();
+    let acting = neha::id::Id::new();
+    let run = neha::id::Id::new();
+    let usage = neha::usage::Usage::default();
+    let draft = super::finish_run_with_code(
+        bot,
+        acting,
+        run,
+        neha_record::state::RunStatus::Failed,
+        None,
+        usage,
+        Some("the Provider cut the reply at its output limit".to_owned()),
+        Some(RunFailureCode::Truncated),
+        Some(false),
+        Some(false),
+        false,
+    );
+
+    assert_eq!(draft.data["error_code"], serde_json::json!("truncated"));
+    let decoded: RunFinished = serde_json::from_value(draft.data.clone()).unwrap();
+    assert_eq!(decoded.error_code.as_deref(), Some("truncated"));
+    assert_eq!(
+        decoded.error.as_deref(),
+        Some("the Provider cut the reply at its output limit")
+    );
+
+    let mut legacy = draft.data;
+    legacy
+        .as_object_mut()
+        .expect("the event data is an object")
+        .remove("error_code");
+    let decoded: RunFinished = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        decoded.error_code, None,
+        "a record written before the field existed reads as no code"
+    );
 }
 
 use std::time::Duration;

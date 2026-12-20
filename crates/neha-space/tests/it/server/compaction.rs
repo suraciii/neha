@@ -21,12 +21,13 @@ async fn a_long_chat_compacts_before_the_run() {
         text("done after compaction"),
     ])
     .await;
-    // The prompt budget includes the current tool schemas; adjust it when
-    // the advertised schemas grow so the third run is still the first to cross it.
+    // The pressure threshold includes the current tool schemas; adjust the
+    // window when the advertised schemas grow so the third run is still the
+    // first to cross it (11,000 tokens with a 100-token output prunes at 8,800).
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 9_400, 100),
+        provider_add_limits(base, 11_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
@@ -62,6 +63,39 @@ async fn a_long_chat_compacts_before_the_run() {
         "the flush turn's cap"
     );
     assert_eq!(requests[4]["max_tokens"], json!(100), "the summary's cap");
+    let summary_request = &requests[4];
+    let summary_messages = summary_request["messages"].as_array().unwrap();
+    assert_eq!(summary_messages[0]["role"], "system");
+    assert!(
+        summary_messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(rule),
+        "the summary reuses the Run's own system prompt: {summary_request}"
+    );
+    assert_eq!(
+        summary_messages[1]["content"], sent[0],
+        "the summary replays the Messages before the cut as the Run's prefix"
+    );
+    assert_eq!(summary_messages[2]["role"], "assistant");
+    assert_eq!(summary_messages[2]["content"], long_reply);
+    let summary_instruction = summary_messages.last().unwrap();
+    assert_eq!(summary_instruction["role"], "user");
+    assert!(
+        summary_instruction["content"]
+            .as_str()
+            .unwrap()
+            .contains("Output only the summary; do not call any tool."),
+        "the summary instruction is the final User turn: {summary_request}"
+    );
+    assert_eq!(
+        summary_request["tool_choice"], "none",
+        "the summary keeps the tools off so it cannot call one: {summary_request}"
+    );
+    assert_eq!(
+        summary_request["tools"], requests[5]["tools"],
+        "the summary reuses the Run's offered tool table: {summary_request}"
+    );
     let main = &requests[5];
     let system = main["messages"][0]["content"].as_str().unwrap();
     assert!(
@@ -257,20 +291,24 @@ async fn a_long_chat_compacts_before_the_run() {
     assert_eq!(replayed.len(), 6);
     assert_eq!(
         compacted_flags(&replayed),
-        [false, false, false, true, false, false]
+        flags,
+        "a replay marks the same boundary"
     );
-    assert_eq!(
-        compacted_summaries(&replayed),
-        [
-            None,
-            None,
-            None,
-            Some(&serde_json::json!(summary)),
-            None,
-            None
-        ],
-        "a replay reads back the same summary on the same boundary"
-    );
+    let replayed_summaries = compacted_summaries(&replayed);
+    for (index, entry) in replayed_summaries.iter().enumerate() {
+        if index == boundary {
+            assert_eq!(
+                entry.and_then(|value| value.as_str()),
+                Some(summary),
+                "a replay reads back the same summary on the same boundary"
+            );
+        } else {
+            assert!(
+                entry.is_none(),
+                "only the boundary Message carries a summary after replay: {index}"
+            );
+        }
+    }
     socket.close(None).await.unwrap();
     provider_task.abort();
     restarted.shutdown().await;
@@ -331,8 +369,8 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
     let retried = requests[5]["messages"].as_array().unwrap();
     assert_eq!(
         retried.len(),
-        5,
-        "the retried request keeps the text after the cut: {retried:?}"
+        3,
+        "overflow recovery retains no tail, so the retried request keeps only the newest Message: {retried:?}"
     );
     assert!(
         retried[1]["content"]
@@ -431,6 +469,69 @@ async fn a_chat_with_no_span_to_compact_sends_only_the_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_short_chat_below_the_retained_tail_is_not_compacted() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("hello"), text("again")]).await;
+    // The 1,000-token window prunes at 775 tokens. The system prompt alone
+    // crosses that threshold, but the short Chat stays below the 144-token
+    // retained tail, so the Chat history is kept whole.
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 1_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let first = send(&mut socket, chat, "hi").await;
+    assert_eq!(first["status"], "succeeded", "{first}");
+    let second = send(&mut socket, chat, "again").await;
+    assert_eq!(second["status"], "succeeded", "{second}");
+
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        2,
+        "a short Chat below the retained tail sends no flush and no summary request"
+    );
+    let mut capable =
+        open_socket_with(&running, &token, &[neha::surface::COMPACTION_CAPABILITY]).await;
+    let (_, events) = snapshot_events(&mut capable).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == neha::record::EventKind::ChatCompacted),
+        "a short Chat is not compacted"
+    );
+    let chat_messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    assert!(
+        chat_messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| message["compacted"] == false)
+    );
+
+    capable.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unrelated_provider_error_does_not_compact() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -466,9 +567,9 @@ async fn a_window_that_cannot_hold_its_output_never_compacts() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, recorded) = gated_provider(vec![text("hello")]).await;
-    // A window smaller than the Model's own output leaves no input room:
-    // nothing can be compacted into it.
-    command(&mut socket, Id::new(), provider_add_limits(base, 100, 200)).await;
+    // A one-token window cannot hold input and output: nothing can be
+    // compacted into it.
+    command(&mut socket, Id::new(), provider_add_limits(base, 1, 2)).await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 

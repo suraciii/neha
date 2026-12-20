@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 
 use neha::computer::{Action, ComputerRuntime, Picture};
 use neha::id::Id;
+use neha::model::RunFailureCode;
 use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
 use neha::surface::ProviderProtocol;
 use neha::vault::SecretString;
@@ -37,7 +38,7 @@ use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_
 use super::prompt::{
     attach_current_turn_pictures, compaction_span_from_snapshot, current_turn_user_indices,
     history_has_file_pointer, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews_and_memories,
+    prompt_for_with_previews_and_memories_and_locale,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -143,12 +144,16 @@ pub async fn compact_history(
     else {
         return (history, history_cursors);
     };
+    // Pressure compaction keeps the input budget's retention share of recent
+    // Chat history raw; a short conversation stays whole.
+    let retain = neha_loop::retain_tokens(pending.model.context_limit, pending.model.max_output)
+        .unwrap_or(0);
     let bot_memories = store
         .reader()
         .bot_memories(pending.bot.id, true)
         .await
         .unwrap_or_default();
-    let system = LoopMessage::system(prompt_for_with_previews_and_memories(
+    let system = LoopMessage::system(prompt_for_with_previews_and_memories_and_locale(
         state,
         &pending.bot.name,
         pending.bot.id,
@@ -160,6 +165,7 @@ pub async fn compact_history(
         &offered.unavailable_mcps,
         Some(log.links()),
         &bot_memories,
+        pending.locale.as_deref(),
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
@@ -197,7 +203,7 @@ pub async fn compact_history(
         let Ok(state) = state.read() else {
             return (history, history_cursors);
         };
-        compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied)
+        compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied, retain)
     };
     let Some(plan) = plan else {
         return (history, history_cursors);
@@ -218,7 +224,12 @@ pub async fn compact_history(
         )
         .await;
     }
-    let Some(summary) = compactor.summarize(&plan.span).await else {
+    // The summary reuses the Run's own system prompt, offered tools, and the
+    // Messages before the cut, then appends its instruction.
+    let Some(summary) = compactor
+        .summarize(Some(&system), &plan.span, &offered.tools)
+        .await
+    else {
         return (history, history_cursors);
     };
     if let Err(error) = log
@@ -330,7 +341,7 @@ pub async fn finish_recovered_final(
     } else {
         false
     };
-    drafts.push(crate::run::finish_run(
+    drafts.push(crate::run::finish_run_with_code(
         run.bot,
         run.acting,
         run.id,
@@ -342,6 +353,7 @@ pub async fn finish_recovered_final(
         message,
         usage,
         (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
+        (!succeeded).then_some(RunFailureCode::EmptyReply),
         Some(taint.tainted),
         Some(taint.external),
         subagents_pending,
@@ -433,12 +445,14 @@ pub async fn finish_completion(
     tainted: Option<bool>,
     external_taint: Option<bool>,
 ) -> Result<Finished, BotError> {
-    let (text, usage, succeeded) = match outcome {
+    let (text, usage, succeeded, error_code, error) = match outcome {
         RunOutcome::Reply {
             text,
             usage,
             succeeded,
-        } => (text, usage, succeeded),
+            error_code,
+            error,
+        } => (text, usage, succeeded, error_code, error),
         RunOutcome::Waiting { .. } => {
             runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Waiting);
@@ -501,6 +515,8 @@ pub async fn finish_completion(
         tainted,
         external_taint,
         subagents_pending,
+        error_code,
+        error,
     )?;
     let completion = BotError::append(
         store,
@@ -575,6 +591,8 @@ fn completion_drafts(
     tainted: Option<bool>,
     external_taint: Option<bool>,
     subagents_pending: bool,
+    error_code: Option<RunFailureCode>,
+    error: Option<String>,
 ) -> Result<(Vec<EventDraft>, Value), BotError> {
     let usage = state
         .read()
@@ -603,14 +621,15 @@ fn completion_drafts(
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
     // A Run that ends in failure leaves no child lane of its Board Task
-    drafts.push(crate::run::finish_run(
+    drafts.push(crate::run::finish_run_with_code(
         pending.bot.id,
         pending.acting,
         pending.run,
         status,
         reply_id,
         usage,
-        (!succeeded).then(|| text.clone()),
+        (!succeeded).then(|| error.unwrap_or_else(|| text.clone())),
+        error_code,
         tainted,
         external_taint,
         subagents_pending,
@@ -1359,6 +1378,8 @@ async fn finish_failed_completion(
             text,
             usage,
             succeeded: false,
+            error_code: None,
+            error: None,
         },
         runs,
         Some(taint.tainted),
@@ -1459,6 +1480,10 @@ pub async fn execute_run<R: RunActionRuntime>(
         provider_protocol,
         meter,
     } = execution;
+    // The stop command records the Run's end and then signals this channel:
+    // the Model guard and the loop select below observe it, so an in-flight
+    // request or Action aborts instead of holding the Bot's lane.
+    let (_cancel_hold, mut cancel) = runs.hold_cancel(pending.run);
     // The prompt history the recorder must name: a recovery plan below may
     // replace the initial history, so track its cursors until the recorder is
     // built.
@@ -1639,7 +1664,24 @@ pub async fn execute_run<R: RunActionRuntime>(
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
     let cache_key = cache_key_for_run(state, pending.run);
+    let cancel_flag = cancel.clone();
+    // Only the stop aborts an in-flight Provider request promptly. The Run's
+    // wall-clock and Action budgets stay on the attempt-boundary guard, so a
+    // streaming reply stops at its next safe point rather than mid-request.
+    let abort_flag = cancel.clone();
+    let abort = || {
+        if abort_flag.is_cancelled() {
+            Err("the Run was stopped".to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let budget = || {
+        // The acting User stopped this Run: a Model attempt or retry starts
+        // nothing more; an attempt in flight observes the abort guard.
+        if cancel_flag.is_cancelled() {
+            return Err("the Run was stopped".to_owned());
+        }
         // The Pod is handing this Run to a new owner: no Provider attempt
         // starts or retries here. The loop reports the refusal as a clean
         // drain stop, so this guard never ends the Run.
@@ -1673,6 +1715,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         reads_images: pending.model.reads_images,
         cache_key: cache_key.clone(),
         budget: Some(&budget),
+        abort: Some(&abort),
         meter: step_meter,
     };
     let space_model = PortedModel {
@@ -1760,14 +1803,26 @@ pub async fn execute_run<R: RunActionRuntime>(
         }
         // The loop's future is large in a debug build. Boxing it keeps the
         // worker's stack for the resumed Run, not for one await point.
-        let outcome = match Box::pin(neha_loop::run(
-            &runtime,
-            &space_model,
-            &mut recorder,
-            request,
-        ))
-        .await
-        {
+        let loop_result = {
+            let mut loop_future = Box::pin(neha_loop::run(
+                &runtime,
+                &space_model,
+                &mut recorder,
+                request,
+            ));
+            tokio::select! {
+                biased;
+                outcome = loop_future.as_mut() => outcome,
+                // A stop that landed while a Model request or Action waited
+                // already recorded this Run's end and every unfinished Action;
+                // drop the loop as it stands instead of waiting for a timeout.
+                _ = cancel.cancelled() => {
+                    runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                    return Ok(Finished::Cancelled);
+                }
+            }
+        };
+        let outcome = match loop_result {
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
@@ -1804,10 +1859,14 @@ pub async fn execute_run<R: RunActionRuntime>(
                 text,
                 usage,
                 succeeded,
+                error_code,
+                error,
             }) => RunOutcome::Reply {
                 text,
                 usage: usage + base_usage,
                 succeeded,
+                error_code,
+                error,
             },
             // An append the stop overtook reports the same thing as the
             // check.
@@ -1826,6 +1885,8 @@ pub async fn execute_run<R: RunActionRuntime>(
                 text: format!("I could not finish the run: {error}"),
                 usage: known_usage(state, pending.run),
                 succeeded: false,
+                error_code: None,
+                error: None,
             },
         };
         match Box::pin(finish_completion(
@@ -2262,6 +2323,7 @@ mod tests {
         PendingRun {
             subagent: None,
             input: None,
+            locale: None,
             run: run.id,
             chat: ConversationView::Chat(chat),
             bot: bot.clone(),

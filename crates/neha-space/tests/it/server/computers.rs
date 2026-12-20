@@ -3789,6 +3789,7 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,

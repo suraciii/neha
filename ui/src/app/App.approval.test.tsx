@@ -374,7 +374,9 @@ describe("App with approvals", () => {
       { ...byRule, approval: "a1", ambiguous: true },
       { ...byRule, approval: "a2", ambiguous: false },
       // The first use of the User's machine comes first, whatever else is true.
-      { ...firstUse, approval: "a3", ambiguous: true },
+      // It is a shell write, so the record carries the warning that keeps the
+      // write disclosure instead of the read-only first-use copy.
+      { ...firstUse, approval: "a3", ambiguous: true, cautions: ["not_undoable"] },
     );
     const view = await openChat();
 

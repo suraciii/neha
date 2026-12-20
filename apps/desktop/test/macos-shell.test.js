@@ -541,6 +541,8 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   Object.assign(app, {
     isPackaged: false,
     requestSingleInstanceLock: () => true,
+    getLocale: () => "en-US",
+    getPreferredSystemLanguages: () => ["en-US"],
     // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
     whenReady: () => ({ then: () => ({ catch() {} }) }),
     getPath: () => os.tmpdir(),

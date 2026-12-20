@@ -12,8 +12,7 @@ pub use crate::Continuation;
 ///
 /// The Bot loop appends it once to a User turn whose image attachments were
 /// omitted; the model adapters use the same sentence for a tool picture.
-pub const NON_VISION_PICTURE_NOTE: &str =
-    "[this Model does not read images; use shell tools to inspect it]";
+pub const NON_VISION_PICTURE_NOTE: &str = "[this Model does not read images]";
 
 /// The role of a Message sent to a Model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +201,57 @@ pub struct ModelReply {
     pub continuation: Option<Continuation>,
 }
 
+/// The stable class of a failure that stopped a Run while answering.
+///
+/// The class lets a client explain the failure and suggest a next step in the
+/// reader's language; the raw failure text stays in the Run's `error` for
+/// diagnosis. A failure outside this vocabulary keeps its text alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunFailureCode {
+    /// The reply reached the Model's single-response output limit.
+    Truncated,
+    /// The Provider filtered the reply.
+    Filtered,
+    /// The Provider's reply stream ended before the reply was complete.
+    StreamEnded,
+    /// The Model produced an empty reply where the Run had to answer.
+    EmptyReply,
+    /// The request was larger than the Model's context.
+    ContextTooLong,
+    /// The Provider rate-limited the call.
+    RateLimited,
+    /// The Provider rejected the Model's credential.
+    AuthFailed,
+    /// The Provider or its transport failed.
+    ProviderUnavailable,
+    /// The Provider rejected the request itself.
+    RequestRejected,
+    /// The Run or Provider attempt reached its usage budget.
+    BudgetExceeded,
+    /// A Space or Deployment quota refused the Model call.
+    QuotaExceeded,
+}
+
+impl RunFailureCode {
+    /// Returns the stable wire slug.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Truncated => "truncated",
+            Self::Filtered => "filtered",
+            Self::StreamEnded => "stream_ended",
+            Self::EmptyReply => "empty_reply",
+            Self::ContextTooLong => "context_too_long",
+            Self::RateLimited => "rate_limited",
+            Self::AuthFailed => "auth_failed",
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::RequestRejected => "request_rejected",
+            Self::BudgetExceeded => "budget_exceeded",
+            Self::QuotaExceeded => "quota_exceeded",
+        }
+    }
+}
+
 /// A Model call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFailure {
@@ -209,6 +259,10 @@ pub struct ModelFailure {
     pub code: ErrorCode,
     /// A message for the Bot to repeat.
     pub detail: String,
+    /// The plain text generated before a truncated reply stopped.
+    pub partial_text: Option<String>,
+    /// The stable failure class a client can localize, when it is known.
+    pub error_code: Option<RunFailureCode>,
     /// The usage the Provider reported for the failed call.
     pub usage: Usage,
     /// Whether the Provider said the request was larger than its context.

@@ -5,6 +5,20 @@
 
 const SUPPORTED_LOCALES = Object.freeze(["en-US", "zh-CN"]);
 
+// The mainland and Chinese-region time zones whose readers expect Chinese on
+// a first open, even when the OS reports only a neutral locale tag or none.
+const CHINESE_TIME_ZONES = Object.freeze([
+  "Asia/Shanghai",
+  "Asia/Chongqing",
+  "Asia/Harbin",
+  "Asia/Urumqi",
+  "Asia/Hong_Kong",
+  "Asia/Macau",
+  "Asia/Taipei",
+]);
+const CHINESE_TIME_ZONE_SET = new Set(CHINESE_TIME_ZONES.map((zone) => zone.toLowerCase()));
+const NEUTRAL_LANGUAGE_TAG = /^(?:c|posix)(?:[._].*)?$/;
+
 // Allowed 0-2 slashes: `UTC`, `GMT`, `CET`, and `EST5EDT` are single-segment
 // IANA names, and `Region/City` / `Region/Subregion/City` are the nested forms.
 // The first character must be a letter, so pure offsets (`+08:00`, `-05:00`)
@@ -121,25 +135,67 @@ function matchSupportedLocale(value) {
 }
 
 /**
+ * Whether a locale tag states no usable language preference.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function neutralLanguageTag(value) {
+  if (typeof value !== "string") return true;
+  const lower = value.trim().toLowerCase();
+  return lower === "" || NEUTRAL_LANGUAGE_TAG.test(lower);
+}
+
+/**
+ * Whether a time zone is one of the Chinese-region zones that stand in for a
+ * neutral or missing system language.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isChineseTimeZone(value) {
+  return typeof value === "string" && CHINESE_TIME_ZONE_SET.has(value.trim().toLowerCase());
+}
+
+/**
  * Picks the operating-system locale, in the user's own preference order.
  *
  * Electron's `app.getPreferredSystemLanguages()` is authoritative on macOS,
  * where `app.getLocale()` reflects the bundle's own localizations instead of
  * the user's language list. Every entry is matched in order; an unsupported
- * list falls back to `app.getLocale()` and then English.
+ * list falls back to `app.getLocale()`. A neutral or missing list has no
+ * stated preference, so a Chinese-region time zone falls back to Chinese
+ * even when `app.getLocale()` only names English by default; an explicit
+ * `en-*` entry in the list still keeps English.
  *
  * @param {unknown} preferredLanguages
  * @param {unknown} fallbackLocale
+ * @param {unknown} [timeZone] explicit device zone for tests; defaults to the host's
  * @returns {"en-US" | "zh-CN"}
  */
-function resolveSystemLocale(preferredLanguages, fallbackLocale) {
+function resolveSystemLocale(
+  preferredLanguages,
+  fallbackLocale,
+  timeZone = detectSystemTimeZone(),
+) {
   if (Array.isArray(preferredLanguages)) {
     for (const tag of preferredLanguages) {
       const matched = matchSupportedLocale(tag);
       if (matched !== null) return matched;
     }
   }
-  return matchSupportedLocale(fallbackLocale) ?? "en-US";
+  const listNeutral =
+    !Array.isArray(preferredLanguages) ||
+    preferredLanguages.every((tag) => neutralLanguageTag(tag));
+  const fallback = matchSupportedLocale(fallbackLocale);
+  if (fallback === "zh-CN") return "zh-CN";
+  if (fallback === "en-US") {
+    return listNeutral && isChineseTimeZone(timeZone) ? "zh-CN" : "en-US";
+  }
+  if (listNeutral && neutralLanguageTag(fallbackLocale) && isChineseTimeZone(timeZone)) {
+    return "zh-CN";
+  }
+  return "en-US";
 }
 
 /**
@@ -153,19 +209,25 @@ function resolveSystemLocale(preferredLanguages, fallbackLocale) {
  * @param {unknown} savedLocale
  * @param {unknown} preferredLanguagesOrSystemLocale
  * @param {unknown} [fallbackLocale]
+ * @param {unknown} [timeZone] explicit device zone for tests; defaults to the host's
  * @returns {"en-US" | "zh-CN"}
  */
-function resolveLocale(savedLocale, preferredLanguagesOrSystemLocale, fallbackLocale) {
+function resolveLocale(savedLocale, preferredLanguagesOrSystemLocale, fallbackLocale, timeZone) {
   const saved = validLocale(savedLocale);
   if (saved !== null) return saved;
   if (Array.isArray(preferredLanguagesOrSystemLocale)) {
-    return resolveSystemLocale(preferredLanguagesOrSystemLocale, fallbackLocale);
+    return resolveSystemLocale(preferredLanguagesOrSystemLocale, fallbackLocale, timeZone);
   }
   if (typeof preferredLanguagesOrSystemLocale === "string") {
     // The two-argument callers hand over one system locale, not a list.
+    const matched = matchSupportedLocale(preferredLanguagesOrSystemLocale);
+    if (matched !== null) return matched;
+    if (neutralLanguageTag(preferredLanguagesOrSystemLocale)) {
+      return isChineseTimeZone(timeZone ?? detectSystemTimeZone()) ? "zh-CN" : "en-US";
+    }
     return normalizeLocale(preferredLanguagesOrSystemLocale);
   }
-  return resolveSystemLocale(undefined, fallbackLocale);
+  return resolveSystemLocale(undefined, fallbackLocale, timeZone);
 }
 
 /**
@@ -458,6 +520,7 @@ function messages(locale) {
 }
 
 module.exports = {
+  CHINESE_TIME_ZONES,
   SUPPORTED_LOCALES,
   detectSystemTimeZone,
   formatComputerStatus,

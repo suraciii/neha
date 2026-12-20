@@ -668,6 +668,7 @@ async fn a_send_records_the_message_and_its_queue_place_without_settling_the_old
             reply_to: None,
             in_flight_mode: Some(InFlightMode::Queue),
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -769,6 +770,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
                     reply_to: None,
                     in_flight_mode: Some(InFlightMode::Queue),
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             )
             .await;
@@ -1295,6 +1297,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1344,6 +1347,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;

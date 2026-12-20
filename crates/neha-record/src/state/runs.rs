@@ -95,6 +95,7 @@ where
             standing_manual: data.standing_manual,
             standing_instruction: data.standing_instruction,
             session_time_zone: data.session_time_zone,
+            locale: data.locale,
             message: data.message,
             thread_id,
             subagent: data.subagent,
@@ -210,6 +211,7 @@ where
                 standing_manual: false,
                 standing_instruction: None,
                 session_time_zone: None,
+                locale: None,
                 message: data.message,
                 thread_id,
                 subagent: data.subagent,
@@ -403,8 +405,14 @@ where
     // A finished Run leaves Hot state: close its pending Questions and move
     // every Question of the Run into the cold snapshot, where the historical
     // rows SQL already wrote take over. A repeated end never reaches here.
+    // A cancelled Run may have expired its pending Question first in the same
+    // stop batch; that Question is still closed now because its Run ended.
+    let cancelled = data.status == RunStatus::Cancelled;
     state.update_questions_where(
-        |_, question| question.run == data.run && question.pending(),
+        |_, question| {
+            question.run == data.run
+                && (question.pending() || (cancelled && question.expired && !question.closed))
+        },
         |_, question| question.closed = true,
     );
     let finished_questions: Vec<(Id, QuestionView)> = state

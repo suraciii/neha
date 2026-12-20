@@ -743,6 +743,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await

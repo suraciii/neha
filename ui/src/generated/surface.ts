@@ -2011,7 +2011,15 @@ in_flight_mode?: InFlightMode | null,
  * The interactive apps' latest state to carry into the Runs this send
  * starts. It is Model context, never a visible Chat Message.
  */
-app_context?: Array<AppContextEntry>, };
+app_context?: Array<AppContextEntry>,
+/**
+ * The UI locale the User reads, such as `zh-CN` or `en-US`.
+ *
+ * Absent when a Client written before the field existed sends. The Space
+ * records only the locales the UI ships and ignores every other value, so
+ * the raw tag never reaches a Run or its prompt.
+ */
+locale?: string | null, };
 
 /**
  * The immutable result of a Message send.

@@ -368,6 +368,7 @@ mod tests {
                 subagent_title: None,
                 subagent_parent: None,
                 input: None,
+                locale: None,
             };
         {
             let mut state = plane.state.write().unwrap();

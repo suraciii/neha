@@ -79,6 +79,7 @@ async fn a_non_owner_run_hides_the_local_workspace_and_the_owners_directory() {
                 reply_to: None,
                 in_flight_mode: None,
                 app_context: Vec::new(),
+                locale: None,
             }),
         )
         .await,
@@ -1051,6 +1052,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             )
             .await
@@ -1155,6 +1157,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1181,6 +1184,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             })
             .unwrap()
@@ -1239,6 +1243,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
                 reply_to: None,
                 in_flight_mode: Some(InFlightMode::Queue),
                 app_context: Vec::new(),
+                locale: None,
             }),
         ),
     )
@@ -1301,6 +1306,7 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         })
     }
 
@@ -1392,6 +1398,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1451,6 +1458,7 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -1511,6 +1519,7 @@ async fn a_shutdown_rejects_a_late_command() {
                     reply_to: None,
                     in_flight_mode: None,
                     app_context: Vec::new(),
+                    locale: None,
                 }),
             })
             .unwrap()
@@ -1694,6 +1703,7 @@ async fn an_old_chat_command_settles_when_its_run_ends() {
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
+        locale: None,
     });
     let fingerprint = command_fingerprint(&call);
     let store = Store::open(&home).await.unwrap();
@@ -2000,6 +2010,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2139,6 +2150,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2220,6 +2232,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
@@ -2336,6 +2349,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
             reply_to: None,
             in_flight_mode: None,
             app_context: Vec::new(),
+            locale: None,
         }),
     )
     .await;
