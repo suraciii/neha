@@ -2822,9 +2822,18 @@
     }
 
     .chat__name {
+      min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
       gap: 6px;
       padding: 0 12px 0 5px;
+    }
+
+    /* A Group's description lives in its members and details surfaces on a
+       phone: the single header row has no second line for it, and the tablet
+       row flex would let the paragraph squeeze the name button below its
+       readable width. */
+    .chat__head--group .chat__group-description {
+      display: none;
     }
 
     .chat__name--static {
