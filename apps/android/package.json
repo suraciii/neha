@@ -5,7 +5,8 @@
   "description": "Neha's Android shell",
   "scripts": {
     "sync": "cap sync android",
-    "test": "cap sync android && cd android && ./gradlew testDebugUnitTest",
+    "check": "biome check .",
+    "test": "node --test test/chooser.test.mjs && cap sync android && cd android && ./gradlew testDebugUnitTest",
     "apk:debug": "cap sync android && cd android && ./gradlew assembleDebug",
     "apk:release": "cap sync android && cd android && ./gradlew assembleRelease"
   },
@@ -14,6 +15,7 @@
     "@capacitor/core": "8.6.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@capacitor/cli": "8.6.3"
   },
   "engines": {

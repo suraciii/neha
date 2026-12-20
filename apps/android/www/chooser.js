@@ -29,7 +29,7 @@
   let update = null;
   let updateBusy = false;
   let scanning = false;
-  const chinese = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+  const chinese = navigator.languages?.[0] || navigator.language || "en";
   const isChinese = chinese.toLowerCase().startsWith("zh");
   const updateCopy = isChinese
     ? {
@@ -41,7 +41,8 @@
         available: (version, size) => `更新到 v${version}（${size}）`,
         failed: "无法检查更新",
         beta: "接收 Beta 预览版",
-        betaHint: "Beta 版只会在你点按更新后安装。关闭后会在下一个正式版回到 Stable 通道，不会降级。",
+        betaHint:
+          "Beta 版只会在你点按更新后安装。关闭后会在下一个正式版回到 Stable 通道，不会降级。",
       }
     : {
         check: "Check for updates",
@@ -52,7 +53,8 @@
         available: (version, size) => `Update to v${version} (${size})`,
         failed: "Could not check for updates",
         beta: "Receive Beta previews",
-        betaHint: "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
+        betaHint:
+          "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
       };
 
   const scanCopy = isChinese
@@ -73,8 +75,7 @@
   updateBetaHint.textContent = updateCopy.betaHint;
   scan.textContent = scanCopy.scan;
 
-  const nativePlugin = () =>
-    (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
+  const nativePlugin = () => window.Capacitor?.Plugins?.NehaSpace || null;
 
   /** The page-facing API, including the Java keyword `switch`. */
   function plugin() {
@@ -108,7 +109,7 @@
   }
 
   function message(reason, fallback) {
-    return typeof reason === "string" ? reason : (reason && reason.message) || fallback;
+    return typeof reason === "string" ? reason : reason?.message || fallback;
   }
 
   function showError(text, invalid = false) {
@@ -232,9 +233,13 @@
 
       const actions = document.createElement("div");
       actions.className = "space-actions";
-      const open = control(space.active ? "Open" : "Switch", "quiet row-action switch-action", () => {
-        void switchTo(space);
-      });
+      const open = control(
+        space.active ? "Open" : "Switch",
+        "quiet row-action switch-action",
+        () => {
+          void switchTo(space);
+        },
+      );
       open.setAttribute("aria-label", `${space.active ? "Open" : "Switch to"} ${space.label}`);
       const remove = control("Remove", "quiet row-action remove-action", () => {
         armRemove(space, row, remove);
@@ -278,7 +283,7 @@
 
   function focusAction(origin, selector) {
     const row = rows.get(origin);
-    const button = row && row.querySelector(selector);
+    const button = row?.querySelector(selector);
     if (button) button.focus();
   }
 
@@ -345,7 +350,7 @@
       Promise.resolve(
         bridge.addListener("updateChanged", () => {
           void refreshUpdate();
-        })
+        }),
       ).catch(() => {
         // An older shell has no push; the initial read and visibility fallback remain.
       });
@@ -470,7 +475,7 @@
     let logoutConfirmed = true;
     try {
       const result = await bridge.forget({ origin: space.origin });
-      logoutConfirmed = !result || result.logoutConfirmed !== false;
+      logoutConfirmed = result?.logoutConfirmed !== false;
     } catch (reason) {
       renderSpaces();
       focusAction(space.origin, ".remove-action");
@@ -558,7 +563,7 @@
           showError(message(reason, scanCopy.failed), true);
           input.focus();
         }
-      } else if (result && result.cancelled) {
+      } else if (result?.cancelled) {
         showNote(scanCopy.cancelled);
       } else {
         showError(scanCopy.failed);

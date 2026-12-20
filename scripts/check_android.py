@@ -2,8 +2,10 @@
 """Check the Android shell without Gradle, an Android SDK, or installed packages.
 
 This is the fast pull-request check. It syntax-checks the bundled JavaScript,
-parses the shell configuration, and compiles the plain-Java classes against
-Java 8. The nightly Android job remains responsible for JUnit and APK builds.
+parses the shell configuration, runs the plain-Java unit suites through a small
+JUnit shim, and compiles the production classes against Java 8. The nightly
+Android job and the path-gated Gradle PR job remain responsible for Gradle and
+APK builds.
 """
 
 from __future__ import annotations
@@ -32,9 +34,15 @@ JAVA_SOURCES = (
     "UpdateDialogLifecycle.java",
 )
 JAVA_TESTS = (
+    "InstallSessionRecordTest.java",
     "SpaceAddressTest.java",
     "SpaceBootstrapTest.java",
     "SpaceListTest.java",
+    "UpdateCheckCallbacksTest.java",
+    "UpdateDialogLifecycleTest.java",
+    "UpdateDialogSpecTest.java",
+    "UpdateManifestTest.java",
+    "UpdatePolicyTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
 CHOOSER_TEST = ANDROID / "test" / "chooser.test.mjs"
@@ -69,16 +77,32 @@ public final class Assert {
         if (!condition) fail("expected true");
     }
 
+    public static void assertTrue(String message, boolean condition) {
+        if (!condition) fail(message);
+    }
+
     public static void assertFalse(boolean condition) {
         if (condition) fail("expected false");
+    }
+
+    public static void assertFalse(String message, boolean condition) {
+        if (condition) fail(message);
     }
 
     public static void assertNull(Object actual) {
         if (actual != null) fail("expected null, got: " + actual);
     }
 
+    public static void assertNull(String message, Object actual) {
+        if (actual != null) fail(message + ": expected null, got: " + actual);
+    }
+
     public static void assertNotNull(Object actual) {
         if (actual == null) fail("expected non-null");
+    }
+
+    public static void assertNotNull(String message, Object actual) {
+        if (actual == null) fail(message);
     }
 
     public static void assertEquals(Object expected, Object actual) {
@@ -87,9 +111,21 @@ public final class Assert {
         }
     }
 
+    public static void assertEquals(String message, Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) {
+            fail(message + ": expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+
     public static void assertEquals(long expected, long actual) {
         if (expected != actual) {
             fail("expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+
+    public static void assertEquals(String message, long expected, long actual) {
+        if (expected != actual) {
+            fail(message + ": expected <" + expected + "> but was <" + actual + ">");
         }
     }
 
@@ -147,7 +183,22 @@ def run(*command: str) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
 
+def verify_registered_tests() -> None:
+    discovered = sorted(path.name for path in JAVA_TEST_DIR.glob("*Test.java"))
+    registered = sorted(JAVA_TESTS)
+    if discovered == registered:
+        return
+    unregistered = sorted(set(discovered) - set(registered))
+    missing = sorted(set(registered) - set(discovered))
+    raise SystemExit(
+        "Android lint: JAVA_TESTS drifted from the test sources "
+        f"(unregistered: {unregistered or 'none'}, missing files: {missing or 'none'})"
+    )
+
+
 def main() -> None:
+    verify_registered_tests()
+
     scripts = sorted((ANDROID / "www").glob("*.js"))
     if not scripts:
         raise SystemExit("Android lint: apps/android/www/*.js is empty")
