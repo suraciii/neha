@@ -791,28 +791,27 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const path = url.pathname;
     if (path.startsWith("/") || path.startsWith("\\")) return false;
     if (path === "") return url.search.length > 1;
-    const recipients = [];
-    for (const recipient of path.split(",")) {
-      let decoded;
-      try {
-        decoded = decodeURIComponent(recipient);
-      } catch {
-        return false;
-      }
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(path);
+    } catch {
+      return false;
+    }
+    const recipients = decodedPath.split(",");
+    for (const recipient of recipients) {
       if (
-        decoded === "" ||
-        decoded.startsWith("-") ||
-        decoded.startsWith("/") ||
-        decoded.startsWith("\\") ||
-        /\s/.test(decoded) ||
-        EXTERNAL_LINK_CONTROL_CHARACTERS.test(decoded)
+        recipient === "" ||
+        recipient.startsWith("-") ||
+        recipient.startsWith("/") ||
+        recipient.startsWith("\\") ||
+        /\s/.test(recipient) ||
+        EXTERNAL_LINK_CONTROL_CHARACTERS.test(recipient)
       ) {
         return false;
       }
-      recipients.push(decoded);
     }
     if (url.search.length > 1) return true;
-    return recipients.every((decoded) => decoded.includes("@"));
+    return recipients.every((recipient) => recipient.includes("@"));
   }
 
   /**
