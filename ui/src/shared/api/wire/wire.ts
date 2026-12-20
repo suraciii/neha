@@ -70,7 +70,6 @@ import type {
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
 import type {
-  ActionView,
   ApprovalAudienceView,
   BoardView,
   BotTombstone,
@@ -88,7 +87,6 @@ import type {
   ModelView,
   PlatformPermission,
   ProviderView,
-  RuleView,
   RunWaitView,
   SshStatus,
   StandingWorkFireView,
@@ -884,17 +882,7 @@ export type {
 export type ChannelSyncMode = "smart" | "wechat_only";
 
 // The command answers, generated from the Rust response types.
-import type {
-  BoardTaskOutcome,
-  ComputerCapability,
-  DigestAckResult,
-  DigestSnapshotResult,
-  DigestSummarySource,
-  MessagePage,
-  OutcomeFile,
-  OutcomePage,
-  VaultRequest,
-} from "@/generated/commands";
+import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
 
 // Normalizes a `chat_read` / `conversation_read` response across paginated and
 // legacy array shapes so callers always work with one typed page.

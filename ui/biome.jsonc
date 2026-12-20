@@ -19,6 +19,23 @@
       "preset": "recommended"
     }
   },
+  // Production sources make unused variables and imports hard errors, so a
+  // dead binding fails the gate. Tests and their fixtures keep the preset's
+  // warning level: they carry deliberate scaffolding, and `src/test/**` is the
+  // fake Space harness whose helpers tests reach through callbacks.
+  "overrides": [
+    {
+      "includes": ["**", "!src/test/**", "!**/*.test.*", "!**/*.testkit.*"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedVariables": "error",
+            "noUnusedImports": "error"
+          }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

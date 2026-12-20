@@ -28,6 +28,22 @@
       "preset": "recommended"
     }
   },
+  // Production sources make unused variables and imports hard errors, so a
+  // dead binding fails the gate. The shell's test files keep the preset's
+  // warning level: they carry deliberate scaffolding.
+  "overrides": [
+    {
+      "includes": ["**", "!test/**", "!**/*.test.*"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedVariables": "error",
+            "noUnusedImports": "error"
+          }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

@@ -473,8 +473,6 @@ export default function App() {
     chatProgress,
     chatStates,
     chatStatus,
-    connectVendor,
-    connectProvider,
     createBot,
     deleteBot,
     createGroup,

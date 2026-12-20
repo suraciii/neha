@@ -79,4 +79,32 @@ describe("Disclosure", () => {
     flush();
     expect(controlledDetails.open).toBe(true);
   });
+
+  it("follows a changed defaultOpen until the reader toggles the fold", () => {
+    const [defaultOpen, setDefaultOpen] = createSignal(false);
+    const view = render(() => (
+      <Disclosure title="Details" defaultOpen={defaultOpen()}>
+        <p>Body</p>
+      </Disclosure>
+    ));
+    const details = view.container.querySelector("details");
+    const trigger = view.container.querySelector("summary");
+    if (!details || !trigger) throw new Error("no disclosure");
+
+    setDefaultOpen(true);
+    flush();
+    expect(details.open).toBe(true);
+
+    // The reader's own toggle wins until the default changes again.
+    fireEvent.click(trigger);
+    flush();
+    expect(details.open).toBe(false);
+
+    setDefaultOpen(false);
+    flush();
+    expect(details.open).toBe(false);
+    setDefaultOpen(true);
+    flush();
+    expect(details.open).toBe(true);
+  });
 });

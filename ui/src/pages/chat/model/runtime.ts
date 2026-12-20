@@ -30,7 +30,7 @@ import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/chat";
 import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
-import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import { providerWriteError } from "@/shared/lib/errors";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
 import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
 import { createAttentionRuntime } from "./attentionRuntime";

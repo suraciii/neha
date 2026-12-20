@@ -888,6 +888,8 @@ const app = {
   "chat.credential.grant.persistent.hint":
     "{name} can use this entry from now on, until you revoke it in the Vault. Its value never enters the Chat.",
   "chat.credential.granted": "Granted",
+  "chat.credential.hostMismatch":
+    "This request also names {host}. Make sure the address is the one you expect.",
   "chat.credential.open": "Open",
   "chat.credential.openFor": "Open {label}",
   "chat.credential.provideOnce": "Provide once",

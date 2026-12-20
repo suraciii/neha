@@ -352,12 +352,15 @@ function safeAddress(raw: string): { url: string | null; host: string | null } {
  *  answer it. Matching saved entries stays in `extractHost` above, which reads
  *  a host only to compare it; this one reads it to show it. */
 export interface VaultRequestTarget {
-  // The host the Bot means to reach: the address's hostname, or a bare host
-  // field as the request gave it.
+  // The host the Bot means to reach: the address's hostname when the request
+  // carries an address, otherwise a bare host field as the request gave it.
   host: string;
   // The full address as the request gave it, for the reader who wants to check
   // where it leads. Null when the request names only a host.
   url: string | null;
+  // The host field's own value when it names a different site than the
+  // address, so the reader can see both names.
+  declaredHost?: string;
 }
 
 export function vaultRequestTarget(
@@ -371,9 +374,22 @@ export function vaultRequestTarget(
   // user information: then only its hostname is shown, like an address.
   const hostField = bare !== "" && /@|:\/\//.test(bare) ? (safeAddress(bare).host ?? "") : bare;
   const address = typeof values.url === "string" ? safeAddress(values.url) : null;
-  const host = hostField !== "" ? hostField : (address?.host ?? null);
+  const urlHost = address?.host ?? null;
+  // The address names the site when both fields exist, as it does for matching
+  // saved entries in `extractHost`.
+  const host = urlHost ?? (hostField !== "" ? hostField : null);
   if (host === null) return null;
-  return { host, url: address?.url ?? null };
+  // A bare host field may carry a port while the address parses to a hostname,
+  // so compare normalized hostnames: only a genuinely different site is a
+  // conflict.
+  const hostFieldHostname = hostField === "" ? null : safeAddress(hostField).host;
+  const mismatch =
+    urlHost !== null &&
+    hostField !== "" &&
+    (hostFieldHostname === null || hostFieldHostname.toLowerCase() !== urlHost.toLowerCase());
+  const target: VaultRequestTarget = { host, url: address?.url ?? null };
+  if (mismatch) target.declaredHost = hostField;
+  return target;
 }
 
 // Short readable preview shown under a saved entry's label in the reuse picker

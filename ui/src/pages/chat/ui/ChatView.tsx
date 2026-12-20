@@ -897,7 +897,7 @@ export default function ChatView(props: ChatViewProps) {
     route?: Parameters<ChatViewProps["onSend"]>[2],
     inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
   ) {
-    return props.onSend(text, files, route, inFlightMode, (sent) => {
+    return props.onSend(text, files, route, inFlightMode, () => {
       if (props.group) {
         void loadThreads(props.group.id);
       }

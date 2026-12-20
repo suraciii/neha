@@ -4,8 +4,8 @@
 // Markdown renderer walks: raw HTML is never interpreted, and a link keeps its
 // URL only when the client's own link policy admits it.
 import type { AlignType, List, ListItem, Nodes, PhrasingContent, Table, TableRow } from "mdast";
-import { externalLink } from "../../domain";
-import { parseMarkdown } from "../markdown/parse";
+import { externalLink } from "@/shared/lib/domain";
+import { parseMarkdown } from "../parse";
 
 export interface MarkdownClipboard {
   html: string;

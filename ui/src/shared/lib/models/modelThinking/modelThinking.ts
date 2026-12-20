@@ -1,4 +1,4 @@
-import type { ModelOverrides, ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
+import type { ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
 
 // How much thought a Model can give, cheapest first. A level's order is the
 // same in every surface that offers the choice.

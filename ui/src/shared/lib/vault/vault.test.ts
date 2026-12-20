@@ -223,6 +223,61 @@ describe("vault UI helpers", () => {
     expect(vaultRequestTarget({ schema: login, defaults: { url: "not a url" } })).toBeNull();
     expect(vaultRequestTarget({ schema: login, defaults: { url: "" } })).toBeNull();
   });
+
+  it("prefers the address host and flags only a host field that names another site", () => {
+    const field = (key: string, secret = false): VaultFieldSpec => ({
+      key,
+      title: key,
+      type: "string",
+      format: null,
+      "x-secret": secret,
+    });
+    const both: VaultSchema = {
+      type: "object",
+      fields: [field("url"), field("host"), field("password", true)],
+      required: [],
+    };
+
+    // A host field that differs only in case or port names the same site.
+    expect(
+      vaultRequestTarget({
+        schema: both,
+        defaults: {
+          url: "https://Cloud.Example.com:8443/login",
+          host: "cloud.example.com:8443",
+        },
+      }),
+    ).toEqual({ host: "cloud.example.com", url: "https://Cloud.Example.com:8443/login" });
+    expect(
+      vaultRequestTarget({
+        schema: both,
+        defaults: { url: "https://cloud.example.com/login", host: "CLOUD.EXAMPLE.COM" },
+      }),
+    ).toEqual({ host: "cloud.example.com", url: "https://cloud.example.com/login" });
+
+    // The address names the site; a host field that names another site is
+    // reported beside it without hiding either name.
+    expect(
+      vaultRequestTarget({
+        schema: both,
+        defaults: { url: "https://cloud.example.com/login", host: "cloud.evil.example:8443" },
+      }),
+    ).toEqual({
+      host: "cloud.example.com",
+      url: "https://cloud.example.com/login",
+      declaredHost: "cloud.evil.example:8443",
+    });
+    expect(
+      vaultRequestTarget({
+        schema: both,
+        defaults: { url: "https://cloud.example.com/login", host: "not a host" },
+      }),
+    ).toEqual({
+      host: "cloud.example.com",
+      url: "https://cloud.example.com/login",
+      declaredHost: "not a host",
+    });
+  });
 });
 
 describe("the fields a screen can blind fill", () => {

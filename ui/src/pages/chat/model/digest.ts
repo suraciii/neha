@@ -284,7 +284,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
 
   // The latest activity any tab of this account wrote. A tab that returns
   // while another tab stayed active reads that newer instant and stays quiet.
-  function newestActive(now: number): number {
+  function newestActive(): number {
     const stored = readLastActive(deps.accountId());
     return stored === null ? lastActive : Math.max(lastActive, stored);
   }
@@ -306,7 +306,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     }
     // Decide before writing this visit's instant, so a hidden window that
     // returns after the threshold still notices it was away.
-    const away = awaySince(now, newestActive(now));
+    const away = awaySince(now, newestActive());
     hiddenAt = null;
     lastActive = now;
     writeLastActive(deps.accountId(), now);
@@ -318,7 +318,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     // A visible window on another display can lose focus for longer than the
     // threshold, and a closed lid wakes into focus; both decide before this
     // focus writes its own instant.
-    const away = awaySince(now, newestActive(now));
+    const away = awaySince(now, newestActive());
     hiddenAt = null;
     lastActive = now;
     writeLastActive(deps.accountId(), now);
