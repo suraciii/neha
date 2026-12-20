@@ -12,6 +12,11 @@ const CHANNELS = Object.freeze({
   // waits for the outcome and can stop waiting; a Space page never sees these.
   remoteLoginWait: "desktop:remote-login-wait",
   remoteLoginCancel: "desktop:remote-login-cancel",
+  // A trusted load-error page's two exits. The page names no target: the
+  // shell retries the Space or deployment root that failed, or returns to the
+  // saved Space list.
+  errorRetry: "desktop:error-retry",
+  errorOpenLauncher: "desktop:error-open-launcher",
   // Remote Access is configured only from a trusted `neha:` page. The probe
   // runs in the main process; a Space page never sees any of the three.
   remoteAccess: "desktop:remote-access",

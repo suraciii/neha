@@ -577,6 +577,7 @@ function createIpc({ ctx, electron, lib }) {
   function isTrustedPage(sender) {
     if (ctx.launcherView && ctx.launcherView.webContents === sender) return true;
     if (ctx.pickerView && ctx.pickerView.webContents === sender) return true;
+    if (ctx.errorView && ctx.errorView.webContents === sender) return true;
     return false;
   }
 
@@ -1032,6 +1033,28 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(CHANNELS.remoteLoginCancel, (/** @type {IpcInvokeEvent} */ event) => {
       if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { status: "idle" };
       return ctx.cancelRemoteLogin();
+    });
+
+    // A trusted load-error page's two ways out. The page names no target: the
+    // shell retries the Space or deployment root that failed, or returns to
+    // the saved Space list.
+    ipcMain.handle(CHANNELS.errorRetry, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+      try {
+        return { ok: (await ctx.retryLoadError()) !== false };
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
+    });
+
+    ipcMain.handle(CHANNELS.errorOpenLauncher, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+      try {
+        ctx.showLauncher();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
     });
 
     // Remote Access belongs to the trusted launcher. Its probe runs here, in the

@@ -332,6 +332,12 @@ const core = {
   "connect.waiting.hint": "On the computer that is signed in to this Space, approve this code.",
   "connect.waiting.title": "Waiting for approval",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
+  "desktop.loadError.actionFailed": "That did not work. Try again.",
+  "desktop.loadError.message":
+    "Neha could not load this page. Check that the Space is running or reachable, then try again.",
+  "desktop.loadError.retry": "Try again",
+  "desktop.loadError.switchSpace": "Switch Space",
+  "desktop.loadError.title": "This page could not open",
   "desktop.local.start": "Start on this computer",
   "desktop.local.title": "This computer",
   "desktop.remote.clear": "Clear address",

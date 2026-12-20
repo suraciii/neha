@@ -179,6 +179,9 @@ export interface LauncherBridge {
   // for that approval; an older shell omits both methods.
   waitRemoteLogin?(): Promise<RemoteLoginOutcome>;
   cancelRemoteLogin?(): Promise<RemoteLoginOutcome>;
+  // The trusted load-error page's two exits. An older shell omits both.
+  errorRetry?(): Promise<BridgeResult>;
+  errorOpenLauncher?(): Promise<BridgeResult>;
   // Remote Access is the shell's own Local Space setting. A shell from before
   // it existed omits these methods, and the launcher hides the section.
   remoteAccess?(): Promise<RemoteAccessView>;

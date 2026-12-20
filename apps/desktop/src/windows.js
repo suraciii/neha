@@ -13,7 +13,7 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
  * @typedef {import("./shell-context").ShellContext} ShellContext
- * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null }} SpaceEntry
+ * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string } }} SpaceEntry
  * @typedef {import("electron").WebContentsView} ViewLike
  */
 
@@ -26,6 +26,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
+  const MAX_EXTERNAL_LINK_LENGTH = 4096;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
+  const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
   /**
    * @param {unknown} value
@@ -86,11 +89,29 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   </html>`;
   }
 
+  /** @param {unknown} error */
+  function errorText(error) {
+    return /** @type {{ message?: string }} */ (error)?.message || String(error);
+  }
+
+  /**
+   * The trusted error page's address. Only the view name and the active
+   * language travel; the failed address and protocol diagnostics stay in the
+   * main process.
+   */
+  function errorPageUrl() {
+    const url = new URL(ctx.LAUNCHER_URL);
+    url.searchParams.set("load-error", "1");
+    const locale = validLocale(ctx.effectiveLocale());
+    if (locale !== null) url.searchParams.set("locale", locale);
+    return url.toString();
+  }
+
   /**
    * @param {any} contents
    * @param {unknown} failedUrl
    */
-  function showLoadError(contents, failedUrl) {
+  function showStaticLoadError(contents, failedUrl) {
     if (!contents || contents.isDestroyed?.()) return;
     // The fallback page itself must never trigger another fallback.
     if (String(failedUrl).startsWith("data:")) return;
@@ -101,6 +122,100 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         () => {},
       );
     } catch {}
+  }
+
+  /**
+   * Shows the trusted error page for the active Space or deployment root. The
+   * failed view stays alive underneath, keeping its session and cookies, and
+   * only the trusted `neha://ui` view carries the two exits.
+   * @param {{ kind: "space", key: string } | { kind: "root" }} target
+   */
+  function showTrustedLoadError(target) {
+    if (!ctx.mainWindow || ctx.mainWindow.isDestroyed?.()) return false;
+    if (typeof ctx.LAUNCHER_URL !== "string" || typeof ctx.createView !== "function") return false;
+    const pageUrl = errorPageUrl();
+    let errorView = ctx.errorView && ctx.liveView(ctx.errorView) ? ctx.errorView : null;
+    if (!errorView) {
+      try {
+        errorView = ctx.createView(pageUrl, null, "trusted");
+      } catch {
+        return false;
+      }
+      if (!errorView?.webContents) return false;
+      ctx.errorView = errorView;
+      errorView.webContents.on?.("destroyed", () => {
+        if (ctx.errorView === errorView) {
+          ctx.errorView = undefined;
+          ctx.errorTarget = null;
+        }
+      });
+    }
+    ctx.errorTarget = target;
+    ctx.attach(errorView);
+    ctx.applyWindowTitle?.();
+    ctx.installMenu?.();
+    try {
+      void Promise.resolve(errorView.webContents.loadURL(pageUrl)).catch(() => {});
+    } catch {
+      showStaticLoadError(errorView.webContents, pageUrl);
+    }
+    return true;
+  }
+
+  /** Detaches the trusted error state; the next attach removes its view. */
+  function clearLoadError() {
+    ctx.errorTarget = null;
+    ctx.rootLoadError = null;
+  }
+
+  /**
+   * Whether a Space's failure already left a readable error on screen.
+   * @param {SpaceEntry} entry
+   */
+  function loadErrorShowingFor(entry) {
+    if (ctx.errorTarget?.kind === "space" && ctx.errorTarget.key === entry.key) return true;
+    return entry.loadError !== undefined && activeView() === entry.view;
+  }
+
+  /** Whether the deployment root's failure already left a readable error. */
+  function rootLoadErrorShowing() {
+    if (ctx.errorTarget?.kind === "root") return true;
+    return ctx.rootLoadError != null && activeView() === ctx.rootView;
+  }
+
+  /**
+   * Records a main-frame failure and replaces the window with the trusted
+   * error page only when the failed view is the active one. A background Space
+   * never steals the window; the next visit retries its load.
+   * @param {ViewLike} view
+   * @param {string} kind
+   * @param {SpaceEntry | null} entry
+   * @param {unknown} failedUrl
+   */
+  function handleLoadFailure(view, kind, entry, failedUrl) {
+    const contents = view.webContents;
+    if (!contents || contents.isDestroyed?.()) return;
+    if (String(failedUrl).startsWith("data:")) return;
+    if (kind === "trusted") {
+      // The trusted page itself failed; no shell page can draw its exits.
+      showStaticLoadError(contents, failedUrl);
+      return;
+    }
+    if (kind === "root") {
+      ctx.rootLoadError = { failedUrl: String(failedUrl) };
+      if (activeView() !== view) return;
+      if (!showTrustedLoadError({ kind: "root" })) showStaticLoadError(contents, failedUrl);
+      return;
+    }
+    if (entry) {
+      entry.loadError = { failedUrl: String(failedUrl) };
+      if (activeView() !== view) return;
+      if (!showTrustedLoadError({ kind: "space", key: entry.key })) {
+        showStaticLoadError(contents, failedUrl);
+      }
+      return;
+    }
+    showStaticLoadError(contents, failedUrl);
   }
 
   function createWindow() {
@@ -299,7 +414,15 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const contents = view.webContents;
     contents.setWindowOpenHandler((/** @type {{ url: string }} */ options) => {
       const opened = options.url;
-      if (ctx.isExternalHttp(opened)) void shell.openExternal(opened);
+      if (isAllowedExternalLink(opened)) {
+        try {
+          void Promise.resolve(shell.openExternal(opened)).catch((error) => {
+            ctx.log?.("could not open the external link:", errorText(error));
+          });
+        } catch (error) {
+          ctx.log?.("could not open the external link:", errorText(error));
+        }
+      }
       return { action: "deny" };
     });
     // A Space page keeps its own origin, except the loopback-to-canonical
@@ -529,7 +652,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         // An aborted same-document navigation is not a failed page, and a
         // subframe failure must not replace the page the reader is on.
         if (!isMainFrame || code === -3) return;
-        showLoadError(contents, failedUrl);
+        handleLoadFailure(view, kind, entry, failedUrl);
       },
     );
     return view;
@@ -545,6 +668,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     if (typeof url === "string" && url.startsWith("data:")) return;
     const shownOrigin = selection.originKey(url);
     if (shownOrigin === null) return;
+    delete entry.loadError;
     // The root sign-in page is a page for this Space, but it is not the Space's
     // origin. Keep the saved address, its cookies, and its saved row bound to the
     // Space; a root page must never settle into another entry.
@@ -608,15 +732,73 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     ctx.refreshPicker();
   }
 
+  /** @param {string} hostname */
+  function isLoopbackHostname(hostname) {
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+      return true;
+    }
+    return (
+      hostname.endsWith(".localhost") &&
+      hostname.length > ".localhost".length &&
+      !hostname.startsWith(".") &&
+      !hostname.includes("..")
+    );
+  }
+
   /**
+   * @param {URL} url
+   * @param {string} raw
+   */
+  function isAllowedMailto(url, raw) {
+    if (/%0a|%0d|%00/i.test(raw)) return false;
+    if (url.hostname !== "" || url.port !== "") return false;
+    const path = url.pathname;
+    if (path.startsWith("/") || path.startsWith("\\") || path.startsWith("-")) return false;
+    if (url.search.length > 1) return true;
+    if (path === "") return false;
+    return path.split(",").every((recipient) => {
+      let decoded;
+      try {
+        decoded = decodeURIComponent(recipient);
+      } catch {
+        return false;
+      }
+      return (
+        decoded.includes("@") &&
+        !/\s/.test(decoded) &&
+        !EXTERNAL_LINK_CONTROL_CHARACTERS.test(decoded)
+      );
+    });
+  }
+
+  /**
+   * Whether a window-open request is an external link the shell may hand to
+   * the operating system: HTTPS, a loopback HTTP address, or a safe mailto.
    * @param {unknown} value
    */
-  function isExternalHttp(value) {
+  function isAllowedExternalLink(value) {
+    if (
+      typeof value !== "string" ||
+      value.length === 0 ||
+      value.length > MAX_EXTERNAL_LINK_LENGTH ||
+      EXTERNAL_LINK_CONTROL_CHARACTERS.test(value)
+    ) {
+      return false;
+    }
+    let url;
     try {
-      return new URL(String(value)).protocol === "https:";
+      url = new URL(value);
     } catch {
       return false;
     }
+    if (url.protocol === "mailto:") {
+      if (url.username !== "" || url.password !== "") return false;
+      return isAllowedMailto(url, value);
+    }
+    if (url.username !== "" || url.password !== "") return false;
+    if (url.protocol === "https:") return url.hostname !== "";
+    if (url.protocol === "http:") return isLoopbackHostname(url.hostname);
+    return false;
   }
 
   /**
@@ -716,6 +898,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
   }
 
   function activeView() {
+    if (ctx.errorTarget !== null && ctx.errorView && ctx.liveView(ctx.errorView)) {
+      return ctx.errorView;
+    }
     if (ctx.rootActive) return ctx.rootView ?? null;
     if (ctx.activeKey === ctx.LAUNCHER_KEY) return ctx.launcherView ?? null;
     const activeKey = ctx.activeKey;
@@ -752,6 +937,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const views = [];
     if (ctx.launcherView) views.push(ctx.launcherView);
     if (ctx.rootView) views.push(ctx.rootView);
+    if (ctx.errorView) views.push(ctx.errorView);
     for (const entry of ctx.spaces.values()) views.push(entry.view);
     if (ctx.pickerView) views.push(ctx.pickerView);
     return views;
@@ -767,6 +953,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
     ctx.launcherReturnKey = null;
+    clearLoadError();
     ctx.log("loading the Space chooser");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(launcherPageUrl(false));
@@ -799,6 +986,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
     ctx.launcherReturnKey = returnKey;
+    clearLoadError();
     ctx.log("loading the Space chooser at Remote Access settings");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(launcherPageUrl(true, returnKey));
@@ -843,6 +1031,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     ctx.launcherReturnKey = null;
     ctx.rootActive = true;
     ctx.activeKey = null;
+    clearLoadError();
     ctx.attach(ctx.rootView);
     ctx.applyWindowTitle();
     ctx.installMenu();
@@ -852,9 +1041,35 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       // The root client canonicalizes its login URL with history.replaceState
       // while the first document is still loading. Electron reports that
       // same-document navigation as an aborted load, not a failed root view.
-      if (/** @type {{ code?: string }} */ (error)?.code !== "ERR_ABORTED") throw error;
+      if (
+        /** @type {{ code?: string }} */ (error)?.code !== "ERR_ABORTED" &&
+        !rootLoadErrorShowing()
+      ) {
+        throw error;
+      }
     }
     ctx.maybeCapture();
+  }
+
+  /**
+   * Retries the active Space or deployment root whose load failed. Only the
+   * main process knows the failed address; the error page sends no target.
+   */
+  async function retryLoadError() {
+    const target = ctx.errorTarget;
+    if (!target) return false;
+    if (target.kind === "space") {
+      await ctx.showSpace(target.key);
+      return true;
+    }
+    if (target.kind === "root") {
+      const failedUrl = ctx.rootLoadError?.failedUrl;
+      const root = ctx.rootOrigin;
+      if (typeof root !== "string" || typeof failedUrl !== "string") return false;
+      await ctx.openRoot(root, failedUrl, ctx.rootReturnKey, { rememberRoot: false });
+      return true;
+    }
+    return false;
   }
 
   /** Consumes a validated root handoff in its Space, keeping the code out of the model.
@@ -1070,6 +1285,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     ctx.launcherReturnKey = null;
     const view = entry.view;
     if (!view) throw new Error("the Space view is unavailable");
+    clearLoadError();
     ctx.attach(view);
     // A hidden Space may have reached the root sign-in while another Space was
     // on screen. Returning to it moves that sign-in into the independent root
@@ -1086,7 +1302,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // A live view keeps the page it reached. Loading its address again would
     // revisit the invitation that page consumed, or drop what the User typed. A
     // Space whose last load failed is the exception: coming back is the retry.
-    if (fresh || !entry.online || handoff !== null) {
+    if (fresh || !entry.online || entry.loadError !== undefined || handoff !== null) {
       entry.loading = true;
       if (handoffRoot !== null) entry.handoffRoot = handoffRoot;
       const fragment = key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
@@ -1101,7 +1317,15 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         // view owns the rest of that navigation now. A Console handoff may still
         // be waiting on its topology probe before it can name the root view.
         if (entry.consoleProbe) await entry.consoleProbe;
-        if (!entry.rootRedirect) throw error;
+        if (entry.rootRedirect) {
+          delete entry.loadError;
+        } else if (loadErrorShowingFor(entry)) {
+          // The trusted error page now owns the window; returning here keeps
+          // callers from replacing it with the launcher.
+          return;
+        } else {
+          throw error;
+        }
       } finally {
         entry.loading = false;
         delete entry.handoffRoot;
@@ -1367,7 +1591,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     createView,
     createWindow,
     evictBeyondCap,
-    isExternalHttp,
+    isAllowedExternalLink,
     layout,
     liveView,
     navigationAllowed,
@@ -1382,6 +1606,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     removeView,
     returnToRootSpace,
     returnToRootSpaceAt,
+    retryLoadError,
     setOnline,
     settleEntry,
     showLauncher,

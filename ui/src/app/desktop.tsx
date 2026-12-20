@@ -2,7 +2,7 @@
 import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
-import DesktopLauncher from "@/pages/desktop-launcher";
+import DesktopLauncher, { LoadErrorView, loadErrorRequested } from "@/pages/desktop-launcher";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 
@@ -16,6 +16,7 @@ const requestedLocale = new URLSearchParams(window.location.search).get("locale"
 if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
   applyRequestedLocale(requestedLocale);
 }
+const Page = loadErrorRequested(window.location.search) ? LoadErrorView : DesktopLauncher;
 
 // The launcher renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.
@@ -26,6 +27,6 @@ if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
 void hydrateDesktopPreferences()
   .then(() => useCatalogs("core"))
   .then(
-    () => render(() => <DesktopLauncher />, root),
-    () => render(() => <DesktopLauncher />, root),
+    () => render(() => <Page />, root),
+    () => render(() => <Page />, root),
   );
