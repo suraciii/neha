@@ -2473,6 +2473,7 @@ const app = {
   "settings.notifications.muted.empty": "No individually muted objects yet.",
   "settings.notifications.muted.bot": "Bot",
   "settings.notifications.muted.board": "Board",
+  "settings.notifications.muted.group": "Group",
   "settings.notifications.muted.unmute": "Unmute",
   "settings.notifications.muted.scope": "Only me",
   "settings.invite.copy": "Copy invite link (outside the Space)",

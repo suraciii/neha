@@ -238,6 +238,7 @@ export default function ChannelsSection(props: {
           ? {
               title: t("settings.channels.scan.title"),
               backLabel: t("settings.channels.scan.close"),
+              subpageDepth: 1 as const,
             }
           : null,
     }),

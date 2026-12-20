@@ -65,6 +65,8 @@ export interface AccountSectionHead {
   title: string;
   backLabel: string;
   onBack: () => void;
+  /** One phone page above the Settings sections. */
+  subpageDepth?: 1 | 2;
 }
 
 export default function AccountSection(props: {
@@ -200,7 +202,7 @@ export default function AccountSection(props: {
         head(null);
         return;
       }
-      head({ title, backLabel, onBack: closePhone });
+      head({ title, backLabel, onBack: closePhone, subpageDepth: 1 });
     },
   );
   onCleanup(() => props.onHead?.(null));

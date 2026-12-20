@@ -192,6 +192,7 @@ export default function ModelSection(props: ModelSectionProps) {
         backLabel: t("settings.models.config.back"),
         onBack: closeConfig,
         backDisabled: props.busy,
+        subpageDepth: 1,
       };
     }
     if (!props.admin || adding()) return null;

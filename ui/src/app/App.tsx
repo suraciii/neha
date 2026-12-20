@@ -1763,6 +1763,7 @@ export default function App() {
                                 notificationBusy={notificationBusy}
                                 onNotificationMute={setNotificationMuted}
                                 boards={allBoards()}
+                                groups={chatState.groups}
                                 readInFlightMode={readInFlightMode}
                                 writeInFlightMode={writeInFlightMode}
                                 readApprovalMode={readApprovalMode}

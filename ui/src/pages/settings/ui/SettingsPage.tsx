@@ -11,6 +11,7 @@ import type {
   Bot,
   Commands,
   Computer,
+  Group,
   HostMe,
   InFlightMode,
   Model,
@@ -73,6 +74,7 @@ export interface SettingsPageProps {
   notificationBusy?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   boards?: BoardView[];
+  groups?: Group[];
   // The shell's guarded preference reader/writer; the Sending section uses
   // them so its answers obey the same arbitration as the startup read.
   readInFlightMode: () => Promise<void>;
@@ -417,6 +419,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         notificationBusy={props.notificationBusy}
         onNotificationMute={props.onNotificationMute}
         boards={props.boards}
+        groups={props.groups}
       />
     </Show>
   );
