@@ -93,6 +93,35 @@
     flex-direction: column;
   }
 
+  /* The email row pairs the address field with its verification send action.
+     A narrow phone stacks them so the address keeps its full width. */
+  .auth__email-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .auth__email-input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .auth__email-send {
+    flex: 0 0 auto;
+  }
+
+  @media (max-width: 360px) {
+    .auth__email-row {
+      flex-wrap: wrap;
+    }
+
+    .auth__email-input,
+    .auth__email-send {
+      flex: 1 1 100%;
+      width: 100%;
+    }
+  }
+
   /* External sign-in is one quiet group under the form's primary action: each
      provider is a full-width row with its mark at the start, and a long custom
      display name wraps inside the 440px card instead of overflowing it. */

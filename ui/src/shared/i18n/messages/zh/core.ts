@@ -121,6 +121,7 @@ const core: Record<CoreKey, string> = {
   "auth.totp.timeout": "登录已超时，请重新输入密码。",
   "auth.totp.title": "输入验证器中的动态码",
   "auth.verification.code": "验证码",
+  "auth.verification.hint": "创建账号前，请先获取邮箱验证码。",
   "auth.verification.invalid": "验证码不正确或已过期。",
   "auth.verification.resend": "重新发送验证码",
   "auth.verification.send": "发送验证码",

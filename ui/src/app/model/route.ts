@@ -182,6 +182,9 @@ export function createRoute(deps: RouteDeps) {
   // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
   // or the task boards.
   const [view, setView] = createSignal<ShellView>("chats");
+  // The surface a Board was opened from, so its Back returns there instead of
+  // always landing on the Boards list.
+  let boardReturnView: ShellView = "boards";
   // The Board the Board view shows. It is set when a Board opens, restored from
   // the phone's history entry, and cleared by any other surface.
   const [board, setBoard] = createSignal<string | null>(null);
@@ -289,6 +292,10 @@ export function createRoute(deps: RouteDeps) {
     } = {},
   ) {
     noteNavigation();
+    const source = view();
+    if (source !== "board") {
+      boardReturnView = source === "boards" || source === "all-tasks" ? source : "chats";
+    }
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setBoard(id);
     setBoardTask(options.focus?.task ?? null);
@@ -320,10 +327,14 @@ export function createRoute(deps: RouteDeps) {
   // archived list.
   function closeBoard() {
     noteNavigation();
+    if (isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
     setBoard(null);
     setBoardTask(null);
     setBoardFocus(null);
-    selectView("boards");
+    selectView(boardReturnView);
   }
 
   // Opens a Task's Thread inside the Board as its own phone history step, so
@@ -613,6 +624,7 @@ export function createRoute(deps: RouteDeps) {
     clearStrayPage();
     returnFocus = null;
     returnToOverview = false;
+    boardReturnView = "boards";
     setView("chats");
     setBoard(null);
     setBoardTask(null);
