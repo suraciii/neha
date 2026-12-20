@@ -12,9 +12,13 @@ import vm from "node:vm";
 
 const ANDROID = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = readFileSync(join(ANDROID, "www", "chooser.js"), "utf8");
+const errorSource = readFileSync(join(ANDROID, "www", "error.js"), "utf8");
+const chooserHtml = readFileSync(join(ANDROID, "www", "index.html"), "utf8");
+const errorHtml = readFileSync(join(ANDROID, "www", "error.html"), "utf8");
 
 function element(tag = "div") {
   const listeners = new Map();
+  const removedClasses = [];
   return {
     tag,
     hidden: false,
@@ -25,7 +29,15 @@ function element(tag = "div") {
     className: "",
     type: "",
     children: [],
-    classList: { add() {}, remove() {}, toggle() {} },
+    attributes: {},
+    removedClasses,
+    classList: {
+      add() {},
+      remove(name) {
+        removedClasses.push(name);
+      },
+      toggle() {},
+    },
     addEventListener(type, listener) {
       const entries = listeners.get(type) || [];
       entries.push(listener);
@@ -43,7 +55,9 @@ function element(tag = "div") {
     replaceChildren() {
       this.children = [];
     },
-    setAttribute() {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
     removeAttribute() {},
     remove() {},
     focus() {},
@@ -69,6 +83,7 @@ function openChooser(initialUpdate, options = {}) {
   const document = {
     hidden: false,
     body: element("body"),
+    documentElement: options.documentElement,
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, element(id));
       return elements.get(id);
@@ -104,7 +119,7 @@ function openChooser(initialUpdate, options = {}) {
     document,
     history: { replaceState() {} },
     location: { href: "https://localhost/index.html" },
-    navigator: { language: "en-US", languages: ["en-US"] },
+    navigator: options.locale || { language: "en-US", languages: ["en-US"] },
     URL,
     setInterval() {
       intervals.push("timer");
@@ -114,6 +129,7 @@ function openChooser(initialUpdate, options = {}) {
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "chooser.js" });
   return {
+    body: document.body,
     element(id) {
       return document.getElementById(id);
     },
@@ -136,6 +152,34 @@ function openChooser(initialUpdate, options = {}) {
     },
     back() {
       return sandbox.nehaChooserBack();
+    },
+  };
+}
+
+function openError(options = {}) {
+  const elements = new Map();
+  const document = {
+    body: element("body"),
+    documentElement: options.documentElement,
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, element(id));
+      return elements.get(id);
+    },
+    addEventListener() {},
+  };
+  const sandbox = {
+    console,
+    document,
+    navigator: options.locale || { language: "en-US", languages: ["en-US"] },
+  };
+  if (options.plugin) sandbox.Capacitor = { Plugins: { NehaSpace: options.plugin } };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(errorSource, sandbox, { filename: "error.js" });
+  return {
+    body: document.body,
+    element(id) {
+      return document.getElementById(id);
     },
   };
 }
@@ -389,4 +433,148 @@ test("a pending successful scan keeps the form busy while connecting", async () 
   assert.equal(chooser.element("submit").disabled, true);
   assert.equal(chooser.element("address").disabled, true);
   assert.equal(chooser.element("cancel").disabled, true);
+});
+
+test("the Chinese chooser localizes its static copy, feedback, and updates", async () => {
+  const documentElement = { lang: "" };
+  const idle = {
+    currentVersion: "2026.12.0",
+    channel: "stable",
+    status: "available",
+    supported: true,
+    availableVersion: "2026.12.2",
+    availableVersionCode: 202612002,
+    size: 8812544,
+    cached: false,
+  };
+  const zh = { language: "zh-CN", languages: ["zh-CN"] };
+  const chooser = openChooser(idle, { locale: zh, documentElement });
+  await settle();
+
+  assert.equal(documentElement.lang, "zh-CN");
+  assert.deepEqual(chooser.body.removedClasses, ["booting"]);
+  assert.equal(chooser.element("lede").textContent, "选择一个 Space。");
+  assert.equal(chooser.element("spaces-title").textContent, "已保存的 Space");
+  assert.equal(chooser.element("address-label").textContent, "Space 地址");
+  assert.equal(chooser.element("hint").textContent, "邀请链接或浏览器地址栏中就有这个地址。");
+  assert.equal(chooser.element("empty").textContent, "还没有保存的 Space。");
+  assert.equal(chooser.element("add").textContent, "添加另一个 Space");
+  assert.equal(chooser.element("scan").textContent, "扫码连接");
+  assert.equal(chooser.element("submit").textContent, "继续");
+  assert.equal(chooser.element("cancel").textContent, "取消");
+  assert.equal(chooser.element("update-beta-label").textContent, "接收 Beta 预览版");
+  assert.match(chooser.element("update-beta-hint").textContent, /不会降级/);
+  assert.equal(chooser.element("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
+
+  chooser.element("form").fire("submit", { preventDefault() {} });
+  assert.equal(chooser.element("error").textContent, "请输入你的 Space 地址。");
+
+  chooser.element("scan").fire("click");
+  await settle();
+  assert.equal(chooser.element("note").textContent, "已取消扫码。你仍可手动输入地址。");
+  assert.equal(chooser.element("error").hidden, true);
+});
+
+test("the Chinese chooser localizes saved Space actions and stays in Space wording", async () => {
+  const chooser = openChooser(undefined, {
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: {
+      origin: "https://a.example.com",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", active: true },
+        { origin: "https://b.example.com", label: "b.example.com" },
+      ],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+  });
+  await settle();
+
+  const [activeRow, idleRow] = chooser.element("spaces").children;
+  const activeNameLine = activeRow.children[0].children[0];
+  assert.equal(activeNameLine.children[0].textContent, "a.example.com");
+  assert.equal(activeNameLine.children[1].textContent, "当前");
+  const [open, remove] = activeRow.children[1].children;
+  assert.equal(open.textContent, "打开");
+  assert.equal(open.attributes["aria-label"], "打开 a.example.com");
+  assert.equal(remove.textContent, "移除");
+  assert.equal(remove.attributes["aria-label"], "移除并退出登录 a.example.com");
+
+  const [switchButton] = idleRow.children[1].children;
+  assert.equal(switchButton.textContent, "切换");
+  assert.equal(switchButton.attributes["aria-label"], "切换到 b.example.com");
+});
+
+test("the bundled pages carry the ids their localized scripts rewrite", () => {
+  assert.match(chooserHtml, /<body class="booting">/);
+  assert.match(errorHtml, /<body class="booting">/);
+  for (const id of [
+    "lede",
+    "spaces-title",
+    "address-label",
+    "hint",
+    "empty",
+    "add",
+    "scan",
+    "submit",
+    "cancel",
+    "update-action",
+    "update-beta-label",
+    "update-beta-hint",
+  ]) {
+    assert.match(chooserHtml, new RegExp(`id="${id}"`), `index.html has #${id}`);
+  }
+  for (const id of ["title", "detail", "retry", "choose"]) {
+    assert.match(errorHtml, new RegExp(`id="${id}"`), `error.html has #${id}`);
+  }
+});
+
+test("the error page follows the device language for its copy and actions", async () => {
+  const english = openError();
+  assert.deepEqual(english.body.removedClasses, ["booting"]);
+  assert.equal(english.element("title").textContent, "This Space cannot be reached.");
+  assert.equal(english.element("detail").textContent, "Check the connection and try again.");
+  assert.equal(english.element("retry").textContent, "Try again");
+  assert.equal(english.element("choose").textContent, "Change Space");
+  english.element("retry").fire("click");
+  await settle();
+  assert.equal(english.element("error").textContent, "Open this screen in the Neha app to retry.");
+  english.element("choose").fire("click");
+  await settle();
+  assert.equal(
+    english.element("error").textContent,
+    "Open this screen in the Neha app to change the Space.",
+  );
+
+  const documentElement = { lang: "" };
+  const chinese = openError({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    documentElement,
+  });
+  assert.equal(documentElement.lang, "zh-CN");
+  assert.equal(chinese.element("title").textContent, "无法连接这个 Space。");
+  assert.equal(chinese.element("detail").textContent, "请检查网络连接后重试。");
+  assert.equal(chinese.element("retry").textContent, "重试");
+  assert.equal(chinese.element("choose").textContent, "切换 Space");
+  chinese.element("retry").fire("click");
+  await settle();
+  assert.equal(chinese.element("error").textContent, "请在 Neha 应用中打开此页面以重试。");
+});
+
+test("the error page restores its localized retry action after a failed retry", async () => {
+  const chinese = openError({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    plugin: {
+      retry: async () => {
+        throw new Error("");
+      },
+    },
+  });
+  chinese.element("retry").fire("click");
+  assert.equal(chinese.element("retry").disabled, true);
+  assert.equal(chinese.element("retry").textContent, "正在重试…");
+  await settle();
+  assert.equal(chinese.element("retry").disabled, false);
+  assert.equal(chinese.element("retry").textContent, "重试");
+  assert.equal(chinese.element("error").textContent, "仍然无法连接这个 Space。");
 });

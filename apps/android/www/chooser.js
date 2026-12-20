@@ -18,8 +18,6 @@
   const updateAction = document.getElementById("update-action");
   const updateChannel = document.getElementById("update-channel");
   const updateBeta = document.getElementById("update-beta");
-  const updateBetaLabel = document.getElementById("update-beta-label");
-  const updateBetaHint = document.getElementById("update-beta-hint");
   const rows = new Map();
 
   let savedSpaces = [];
@@ -31,8 +29,48 @@
   let scanning = false;
   const chinese = navigator.languages?.[0] || navigator.language || "en";
   const isChinese = chinese.toLowerCase().startsWith("zh");
-  const updateCopy = isChinese
+  const copy = isChinese
     ? {
+        lede: "选择一个 Space。",
+        spacesTitle: "已保存的 Space",
+        empty: "还没有保存的 Space。",
+        add: "添加另一个 Space",
+        addressLabel: "Space 地址",
+        hint: "邀请链接或浏览器地址栏中就有这个地址。",
+        scan: "扫码连接",
+        scanning: "正在打开相机…",
+        scanCancelled: "已取消扫码。你仍可手动输入地址。",
+        scanFailed: "无法读取二维码。你仍可手动输入地址。",
+        submit: "继续",
+        connecting: "正在连接…",
+        cancel: "取消",
+        spaceLimitReached: "已达到 Space 数量上限",
+        spaceLimitHint: (limit) => `最多可保存 ${limit} 个 Space。`,
+        active: "当前",
+        open: "打开",
+        switch: "切换",
+        openLabel: (label) => `打开 ${label}`,
+        switchLabel: (label) => `切换到 ${label}`,
+        remove: "移除",
+        removeLabel: (label) => `移除并退出登录 ${label}`,
+        opening: "正在打开…",
+        confirmRemoveLabel: (label) => `确认移除并退出登录 ${label}`,
+        confirmRemoveText: (label) =>
+          `从 Neha 移除 ${label}？当该 Space 响应时，这会让此设备退出登录。这不会离开或删除该 Space。`,
+        removing: "正在移除…",
+        logoutUnconfirmed: "已从此设备移除，但无法确认退出登录。",
+        refreshFailed: "Space 已移除，但无法刷新已保存的列表。",
+        loadFailed: "无法加载已保存的 Space。你仍然可以添加一个 Space。",
+        loginFallback: "请在 Neha 应用中打开此页面以加载你的 Space。",
+        switchFallback: "请在 Neha 应用中打开此页面以切换 Space。",
+        openFailed: "无法打开那个 Space。",
+        removeFallback: "请在 Neha 应用中打开此页面以移除 Space。",
+        removeFailed: "无法移除那个 Space。",
+        scanFallback: "请在 Neha 应用中打开此页面以扫描二维码。",
+        emptyAddress: "请输入你的 Space 地址。",
+        connectFallback: "请在 Neha 应用中打开此页面以连接。",
+        connectFailed: "该地址不是 Space。",
+        webOnlyNote: "此页面在 Neha 应用内运行。",
         check: "检查更新",
         checking: "正在检查更新…",
         downloading: "正在下载…",
@@ -45,6 +83,46 @@
           "Beta 版只会在你点按更新后安装。关闭后会在下一个正式版回到 Stable 通道，不会降级。",
       }
     : {
+        lede: "Choose a Space.",
+        spacesTitle: "Saved Spaces",
+        empty: "No saved Spaces yet.",
+        add: "Add another",
+        addressLabel: "Space address",
+        hint: "The invitation link or your browser's address bar holds it.",
+        scan: "Scan QR code",
+        scanning: "Opening camera…",
+        scanCancelled: "Scan cancelled. You can still type the address.",
+        scanFailed: "That QR code could not be read. You can still type the address.",
+        submit: "Continue",
+        connecting: "Connecting…",
+        cancel: "Cancel",
+        spaceLimitReached: "Space limit reached",
+        spaceLimitHint: (limit) => `You can save up to ${limit} Spaces.`,
+        active: "Active",
+        open: "Open",
+        switch: "Switch",
+        openLabel: (label) => `Open ${label}`,
+        switchLabel: (label) => `Switch to ${label}`,
+        remove: "Remove",
+        removeLabel: (label) => `Remove and sign out ${label}`,
+        opening: "Opening…",
+        confirmRemoveLabel: (label) => `Confirm removing and signing out ${label}`,
+        confirmRemoveText: (label) =>
+          `Remove ${label} from Neha? This signs this device out when the Space answers. It does not leave or delete the Space.`,
+        removing: "Removing…",
+        logoutUnconfirmed: "Removed from this device, but sign-out could not be confirmed.",
+        refreshFailed: "Space removed, but the saved list could not be refreshed.",
+        loadFailed: "Saved Spaces could not be loaded. You can still add a Space.",
+        loginFallback: "Open this screen in the Neha app to load your Spaces.",
+        switchFallback: "Open this screen in the Neha app to switch Spaces.",
+        openFailed: "That Space could not be opened.",
+        removeFallback: "Open this screen in the Neha app to remove a Space.",
+        removeFailed: "That Space could not be removed.",
+        scanFallback: "Open this screen in the Neha app to scan a QR code.",
+        emptyAddress: "Enter the address of your Space.",
+        connectFallback: "Open this screen in the Neha app to connect.",
+        connectFailed: "That address is not a Space.",
+        webOnlyNote: "This screen runs inside the Neha app.",
         check: "Check for updates",
         checking: "Checking for updates…",
         downloading: "Downloading…",
@@ -57,23 +135,26 @@
           "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
       };
 
-  const scanCopy = isChinese
-    ? {
-        scan: "扫码连接",
-        scanning: "正在打开相机…",
-        cancelled: "已取消扫码。你仍可手动输入地址。",
-        failed: "无法读取二维码。你仍可手动输入地址。",
-      }
-    : {
-        scan: "Scan QR code",
-        scanning: "Opening camera…",
-        cancelled: "Scan cancelled. You can still type the address.",
-        failed: "That QR code could not be read. You can still type the address.",
-      };
+  function writeText(id, text) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = text;
+  }
 
-  updateBetaLabel.textContent = updateCopy.beta;
-  updateBetaHint.textContent = updateCopy.betaHint;
-  scan.textContent = scanCopy.scan;
+  // Write every static string before the page leaves its booting state so the
+  // English markup in the HTML never flashes in front of a Chinese reader.
+  writeText("lede", copy.lede);
+  writeText("spaces-title", copy.spacesTitle);
+  writeText("address-label", copy.addressLabel);
+  writeText("hint", copy.hint);
+  writeText("submit", copy.submit);
+  writeText("cancel", copy.cancel);
+  writeText("empty", copy.empty);
+  writeText("add", copy.add);
+  writeText("scan", copy.scan);
+  writeText("update-action", copy.check);
+  writeText("update-beta-label", copy.beta);
+  writeText("update-beta-hint", copy.betaHint);
+  if (document.documentElement) document.documentElement.lang = isChinese ? "zh-CN" : "en";
 
   const nativePlugin = () => window.Capacitor?.Plugins?.NehaSpace || null;
 
@@ -140,7 +221,7 @@
     scan.disabled = busy;
     cancel.disabled = busy;
     input.disabled = busy;
-    submit.textContent = busy ? "Connecting…" : "Continue";
+    submit.textContent = busy ? copy.connecting : copy.submit;
     form.setAttribute("aria-busy", String(busy));
     updateAddButton();
   }
@@ -163,8 +244,8 @@
   function updateAddButton() {
     const full = savedSpaces.length >= spaceLimit;
     add.disabled = full || submit.disabled;
-    add.textContent = full ? "Space limit reached" : "Add another";
-    add.title = full ? `You can save up to ${spaceLimit} Spaces.` : "";
+    add.textContent = full ? copy.spaceLimitReached : copy.add;
+    add.title = full ? copy.spaceLimitHint(spaceLimit) : "";
   }
 
   function control(label, className, onClick) {
@@ -215,8 +296,8 @@
       row.className = "space-row";
       if (space.active) row.setAttribute("aria-current", "true");
 
-      const copy = document.createElement("div");
-      copy.className = "space-copy";
+      const description = document.createElement("div");
+      description.className = "space-copy";
       const nameLine = document.createElement("div");
       nameLine.className = "space-name-line";
       const name = document.createElement("span");
@@ -226,28 +307,31 @@
       if (space.active) {
         const active = document.createElement("span");
         active.className = "active-mark";
-        active.textContent = "Active";
+        active.textContent = copy.active;
         nameLine.append(active);
       }
-      copy.append(nameLine);
+      description.append(nameLine);
 
       const actions = document.createElement("div");
       actions.className = "space-actions";
       const open = control(
-        space.active ? "Open" : "Switch",
+        space.active ? copy.open : copy.switch,
         "quiet row-action switch-action",
         () => {
           void switchTo(space);
         },
       );
-      open.setAttribute("aria-label", `${space.active ? "Open" : "Switch to"} ${space.label}`);
-      const remove = control("Remove", "quiet row-action remove-action", () => {
+      open.setAttribute(
+        "aria-label",
+        space.active ? copy.openLabel(space.label) : copy.switchLabel(space.label),
+      );
+      const remove = control(copy.remove, "quiet row-action remove-action", () => {
         armRemove(space, row, remove);
       });
-      remove.setAttribute("aria-label", `Remove and sign out ${space.label}`);
+      remove.setAttribute("aria-label", copy.removeLabel(space.label));
       actions.append(open, remove);
 
-      row.append(copy, actions);
+      row.append(description, actions);
       spaces.append(row);
       rows.set(space.origin, row);
     }
@@ -289,7 +373,7 @@
 
   async function refresh() {
     const bridge = plugin();
-    if (!bridge) throw new Error("Open this screen in the Neha app to load your Spaces.");
+    if (!bridge) throw new Error(copy.loginFallback);
     applyState(await bridge.state());
   }
 
@@ -311,21 +395,21 @@
     updateVersion.textContent = `Neha v${update.currentVersion}`;
     updateBeta.checked = update.receiveBeta === true;
     updateBeta.disabled = updateBusy || !update.supported;
-    let label = updateCopy.check;
+    let label = copy.check;
     let disabled = updateBusy;
     if (update.status === "checking") {
-      label = updateCopy.checking;
+      label = copy.checking;
       disabled = true;
     } else if (update.status === "downloading" || update.status === "verifying") {
-      label = updateCopy.downloading;
+      label = copy.downloading;
       disabled = true;
     } else if (update.status === "installing" || update.status === "permission_required") {
-      label = updateCopy.installing;
+      label = copy.installing;
       disabled = true;
     } else if (update.cached && update.availableVersion) {
-      label = updateCopy.install(update.availableVersion);
+      label = copy.install(update.availableVersion);
     } else if (update.availableVersion) {
-      label = updateCopy.available(update.availableVersion, formattedSize(update.size));
+      label = copy.available(update.availableVersion, formattedSize(update.size));
     }
     updateAction.textContent = label;
     updateAction.disabled = disabled;
@@ -367,7 +451,7 @@
       try {
         await bridge.startUpdate();
       } catch {
-        showError(updateCopy.failed);
+        showError(copy.failed);
         return;
       }
       // The native dialog owns the next steps; this keeps the footer in step
@@ -380,7 +464,7 @@
     try {
       update = await bridge.checkUpdate();
     } catch {
-      showError(updateCopy.failed);
+      showError(copy.failed);
     } finally {
       updateBusy = false;
       renderUpdate();
@@ -400,7 +484,7 @@
       update = await bridge.setReceiveBeta({ enabled });
     } catch {
       updateBeta.checked = !enabled;
-      showError(updateCopy.failed);
+      showError(copy.failed);
     } finally {
       updateBusy = false;
       renderUpdate();
@@ -411,19 +495,19 @@
     clearError();
     const bridge = plugin();
     if (!bridge) {
-      showError("Open this screen in the Neha app to switch Spaces.");
+      showError(copy.switchFallback);
       return;
     }
     const row = rows.get(space.origin);
     if (!row) return;
     setRowBusy(row, true);
-    row.querySelector(".switch-action").textContent = "Opening…";
+    row.querySelector(".switch-action").textContent = copy.opening;
     try {
       await bridge.switch({ origin: space.origin });
     } catch (reason) {
       renderSpaces();
       focusAction(space.origin, ".switch-action");
-      showError(message(reason, "That Space could not be opened."));
+      showError(message(reason, copy.openFailed));
     }
   }
 
@@ -436,16 +520,16 @@
     const panel = document.createElement("div");
     panel.className = "confirm";
     panel.setAttribute("role", "group");
-    panel.setAttribute("aria-label", `Confirm removing and signing out ${space.label}`);
+    panel.setAttribute("aria-label", copy.confirmRemoveLabel(space.label));
     const text = document.createElement("p");
-    text.textContent = `Remove ${space.label} from Neha? This signs this device out when the Space answers. It does not leave or delete the Space.`;
+    text.textContent = copy.confirmRemoveText(space.label);
     const buttons = document.createElement("div");
     buttons.className = "confirm-actions";
-    const cancelButton = control("Cancel", "quiet row-action", () => cancelConfirmation());
-    const confirmButton = control("Remove", "quiet row-action danger", () => {
+    const cancelButton = control(copy.cancel, "quiet row-action", () => cancelConfirmation());
+    const confirmButton = control(copy.remove, "quiet row-action danger", () => {
       void forgetSpace(space, row);
     });
-    confirmButton.setAttribute("aria-label", `Remove and sign out ${space.label}`);
+    confirmButton.setAttribute("aria-label", copy.removeLabel(space.label));
     buttons.append(cancelButton, confirmButton);
     panel.append(text, buttons);
     row.append(panel);
@@ -466,12 +550,12 @@
     clearError();
     const bridge = plugin();
     if (!bridge) {
-      showError("Open this screen in the Neha app to remove a Space.");
+      showError(copy.removeFallback);
       return;
     }
     setRowBusy(row, true);
     const confirmButton = row.querySelector(".confirm .danger");
-    if (confirmButton) confirmButton.textContent = "Removing…";
+    if (confirmButton) confirmButton.textContent = copy.removing;
     let logoutConfirmed = true;
     try {
       const result = await bridge.forget({ origin: space.origin });
@@ -479,7 +563,7 @@
     } catch (reason) {
       renderSpaces();
       focusAction(space.origin, ".remove-action");
-      showError(message(reason, "That Space could not be removed."));
+      showError(message(reason, copy.removeFailed));
       return;
     }
     // Forgetting the active Space makes the native shell reload this page.
@@ -495,9 +579,9 @@
     if (refreshed) clearError();
     add.focus();
     if (!logoutConfirmed) {
-      showError("Removed from this device, but sign-out could not be confirmed.");
+      showError(copy.logoutUnconfirmed);
     } else if (!refreshed) {
-      showError("Space removed, but the saved list could not be refreshed.");
+      showError(copy.refreshFailed);
     }
   }
 
@@ -517,7 +601,7 @@
     if (!bridge) {
       showForm(false);
       empty.hidden = true;
-      showNote("This screen runs inside the Neha app.");
+      showNote(copy.webOnlyNote);
       document.body.classList.remove("booting");
       return;
     }
@@ -525,12 +609,12 @@
     try {
       await refresh();
       if (notice === "logout-unconfirmed") {
-        showError("Removed from this device, but sign-out could not be confirmed.");
+        showError(copy.logoutUnconfirmed);
       }
     } catch {
       showForm(false);
       empty.hidden = true;
-      showError("Saved Spaces could not be loaded. You can still add a Space.");
+      showError(copy.loadFailed);
     }
     void refreshUpdate();
     document.body.classList.remove("booting");
@@ -542,11 +626,11 @@
     hideNote();
     const bridge = plugin();
     if (!bridge) {
-      showError("Open this screen in the Neha app to scan a QR code.", true);
+      showError(copy.scanFallback, true);
       return;
     }
     setScanLock(true);
-    scan.textContent = scanCopy.scanning;
+    scan.textContent = copy.scanning;
     let connected = false;
     try {
       const result = await bridge.scanQr();
@@ -560,16 +644,16 @@
           connected = true;
         } catch (reason) {
           setFormBusy(false);
-          showError(message(reason, scanCopy.failed), true);
+          showError(message(reason, copy.scanFailed), true);
           input.focus();
         }
       } else if (result?.cancelled) {
-        showNote(scanCopy.cancelled);
+        showNote(copy.scanCancelled);
       } else {
-        showError(scanCopy.failed);
+        showError(copy.scanFailed);
       }
     } catch (reason) {
-      const text = message(reason, scanCopy.failed);
+      const text = message(reason, copy.scanFailed);
       if (reason && reason.code === "CAMERA_PERMISSION_DENIED") {
         // Manual entry stays untouched; the note explains the refusal.
         showNote(text);
@@ -577,7 +661,7 @@
         showError(text);
       }
     } finally {
-      scan.textContent = scanCopy.scan;
+      scan.textContent = copy.scan;
       if (connected) {
         scanning = false;
       } else {
@@ -593,13 +677,13 @@
     hideNote();
     const address = input.value.trim();
     if (!address) {
-      showError("Enter the address of your Space.", true);
+      showError(copy.emptyAddress, true);
       input.focus();
       return;
     }
     const bridge = plugin();
     if (!bridge) {
-      showError("Open this screen in the Neha app to connect.", true);
+      showError(copy.connectFallback, true);
       return;
     }
     setFormBusy(true);
@@ -607,7 +691,7 @@
       await bridge.connect({ address });
     } catch (reason) {
       setFormBusy(false);
-      showError(message(reason, "That address is not a Space."), true);
+      showError(message(reason, copy.connectFailed), true);
       input.focus();
     }
   });
