@@ -66,7 +66,7 @@ pub enum ColdReadError {
     #[error(transparent)]
     Store(#[from] StoreError),
     /// This reader has no projection rows to serve a cold read.
-    #[error("this record reader does not support preloads")]
+    #[error("this record reader does not support cold reads")]
     Unsupported,
     /// The projection marker does not certify the File-scope table.
     ///
@@ -803,11 +803,11 @@ impl ColdReadBatch {
     /// Builds a zero-SQL batch for a request that needs no projection reads.
     pub fn empty_for_request(watermark: Seq, request: ColdReadRequest) -> Self {
         let mut cold = ColdSnapshot::new(watermark);
-        cold.messages = MessageLog::preloaded(
+        cold.messages = MessageLog::from_cold_read(
             std::iter::empty::<MessageView>(),
             request.message_cursors.iter().copied(),
         );
-        cold.files = FileLog::preloaded(
+        cold.files = FileLog::from_cold_read(
             std::iter::empty::<FileView>(),
             std::iter::empty::<(Id, Seq)>(),
         );
@@ -875,14 +875,14 @@ impl ColdReadBatch {
         self
     }
 
-    /// Attaches preloaded terminal Runs.
+    /// Attaches cold-read terminal Runs.
     #[must_use]
     pub fn with_runs(mut self, runs: HashMap<Id, RunView>) -> Self {
         self.cold.terminal_runs = runs;
         self
     }
 
-    /// Attaches preloaded historical Questions.
+    /// Attaches cold-read historical Questions.
     #[must_use]
     pub fn with_questions(mut self, questions: HashMap<Id, QuestionView>) -> Self {
         self.cold.questions = questions;
@@ -1080,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_board_preloads_its_complete_file_scope() {
+    fn deleting_a_board_cold_reads_its_complete_file_scope() {
         let board = Id::new();
         let deletion = draft(
             EventKind::BoardDeleted,
@@ -1315,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_answered_still_preloads_by_call_when_another_request_for_same_run_is_in_batch() {
+    fn vault_answered_still_cold_reads_by_call_when_another_request_for_same_run_is_in_batch() {
         let state = State::default();
         let (run, chat, bot, owner, req2) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
         let drafts = vec![
@@ -1366,18 +1366,18 @@ mod tests {
             request
                 .sql_vault_requests_by_call
                 .contains(&(run, 1, "c1".to_owned())),
-            "VaultAnswered for earlier-batch call c1 must still preload from SQL even when sibling c2 was requested in this batch"
+            "VaultAnswered for earlier-batch call c1 must still cold-read from SQL even when sibling c2 was requested in this batch"
         );
         assert!(
             !request
                 .sql_vault_requests_by_call
                 .contains(&(run, 1, "c2".to_owned())),
-            "VaultAnswered for in-batch call c2 needs no SQL preload"
+            "VaultAnswered for in-batch call c2 needs no SQL cold read"
         );
     }
 
     #[test]
-    fn bot_deletion_preloads_its_pages_and_user_removal_its_owned_pages() {
+    fn bot_deletion_cold_reads_its_pages_and_user_removal_its_owned_pages() {
         let state = State::default();
         let bot = Id::new();
         let user = Id::new();
@@ -1461,7 +1461,7 @@ mod tests {
         for id in [created, need_a, need_b, updated, completed] {
             assert!(
                 request.sql_tasks.contains(&id),
-                "the SQL Task preload names {id}"
+                "the SQL Task cold read names {id}"
             );
         }
         assert!(request.chase_task_needs_transitive.contains(&need_a));

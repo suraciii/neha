@@ -474,7 +474,7 @@ where
 
 /// Reads the Message a compaction boundary must end at.
 ///
-/// The projection snapshot carries the cursor rows preloaded for the batch;
+/// The projection snapshot carries the cursor rows cold-read for the batch;
 /// the cold store answers from the snapshot and any same-batch Message when
 /// the snapshot has nothing to show.
 fn compaction_boundary_message<C: ColdAccess>(

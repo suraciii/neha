@@ -692,7 +692,7 @@ where
     /// change in this overlay.
     ///
     /// A partial base State may omit a Hot-resident entity a projection
-    /// preload still names as live; that absence is not a removal.
+    /// cold read still names as live; that absence is not a removal.
     pub fn is_untouched_absent(&self, key: &K) -> bool {
         !self.base.contains_key(key) && !self.changes.contains_key(key)
     }

@@ -2099,7 +2099,7 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
     let complete = Id::new();
     let incomplete = Id::new();
     let partial = ColdSnapshot {
-        files: FileLog::preloaded(
+        files: FileLog::from_cold_read(
             [
                 history_file(Id::new(), complete, 1),
                 history_file(Id::new(), incomplete, 2),
@@ -2703,7 +2703,7 @@ fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
     let mut scanned = 0usize;
     for root in [
         manifest_dir.join("src"),
-        workspace.join("crates/neha-record-sql/src/store"),
+        workspace.join("crates/neha-record-sql/src"),
     ] {
         for path in rust_sources(&root) {
             if std::fs::canonicalize(&path).expect("source path") == this_file {
@@ -2720,7 +2720,7 @@ fn hot_state_holds_no_cold_collections_and_no_post_commit_eviction_remains() {
         }
     }
     assert!(
-        scanned >= 20,
+        scanned >= 100,
         "the cold-history guard must scan the whole source trees, scanned {scanned}"
     );
 }
@@ -2764,7 +2764,11 @@ fn hot_overlay_has_no_dead_code_allow_or_read_set_overlay_path() {
         !access_source.contains(concat!("ReadEntity::", "Run")),
         "Hot Runs are no longer read-set keys; terminal Runs use `TerminalRun`"
     );
-    let cold_source = include_str!("../cold.rs");
+    let cold_source =
+        rust_sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state/cold"))
+            .into_iter()
+            .map(|path| std::fs::read_to_string(&path).expect("cold module source is UTF-8"))
+            .collect::<String>();
     assert!(
         cold_source.contains("ReadEntity::TerminalRun")
             && cold_source.contains("ReadEntity::Question"),

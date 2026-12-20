@@ -741,7 +741,7 @@ projection_row!(
 ///
 /// `files` keeps a single row per File ID for the download path, while a
 /// File ID may legitimately exist in several Conversations. This row is keyed
-/// by both, so a preload restores the exact FileView one Conversation holds.
+/// by both, so a cold read restores the exact FileView one Conversation holds.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FileScopeRow {
     pub chat_id: String,

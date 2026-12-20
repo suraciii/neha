@@ -216,7 +216,7 @@ fn a_partial_message_cursor_read_reports_not_loaded_with_the_existing_wording() 
     let chat = Id::new();
     let message = message_view(Id::new(), chat, None, seq(4), "hello");
     let snapshot = ColdSnapshot {
-        messages: MessageLog::preloaded([], []),
+        messages: MessageLog::from_cold_read([], []),
         ..ColdSnapshot::new(seq(4))
     };
     let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
@@ -232,18 +232,18 @@ fn a_partial_message_cursor_read_reports_not_loaded_with_the_existing_wording() 
     );
 
     let loaded = ColdSnapshot {
-        messages: MessageLog::preloaded([message.clone()], []),
+        messages: MessageLog::from_cold_read([message.clone()], []),
         ..ColdSnapshot::new(seq(4))
     };
     let cold = ColdStore::from_snapshot(loaded, ReadSet::all());
     assert_eq!(
         cold.message_at(chat, seq(4)),
         Err(HistoryError::NotLoaded(chat, seq(4))),
-        "a present entity still needs its cursor preloaded"
+        "a present entity still needs its cursor in the cold read"
     );
 
     let complete = ColdSnapshot {
-        messages: MessageLog::preloaded([message], [(chat, seq(4))]),
+        messages: MessageLog::from_cold_read([message], [(chat, seq(4))]),
         ..ColdSnapshot::new(seq(4))
     };
     let cold = ColdStore::from_snapshot(complete, ReadSet::all());

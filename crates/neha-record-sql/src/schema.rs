@@ -208,7 +208,7 @@ pub const V58_TABLES: [&str; 1] = ["library_pins"];
 
 /// The projection table added by the additive schema 38 expansion.
 ///
-/// `file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
+/// `file_scopes` keys a File by `(chat_id, file_id)`, so a cold read can
 /// restore the exact FileView one Conversation holds. The legacy `files`
 /// keeps its single row per File ID for the download path.
 /// The former `proj_message_cursors` table was retired in schema 51 (Phase B).

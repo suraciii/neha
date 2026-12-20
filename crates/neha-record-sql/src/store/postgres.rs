@@ -1058,15 +1058,15 @@ impl PostgresStore {
                 continue;
             }
             let next = events.last().expect("nonempty event page").seq;
-            let preload_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-            let preload = if preload_req.needs_cold_read() {
+            let cold_read_req = ColdReadRequest::for_events(&state, applied_seq, &events);
+            let cold_read = if cold_read_req.needs_cold_read() {
                 let mut read_tx =
                     ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
-                let batch = reads::read_cold_unchecked(&mut read_tx.exec(), preload_req).await?;
+                let batch = reads::read_cold_unchecked(&mut read_tx.exec(), cold_read_req).await?;
                 read_tx.commit().await?;
                 batch
             } else {
-                ColdReadBatch::empty_for_request(applied_seq, preload_req)
+                ColdReadBatch::empty_for_request(applied_seq, cold_read_req)
             };
             let plan = CommitPlan::build_replay_with_cold_read(
                 &state,
@@ -1074,7 +1074,7 @@ impl PostgresStore {
                 events,
                 &wakeup,
                 Timestamp::now(),
-                Some(preload),
+                Some(cold_read),
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;

@@ -265,7 +265,7 @@ where
         .collect::<HashSet<_>>();
     // The reducer removes every Run whose Bot is the deleted Bot or whose Chat
     // the deletion removes. State that scope with the same predicate the
-    // projection and entity writers use (#657), so a preload can name the Runs
+    // projection and entity writers use (#657), so a cold read can name the Runs
     // without scanning the resident Run history.
     let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
     scope_chats.sort_unstable();
@@ -273,16 +273,16 @@ where
         bot: data.bot,
         chats: scope_chats,
     };
-    let preloaded_runs = match cold.cascaded_run_ids() {
-        Some(preloaded) => Some(
-            preloaded
+    let cold_read_runs = match cold.cascaded_run_ids() {
+        Some(cold_read) => Some(
+            cold_read
                 .get(&scope)
-                .ok_or("the preload omitted the Run scope of a Bot deletion")?
+                .ok_or("the cold read omitted the Run scope of a Bot deletion")?
                 .clone(),
         ),
         None => None,
     };
-    // A preloaded batch may not walk the resident Run history, so the
+    // A cold-read batch may not walk the resident Run history, so the
     // projection names the Bot's own still-active Runs. A Run the deletion
     // would remove while it is still live therefore refuses the cascade,
     // unless an earlier event in this batch already ended or removed it. The
@@ -292,14 +292,14 @@ where
             let active = cold
                 .cascaded_active_run_ids()
                 .and_then(|scopes| scopes.get(&scope))
-                .ok_or("the preload omitted the active Runs of a Bot deletion")?;
+                .ok_or("the cold read omitted the active Runs of a Bot deletion")?;
             let mut blocked = false;
             for run in active {
                 // The projection named this Run as active when the batch
                 // began. An earlier event in the same batch may have ended or
                 // removed it, so the overlay decides: a terminal view or a
                 // removed Run no longer blocks, and a Run the partial State
-                // does not carry still counts because the preload proved it.
+                // does not carry still counts because the cold read proved it.
                 let still_active = match state.run(run) {
                     Some(view) => view.status.is_active(),
                     None => state.run_absent_without_removal(run),
@@ -321,8 +321,8 @@ where
     if active {
         return Err("a deleted Bot cannot still have active Runs".to_owned());
     }
-    let typed_runs = preloaded_runs.is_some();
-    let removed_runs = match preloaded_runs {
+    let typed_runs = cold_read_runs.is_some();
+    let removed_runs = match cold_read_runs {
         Some(runs) => runs,
         None => state
             .runs_entries()

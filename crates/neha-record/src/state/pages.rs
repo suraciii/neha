@@ -1306,7 +1306,7 @@ mod acl_tests {
         assert_eq!(
             apply_event(&mut State::default(), &mut cold, &renamed),
             Err(format!("reducer read set omitted Pages {page:?}")),
-            "a reducer Page read outside the preload read set reports NotLoaded"
+            "a reducer Page read outside the cold read set reports NotLoaded"
         );
     }
 

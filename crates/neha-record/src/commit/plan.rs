@@ -218,9 +218,18 @@ impl CommitPlan {
         events: Vec<Event>,
         wakeup: &WakeupState,
         now: Timestamp,
-        preload: Option<ColdReadBatch>,
+        cold_read: Option<ColdReadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, None)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            cold_read,
+            None,
+        )
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -237,7 +246,7 @@ impl CommitPlan {
         events: Vec<Event>,
         wakeup: &WakeupState,
         now: Timestamp,
-        preload: Option<ColdReadBatch>,
+        cold_read: Option<ColdReadBatch>,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -246,7 +255,7 @@ impl CommitPlan {
             wakeup,
             now,
             false,
-            preload,
+            cold_read,
             None,
         )
     }
@@ -259,7 +268,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
         replay: bool,
-        preload: Option<ColdReadBatch>,
+        cold_read: Option<ColdReadBatch>,
         snapshot: Option<ColdSnapshot>,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
@@ -297,7 +306,7 @@ impl CommitPlan {
             }
         }
 
-        let preloaded = match preload {
+        let cold_read_batch = match cold_read {
             Some(batch) => {
                 // A stale snapshot is refused on every base. Comparing only the
                 // observed watermark would let a request built at seq 5 be
@@ -306,33 +315,33 @@ impl CommitPlan {
                 if batch.stale || batch.watermark != expected_seq {
                     return Err(CommitPlanError::StaleColdRead {
                         expected: expected_seq,
-                        preloaded: batch.watermark,
+                        cold_read: batch.watermark,
                     });
                 }
                 Some(batch)
             }
             None => None,
         };
-        let cold_snapshot = match preloaded.as_ref() {
+        let cold_snapshot = match cold_read_batch.as_ref() {
             Some(batch) => Some(batch.cold.clone()),
             None => snapshot,
         };
-        if preloaded.is_none()
+        if cold_read_batch.is_none()
             && let Some(snapshot) = &cold_snapshot
             && snapshot.watermark != expected_seq
         {
             return Err(CommitPlanError::StaleColdRead {
                 expected: expected_seq,
-                preloaded: snapshot.watermark,
+                cold_read: snapshot.watermark,
             });
         }
         let mut overlay = OverlayState::new(base);
-        let read_set = preloaded
+        let read_set = cold_read_batch
             .as_ref()
             .map(|batch| batch.read_set.clone())
             .unwrap_or_else(ReadSet::all);
-        let mut cold = match (preloaded.is_some(), cold_snapshot) {
-            (true, Some(snapshot)) => ColdStore::from_preloaded_snapshot(snapshot, read_set),
+        let mut cold = match (cold_read_batch.is_some(), cold_snapshot) {
+            (true, Some(snapshot)) => ColdStore::from_cold_read_snapshot(snapshot, read_set),
             (false, Some(snapshot)) => ColdStore::from_snapshot(snapshot, read_set),
             (_, None) => ColdStore::complete(),
         };
@@ -811,12 +820,12 @@ pub enum CommitPlanError {
         actual: Seq,
     },
     /// The cold-read projection snapshot is not at the plan's base sequence.
-    #[error("the preload is at sequence {preloaded}, but the plan expects {expected}")]
+    #[error("the cold read is at sequence {cold_read}, but the plan expects {expected}")]
     StaleColdRead {
         /// The base sequence the plan validated.
         expected: Seq,
         /// The cursor the cold-read projection snapshot carried.
-        preloaded: Seq,
+        cold_read: Seq,
     },
     /// The reducer rejected an event while validating the batch.
     #[error("event {kind:?} at sequence {seq} failed projection: {message}")]
@@ -1082,7 +1091,7 @@ mod tests {
             error,
             CommitPlanError::StaleColdRead {
                 expected: at(6),
-                preloaded: at(6),
+                cold_read: at(6),
             }
         );
     }
@@ -1350,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_preload_batch_is_refused_before_the_reducer_runs() {
+    fn a_stale_cold_read_batch_is_refused_before_the_reducer_runs() {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
@@ -1368,7 +1377,7 @@ mod tests {
             error,
             CommitPlanError::StaleColdRead {
                 expected: at(5),
-                preloaded: at(6),
+                cold_read: at(6),
             }
         );
         assert_eq!(base, State::default());
@@ -1568,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_removal_removes_the_files_preloaded_for_its_chats() {
+    fn a_user_removal_removes_the_files_cold_read_for_its_chats() {
         let owner = Id::new();
         let member = Id::new();
         let (computer, bot) = (Id::new(), Id::new());
@@ -1633,8 +1642,8 @@ mod tests {
                 ))
         );
 
-        // The preloaded File rows produce the per-File projection deletes.
-        let preloaded = ColdReadBatch::new(at(6), request.read_set)
+        // The cold-read File rows produce the per-File projection deletes.
+        let cold_read = ColdReadBatch::new(at(6), request.read_set)
             .with_run_ids(run_ids)
             .with_cold(ColdSnapshot {
                 files: snapshot.files.clone(),
@@ -1646,7 +1655,7 @@ mod tests {
             vec![removed],
             &wakeup,
             Timestamp::UNIX_EPOCH,
-            Some(preloaded),
+            Some(cold_read),
         )
         .unwrap();
         assert!(plan.projection_mutations().iter().any(|mutation| matches!(
@@ -1731,7 +1740,7 @@ mod tests {
         .unwrap();
 
         // A partial Hot State still carries the unrelated Run only; the
-        // preload names the Run the deletion removes.
+        // cold read names the Run the deletion removes.
         let mut partial = base.clone();
         partial.runs.retain(|run, _| *run != removed_run);
         let request = ColdReadRequest::for_batch(&partial, expected, &[draft]);
@@ -1880,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preloaded_bot_deletion_refuses_the_bots_active_private_run() {
+    fn a_cold_read_bot_deletion_refuses_the_bots_active_private_run() {
         let owner = Id::new();
         let bot = Id::new();
         let (computer, home, chat) = (Id::new(), Id::new(), Id::new());
@@ -1952,7 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preloaded_bot_deletion_refuses_the_bots_active_group_run() {
+    fn a_cold_read_bot_deletion_refuses_the_bots_active_group_run() {
         let owner = Id::new();
         let bot = Id::new();
         let (computer, home, group) = (Id::new(), Id::new(), Id::new());
@@ -2014,7 +2023,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preloaded_bot_deletion_refuses_an_active_subagent_run_beside_the_chat() {
+    fn a_cold_read_bot_deletion_refuses_an_active_subagent_run_beside_the_chat() {
         let owner = Id::new();
         let bot = Id::new();
         let (computer, home, chat) = (Id::new(), Id::new(), Id::new());
@@ -2089,7 +2098,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cascade_without_its_preloaded_run_scope_fails_closed() {
+    fn a_cascade_without_its_cold_read_run_scope_fails_closed() {
         let owner = Id::new();
         let bot = Id::new();
         let (computer, home, chat) = (Id::new(), Id::new(), Id::new());
@@ -2389,9 +2398,9 @@ mod tests {
 
     /// The complete-State guard only refuses the Bot's own active Runs, so a
     /// foreign Bot's active Run in the deleted Bot's private Chat is removed
-    /// with the Chat. The preload guard must keep that acceptance.
+    /// with the Chat. The cold read guard must keep that acceptance.
     #[test]
-    fn a_preloaded_bot_deletion_accepts_a_foreign_active_run_in_its_chat() {
+    fn a_cold_read_bot_deletion_accepts_a_foreign_active_run_in_its_chat() {
         let owner = Id::new();
         let (bot, foreign_bot) = (Id::new(), Id::new());
         let (computer, foreign_computer, home) = (Id::new(), Id::new(), Id::new());
@@ -2491,7 +2500,7 @@ mod tests {
     /// Bot's active Run. The Bot deletion that follows must see the overlay's
     /// tombstone, not the pre-batch active set, and commit like a complete Hot.
     #[test]
-    fn a_preloaded_batch_can_delete_a_bot_after_a_user_removal_removed_its_run() {
+    fn a_cold_read_batch_can_delete_a_bot_after_a_user_removal_removed_its_run() {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
