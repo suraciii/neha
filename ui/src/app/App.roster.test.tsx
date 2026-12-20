@@ -5,9 +5,8 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-
+import { PANE_WIDTH_STORAGE_KEY } from "@/app/shell/paneWidths";
 import type { Group } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";
 import { serveFiles, space } from "@/test/fakeSpace";
@@ -17,7 +16,6 @@ import {
   element,
   maybeButton,
   mobile,
-  openBotPanel,
   openChat,
   openSettingsSurface,
   record,
@@ -162,7 +160,7 @@ describe("App roster", () => {
     // The footer is the account and one Workspace entry, not a row of views.
     expect(foot.querySelector(".roster__account")).toBeTruthy();
     expect(foot.querySelectorAll("button").length).toBe(2);
-    expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Space navigation");
+    expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Workspace navigation");
     expect(workspaceTrigger(view).querySelector(".badge")).toBeNull();
 
     await openWorkspace(view);
@@ -171,6 +169,75 @@ describe("App roster", () => {
         item.textContent?.trim(),
       ),
     ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+  });
+
+  // The icon one element draws, as the sprite symbol it names.
+  function glyphOf(root: Element, selector: string): string | null | undefined {
+    return root.querySelector(`${selector} use`)?.getAttribute("href");
+  }
+
+  // The Escape the open surface reads, sent from wherever the keyboard is.
+  function pressEscape(): void {
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" }));
+  }
+
+  it("names the Workspace entry and lists its destinations in one column", async () => {
+    const view = await openChat();
+    const trigger = workspaceTrigger(view);
+    // The entry says its name beside the stacked-layers mark, and a reader who
+    // cannot see the mark still gets the same name.
+    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("Workspace");
+    expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
+    expect(trigger.getAttribute("title")).toBe("Workspace navigation");
+    expect(glyphOf(trigger, ".roster__apps-mark")).toBe("/sprite.svg#i-layers");
+    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-down");
+
+    const panel = await openWorkspace(view);
+    // An open menu turns the caret up.
+    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-up");
+    // One column of shared menu rows, read top to bottom, each with its own
+    // icon: no destination shares the entry's mark or another row's.
+    const rows = [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(rows.map((row) => row.textContent?.trim())).toEqual([
+      "Boards",
+      "All Tasks",
+      "Automations",
+      "Plugins",
+    ]);
+    const glyphs = rows.map((row) => glyphOf(row, ".icon"));
+    expect(glyphs).toEqual([
+      "/sprite.svg#i-kanban",
+      "/sprite.svg#i-tasks",
+      "/sprite.svg#i-routine",
+      "/sprite.svg#i-extension",
+    ]);
+    expect(new Set(["/sprite.svg#i-layers", ...glyphs]).size).toBe(5);
+    // Each destination is a direct row of the panel in the shared menu
+    // grammar; the 2×2 launcher's tiles are gone.
+    expect(
+      rows.every(
+        (row) => row.parentElement === panel && row.classList.contains("action-menu__item"),
+      ),
+    ).toBe(true);
+    expect(view.baseElement.querySelector(".roster__work, .roster__plugins")).toBeNull();
+    expect(panel.getAttribute("role")).toBe("menu");
+    expect(panel.getAttribute("aria-label")).toBe("Workspace navigation");
+    await drain();
+  });
+
+  it("names the Workspace entry in the reader's language", async () => {
+    const view = await openChat();
+    flush(() => setLocale("zh-CN"));
+    const trigger = workspaceTrigger(view);
+    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("工作区");
+    expect(trigger.getAttribute("aria-label")).toBe("工作区导航");
+    const panel = await openWorkspace(view);
+    expect(panel.getAttribute("aria-label")).toBe("工作区导航");
+    expect(
+      [...panel.querySelectorAll("[role='menuitem']")].map((item) => item.textContent?.trim()),
+    ).toEqual(["看板", "全部任务", "自动化", "插件"]);
+    flush(() => setLocale("en-US"));
+    await drain();
   });
 
   it("lists every Bot in record order, with its picture and its latest Message", async () => {
@@ -776,13 +843,9 @@ describe("App roster", () => {
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
     expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBeNull();
 
-    // Re-opening the launcher shows the current view selected.
-    await openWorkspace(view);
-    expect(workspaceItem(view, "Plugins").getAttribute("aria-current")).toBe("page");
-    flush(() => fireEvent.keyDown(workspaceItem(view, "Plugins"), { key: "Escape" }));
-    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
-
-    // Choosing the Chat again restores its row, then Boards takes the mark.
+    // Plugins is a modal over the main area, so the menu's own selected row is
+    // read on the views below that keep the roster in reach. Choosing the Chat
+    // again restores its row, then Boards takes the mark.
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
@@ -814,25 +877,134 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("moves through the Workspace launcher with the keyboard and returns its focus", async () => {
+  it("walks the Workspace menu one row at a time and returns its focus", async () => {
     const view = await openChat();
     const trigger = workspaceTrigger(view);
     await openWorkspace(view);
-    const first = workspaceItem(view, "Boards");
-    await waitFor(() => expect(document.activeElement).toBe(first));
+    const rows = ["Boards", "All Tasks", "Automations", "Plugins"].map((label) =>
+      workspaceItem(view, label),
+    );
+    const focused = () => document.activeElement as HTMLElement;
+    const press = (key: string) => flush(() => fireEvent.keyDown(focused(), { key }));
+    // Opening lands on the first row.
+    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
 
-    // The 2×2 grid moves by one cell left and right and by one row up and down.
-    flush(() => fireEvent.keyDown(first, { key: "ArrowRight" }));
-    expect(document.activeElement).toBe(workspaceItem(view, "All Tasks"));
-    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" }));
-    expect(document.activeElement).toBe(workspaceItem(view, "Plugins"));
-    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" }));
-    expect(document.activeElement).toBe(workspaceItem(view, "All Tasks"));
+    // Down and up move to the next row and the one before, never skipping one
+    // as the 2×2 launcher did, and wrap at both ends.
+    press("ArrowDown");
+    expect(focused()).toBe(rows[1]);
+    press("ArrowDown");
+    expect(focused()).toBe(rows[2]);
+    press("ArrowUp");
+    expect(focused()).toBe(rows[1]);
+    press("End");
+    expect(focused()).toBe(rows[3]);
+    press("ArrowDown");
+    expect(focused()).toBe(rows[0]);
+    press("ArrowUp");
+    expect(focused()).toBe(rows[3]);
+    press("Home");
+    expect(focused()).toBe(rows[0]);
 
-    // Escape closes the launcher and gives the trigger the keyboard back.
-    flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" }));
+    // Tab leaves the menu for the control after the trigger, closing it on the
+    // way rather than trapping the keyboard in a portaled panel.
+    press("Tab");
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(focused()).not.toBe(document.body);
+
+    // Escape closes the reopened menu and gives the trigger the keyboard back.
+    await openWorkspace(view);
+    await waitFor(() => expect(focused()).toBe(workspaceItem(view, "Boards")));
+    press("Escape");
     await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-down");
+  });
+
+  it("marks the Workspace view on screen apart from the keyboard focus", async () => {
+    const view = await openChat();
+    const trigger = workspaceTrigger(view);
+    expect(trigger.getAttribute("aria-current")).toBeNull();
+    expect(trigger.classList.contains("is-active")).toBe(false);
+
+    await chooseWorkspace(view, "Boards");
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
+    // The entry carries the selected mark while its view is on screen, in the
+    // tree and in its painted state.
+    expect(trigger.getAttribute("aria-current")).toBe("page");
+    expect(trigger.classList.contains("is-active")).toBe(true);
+
+    // In the open menu the row on screen is the selected one while the
+    // keyboard moves on to another row: selection and focus are two states.
+    await openWorkspace(view);
+    const boards = workspaceItem(view, "Boards");
+    const tasks = workspaceItem(view, "All Tasks");
+    expect(boards.getAttribute("aria-current")).toBe("page");
+    expect(boards.classList.contains("is-active")).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(boards));
+    flush(() => fireEvent.keyDown(boards, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(tasks);
+    expect(tasks.getAttribute("aria-current")).toBeNull();
+    expect(tasks.classList.contains("is-active")).toBe(false);
+    expect(boards.classList.contains("is-active")).toBe(true);
+    pressEscape();
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
+
+    // Back in the Chat, the entry gives the mark up to the Chat's row.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page"));
+    expect(trigger.getAttribute("aria-current")).toBeNull();
+    expect(trigger.classList.contains("is-active")).toBe(false);
+    await drain();
+  });
+
+  it("keeps one roster menu open at a time", async () => {
+    const view = await openChat();
+    const workspace = workspaceTrigger(view);
+    const account = element<HTMLButtonElement>(view, ".roster__account");
+    const menus = () => view.baseElement.querySelectorAll('[role="menu"]').length;
+
+    // Pressing the account entry while the Workspace menu is open closes that
+    // menu first; the account menu is then the only one on screen.
+    await openWorkspace(view);
+    expect(menus()).toBe(1);
+    fireEvent.pointerDown(account);
+    flush(() => fireEvent.click(account));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
+    expect(workspace.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(account.getAttribute("aria-expanded")).toBe("true"));
+    expect(menus()).toBe(1);
+
+    // The same holds the other way round.
+    fireEvent.pointerDown(workspace);
+    flush(() => fireEvent.click(workspace));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeTruthy());
+    expect(account.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(menus()).toBe(1));
+    pressEscape();
+    await waitFor(() => expect(menus()).toBe(0));
+  });
+
+  it("keeps the Workspace entry reachable from the folded roster", async () => {
+    // A reader who folded the roster to the avatar rail opens it as they left
+    // it.
+    localStorage.setItem(PANE_WIDTH_STORAGE_KEY, JSON.stringify({ rosterCollapsed: true }));
+    const view = await openChat();
+    expect(element(view, ".roster").classList.contains("roster--collapsed")).toBe(true);
+    const trigger = workspaceTrigger(view);
+    // The rail paints the mark alone, so the control still names itself.
+    expect(glyphOf(trigger, ".roster__apps-mark")).toBe("/sprite.svg#i-layers");
+    expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
+    expect(trigger.getAttribute("title")).toBe("Workspace navigation");
+
+    // It opens the same menu, and a chosen row still reaches its page.
+    await chooseWorkspace(view, "Boards");
+    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
+    expect(trigger.getAttribute("aria-current")).toBe("page");
+    // A view opened from the rail does not unfold it.
+    expect(element(view, ".roster").classList.contains("roster--collapsed")).toBe(true);
+    await drain();
   });
 
   it("previews the Primary Bot beside its card without leaving the Chat", async () => {

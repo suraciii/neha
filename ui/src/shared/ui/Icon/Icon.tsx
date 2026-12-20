@@ -80,7 +80,12 @@ export type IconName =
   | "wrench"
   | "sparkles"
   | "gear"
-  | "star";
+  | "star"
+  | "layers"
+  | "kanban"
+  | "tasks"
+  | "routine"
+  | "extension";
 
 interface IconProps {
   name: IconName;

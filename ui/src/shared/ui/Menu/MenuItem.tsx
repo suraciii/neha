@@ -9,6 +9,8 @@ export interface MenuItemProps {
   /** A quiet second line under the label, such as why an item is unavailable. */
   hint?: string;
   ariaLabel?: string;
+  /** The item names the page or view on screen, as a navigation link does. */
+  ariaCurrent?: "page";
   /** The keyboard shortcut a reader can press instead, as the platform spells it. */
   ariaKeyshortcuts?: string;
   icon?: IconName;
@@ -72,6 +74,7 @@ export default function MenuItem(props: MenuItemProps) {
           type="button"
           role="menuitem"
           aria-label={props.ariaLabel}
+          aria-current={props.ariaCurrent}
           aria-keyshortcuts={props.ariaKeyshortcuts}
           aria-disabled={props.ariaDisabled ? "true" : undefined}
           disabled={props.disabled}
@@ -98,6 +101,7 @@ export default function MenuItem(props: MenuItemProps) {
         target={props.target}
         rel={props.rel}
         aria-label={props.ariaLabel}
+        aria-current={props.ariaCurrent}
         aria-keyshortcuts={props.ariaKeyshortcuts}
         aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
         onClick={(event) => {
