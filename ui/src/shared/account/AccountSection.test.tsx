@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { AccountSection, createAccountSectionState } from "@/shared/account";
+import { AccountSection, createAccountSectionState, type SessionsStatus } from "@/shared/account";
 import {
   ApiError,
   type AuthenticatorSetup,
@@ -14,7 +14,8 @@ import {
   type User,
 } from "@/shared/api";
 import { DEFAULT_SPACE_EXPORT_FILE_NAME } from "@/shared/desktop";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import { browserLocation } from "@/shared/lib/navigation";
 
 const deployment: DeploymentConfig = {
@@ -1203,6 +1204,580 @@ describe("AccountSection sign-out self-lockout guard", () => {
     expect(shared.container.querySelector(".settings-section__meta")?.textContent?.trim()).toBe(
       "Ada · Space Owner",
     );
+  });
+});
+
+describe("AccountSection sessions", () => {
+  const SIGNED_IN = 1_700_000_000_000_000;
+  const LAST_SEEN = 1_700_000_100_000_000;
+
+  type View = ReturnType<typeof render>;
+
+  function otherSession(id: string, index: number, overrides: Partial<Session> = {}): Session {
+    return {
+      id,
+      kind: index % 2 === 0 ? "browser" : "cli",
+      name: `Client ${index + 1}`,
+      createdAt: SIGNED_IN - (index + 1) * 1_000_000,
+      lastSeen: LAST_SEEN - (index + 1) * 1_000_000,
+      current: false,
+      ...overrides,
+    };
+  }
+
+  function currentFixture(overrides: Partial<Session> = {}): Session {
+    return {
+      id: "this-client",
+      kind: "browser",
+      name: "iPhone Safari",
+      createdAt: SIGNED_IN,
+      lastSeen: LAST_SEEN,
+      current: true,
+      ...overrides,
+    };
+  }
+
+  function renderSessions(options: {
+    sessions: Session[];
+    sessionsStatus?: SessionsStatus;
+    busy?: boolean;
+    surface?: "console" | "local-space";
+    soloLocal?: boolean;
+    onRevokeSession?: (session: string) => Promise<boolean>;
+    onRevokeOtherSessions?: () => Promise<boolean>;
+  }) {
+    const [sessions, setSessions] = createSignal(options.sessions);
+    const [status, setStatus] = createSignal<SessionsStatus>(options.sessionsStatus ?? "ready");
+    const onRevokeSession = vi.fn(
+      options.onRevokeSession ??
+        (async (session: string) => {
+          setSessions((known) => known.filter((row) => row.id !== session));
+          return true;
+        }),
+    );
+    const onRevokeOtherSessions = vi.fn(
+      options.onRevokeOtherSessions ??
+        (async () => {
+          setSessions((known) => known.filter((row) => row.current));
+          return true;
+        }),
+    );
+    const onNote = vi.fn();
+    const onRefreshSessions = vi.fn(async () => {});
+    const onSignOut = vi.fn();
+    const onSignOutEverywhere = vi.fn(async () => true);
+    const view = render(() => (
+      <AccountSection
+        shown
+        hideTitle
+        surface={options.surface ?? "console"}
+        soloLocal={options.soloLocal}
+        state={createAccountSectionState()}
+        account={{ id: "account-1", display_name: "Ada", is_admin: false, role: "member" }}
+        identity="ada@example.test"
+        operator={false}
+        deployment={deployment}
+        users={[]}
+        sessions={sessions()}
+        sessionsStatus={status()}
+        busy={options.busy ?? false}
+        error={null}
+        hostIdentity={identity}
+        lockedOutIfSignedOut={false}
+        onAuthenticatorStart={async () => null}
+        onAuthenticatorConfirm={async () => false}
+        onAuthenticatorRemove={async () => false}
+        onRevokeSession={onRevokeSession}
+        onRevokeOtherSessions={onRevokeOtherSessions}
+        onRefreshSessions={onRefreshSessions}
+        onSignOut={onSignOut}
+        onSessionExpired={() => {}}
+        onEnterDeviceCode={() => {}}
+        onSignOutEverywhere={onSignOutEverywhere}
+        onChangePassword={async () => false}
+        onNote={onNote}
+      />
+    ));
+    return {
+      view,
+      setSessions,
+      setStatus,
+      onNote,
+      onRefreshSessions,
+      onRevokeSession,
+      onRevokeOtherSessions,
+      onSignOut,
+      onSignOutEverywhere,
+    };
+  }
+
+  function sessionsGroup(view: View): HTMLElement {
+    const group = view.container.querySelector<HTMLElement>(
+      'section[aria-labelledby="settings-account-sessions"]',
+    );
+    if (!group) throw new Error("no Sessions group in the view");
+    return group;
+  }
+
+  function currentRow(view: View): HTMLElement | null {
+    return sessionsGroup(view).querySelector<HTMLElement>(
+      'section[aria-labelledby="settings-account-current-session"] .settings-account__session',
+    );
+  }
+
+  function otherRows(view: View): HTMLElement[] {
+    return Array.from(
+      sessionsGroup(view).querySelectorAll<HTMLElement>(
+        "#settings-account-sessions-list .settings-account__session",
+      ),
+    );
+  }
+
+  function timeLabel(microseconds: number): string {
+    return dateTimeLabel(new Date(Math.floor(microseconds / 1_000)).toISOString());
+  }
+
+  function signedInLabel(microseconds: number): string {
+    return t("settings.account.session.signedIn", { time: timeLabel(microseconds) });
+  }
+
+  function lastSeenLabel(microseconds: number): string {
+    return t("settings.account.session.lastSeen", { time: timeLabel(microseconds) });
+  }
+
+  it("leads with the current session's status and a zero other count", () => {
+    const { view } = renderSessions({ sessions: [currentFixture()] });
+    const group = sessionsGroup(view);
+    const row = currentRow(view);
+    if (!row) throw new Error("no current session row");
+
+    expect(row.textContent).toContain("iPhone Safari");
+    expect(row.textContent).toContain(`Browser · ${signedInLabel(SIGNED_IN)}`);
+    // The current row is status only; Sign out this client lives in the footer.
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(group).getByRole("heading", { level: 4, name: "Current session" })).toBeTruthy();
+    expect(group.querySelector("#settings-account-other-sessions")?.textContent?.trim()).toBe(
+      "Other sessions 0",
+    );
+    expect(within(group).getByText("No other sessions.")).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    expect(within(group).getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+  });
+
+  it("names unnamed sessions by their client kind and keeps the kind under a named session", () => {
+    const { view } = renderSessions({
+      sessions: [
+        currentFixture({ name: "", kind: "desktop" }),
+        otherSession("other-1", 0, { name: "Work desktop", kind: "desktop" }),
+        otherSession("other-2", 1, { name: "", kind: "cli" }),
+      ],
+    });
+
+    expect(currentRow(view)?.textContent).toContain("Desktop app");
+    const [named, unnamed] = otherRows(view);
+    expect(named?.textContent).toContain("Work desktop");
+    expect(named?.textContent).toContain(`Desktop app · ${lastSeenLabel(LAST_SEEN - 1_000_000)}`);
+    expect(unnamed?.textContent).toContain("Terminal");
+    expect(unnamed?.textContent).toContain(lastSeenLabel(LAST_SEEN - 2_000_000));
+    expect(unnamed?.textContent).not.toContain("Terminal · Terminal");
+  });
+
+  it("offers a single-session menu with its sign-in time for one other session, but no group action", async () => {
+    const { view } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0, { name: "laptop", kind: "cli" })],
+    });
+    const group = sessionsGroup(view);
+    const [row] = otherRows(view);
+    if (!row) throw new Error("no other session row");
+
+    expect(row.textContent).toContain("laptop");
+    expect(row.textContent).toContain(`Terminal · ${lastSeenLabel(LAST_SEEN - 1_000_000)}`);
+    // Only one other session: ending all of them is not offered.
+    expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: "Session actions for laptop" })),
+    );
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain(signedInLabel(SIGNED_IN - 1_000_000));
+  });
+
+  it("shows three of four other sessions and expands them on request", () => {
+    const { view } = renderSessions({
+      sessions: [
+        currentFixture(),
+        ...[0, 1, 2, 3].map((index) => otherSession(`other-${index}`, index)),
+      ],
+    });
+    const group = sessionsGroup(view);
+
+    expect(otherRows(view)).toHaveLength(3);
+    expect(group.querySelector("#settings-account-other-sessions")?.textContent?.trim()).toBe(
+      "Other sessions 4",
+    );
+    flush(() => fireEvent.click(within(group).getByRole("button", { name: "Show more (1)" })));
+    expect(otherRows(view)).toHaveLength(4);
+    expect(
+      within(otherRows(view)[3] as HTMLElement).getByRole("button", {
+        name: "Session actions for Client 4",
+      }),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Show fewer sessions" })),
+    );
+    expect(otherRows(view)).toHaveLength(3);
+  });
+
+  it("shows every session and offers no group action when no row is marked current", async () => {
+    const { view, onRevokeSession } = renderSessions({
+      sessions: [
+        otherSession("other-1", 0, { name: "Firefox", kind: "browser" }),
+        otherSession("other-2", 1, { name: "laptop", kind: "cli" }),
+      ],
+    });
+    const group = sessionsGroup(view);
+
+    // Without a current mark the section must not invent one.
+    expect(group.querySelector("#settings-account-current-session")).toBeNull();
+    expect(within(group).queryByText("Current session")).toBeNull();
+    expect(otherRows(view)).toHaveLength(2);
+    expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    flush(() => fireEvent.click(within(otherRows(view)[0] as HTMLElement).getByRole("button")));
+    const item = await screen.findByRole("menuitem", { name: "Sign out Firefox" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("other-1"));
+  });
+
+  it("numbers identical sessions in sign-in order, avoids a literal collision, and revokes by id", async () => {
+    const { view, onRevokeSession } = renderSessions({
+      sessions: [
+        otherSession("old-1", 0, {
+          name: "Mac Chrome",
+          createdAt: SIGNED_IN - 4_000_000,
+          lastSeen: LAST_SEEN - 4_000_000,
+        }),
+        otherSession("old-2", 1, {
+          name: "Mac Chrome",
+          createdAt: SIGNED_IN - 3_000_000,
+          lastSeen: LAST_SEEN - 3_000_000,
+        }),
+        currentFixture({
+          name: "Mac Chrome",
+          createdAt: SIGNED_IN - 2_000_000,
+          lastSeen: LAST_SEEN - 2_000_000,
+        }),
+        otherSession("literal", 2, {
+          name: "Mac Chrome 1",
+          createdAt: SIGNED_IN - 1_000_000,
+          lastSeen: LAST_SEEN - 1_000_000,
+        }),
+      ],
+    });
+    const group = sessionsGroup(view);
+
+    // The current row keeps its plain name and has no menu.
+    expect(currentRow(view)?.textContent).toContain("Mac Chrome");
+    expect(within(currentRow(view) as HTMLElement).queryByRole("button")).toBeNull();
+    // The older "Mac Chrome" rows number around the literal "Mac Chrome 1" name.
+    for (const label of ["Mac Chrome 1", "Mac Chrome 2", "Mac Chrome 3"]) {
+      expect(
+        within(group).getByRole("button", { name: `Session actions for ${label}` }),
+      ).toBeTruthy();
+    }
+    flush(() =>
+      fireEvent.click(
+        within(group).getByRole("button", { name: "Session actions for Mac Chrome 2" }),
+      ),
+    );
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain(signedInLabel(SIGNED_IN - 4_000_000));
+    flush(() =>
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Sign out Mac Chrome 2" })),
+    );
+
+    await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("old-1"));
+    await waitFor(() => expect(otherRows(view)).toHaveLength(2));
+    expect(
+      within(group).queryByRole("button", { name: "Session actions for Mac Chrome 3" }),
+    ).toBeNull();
+    expect(currentRow(view)?.textContent).toContain("Mac Chrome");
+  });
+
+  it("ends only the chosen other session from its menu with no second confirmation", async () => {
+    const { view, onRevokeSession, onNote } = renderSessions({
+      sessions: [
+        currentFixture(),
+        otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+        otherSession("other-2", 1, { name: "Work desktop", kind: "desktop" }),
+      ],
+    });
+
+    flush(() =>
+      fireEvent.click(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("other-1"));
+    await waitFor(() => expect(otherRows(view)).toHaveLength(1));
+    expect(otherRows(view)[0]?.textContent).toContain("Work desktop");
+    expect(currentRow(view)?.textContent).toContain("iPhone Safari");
+    expect(screen.queryByRole("button", { name: "Sign out others" })).toBeNull();
+    await waitFor(() =>
+      expect(onNote).toHaveBeenLastCalledWith("settings.account.session.signOut.done"),
+    );
+  });
+
+  it("keeps the session and reports no success when its sign-out fails", async () => {
+    const { view, onRevokeSession, onNote } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0, { name: "laptop", kind: "cli" })],
+      onRevokeSession: async () => false,
+    });
+
+    flush(() =>
+      fireEvent.click(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("other-1"));
+    await settle();
+    expect(otherRows(view)).toHaveLength(1);
+    expect(onNote).toHaveBeenCalledWith(null);
+    expect(onNote).not.toHaveBeenCalledWith("settings.account.session.signOut.done");
+  });
+
+  it("requires confirmation to sign out two other sessions and keeps the current one", async () => {
+    const { view, onRevokeOtherSessions, onNote } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0), otherSession("other-2", 1)],
+    });
+    const group = sessionsGroup(view);
+
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Sign out other sessions" })),
+    );
+    const hint = group.querySelector(".inline-confirm__hint")?.textContent ?? "";
+    expect(hint).toContain("2");
+    expect(hint).toContain("across Spaces");
+    expect(hint).toContain("stay signed in here");
+    expect(onRevokeOtherSessions).not.toHaveBeenCalled();
+
+    // Cancel writes nothing and restores the trigger.
+    flush(() => fireEvent.click(within(group).getByRole("button", { name: "Cancel" })));
+    expect(onRevokeOtherSessions).not.toHaveBeenCalled();
+    expect(within(group).getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Sign out other sessions" })),
+    );
+    await within(group).findByRole("button", { name: "Sign out others" });
+    flush(() => fireEvent.click(within(group).getByRole("button", { name: "Sign out others" })));
+
+    await waitFor(() => expect(onRevokeOtherSessions).toHaveBeenCalledOnce());
+    await waitFor(() => expect(otherRows(view)).toHaveLength(0));
+    expect(currentRow(view)?.textContent).toContain("iPhone Safari");
+    expect(within(group).getByText("No other sessions.")).toBeTruthy();
+    await waitFor(() =>
+      expect(onNote).toHaveBeenLastCalledWith("settings.account.signOut.others.done"),
+    );
+  });
+
+  it("keeps the list and the confirmation when signing out other sessions is refused", async () => {
+    const { view, onRevokeOtherSessions, onNote } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0), otherSession("other-2", 1)],
+      onRevokeOtherSessions: async () => false,
+    });
+    const group = sessionsGroup(view);
+
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Sign out other sessions" })),
+    );
+    await within(group).findByRole("button", { name: "Sign out others" });
+    flush(() => fireEvent.click(within(group).getByRole("button", { name: "Sign out others" })));
+
+    await waitFor(() => expect(onRevokeOtherSessions).toHaveBeenCalledOnce());
+    await settle();
+    expect(otherRows(view)).toHaveLength(2);
+    expect(within(group).getByRole("button", { name: "Sign out others" })).toBeTruthy();
+    expect(onNote).not.toHaveBeenCalledWith("settings.account.signOut.others.done");
+  });
+
+  it("re-checks the count and eligibility while the other-session confirmation is open", async () => {
+    const { view, setSessions, onRevokeOtherSessions } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0), otherSession("other-2", 1)],
+    });
+    const group = sessionsGroup(view);
+    const hint = () => group.querySelector(".inline-confirm__hint")?.textContent ?? "";
+
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Sign out other sessions" })),
+    );
+    expect(hint()).toContain("2");
+
+    // A newer list with one more other session updates the confirmation count.
+    flush(() =>
+      setSessions([
+        currentFixture(),
+        otherSession("other-1", 0),
+        otherSession("other-2", 1),
+        otherSession("other-3", 2),
+      ]),
+    );
+    await waitFor(() => expect(hint()).toContain("3"));
+    expect(onRevokeOtherSessions).not.toHaveBeenCalled();
+
+    // Dropping below two other sessions withdraws both the action and the
+    // open confirmation without calling the Space.
+    flush(() => setSessions([currentFixture(), otherSession("other-1", 0)]));
+    await waitFor(() =>
+      expect(within(group).queryByRole("button", { name: "Sign out others" })).toBeNull(),
+    );
+    expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    expect(onRevokeOtherSessions).not.toHaveBeenCalled();
+
+    // Restoring the list starts closed: the User confirms the new set again.
+    flush(() =>
+      setSessions([currentFixture(), otherSession("other-1", 0), otherSession("other-2", 1)]),
+    );
+    await waitFor(() =>
+      expect(within(group).getByRole("button", { name: "Sign out other sessions" })).toBeTruthy(),
+    );
+    expect(within(group).queryByRole("button", { name: "Sign out others" })).toBeNull();
+  });
+
+  it("reads a loading or failed list without claiming it is empty or inventing a current session", async () => {
+    const { view, setStatus, onRefreshSessions } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0)],
+      sessionsStatus: "loading",
+    });
+    const group = sessionsGroup(view);
+
+    expect(group.textContent).toContain("Loading sessions…");
+    expect(otherRows(view)).toHaveLength(0);
+    expect(currentRow(view)).toBeNull();
+    expect(within(group).queryByText("No other sessions.")).toBeNull();
+
+    flush(() => setStatus("error"));
+    expect(group.textContent).toContain("Sessions could not be read.");
+    expect(within(group).queryByText("No other sessions.")).toBeNull();
+    expect(group.querySelector("#settings-account-current-session")).toBeNull();
+    expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    flush(() => fireEvent.click(within(group).getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(onRefreshSessions).toHaveBeenCalledOnce());
+
+    flush(() => setStatus("ready"));
+    await waitFor(() => expect(otherRows(view)).toHaveLength(1));
+    expect(within(group).getByRole("heading", { level: 4, name: "Current session" })).toBeTruthy();
+  });
+
+  it("keeps other sessions usable while the personal Local desktop protection hides the two exits", async () => {
+    installDesktopBridge();
+    const [host, setHost] = createSignal<HostMe>({
+      ...identity,
+      has_password: true,
+      has_passkey: false,
+    });
+    const onRevokeSession = vi.fn(async () => true);
+    const view = renderSection(
+      soloLocalDeployment,
+      {
+        soloLocal: true,
+        sessions: [
+          currentFixture(),
+          otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+          otherSession("other-2", 1, { name: "Work desktop", kind: "desktop" }),
+        ],
+        sessionsStatus: "ready",
+        onRevokeSession,
+      },
+      () => host(),
+    );
+
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+
+    // Losing the last credential swaps both exits for the recovery note without
+    // disabling the other sessions or their own sign-out controls.
+    flush(() => setHost({ ...identity, has_password: false, has_passkey: false }));
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(
+      view.getByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+    const menu = view.getByRole("button", { name: "Session actions for laptop" });
+    expect((menu as HTMLButtonElement).disabled).toBe(false);
+    flush(() => fireEvent.click(menu));
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("other-1"));
+
+    // Confirming a passkey restores both exits live.
+    flush(() => setHost({ ...identity, has_password: false, has_passkey: true }));
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+  });
+
+  it("disables the session controls while a write is in flight", () => {
+    const { view } = renderSessions({
+      sessions: [
+        currentFixture(),
+        otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+        otherSession("other-2", 1, { name: "Work desktop", kind: "desktop" }),
+      ],
+      busy: true,
+    });
+    const group = sessionsGroup(view);
+
+    expect(
+      (
+        within(group).getByRole("button", {
+          name: "Session actions for laptop",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (within(group).getByRole("button", { name: "Sign out other sessions" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (within(group).getByRole("button", { name: "Sign out this client" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (within(group).getByRole("button", { name: "Sign out everywhere" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("renders the same session group on the Hosted Console and Local Settings", () => {
+    const sessions = [
+      currentFixture(),
+      otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+      otherSession("other-2", 1, { name: "Work desktop", kind: "desktop" }),
+    ];
+    const hosted = renderSection({}, { surface: "console", sessions, sessionsStatus: "ready" });
+    expect(hosted.getByRole("heading", { level: 4, name: "Current session" })).toBeTruthy();
+    expect(hosted.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(hosted.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+    hosted.unmount();
+
+    const local = renderSection(soloLocalDeployment, {
+      surface: "local-space",
+      soloLocal: true,
+      sessions,
+      sessionsStatus: "ready",
+    });
+    expect(local.getByRole("heading", { level: 4, name: "Current session" })).toBeTruthy();
+    expect(local.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(local.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
   });
 });
 

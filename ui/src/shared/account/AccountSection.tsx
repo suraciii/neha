@@ -531,7 +531,12 @@ export default function AccountSection(props: {
   }
   // Use the ID shown on this row, never its position after a refresh.
   async function revokeSession(session: string) {
-    if (props.busy || !otherSessions().some((known) => known.id === session)) return;
+    if (
+      props.busy ||
+      props.sessionsStatus !== "ready" ||
+      !otherSessions().some((known) => known.id === session)
+    )
+      return;
     props.onNote(null);
     if (await props.onRevokeSession(session)) {
       props.onNote("settings.account.session.signOut.done");
@@ -579,6 +584,11 @@ export default function AccountSection(props: {
   const otherSessions = createMemo(() =>
     props.sessions.filter((session) => !session.current).sort((a, b) => b.lastSeen - a.lastSeen),
   );
+  // Only a list with a known current session folds the rest behind the first
+  // three rows: without it every row is one of the candidates, so all stay in
+  // view instead of guessing which client is reading.
+  const visibleOtherSessions = () =>
+    otherSessionsOpen() || !currentSession() ? otherSessions() : otherSessions().slice(0, 3);
   const canRevokeOthers = () =>
     props.shown &&
     props.sessionsStatus === "ready" &&
@@ -631,25 +641,20 @@ export default function AccountSection(props: {
               : t("settings.account.session.lastSeen", { time: sessionStamp(session.lastSeen) })}
           </span>
         </span>
-        <Show
-          when={session.current}
-          fallback={
-            <ActionMenu
-              label={t("settings.account.session.actions", { name: name() })}
-              header={<span>{signedIn()}</span>}
-              disabled={props.busy}
-              items={[
-                {
-                  label: t("settings.account.session.signOut"),
-                  ariaLabel: t("settings.account.session.end", { name: name() }),
-                  danger: true,
-                  onSelect: () => void revokeSession(session.id),
-                },
-              ]}
-            />
-          }
-        >
-          <span class="row__meta">{t("settings.account.session.current")}</span>
+        <Show when={!session.current}>
+          <ActionMenu
+            label={t("settings.account.session.actions", { name: name() })}
+            header={<span>{signedIn()}</span>}
+            disabled={props.busy}
+            items={[
+              {
+                label: t("settings.account.session.signOut"),
+                ariaLabel: t("settings.account.session.end", { name: name() }),
+                danger: true,
+                onSelect: () => void revokeSession(session.id),
+              },
+            ]}
+          />
         </Show>
       </div>
     );
@@ -658,13 +663,14 @@ export default function AccountSection(props: {
   // The two ways to end this client's session, in the Sessions block's footer.
   const signOutControls = () => (
     <>
-      <Button disabled={props.busy} onClick={signOut}>
+      <Button variant="ghost" disabled={props.busy} onClick={signOut}>
         {t("settings.account.signOut.client")}
       </Button>
       <InlineConfirm
         armed={armedSignOutEverywhere()}
         label={t("settings.account.signOut.everywhere")}
         confirmLabel={t("settings.account.signOut.everywhere.armed")}
+        actionVariant="ghost-danger"
         hint={t("settings.account.signOut.everywhere.hint")}
         disabled={props.busy}
         onArm={() => {
@@ -1163,28 +1169,9 @@ export default function AccountSection(props: {
             </Show>
 
             <section class="settings-account__group" aria-labelledby="settings-account-sessions">
-              <div class="settings-account__sessions-head">
-                <h3 id="settings-account-sessions" class="settings-account__group-title">
-                  {t("settings.account.sessions")}
-                </h3>
-                <Show when={canRevokeOthers()}>
-                  <InlineConfirm
-                    armed={armedOthers()}
-                    label={t("settings.account.signOut.others")}
-                    actionVariant="ghost"
-                    actionSize="sm"
-                    confirmLabel={t("settings.account.signOut.others.confirm")}
-                    hint={t("settings.account.signOut.others.hint")}
-                    disabled={props.busy}
-                    onArm={() => {
-                      setArmedSignOutEverywhere(false);
-                      setArmedOthers(true);
-                    }}
-                    onCancel={() => setArmedOthers(false)}
-                    onConfirm={revokeOthers}
-                  />
-                </Show>
-              </div>
+              <h3 id="settings-account-sessions" class="settings-account__group-title">
+                {t("settings.account.sessions")}
+              </h3>
               <div
                 class="panel__form"
                 aria-busy={
@@ -1219,41 +1206,83 @@ export default function AccountSection(props: {
                       />
                     }
                   >
-                    <div class="rows" id="settings-account-sessions-list">
-                      <For each={props.sessions.filter((session) => session.current)}>
-                        {sessionRow}
-                      </For>
-                      <For
-                        each={
-                          otherSessionsOpen() || !currentSession()
-                            ? otherSessions()
-                            : otherSessions().slice(0, 3)
-                        }
-                      >
-                        {sessionRow}
-                      </For>
-                    </div>
-                    <Show when={currentSession() && otherSessions().length > 3}>
-                      <Button
-                        variant="ghost"
-                        iconEnd={otherSessionsOpen() ? "chevron-up" : "chevron-down"}
-                        ariaExpanded={otherSessionsOpen()}
-                        ariaControls="settings-account-sessions-list"
-                        onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
-                      >
-                        {otherSessionsOpen()
-                          ? t("settings.account.sessions.less")
-                          : t("settings.account.sessions.more", {
-                              count: otherSessions().length - 3,
-                            })}
-                      </Button>
+                    <Show when={currentSession()}>
+                      {(session) => (
+                        <section
+                          class="settings-account__sessions-block"
+                          aria-labelledby="settings-account-current-session"
+                        >
+                          <h4
+                            id="settings-account-current-session"
+                            class="settings-account__subhead"
+                          >
+                            {t("settings.account.session.current")}
+                          </h4>
+                          <div class="rows">{sessionRow(session())}</div>
+                        </section>
+                      )}
                     </Show>
+                    <section
+                      class="settings-account__sessions-block"
+                      aria-labelledby="settings-account-other-sessions"
+                    >
+                      <h4 id="settings-account-other-sessions" class="settings-account__subhead">
+                        {t("settings.account.session.others")}{" "}
+                        <span class="settings-account__count">{otherSessions().length}</span>
+                      </h4>
+                      <Show
+                        when={otherSessions().length > 0}
+                        fallback={<p class="rows__empty">{t("settings.account.sessions.empty")}</p>}
+                      >
+                        <div class="rows" id="settings-account-sessions-list">
+                          <For each={visibleOtherSessions()}>{sessionRow}</For>
+                        </div>
+                        <Show when={currentSession() && otherSessions().length > 3}>
+                          <Button
+                            variant="ghost"
+                            class="settings-account__sessions-toggle"
+                            iconEnd={otherSessionsOpen() ? "chevron-up" : "chevron-down"}
+                            ariaExpanded={otherSessionsOpen()}
+                            ariaControls="settings-account-sessions-list"
+                            onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
+                          >
+                            {otherSessionsOpen()
+                              ? t("settings.account.sessions.less")
+                              : t("settings.account.sessions.more", {
+                                  count: otherSessions().length - 3,
+                                })}
+                          </Button>
+                        </Show>
+                      </Show>
+                      <Show when={canRevokeOthers()}>
+                        <InlineConfirm
+                          armed={armedOthers()}
+                          label={t("settings.account.signOut.others")}
+                          actionClass="settings-account__session-wide"
+                          confirmLabel={t("settings.account.signOut.others.confirm")}
+                          hint={t("settings.account.signOut.others.hint", {
+                            count: otherSessions().length,
+                          })}
+                          disabled={props.busy}
+                          onArm={() => {
+                            setArmedSignOutEverywhere(false);
+                            setArmedOthers(true);
+                          }}
+                          onCancel={() => setArmedOthers(false)}
+                          onConfirm={revokeOthers}
+                        />
+                      </Show>
+                    </section>
                   </Show>
                 </Show>
-                <div class="panel__foot panel__foot--end">
+                <div class="settings-account__signout">
                   <Show
                     when={!lockedOut()}
-                    fallback={<p class="panel__note">{t("settings.account.signOut.lockedOut")}</p>}
+                    fallback={
+                      <p class="settings-account__session-locked panel__note">
+                        {t("settings.account.signOut.lockedOut")}
+                      </p>
+                    }
                   >
                     {signOutControls()}
                   </Show>
