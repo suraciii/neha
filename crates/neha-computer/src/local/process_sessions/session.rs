@@ -52,6 +52,9 @@ pub(super) enum SessionInput {
     /// A terminal session's master.
     #[cfg(unix)]
     Terminal(Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>),
+    /// A Windows ConPTY session's input pipe.
+    #[cfg(windows)]
+    WindowsTerminal(Arc<std::fs::File>),
 }
 
 /// One live or finished managed session.
@@ -182,6 +185,10 @@ pub(super) struct Session {
     pub(super) _guards: Mutex<Option<crate::local::shell::SessionGuards>>,
     #[cfg(windows)]
     pub(super) job: Mutex<Option<neha_sandbox::win32::JobObject>>,
+    /// The Windows ConPTY pseudo-console handle closed during teardown while
+    /// the output pump drains.
+    #[cfg(windows)]
+    pub(super) pseudo_console: Mutex<Option<crate::local::pty_windows::WindowsPseudoConsole>>,
     /// The processes observed below the session's leader on a platform
     /// without a subreaper. The exit kills whatever the group signal missed.
     #[cfg(target_os = "macos")]
@@ -957,6 +964,20 @@ impl Session {
             }
             #[cfg(unix)]
             SessionInput::Terminal(terminal) => write_terminal(terminal, text.as_bytes()).await,
+            #[cfg(windows)]
+            SessionInput::WindowsTerminal(terminal) => {
+                let terminal = Arc::clone(terminal);
+                let bytes = text.as_bytes().to_vec();
+                tokio::task::spawn_blocking(move || {
+                    use std::io::Write as _;
+                    (&*terminal).write_all(&bytes).map(|()| bytes.len())
+                })
+                .await
+                .map_err(|error| {
+                    std::io::Error::other(format!("terminal write task failed: {error}"))
+                })
+                .and_then(|outcome| outcome)
+            }
         };
         match result {
             Ok(written) => {
@@ -1366,6 +1387,31 @@ pub(super) async fn pump_terminal(
     session.notify.notify_waiters();
 }
 
+/// Reads one Windows ConPTY output pipe until EOF or `ERROR_BROKEN_PIPE`.
+///
+/// Unlike pipe stderr, ConPTY combines output into one raw VT stream fed
+/// directly into the session's `vt100::Parser`, skipping `ClixmlDecoder`.
+#[cfg(windows)]
+pub(super) async fn pump_windows_terminal(reader: std::fs::File, session: Arc<Session>) {
+    let reader_session = Arc::clone(&session);
+    let _ = tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+
+        let mut reader = reader;
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => reader_session.push(Stream::Stdout, &buffer[..count]),
+            }
+        }
+    })
+    .await;
+    session.close_stream(Stream::Stdout);
+    session.pumps_done.fetch_add(1, Ordering::SeqCst);
+    session.notify.notify_waiters();
+}
+
 /// Writes bytes to one terminal master, waiting for the terminal to accept them.
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -1437,6 +1483,17 @@ pub(super) async fn finish(
                     child.wait().await
                 }
             }
+            #[cfg(windows)]
+            crate::local::shell::SessionWait::WindowsHandle(handle) => {
+                tokio::task::spawn_blocking(move || {
+                    crate::local::pty_windows::wait_process_handle(handle)
+                })
+                .await
+                .map_err(|error| {
+                    std::io::Error::other(format!("process wait task failed: {error}"))
+                })
+                .and_then(|outcome| outcome)
+            }
         }
     };
     tokio::pin!(waiting);
@@ -1486,6 +1543,23 @@ pub(super) async fn finish(
             .take();
         if let Some(job) = job {
             job.close();
+        }
+        // Release the ConPTY input pipe before closing the pseudo-console.
+        let _ = session.input.lock().await.take();
+        let pseudo_console = session
+            .pseudo_console
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(pseudo_console) = pseudo_console {
+            // `ClosePseudoConsole` flushes remaining output into `pty_out_write`
+            // and can block until `pump_windows_terminal` drains `pty_out_read`.
+            // Running it in `spawn_blocking` while the pump runs prevents
+            // deadlocks and delivers EOF / `ERROR_BROKEN_PIPE` to the pump.
+            let _ = tokio::task::spawn_blocking(move || {
+                pseudo_console.close();
+            })
+            .await;
         }
     }
     // The leader is reaped now, so its id can be reused from this point on.

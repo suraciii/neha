@@ -122,10 +122,12 @@ async fn windows_runs_skill_scripts_and_cleans_them_up() {
 }
 
 #[tokio::test]
-async fn windows_refuses_non_powershell_skill_scripts() {
+async fn windows_refuses_disallowed_skill_scripts() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
-    for name in ["test.cmd", "test.bat", "tool.exe"] {
+    for name in [
+        "test.cmd", "test.bat", "tool.exe", "run.com", "run.vbs", "script",
+    ] {
         let result = runtime
             .execute(Action::RunScript {
                 name: name.to_owned(),
@@ -133,8 +135,11 @@ async fn windows_refuses_non_powershell_skill_scripts() {
                 arguments: Vec::new(),
             })
             .await;
-        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-        assert_eq!(result.output.text, "a Windows skill script must be a .ps1");
+        assert_eq!(result.status, ActionStatus::Failed, "{name}: {result:?}");
+        assert_eq!(
+            result.output.text,
+            "a Windows skill script must be a .ps1, .py, .js, .mjs, or .cjs"
+        );
     }
 }
 
@@ -1109,4 +1114,294 @@ async fn windows_shell_and_process_start_decode_powershell_clixml_and_ansi_error
             && !stderr.contains('\x1b'),
         "session stderr must not leak CLIXML or ANSI: {stderr:?}"
     );
+}
+
+#[tokio::test]
+async fn windows_conpty_session_supports_vt_screen_echo_and_ctrl_c_interrupt() {
+    use neha_computer::channel::{ProcessReadView, ProcessSignal};
+    use neha_computer::local::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap();
+    let manager = ProcessManager::new();
+    let owner = ProcessOwner {
+        bot: "bot-conpty",
+        run: "run-conpty",
+    };
+
+    // 1. Start a ConPTY session, verify TERM default, echo interactive input,
+    //    and inspect the rendered VT100 screen.
+    let started = manager
+        .start_now(
+            &runtime,
+            ProcessStartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: "Write-Output \"TERM=$env:TERM\"; Write-Output 'READY'; $line = [Console]::ReadLine(); Write-Output \"GOT=$line\"; exit 0",
+                cwd: None,
+                pty: true,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("ConPTY session starts");
+    assert!(started.pty, "ConPTY session must report pty=true");
+    assert!(
+        started.note.is_none(),
+        "no fallback note expected: {:?}",
+        started.note
+    );
+
+    let mut stream = started.stdout.text.clone();
+    let mut cursors = ProcessCursors {
+        stdout: started.stdout.next_cursor,
+        stderr: started.stderr.next_cursor,
+    };
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !stream.contains("READY") && tokio::time::Instant::now() < ready_deadline {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(2),
+                false,
+                ProcessReadView::Stream,
+                None,
+            )
+            .await
+            .expect("read while waiting for READY");
+        stream.push_str(&reply.stdout.text);
+        cursors.stdout = reply.stdout.next_cursor;
+        if reply.exited {
+            break;
+        }
+    }
+    assert!(
+        stream.contains("TERM=xterm-256color"),
+        "missing TERM default: {stream:?}"
+    );
+    assert!(stream.contains("READY"), "missing READY prompt: {stream:?}");
+
+    manager
+        .write(
+            owner,
+            &started.session,
+            Some("hello-conpty\r\n"),
+            None,
+            None,
+        )
+        .await
+        .expect("write interactive input");
+
+    let mut exited = false;
+    let mut exit_code = None;
+    let mut screen_text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !exited && tokio::time::Instant::now() < deadline {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(5),
+                true,
+                ProcessReadView::Screen,
+                None,
+            )
+            .await
+            .expect("read ConPTY screen");
+        cursors.stdout = reply.stdout.next_cursor;
+        if let Some(screen) = reply.screen {
+            screen_text = screen.content;
+        }
+        exited = reply.exited;
+        exit_code = reply.exit_code;
+    }
+    assert!(exited, "ConPTY session must exit cleanly");
+    assert_eq!(exit_code, Some(0), "unexpected exit code: {screen_text:?}");
+    assert!(
+        screen_text.contains("GOT=hello-conpty"),
+        "VT screen must render echoed output: {screen_text:?}"
+    );
+
+    // 2. Verify `\u{3}` interrupt terminates a waiting ConPTY process cleanly.
+    let sleeping = manager
+        .start_now(
+            &runtime,
+            ProcessStartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: "Write-Output 'WAIT'; Start-Sleep -Seconds 30",
+                cwd: None,
+                pty: true,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("sleeping ConPTY session starts");
+    assert!(sleeping.pty);
+    let mut wait_cursors = ProcessCursors {
+        stdout: sleeping.stdout.next_cursor,
+        stderr: sleeping.stderr.next_cursor,
+    };
+    let mut wait_text = sleeping.stdout.text.clone();
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !wait_text.contains("WAIT") && tokio::time::Instant::now() < wait_deadline {
+        let reply = manager
+            .read(
+                owner,
+                &sleeping.session,
+                wait_cursors,
+                Duration::from_secs(2),
+                false,
+                ProcessReadView::Stream,
+                None,
+            )
+            .await
+            .expect("wait for WAIT");
+        wait_text.push_str(&reply.stdout.text);
+        wait_cursors.stdout = reply.stdout.next_cursor;
+        if reply.exited {
+            break;
+        }
+    }
+    manager
+        .write(
+            owner,
+            &sleeping.session,
+            None,
+            Some(ProcessSignal::Interrupt),
+            None,
+        )
+        .await
+        .expect("send Ctrl-C over ConPTY");
+    let finished = manager
+        .read(
+            owner,
+            &sleeping.session,
+            wait_cursors,
+            Duration::from_secs(10),
+            true,
+            ProcessReadView::Stream,
+            None,
+        )
+        .await
+        .expect("read after Ctrl-C");
+    assert!(
+        finished.exited,
+        "Ctrl-C must end the sleeping ConPTY process"
+    );
+}
+
+#[tokio::test]
+async fn windows_runs_python_and_javascript_skill_scripts_safely() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::new(directory.path().join("workspace")).unwrap();
+    let tricky_args = vec![
+        "& echo injected".to_owned(),
+        "%PATH%".to_owned(),
+        "a|b^c".to_owned(),
+        "two \"quoted\" words".to_owned(),
+        "中文参数".to_owned(),
+    ];
+
+    if installed_non_store_exe("python.exe").is_some()
+        || installed_non_store_exe("python3.exe").is_some()
+    {
+        let result = runtime
+            .execute(Action::RunScript {
+                name: "echo.py".to_owned(),
+                content: "import json, pathlib, sys\npathlib.Path('py-script-path.txt').write_text(sys.argv[0], encoding='utf-8')\nprint(json.dumps(sys.argv[1:], ensure_ascii=False))\n".to_owned(),
+                arguments: tricky_args.clone(),
+            })
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let stdout = &result.output.shell.as_ref().unwrap().stdout;
+        let parsed: Vec<String> = serde_json::from_str(stdout.trim()).expect("valid JSON args");
+        assert_eq!(parsed, tricky_args);
+        let staged =
+            std::fs::read_to_string(runtime.workspace().join("py-script-path.txt")).unwrap();
+        assert!(
+            !std::path::Path::new(staged.trim()).exists(),
+            "staged .py script must be removed"
+        );
+
+        // Overlong command line must be refused before spawning.
+        let huge = vec!["a".repeat(16 * 1024), "b".repeat(16 * 1024)];
+        let too_long = runtime
+            .execute(Action::RunScript {
+                name: "too_long.py".to_owned(),
+                content: "print('nope')\n".to_owned(),
+                arguments: huge,
+            })
+            .await;
+        assert_eq!(too_long.status, ActionStatus::Failed, "{too_long:?}");
+        assert!(too_long.output.text.contains("too long"), "{too_long:?}");
+    } else {
+        eprintln!("skipping Windows .py skill script test: no non-WindowsApps python.exe found");
+    }
+
+    if installed_non_store_exe("node.exe").is_some() {
+        for name in ["echo.js", "echo.mjs", "echo.cjs"] {
+            let content = if name.ends_with(".mjs") {
+                "import fs from 'node:fs';\nfs.writeFileSync('js-script-path.txt', process.argv[1]);\nconsole.log(JSON.stringify(process.argv.slice(2)));\n"
+            } else {
+                "const fs = require('node:fs');\nfs.writeFileSync('js-script-path.txt', process.argv[1]);\nconsole.log(JSON.stringify(process.argv.slice(2)));\n"
+            };
+            let result = runtime
+                .execute(Action::RunScript {
+                    name: name.to_owned(),
+                    content: content.to_owned(),
+                    arguments: tricky_args.clone(),
+                })
+                .await;
+            assert_eq!(result.status, ActionStatus::Succeeded, "{name}: {result:?}");
+            let stdout = &result.output.shell.as_ref().unwrap().stdout;
+            let parsed: Vec<String> = serde_json::from_str(stdout.trim()).expect("valid JSON args");
+            assert_eq!(parsed, tricky_args);
+            let staged =
+                std::fs::read_to_string(runtime.workspace().join("js-script-path.txt")).unwrap();
+            assert!(
+                !std::path::Path::new(staged.trim()).exists(),
+                "staged {name} script must be removed"
+            );
+        }
+    } else {
+        eprintln!("skipping Windows .js skill script test: no non-WindowsApps node.exe found");
+    }
+}
+
+fn installed_non_store_exe(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|entry| entry.join(name))
+        .find(|candidate| {
+            let is_windows_apps = candidate.components().any(|component| {
+                component
+                    .as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("WindowsApps")
+            });
+            candidate.is_absolute() && !is_windows_apps && candidate.is_file()
+        })
 }
