@@ -56,4 +56,40 @@
   .bot-library__save:active:not(:disabled) {
     transform: translateY(1px);
   }
+
+  /* The locate entry sits beside the row's own primary action, save and pin,
+     never inside one of them. It keeps the same hit area as the pin. */
+  .bot-library__locate {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-library__locate:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-library__locate:active {
+    transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    .bot-library__locate {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+  }
 }

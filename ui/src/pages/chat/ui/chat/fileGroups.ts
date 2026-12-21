@@ -198,6 +198,36 @@ export interface LocatedDocumentFile {
   ready: Promise<void>;
 }
 
+// The fold state a row lives under. A document row belongs to its
+// `[data-doc-group]` sheet; an enhanced image row belongs to its
+// `.message-images[data-enhanced]` group, whose own `data-fold-key` is the key
+// the ImageGroup rendered with (never an index or a file name).
+export function expandRowGroup(row: HTMLElement, controller: FoldController): LocatedDocumentFile {
+  let groupKey: string | null = null;
+  let foldable = false;
+  const sheet = row.closest<HTMLElement>("[data-doc-group]");
+  const images =
+    sheet === null ? row.closest<HTMLElement>('.message-images[data-enhanced="true"]') : null;
+  if (sheet !== null) {
+    groupKey = sheet.dataset.docGroup ?? null;
+    foldable = sheet.dataset.foldable === "true";
+  } else if (images !== null) {
+    groupKey = images.dataset.foldKey ?? null;
+    foldable = images.dataset.foldable === "true";
+  }
+  let autoExpanded = false;
+  if (groupKey !== null && foldable) {
+    autoExpanded = controller.autoExpand(groupKey, true);
+  }
+  const ready = new Promise<void>((resolve) => {
+    queueMicrotask(() => {
+      flush();
+      resolve();
+    });
+  });
+  return { row, groupKey, foldable, autoExpanded, ready };
+}
+
 // Finds the real DOM row for a Message + File, including a row that belongs to
 // another Message of a cross-Message group (its data-source-message names that
 // Message). Hidden rows stay in the DOM for this lookup.
@@ -231,18 +261,49 @@ export function revealDocumentFile(options: {
       ready: Promise.resolve(),
     };
   }
-  const sheet = row.closest<HTMLElement>("[data-doc-group]");
-  const groupKey = sheet?.dataset.docGroup ?? null;
-  const foldable = sheet?.dataset.foldable === "true";
-  let autoExpanded = false;
-  if (groupKey !== null && foldable) {
-    autoExpanded = options.controller.autoExpand(groupKey, true);
+  return expandRowGroup(row, options.controller);
+}
+
+function findSourceRow(root: ParentNode, messageId: string): HTMLElement | null {
+  for (const row of Array.from(
+    root.querySelectorAll<HTMLElement>("[data-file][data-source-message]"),
+  )) {
+    if (row.dataset.sourceMessage === messageId) return row;
   }
-  const ready = new Promise<void>((resolve) => {
-    queueMicrotask(() => {
-      flush();
-      resolve();
-    });
-  });
-  return { row, groupKey, foldable, autoExpanded, ready };
+  return null;
+}
+
+function articleHasContent(article: HTMLElement): boolean {
+  const body = article.querySelector(".chat__body");
+  if (body !== null) return body.childElementCount > 0;
+  return article.textContent?.trim() !== "";
+}
+
+// Where a Message's reading paper actually sits. A cross-Message document
+// group keeps the later Message's article as an empty continuation; its real
+// rows live in the first Message's one sheet and name their source Message.
+// A deep link or locate that names the continuation lands on the first real
+// row instead of a zero-height article.
+export function messagePaperTarget(root: ParentNode, messageId: string): HTMLElement | null {
+  const article = findArticle(root, messageId);
+  if (article !== null && articleHasContent(article)) return article;
+  const source = findSourceRow(root, messageId);
+  if (source !== null) return source;
+  return article;
+}
+
+// The Page Card a Message carries, or its own metadata placeholder while the
+// Card's `page_show` answer is still on its way.
+export function locatePageCard(
+  root: ParentNode,
+  messageId: string,
+  pageId: string,
+): HTMLElement | null {
+  const paper = messagePaperTarget(root, messageId);
+  if (paper === null) return null;
+  const scope = paper.closest("article") ?? paper;
+  for (const card of Array.from(scope.querySelectorAll<HTMLElement>("[data-page]"))) {
+    if (card.dataset.page === pageId) return card;
+  }
+  return scope.querySelector<HTMLElement>(".page-card");
 }

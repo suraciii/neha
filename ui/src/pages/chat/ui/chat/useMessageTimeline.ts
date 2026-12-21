@@ -1,6 +1,20 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Message } from "@/shared/api";
+import {
+  createFoldController,
+  type FoldController,
+  foldAutoExpandedGroups,
+} from "@/shared/lib/chat";
 import { isRequestClosed } from "../../model/credentials";
+import type { ChatLocateRequest } from "../../model/libraryOrigin";
+import { messageHasLocateTarget } from "../../model/libraryOrigin";
+import {
+  expandRowGroup,
+  locateDocumentRow,
+  locatePageCard,
+  messagePaperTarget,
+  revealDocumentFile,
+} from "./fileGroups";
 import type { ChatViewProps } from "./props";
 import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
@@ -29,6 +43,20 @@ type MessageTimelineProps = Pick<
   thread?: string | null;
 };
 
+// Where the reader stood before a locate moved the Chat away from their
+// reading position. One point per visit: later locates keep the first, and the
+// Chat forgets it on return, leaving, or switching Conversations.
+export interface ChatReturnPoint {
+  conversationId: string;
+  // The reader was at the foot: returning joins the foot and follows again.
+  atFoot: boolean;
+  // The stable Message whose top was at `offset` below the stream's own top.
+  messageId: string | null;
+  offset: number;
+}
+
+export type ReadingNoteKey = "chat.locate.missing" | "chat.return.missing";
+
 // The stream's row identity, scroll anchor, and waiting-card position. The
 // header can ask this controller to bring the live Card into view, while the
 // composer can release a notification anchor after a send.
@@ -37,7 +65,14 @@ export function createMessageTimeline(
   status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
   messages: () => Message[] = () => props.messages,
   focusMessage: () => string | null = () => props.focusMessage,
+  fold: () => FoldController | undefined = () => undefined,
 ) {
+  // The single Chat's own reading controls. A Group and a Thread keep their
+  // original stream without the latest/return entries.
+  const single = () => !props.group;
+  const retiringNow = () => props.retiring === true;
+  const localFold = createFoldController();
+  const foldController = () => fold() ?? localFold;
   // The rows the stream renders. A row follows its Message object: a refresh
   // that answers with the same record keeps the object, so the row — and the
   // open app's frame inside it — is not remounted; a changed Message gets a new
@@ -104,9 +139,97 @@ export function createMessageTimeline(
   let landed = false;
   let followFoot = true;
   let landedConversation: string | null = null;
+  // The newest Message id the landing and new-message bookkeeping last saw.
+  // Loading an older page or prepending a deep link leaves this id unchanged;
+  // an appended Message changes it.
+  let seenLatestId: string | null = null;
+  const [atFoot, setAtFoot] = createSignal(true);
+  const [away, setAway] = createSignal(false);
+  const [hasNew, setHasNew] = createSignal(false);
+  const [latestForced, setLatestForced] = createSignal(false);
+  const [returnPoint, setReturnPoint] = createSignal<ChatReturnPoint | null>(null);
+  const [readingNote, setReadingNote] = createSignal<ReadingNoteKey | null>(null);
+  let noteTimer: number | undefined;
+  let flashTimer: number | undefined;
+  let flashElement: HTMLElement | null = null;
+  let readingGeneration = 0;
   const setStream = (element: HTMLDivElement | undefined) => {
     stream = element;
   };
+
+  function clearNoteTimer() {
+    if (noteTimer !== undefined) {
+      window.clearTimeout(noteTimer);
+      noteTimer = undefined;
+    }
+  }
+
+  function clearReadingNote() {
+    clearNoteTimer();
+    setReadingNote(null);
+  }
+
+  function showReadingNote(key: ReadingNoteKey) {
+    clearNoteTimer();
+    setReadingNote(key);
+    noteTimer = window.setTimeout(() => {
+      noteTimer = undefined;
+      setReadingNote(null);
+    }, 4000);
+  }
+
+  function clearFlash() {
+    if (flashTimer !== undefined) {
+      window.clearTimeout(flashTimer);
+      flashTimer = undefined;
+    }
+    const element = flashElement;
+    flashElement = null;
+    element?.classList.remove("chat-located");
+    element?.removeAttribute("data-located");
+    element?.removeAttribute("data-locate-highlight");
+  }
+
+  function flashTarget(element: HTMLElement) {
+    clearFlash();
+    element.classList.add("chat-located");
+    element.setAttribute("data-located", "true");
+    element.setAttribute("data-locate-highlight", "true");
+    flashElement = element;
+    flashTimer = window.setTimeout(() => {
+      if (flashElement === element) clearFlash();
+    }, 1600);
+  }
+
+  function resetReadingState() {
+    readingGeneration += 1;
+    clearFlash();
+    clearReadingNote();
+    setHasNew(false);
+    setAway(false);
+    setAtFoot(true);
+    setLatestForced(false);
+    setReturnPoint(null);
+    seenLatestId = null;
+  }
+
+  createEffect(
+    () => props.conversationId,
+    (conversation, previous) => {
+      if (previous !== undefined && previous !== conversation) resetReadingState();
+    },
+  );
+  createEffect(
+    () => props.retiring === true,
+    (retiring) => {
+      if (retiring) resetReadingState();
+    },
+  );
+  onCleanup(() => {
+    readingGeneration += 1;
+    clearFlash();
+    clearNoteTimer();
+  });
 
   createEffect(
     () => ({
@@ -123,6 +246,8 @@ export function createMessageTimeline(
         (props.activities?.length ?? 0),
       focused: props.focus !== null || focusMessage() !== null,
       anchored: anchored(),
+      latest: visible().at(-1)?.id ?? null,
+      single: single(),
     }),
     (state) => {
       if (!state.ready) return;
@@ -130,6 +255,27 @@ export function createMessageTimeline(
         landedConversation = state.conversation;
         landed = false;
         followFoot = true;
+        seenLatestId = state.latest;
+        if (state.single) {
+          setHasNew(false);
+          setAway(false);
+          setAtFoot(true);
+          setLatestForced(false);
+        }
+      } else if (state.single && landed && state.latest !== null && state.latest !== seenLatestId) {
+        // A Message landed at the tail after the reader settled. A new latest
+        // Message is news; loading an older page leaves the latest id alone.
+        // When the reader was not following (or holds a deep-linked Message),
+        // show the news instead of moving their history position.
+        const follows = seenLatestId !== null && followFoot && state.anchored === null;
+        if (follows) setHasNew(false);
+        else {
+          setHasNew(true);
+          setLatestForced(false);
+        }
+        seenLatestId = state.latest;
+      } else if (state.latest !== null) {
+        seenLatestId = state.latest;
       }
       // A named Message or Card owns the landing. A reply for another request
       // must not pull the stream to the foot underneath the reader.
@@ -138,9 +284,15 @@ export function createMessageTimeline(
       }
       if (!landed || followFoot) {
         queueMicrotask(() => {
-          if (!stream) return;
+          if (!stream || props.conversationId !== state.conversation) return;
           stream.scrollTop = stream.scrollHeight;
           landed = true;
+          if (state.single) {
+            setHasNew(false);
+            setAway(false);
+            setAtFoot(true);
+            setLatestForced(false);
+          }
         });
       }
     },
@@ -148,7 +300,30 @@ export function createMessageTimeline(
 
   function onScroll() {
     if (!stream) return;
-    followFoot = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 24;
+    const gap = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+    followFoot = gap <= 24;
+    if (!single()) return;
+    setAtFoot(followFoot);
+    setAway(gap > Math.max(96, stream.clientHeight * 0.46));
+    if (followFoot) {
+      setHasNew(false);
+      setLatestForced(false);
+    }
+  }
+
+  // Reads the stream's settled position after the view moves it (a return or a
+  // join), so the latest entry matches where the reader now is even before a
+  // later scroll event reaches the handler.
+  function syncFootSignals() {
+    if (!single() || !stream) return;
+    const gap = footGap();
+    const foot = gap <= 24;
+    setAtFoot(foot);
+    setAway(gap > Math.max(96, stream.clientHeight * 0.46));
+    if (foot) {
+      setHasNew(false);
+      setLatestForced(false);
+    }
   }
 
   // An id comes from a URL, so compare it as a value instead of interpolating
@@ -271,28 +446,77 @@ export function createMessageTimeline(
     });
   }
 
-  // A notification that named a Message opens the Chat at that Message.
+  function scrollIntoCenter(element: HTMLElement) {
+    if (typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "center", inline: "nearest" });
+      return;
+    }
+    if (!stream) return;
+    const elementRect = element.getBoundingClientRect();
+    const streamRect = stream.getBoundingClientRect();
+    const desired = Math.max(0, (stream.clientHeight - elementRect.height) / 2);
+    stream.scrollTop += elementRect.top - streamRect.top - desired;
+  }
+
+  // The control that gives the located paper real keyboard focus. A row that
+  // is itself a control (an image button, a Page Card) takes it; otherwise its
+  // own first control does, and a row with none becomes the focus target.
+  function focusPaper(target: HTMLElement): HTMLElement {
+    let focusable: HTMLElement | null = null;
+    if (target.matches("button:not([disabled]), a[href], input, select, textarea, [tabindex]")) {
+      focusable = target;
+    } else {
+      const inner = target.querySelector<HTMLElement>(
+        'button:not([disabled]), a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      );
+      if (inner && inner.closest("[hidden]") === null) focusable = inner;
+    }
+    if (focusable === null) {
+      if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+      focusable = target;
+    }
+    if (typeof focusable.focus === "function") focusable.focus({ preventScroll: true });
+    return focusable;
+  }
+
+  // A notification that named a Message opens the Chat at that Message. A
+  // Message whose article is an empty cross-Message continuation lands on its
+  // first real row in the sheet instead.
   createEffect(
     () => ({
       message: focusMessage(),
       ready: props.conversationLoaded,
       count: visible().length,
+      conversation: props.conversationId,
     }),
-    ({ message, ready }) => {
+    ({ message, ready, conversation }) => {
       if (!message || !ready) return;
       // The rows render in the same turn the Message's arrival schedules this
       // effect, so the lookup waits for that render rather than reading the
       // stream before it holds the row.
       queueMicrotask(() => {
-        const row = findAttribute("data-message", message);
-        if (!row) {
+        if (!stream || props.conversationId !== conversation) return;
+        const target = messagePaperTarget(stream, message);
+        if (!target) {
           props.onFocused();
           return;
         }
-        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
-        row.focus();
-        setAnchored(message);
-        props.onFocused();
+        const land = () => {
+          if (props.conversationId !== conversation || !target.isConnected) return;
+          scrollIntoCenter(target);
+          focusPaper(target);
+          setAnchored(message);
+          props.onFocused();
+        };
+        const row = target.closest<HTMLElement>("[data-file]");
+        if (row !== null) {
+          const reveal = expandRowGroup(row, foldController());
+          if (reveal.autoExpanded) {
+            void reveal.ready.then(land);
+            return;
+          }
+        }
+        land();
       });
     },
   );
@@ -306,18 +530,278 @@ export function createMessageTimeline(
     },
   );
 
+  function footGap(): number {
+    if (!stream) return 0;
+    return stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+  }
+
+  // The first readable Message at the stream's top edge, with its offset from
+  // the stream's top. Empty continuation articles carry no height and are
+  // skipped, so the anchor is a stable Message a later return can find again.
+  function visibleArticleAnchor(): { messageId: string; offset: number } | null {
+    if (!stream) return null;
+    const streamTop = stream.getBoundingClientRect().top;
+    const streamBottom = stream.getBoundingClientRect().bottom;
+    for (const article of Array.from(
+      stream.querySelectorAll<HTMLElement>("article[data-message]"),
+    )) {
+      const rect = article.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.bottom <= streamTop + 24 || rect.top >= streamBottom) continue;
+      const messageId = article.dataset.message;
+      if (!messageId || !visible().some((message) => message.id === messageId)) continue;
+      return { messageId, offset: rect.top - streamTop };
+    }
+    return null;
+  }
+
+  // Records the reader's place before the first locate. The first locate of a
+  // visit owns the return point; later ones keep it. A reader away from the
+  // foot whose visible Message cannot be measured has no stable place to return
+  // to, so no return point is invented for them.
+  function captureReturnPoint() {
+    if (!single() || !stream || props.retiring) return;
+    if (returnPoint() !== null) return;
+    const conversation = props.conversationId;
+    if (footGap() <= 24) {
+      setReturnPoint({ conversationId: conversation, atFoot: true, messageId: null, offset: 0 });
+      return;
+    }
+    const anchor = visibleArticleAnchor();
+    if (anchor === null) return;
+    setReturnPoint({
+      conversationId: conversation,
+      atFoot: false,
+      messageId: anchor.messageId,
+      offset: anchor.offset,
+    });
+  }
+
+  function afterCommit(): Promise<void> {
+    return new Promise((resolve) => {
+      queueMicrotask(() => {
+        flush();
+        resolve();
+      });
+    });
+  }
+
+  function focusLatestPaper() {
+    if (!stream) return;
+    const lastId = visible().at(-1)?.id;
+    if (!lastId) return;
+    const target = messagePaperTarget(stream, lastId);
+    if (target?.isConnected) focusPaper(target);
+  }
+
   function joinFoot() {
+    readingGeneration += 1;
     setAnchored(null);
     followFoot = true;
     landed = true;
+    if (single()) {
+      setHasNew(false);
+      setAway(false);
+      setAtFoot(true);
+      setLatestForced(false);
+      clearFlash();
+      clearReadingNote();
+      setReturnPoint(null);
+    }
     queueMicrotask(() => {
       if (stream) stream.scrollTop = stream.scrollHeight;
+    });
+  }
+
+  // The latest entry joins the foot and gives the keyboard the newest paper,
+  // because the entry itself leaves once the reader is at the foot.
+  function goLatest() {
+    joinFoot();
+    const conversation = props.conversationId;
+    queueMicrotask(() => {
+      if (!stream || props.conversationId !== conversation) return;
+      focusLatestPaper();
     });
   }
 
   function pauseFollowFoot() {
     followFoot = false;
     landed = true;
+  }
+
+  // Locates a Library item's origin inside the loaded single Chat: the exact
+  // Message row for a File (including a hidden folded row or a cross-Message
+  // sheet row), or the real Page Card for a Page. It records the return point
+  // before opening folds or scrolling, and waits for the automatic open to
+  // commit before measuring, scrolling, or focusing.
+  async function locate(target: ChatLocateRequest): Promise<"ok" | "missing" | "stale"> {
+    if (!single() || retiringNow() || !stream) return "stale";
+    const conversation = props.conversationId;
+    if (target.chatId !== conversation) return "stale";
+    const generation = ++readingGeneration;
+    const message = visible().find((known) => known.id === target.messageId);
+    if (!message || message.chat !== conversation || !messageHasLocateTarget(message, target)) {
+      showReadingNote("chat.locate.missing");
+      return "missing";
+    }
+    let row: HTMLElement | null = null;
+    let card: HTMLElement | null = null;
+    if (target.kind === "file") {
+      if (target.fileId === undefined) {
+        showReadingNote("chat.locate.missing");
+        return "missing";
+      }
+      row = locateDocumentRow(stream, target.messageId, target.fileId);
+      if (row === null) {
+        showReadingNote("chat.locate.missing");
+        return "missing";
+      }
+    } else {
+      if (target.pageId === undefined) {
+        showReadingNote("chat.locate.missing");
+        return "missing";
+      }
+      card = locatePageCard(stream, target.messageId, target.pageId);
+      if (card === null) {
+        showReadingNote("chat.locate.missing");
+        return "missing";
+      }
+    }
+    captureReturnPoint();
+    if (row !== null && target.fileId !== undefined) {
+      const reveal = revealDocumentFile({
+        root: stream,
+        messageId: target.messageId,
+        fileId: target.fileId,
+        controller: foldController(),
+      });
+      await reveal.ready;
+    } else {
+      await afterCommit();
+    }
+    if (
+      generation !== readingGeneration ||
+      props.conversationId !== conversation ||
+      retiringNow() ||
+      !stream
+    ) {
+      return "stale";
+    }
+    let targetElement: HTMLElement | null = null;
+    if (target.kind === "file" && target.fileId !== undefined) {
+      targetElement = locateDocumentRow(stream, target.messageId, target.fileId);
+    } else if (target.kind === "page" && target.pageId !== undefined) {
+      const located = locatePageCard(stream, target.messageId, target.pageId);
+      if (located !== null) {
+        targetElement = located.matches("button, a[href]")
+          ? located
+          : (located.closest("article") ?? located);
+      }
+    }
+    if (targetElement === null || !targetElement.isConnected) {
+      showReadingNote("chat.locate.missing");
+      return "missing";
+    }
+    clearReadingNote();
+    scrollIntoCenter(targetElement);
+    flashTarget(targetElement);
+    focusPaper(targetElement);
+    return "ok";
+  }
+
+  function focusNearestPaper() {
+    if (!stream) return;
+    const streamRect = stream.getBoundingClientRect();
+    const article = Array.from(stream.querySelectorAll<HTMLElement>("article[data-message]")).find(
+      (known) => {
+        const rect = known.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > streamRect.top && rect.top < streamRect.bottom;
+      },
+    );
+    if (article) focusPaper(article);
+  }
+
+  // Returns to the single place recorded before the first locate. Groups a
+  // locate opened automatically and the reader never touched fold back first;
+  // the layout is allowed to settle before the recorded Message and offset are
+  // restored. A vanished anchor leaves the reader where they are, says so, and
+  // offers the way back to the latest Message instead of searching elsewhere.
+  async function returnToPlace(
+    trigger?: HTMLElement,
+  ): Promise<"returned" | "missing" | "none" | "stale"> {
+    const point = returnPoint();
+    if (!point || point.conversationId !== props.conversationId || !single() || retiringNow()) {
+      return "none";
+    }
+    const conversation = props.conversationId;
+    const generation = ++readingGeneration;
+    // A row the keyboard was on holds its document group open while focused;
+    // the activation moves focus to the return control (and out of the row)
+    // before folding, so the return does not reopen the group it just folded.
+    // The allowed microtask lets that focusout handler release its row.
+    if (trigger !== undefined && trigger.isConnected && document.activeElement !== trigger) {
+      trigger.focus({ preventScroll: true });
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      stream?.contains(active) === true &&
+      active.closest("[data-file]") !== null
+    ) {
+      active.blur();
+    }
+    await Promise.resolve();
+    if (
+      generation !== readingGeneration ||
+      props.conversationId !== conversation ||
+      retiringNow()
+    ) {
+      return "stale";
+    }
+    setReturnPoint(null);
+    clearFlash();
+    clearReadingNote();
+    foldAutoExpandedGroups(foldController());
+    await afterCommit();
+    if (
+      generation !== readingGeneration ||
+      props.conversationId !== conversation ||
+      retiringNow()
+    ) {
+      return "stale";
+    }
+    if (point.atFoot) {
+      followFoot = true;
+      landed = true;
+      setHasNew(false);
+      setAway(false);
+      setAtFoot(true);
+      setLatestForced(false);
+      if (stream) {
+        stream.scrollTop = stream.scrollHeight;
+        queueMicrotask(() => {
+          if (generation !== readingGeneration) return;
+          focusLatestPaper();
+        });
+      }
+      return "returned";
+    }
+    if (!stream || point.messageId === null) return missingReturn();
+    const target = messagePaperTarget(stream, point.messageId);
+    if (target === null || !target.isConnected) return missingReturn();
+    const streamTop = stream.getBoundingClientRect().top;
+    const current = target.getBoundingClientRect().top - streamTop;
+    stream.scrollTop += current - point.offset;
+    syncFootSignals();
+    focusPaper(target);
+    return "returned";
+  }
+
+  function missingReturn(): "missing" {
+    showReadingNote("chat.return.missing");
+    setLatestForced(true);
+    focusNearestPaper();
+    return "missing";
   }
 
   return {
@@ -332,7 +816,18 @@ export function createMessageTimeline(
     jumpToWait,
     hasWaitTarget: () => waitTarget() !== null,
     joinFoot,
+    goLatest,
     pauseFollowFoot,
+    // Single-Chat reading entries: the latest/return entry, the first return
+    // point, and the locate operation the Library asks for.
+    hasNew,
+    away,
+    atFoot,
+    returnPoint,
+    showLatest: () => single() && returnPoint() === null && (hasNew() || away() || latestForced()),
+    readingNote,
+    locate,
+    returnToPlace,
   };
 }
 

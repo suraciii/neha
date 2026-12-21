@@ -6,6 +6,7 @@ import {
   For,
   Match,
   onCleanup,
+  onSettled,
   Show,
   Switch,
   untrack,
@@ -35,6 +36,7 @@ import {
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";
@@ -157,6 +159,9 @@ type MessageTimelineProps = Pick<
   // (for example the Library return flow). The timeline creates one when the
   // caller does not provide it.
   fold?: FoldController;
+  // The single Chat's playback registry, so inline audio registers there and
+  // the header can pause a player that left the stream's view.
+  playback?: AudioPlaybackController;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -1197,7 +1202,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         streamEl = element;
         props.timeline.setStream(element);
       }}
-      onScroll={() => props.timeline.onScroll()}
+      onScroll={() => {
+        props.timeline.onScroll();
+        props.playback?.notifyViewport();
+      }}
     >
       <Show when={!props.conversationLoaded}>
         <div class="chat__loading" role="status">
@@ -1638,6 +1646,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           chatId={props.conversationId}
                           fold={foldController()}
                           documentGroups={documentGroups().byMessage.get(message.id)}
+                          playback={props.playback}
                         />
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
@@ -1986,9 +1995,125 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.conversationLoaded &&
     (!props.status.failed() || (singleChat() && props.canStop)) &&
     (props.group ? liveActivities().length > 0 : singleLive());
+  const returnsShown = () =>
+    props.timeline.returnPoint() !== null ||
+    props.timeline.showLatest() ||
+    props.timeline.readingNote() !== null;
+
+  // The header's audio pause entry depends on whether a playing control sits
+  // inside the stream's visible rect. Re-measure when the stream scrolls (its
+  // own handler), when a row or group changes height, or when the window
+  // changes size; observing direct rows catches an image finishing loading.
+  onSettled(() => {
+    const playback = props.playback;
+    const element = streamEl;
+    if (!playback || !element) return;
+    const notify = () => playback.notifyViewport();
+    const observed = new Set<Element>();
+    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(notify) : null;
+    const syncObserved = () => {
+      if (!resizer) return;
+      for (const known of observed) {
+        if (!known.isConnected) {
+          resizer.unobserve(known);
+          observed.delete(known);
+        }
+      }
+      for (const child of [element, ...Array.from(element.children)]) {
+        if (child instanceof Element && !observed.has(child)) {
+          resizer.observe(child);
+          observed.add(child);
+        }
+      }
+    };
+    syncObserved();
+    const mutations =
+      typeof MutationObserver === "function"
+        ? new MutationObserver(() => {
+            syncObserved();
+            notify();
+          })
+        : null;
+    mutations?.observe(element, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "data-open"],
+    });
+    window.addEventListener("resize", notify);
+    return () => {
+      resizer?.disconnect();
+      mutations?.disconnect();
+      window.removeEventListener("resize", notify);
+    };
+  });
   return (
     <>
       <Stream />
+      <Show when={!props.group && returnsShown()}>
+        <div class="chat__returns">
+          <Show
+            when={props.timeline.returnPoint() !== null}
+            fallback={
+              <Show when={props.timeline.showLatest()}>
+                <button
+                  class="chat__return"
+                  type="button"
+                  data-chat-return={props.timeline.hasNew() ? "new" : "latest"}
+                  data-chat-return-state={props.timeline.hasNew() ? "new" : undefined}
+                  aria-label={
+                    props.timeline.hasNew()
+                      ? t("chat.follow.newMessagesAria")
+                      : t("chat.follow.backToLatest")
+                  }
+                  title={
+                    props.timeline.hasNew()
+                      ? t("chat.follow.newMessagesAria")
+                      : t("chat.follow.backToLatest")
+                  }
+                  onClick={() => props.timeline.goLatest()}
+                >
+                  <Icon name="arrow-down" size="sm" />
+                  <span>
+                    {props.timeline.hasNew()
+                      ? t("chat.follow.newMessages")
+                      : t("chat.follow.backToLatest")}
+                  </span>
+                </button>
+              </Show>
+            }
+          >
+            <button
+              class="chat__return"
+              type="button"
+              data-chat-return="previous"
+              aria-label={t("chat.return.previous")}
+              title={t("chat.return.previous")}
+              onClick={(event) => void props.timeline.returnToPlace(event.currentTarget)}
+            >
+              <Icon name="arrow-left" size="sm" />
+              <span>{t("chat.return.previous")}</span>
+            </button>
+            <Show when={props.timeline.hasNew()}>
+              <span class="chat__returns-note" data-chat-return-state="new">
+                {t("chat.follow.newMessages")}
+              </span>
+            </Show>
+          </Show>
+          <Show when={props.timeline.readingNote()}>
+            {(note) => (
+              <span class="chat__returns-note" role="status">
+                {t(note())}
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={!props.group}>
+        <span class="sr-only" role="status" aria-live="polite">
+          {props.timeline.hasNew() ? t("chat.follow.newMessages") : ""}
+        </span>
+      </Show>
       <Show when={liveShown()}>
         <div class="chat__live" ref={(element) => (liveEl = element)}>
           <Show

@@ -19,6 +19,7 @@ import type {
   Bot,
   Commands,
   FileSummary,
+  Message,
   PageLibraryView,
   PageSummary,
   User,
@@ -55,6 +56,7 @@ import {
   readLegacyPins,
   searchLibrary,
 } from "../model/library";
+import { type LibraryOrigin, resolveLibraryOrigin } from "../model/libraryOrigin";
 
 interface BotLibraryProps {
   bot: Bot;
@@ -72,6 +74,12 @@ interface BotLibraryProps {
   // reads its answer again rather than polling.
   pageEvents: number;
   fileEvents: number;
+  // The single Chat on screen and its loaded authoritative Messages. A row
+  // offers its locate entry only when one of those Messages carries the exact
+  // File id or Page Card; without them the Library keeps its own actions.
+  chatId?: string | null;
+  messages?: readonly Message[];
+  onLocate?: (origin: LibraryOrigin) => void;
 }
 
 // Whether this window's desktop shell opens and saves Space files itself. A
@@ -506,6 +514,24 @@ export default function BotLibrary(props: BotLibraryProps) {
     return (
       <li class="bot-library__row">
         {item.kind === "page" ? pageRow(item.page) : fileRow(item.file)}
+        <Show
+          when={
+            props.onLocate ? resolveLibraryOrigin(item, props.chatId, props.messages ?? []) : null
+          }
+        >
+          {(origin) => (
+            <button
+              class="bot-library__locate"
+              type="button"
+              data-library-locate={`${item.kind}:${item.id}`}
+              aria-label={t("bot.library.locate", { name: itemName(item) })}
+              title={t("bot.library.locate", { name: itemName(item) })}
+              onClick={() => props.onLocate?.(origin())}
+            >
+              <Icon name="message" size="sm" />
+            </button>
+          )}
+        </Show>
         <button
           class={`bot-library__pin${isPinned() ? " is-pinned" : ""}`}
           type="button"

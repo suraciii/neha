@@ -20,13 +20,13 @@ import type {
 import { computerComputeSupported } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { viewCardSummary } from "@/shared/lib/chat";
+import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
 import {
   failureLooksLikeOfflineComputer,
   messageFor,
   offlineFailureBelongsToComputer,
 } from "@/shared/lib/errors";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createAudioPlaybackController, createMediaQuery } from "@/shared/lib/interaction";
 import {
   type BotModelReadiness,
   botModelReadiness,
@@ -888,12 +888,63 @@ export default function ChatView(props: ChatViewProps) {
     return titles;
   };
 
-  const timeline = createMessageTimeline(props, status, streamMessages, () => {
-    if (threadId() !== null) return null;
-    const overlay = recordedOverlay(props.conversationId);
-    if (overlay && "thread" in overlay && overlay.thread) return null;
-    return props.focusMessage;
-  });
+  // The fold store and audio playback registry last for this mounted Chat, so
+  // a locate can open its hidden row and return can fold it back, and the
+  // header pauses only this Chat's own audio instances.
+  const foldController = createFoldController();
+  const audioPlayback = createAudioPlaybackController();
+  // A Library locate waits until the overview/sidebar that asked is gone, so
+  // the target is no longer behind an inert overlay or a docked pane. The
+  // request names its Conversation; a request for another one is dropped.
+  let handledLocate = 0;
+  // Leaving the Chat stops its audio and hides the header entry; the next
+  // Chat has its own registry, so its header never touches this one.
+  createEffect(
+    () => props.retiring === true,
+    (retiring) => {
+      if (retiring) {
+        untrack(() => audioPlayback.pauseAll());
+        audioPlayback.notifyViewport();
+      }
+    },
+  );
+  createEffect(
+    () => props.conversationId,
+    (conversation, previous) => {
+      if (previous === undefined || previous === conversation) return;
+      untrack(() => audioPlayback.pauseAll());
+      audioPlayback.notifyViewport();
+    },
+  );
+
+  const timeline = createMessageTimeline(
+    props,
+    status,
+    streamMessages,
+    () => {
+      if (threadId() !== null) return null;
+      const overlay = recordedOverlay(props.conversationId);
+      if (overlay && "thread" in overlay && overlay.thread) return null;
+      return props.focusMessage;
+    },
+    () => foldController,
+  );
+  createEffect(
+    () => {
+      const request = props.locate;
+      if (!request || props.retiring === true) return null;
+      if (request.request === handledLocate) return null;
+      if (request.chatId !== props.conversationId) return null;
+      if (props.sidebarOpen) return null;
+      return request;
+    },
+    (request) => {
+      if (!request) return;
+      handledLocate = request.request;
+      props.onLocateHandled?.(request.request);
+      void untrack(() => timeline.locate(request));
+    },
+  );
 
   function sendFromGroup(
     text: string,
@@ -1203,6 +1254,8 @@ export default function ChatView(props: ChatViewProps) {
         identity={identity}
         status={status}
         timeline={timeline}
+        fold={foldController}
+        playback={audioPlayback}
         modelReadiness={modelReadiness()}
         modelsLoaded={modelsLoaded()}
         justConnected={justConnected()}
@@ -1591,6 +1644,7 @@ export default function ChatView(props: ChatViewProps) {
           onCanvasToggle={openCanvas}
           onJumpToWait={timeline.jumpToWait}
           canJumpToWait={timeline.hasWaitTarget}
+          audioPlayback={audioPlayback}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
         />

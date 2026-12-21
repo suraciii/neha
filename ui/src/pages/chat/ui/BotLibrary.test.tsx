@@ -1,10 +1,20 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Bot, Commands, User } from "@/shared/api";
+import type {
+  Account,
+  BoardView,
+  Bot,
+  Commands,
+  FileSummary,
+  Message,
+  PageSummary,
+  User,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { fileOf } from "@/test/fakeSpace";
 import { pinStorageKey } from "../model/library";
+import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 
 const file = fileOf({ name: "report.html" });
@@ -27,7 +37,15 @@ const otherBot = { id: "b2", name: "Robin", computer: "p1" } as unknown as Bot;
 
 // The Library can swap its Bot while it is on screen, so the test renders the
 // Bot through a signal the case controls.
-function renderLibrary(shown = bot, source: Commands = commands) {
+function renderLibrary(
+  shown = bot,
+  source: Commands = commands,
+  extra: {
+    chatId?: string | null;
+    messages?: Message[] | (() => Message[]);
+    onLocate?: (origin: LibraryOrigin) => void;
+  } = {},
+) {
   const [current, setCurrent] = createSignal(shown);
   const view = render(() => (
     <BotLibrary
@@ -38,9 +56,37 @@ function renderLibrary(shown = bot, source: Commands = commands) {
       commands={source}
       pageEvents={0}
       fileEvents={0}
+      chatId={extra.chatId}
+      messages={typeof extra.messages === "function" ? extra.messages() : extra.messages}
+      onLocate={extra.onLocate}
     />
   ));
   return { view, setCurrent };
+}
+
+function docMessage(id: string, fileIds: string[], overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: id,
+    run: "r1",
+    file: fileIds[0] ?? null,
+    files: fileIds,
+    ...overrides,
+  };
+}
+
+function libraryCommands(files: FileSummary[], pages: PageSummary[] = []): Commands {
+  return {
+    command: vi.fn(async (name: string, args: { bot: string }) => {
+      expect(name).toBe("page_library");
+      return { bot: args.bot, pages, files };
+    }),
+  } as unknown as Commands;
 }
 
 // The desktop shell the case needs, with the answers a File action reads.
@@ -341,6 +387,135 @@ describe("the Bot Library's File rows", () => {
     expect(pageReads).toEqual(["b1"]);
     expect(pinWrites).toBe(1);
     expect(view.container.querySelector("[data-library-file]")).toBeNull();
+  });
+});
+
+function pageSummary(overrides: Partial<PageSummary> = {}): PageSummary {
+  return {
+    id: "pg1",
+    chat: "h1",
+    title: "Lesson",
+    current_version: 1,
+    owner: "u1",
+    bot: "b1",
+    access: { kind: "owner_only" },
+    shared: false,
+    updated: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function pageCard(page: string): NonNullable<Message["card"]> {
+  return { kind: "page", input: { page, version: 1 } };
+}
+
+describe("the Bot Library's way to a loaded conversation row", () => {
+  it("offers a named locate entry for one exact File reference beside the row's own controls", async () => {
+    const onLocate = vi.fn();
+    const { view } = renderLibrary(bot, libraryCommands([file], []), {
+      chatId: "h1",
+      messages: [docMessage("m1", ["lf1"])],
+      onLocate,
+    });
+    const locate = await waitFor(() =>
+      view.getByRole("button", { name: "Show report.html in conversation" }),
+    );
+    const entry = view.container.querySelector<HTMLElement>('[data-library-locate="file:lf1"]');
+    expect(entry).toBe(locate);
+    // The entry is a sibling of the row control, never nested inside a link or
+    // button that would mix its action with opening the File.
+    expect(entry?.closest("a, button")).toBe(entry);
+    expect(entry?.closest("[data-library-file]")).toBeNull();
+    expect(view.container.querySelector("a[download]")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Pin report.html" })).toBeTruthy();
+
+    flush(() => fireEvent.click(locate));
+    expect(onLocate).toHaveBeenCalledWith({
+      kind: "file",
+      chatId: "h1",
+      messageId: "m1",
+      fileId: "lf1",
+      name: "report.html",
+    });
+  });
+
+  it("updates the entry as loaded Messages change and hides it when the reference is not unique or not loaded", async () => {
+    const [messages, setMessages] = createSignal<Message[]>([docMessage("m1", ["lf1"])]);
+    const { view } = renderLibrary(bot, libraryCommands([file], []), {
+      chatId: "h1",
+      messages,
+      onLocate: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-locate="file:lf1"]')).toBeTruthy(),
+    );
+    flush(() => setMessages([docMessage("m1", ["lf1"]), docMessage("m2", ["lf1"])]));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-locate="file:lf1"]')).toBeNull(),
+    );
+    flush(() => setMessages([docMessage("m2", ["lf1"])]));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-locate="file:lf1"]')).toBeTruthy(),
+    );
+    // Another Chat's Message, a stored-only File, and a Message in a Thread
+    // never produce an entry.
+    for (const messagesInChat of [
+      [docMessage("m1", ["lf1"], { chat: "h2" })],
+      [],
+      [docMessage("m1", ["lf1"], { thread_id: "root" })],
+    ] as const) {
+      flush(() => setMessages([...messagesInChat] as Message[]));
+      expect(view.container.querySelector("[data-library-locate]")).toBeNull();
+    }
+  });
+
+  it("resolves a Page only by one Page Card naming it, and keeps Page opening separate", async () => {
+    const onLocate = vi.fn();
+    const page = pageSummary();
+    const { view } = renderLibrary(bot, libraryCommands([], [page]), {
+      chatId: "h1",
+      messages: [docMessage("m1", [], { card: pageCard("pg1") })],
+      onLocate,
+    });
+    const locate = await waitFor(() =>
+      view.getByRole("button", { name: "Show Lesson in conversation" }),
+    );
+    expect(locate.getAttribute("data-library-locate")).toBe("page:pg1");
+    expect(view.container.querySelector('[data-library-page="pg1"]')).toBeTruthy();
+    flush(() => fireEvent.click(locate));
+    expect(onLocate).toHaveBeenCalledWith({
+      kind: "page",
+      chatId: "h1",
+      messageId: "m1",
+      pageId: "pg1",
+      name: "Lesson",
+    });
+    expect(view.container.querySelector(".page-viewer")).toBeNull();
+
+    // A second Page Card for the same Page is ambiguous; no entry.
+    view.unmount();
+    const ambiguous = renderLibrary(bot, libraryCommands([], [page]), {
+      chatId: "h1",
+      messages: [
+        docMessage("m1", [], { card: pageCard("pg1") }),
+        docMessage("m2", [], { card: pageCard("pg1") }),
+      ],
+      onLocate: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(ambiguous.view.container.querySelector('[data-library-page="pg1"]')).toBeTruthy(),
+    );
+    expect(ambiguous.view.container.querySelector("[data-library-locate]")).toBeNull();
+  });
+
+  it("shows no locate entry when the Library is opened without a single Chat context", async () => {
+    const { view } = renderLibrary(bot, libraryCommands([file], [pageSummary()]), {
+      chatId: null,
+      messages: [docMessage("m1", ["lf1"], { card: pageCard("pg1") })],
+      onLocate: vi.fn(),
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-library-file]")).toBeTruthy());
+    expect(view.container.querySelector("[data-library-locate]")).toBeNull();
   });
 });
 

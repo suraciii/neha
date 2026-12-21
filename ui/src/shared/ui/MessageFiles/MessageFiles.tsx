@@ -8,11 +8,18 @@ import {
   type MessageDocumentGroup,
   sharedTitle,
 } from "@/shared/lib/chat";
+import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import AudioPlayer from "@/shared/ui/AudioPlayer";
 import FileCard from "@/shared/ui/FileCard";
 import FileLightbox, { type FileLightboxImage } from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
-import { documentRowTitle, type FileEntry, messageFileKind, segmentEntries } from "./fileGroups";
+import {
+  documentRowTitle,
+  type FileEntry,
+  imageGroupKey,
+  messageFileKind,
+  segmentEntries,
+} from "./fileGroups";
 import "./MessageFiles.css";
 
 interface MessageFilesProps {
@@ -31,6 +38,9 @@ interface MessageFilesProps {
   // The document groups the timeline assigned to this Message; a cross-Message
   // group carries parts from every Message it spans.
   documentGroups?: MessageDocumentGroup[];
+  // The single Chat's playback registry: its inline audio players register
+  // there so the Chat header can pause a player that left the stream's view.
+  playback?: AudioPlaybackController;
 }
 
 type ImageBlockModel = {
@@ -126,7 +136,7 @@ function ImageGroup(props: {
 }) {
   const entries = () => props.block.entries();
   const count = () => entries().length;
-  const foldKey = () => `img:${props.chatId}:${props.messageId}:${entries()[0]?.id ?? ""}`;
+  const foldKey = () => imageGroupKey(props.chatId, props.messageId, entries()[0]?.id ?? "");
   const foldable = () => count() > 1;
   const open = () => props.fold.isOpen(foldKey(), foldable());
   const displayName = (entry: FileEntry) => entry.file?.name ?? t("chat.files.unknown");
@@ -138,6 +148,8 @@ function ImageGroup(props: {
       data-enhanced="true"
       data-layout={imageGroupLayout(count())}
       data-open={open() ? "true" : "false"}
+      data-fold-key={foldKey()}
+      data-foldable={foldable() ? "true" : "false"}
     >
       <Show when={foldable()}>
         <button
@@ -702,7 +714,12 @@ export default function MessageFiles(props: MessageFilesProps) {
               data-source-message={props.messageId ?? ""}
               ref={(element) => registerRow(entry().id, element)}
             >
-              <AudioPlayer id={entry().id} file={entry().file} />
+              <AudioPlayer
+                id={entry().id}
+                file={entry().file}
+                chatId={props.chatId}
+                playback={props.playback}
+              />
             </div>
           </Show>
         );

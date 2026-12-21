@@ -1,6 +1,7 @@
 import {
   type Accessor,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   For,
@@ -12,6 +13,7 @@ import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList } from "@/shared/lib/computers";
 import { dateTimeLabel } from "@/shared/lib/format";
+import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
@@ -73,6 +75,9 @@ type ChatHeaderProps = Pick<
   onGroupView: (view: GroupView) => void;
   canvasOpen: boolean;
   onCanvasToggle: () => void;
+  // The mounted single Chat's audio registry. Only players registered here
+  // can be paused from this header.
+  audioPlayback?: AudioPlaybackController;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -416,6 +421,45 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const [phoneProcessesOpen, setPhoneProcessesOpen] = createSignal(false);
   const phoneSubagentsPanelId = createUniqueId();
   const available = () => props.chat?.bot_usable !== false;
+  // A player the reader scrolled out of the stream's own view, while it is
+  // actually playing. The rect check uses the live stream viewport, so a
+  // player at the top or below the fold qualifies and one partially on screen
+  // does not.
+  function offscreenPlaying(): AudioPlaybackInstance[] {
+    const playback = props.audioPlayback;
+    if (!playback || props.group || props.retiring === true) return [];
+    playback.viewport();
+    const found: AudioPlaybackInstance[] = [];
+    for (const instance of playback.instances()) {
+      if (!instance.playing()) continue;
+      if (instance.conversation() !== props.conversationId) continue;
+      const element = instance.element();
+      if (!element || !element.isConnected) continue;
+      const stream = element.closest<HTMLElement>(".chat__stream");
+      if (!stream) continue;
+      const view = stream.getBoundingClientRect();
+      if (view.width <= 0 || view.height <= 0) continue;
+      const control = element.getBoundingClientRect();
+      if (control.width <= 0 && control.height <= 0) continue;
+      if (control.bottom <= view.top || control.top >= view.bottom) found.push(instance);
+    }
+    return found;
+  }
+  const pauseTargets = createMemo(offscreenPlaying);
+  const pauseLabel = () => {
+    const targets = pauseTargets();
+    if (targets.length === 1) {
+      return t("chat.audio.pause", { name: targets[0]!.name() });
+    }
+    return t("chat.audio.topPauseMany", { count: targets.length });
+  };
+  // One header entry pauses every playing instance that is out of the stream
+  // view at the press: the same sentence names how many it pauses, and a
+  // single instance names its own File. A player still on screen stays as it
+  // is, so the top bar never pauses audio the reader can see and reach.
+  function pauseOffscreen() {
+    for (const instance of pauseTargets()) instance.pause();
+  }
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
   // Waiting is a state of its own: a pending Card, Question, Credential, or a
@@ -810,6 +854,19 @@ export default function ChatHeader(props: ChatHeaderProps) {
         </Show>
       </Show>
       <div class="chat__tools">
+        <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>
+          <IconButton
+            class="chat__audio-pause"
+            icon="pause"
+            label={pauseLabel()}
+            title={pauseLabel()}
+            size="lg"
+            shape="circle"
+            variant="primary"
+            data-audio-topbar-pause="true"
+            onClick={pauseOffscreen}
+          />
+        </Show>
         <Show when={available() && props.group && !phone()}>
           <button
             class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}

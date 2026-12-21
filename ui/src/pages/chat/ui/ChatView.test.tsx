@@ -10,6 +10,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  FileSummary,
   Group,
   Message,
   MessageRoute,
@@ -23,8 +24,10 @@ import type {
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { botUsageOf, pageOf } from "@/test/fakeSpace";
+import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
+import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
+import type { ChatLocateRequest } from "../model/libraryOrigin";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import ChatView from "./ChatView";
 
@@ -142,6 +145,42 @@ function message(
     seq: id,
     run: null,
   };
+}
+
+function docMessage(
+  id: string,
+  seq: string,
+  fileIds: string[],
+  overrides: Partial<Message> = {},
+): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "",
+    at: "2026-01-01T00:01:00.000Z",
+    seq,
+    run: "r1",
+    file: fileIds[0] ?? null,
+    files: fileIds,
+    ...overrides,
+  };
+}
+
+function fileMap(ids: string[], name = "doc"): Record<string, FileSummary> {
+  return Object.fromEntries(
+    ids.map((id, index) => [
+      id,
+      fileOf({
+        id,
+        chat: "h1",
+        name: `${name}-${index + 1}.pdf`,
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    ]),
+  );
 }
 
 function testGroup(): Group {
@@ -277,6 +316,12 @@ interface Overrides {
   onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
+  files?: Record<string, FileSummary>;
+  focusMessage?: string | null | Accessor<string | null>;
+  locate?: ChatLocateRequest | null | Accessor<ChatLocateRequest | null>;
+  onLocateHandled?: (request: number) => void;
+  sidebarOpen?: boolean;
+  retiring?: boolean;
 }
 
 type ChatViewProps = Parameters<typeof ChatView>[0];
@@ -323,7 +368,7 @@ function view(overrides: Overrides = {}) {
           : overrides.computer,
     localComputerId: overrides.localComputerId,
     messages: [],
-    files: {},
+    files: overrides.files ?? {},
     approvals: overrides.approvals ?? [],
     approvalSeqs: overrides.approvalSeqs ?? {},
     credentialSeqs: overrides.credentialSeqs ?? {},
@@ -348,6 +393,10 @@ function view(overrides: Overrides = {}) {
     stopped: null,
     focus: null,
     focusMessage: null,
+    locate: null,
+    onLocateHandled: overrides.onLocateHandled,
+    sidebarOpen: overrides.sidebarOpen,
+    retiring: overrides.retiring,
     onFocused: overrides.onFocused ?? (() => undefined),
     deciding: null,
     error: overrides.error ?? null,
@@ -399,6 +448,17 @@ function view(overrides: Overrides = {}) {
         typeof overrides.status === "function" ? overrides.status() : (overrides.status ?? "idle")
       }
       focus={typeof overrides.focus === "function" ? overrides.focus() : (overrides.focus ?? null)}
+      focusMessage={
+        typeof overrides.focusMessage === "function"
+          ? overrides.focusMessage()
+          : (overrides.focusMessage ?? null)
+      }
+      files={overrides.files ?? {}}
+      locate={
+        typeof overrides.locate === "function" ? overrides.locate() : (overrides.locate ?? null)
+      }
+      sidebarOpen={overrides.sidebarOpen}
+      retiring={overrides.retiring}
       draft={draft()}
       edits={edits()}
       onDraft={(text) => setDraft(text)}
@@ -2939,6 +2999,421 @@ describe("ChatView", () => {
     fireEvent.scroll(stream);
     setMessages((held) => [...held, message("fourth", "bot", "2026-01-01T00:03:00.000Z", "m4")]);
     await waitFor(() => expect(stream.scrollTop).toBe(1000));
+  });
+
+  it("offers one latest entry away from the foot and turns it into new messages without moving", async () => {
+    const [messages, setMessages] = createSignal([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
+    ]);
+    const screen = view({ messages });
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperties(stream, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+    expect(screen.container.querySelector("[data-chat-return]")).toBeNull();
+
+    stream.scrollTop = 300;
+    fireEvent.scroll(stream);
+    await waitFor(() =>
+      expect(element(screen.container, '[data-chat-return="latest"]').textContent).toContain(
+        "Back to latest",
+      ),
+    );
+    expect(
+      element(screen.container, '[data-chat-return="latest"]').getAttribute("aria-label"),
+    ).toBe("Back to latest");
+
+    setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+    await waitFor(() =>
+      expect(element(screen.container, '[data-chat-return="new"]').textContent).toContain(
+        "New messages",
+      ),
+    );
+    const entry = element<HTMLButtonElement>(screen.container, '[data-chat-return="new"]');
+    expect(entry.getAttribute("data-chat-return-state")).toBe("new");
+    expect(entry.getAttribute("aria-label")).toBe("New messages — back to latest");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stream.scrollTop).toBe(300);
+
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+    await waitFor(() => expect(screen.container.querySelector("[data-chat-return]")).toBeNull());
+    setMessages((held) => [...held, message("fourth", "bot", "2026-01-01T00:03:00.000Z", "m4")]);
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+  });
+
+  it("does not count an older page or a height change as new messages", async () => {
+    const [messages, setMessages] = createSignal([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
+    ]);
+    const screen = view({ messages });
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    Object.defineProperties(stream, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    await waitFor(() => expect(stream.scrollTop).toBe(1000));
+    stream.scrollTop = 300;
+    fireEvent.scroll(stream);
+    await waitFor(() =>
+      expect(element(screen.container, '[data-chat-return="latest"]')).toBeTruthy(),
+    );
+
+    // Loading an older page prepends a Message; the latest Message is the same.
+    setMessages((held) => [message("older", "user", "2025-12-31T23:00:00.000Z", "m0"), ...held]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(element(screen.container, "[data-chat-return]").getAttribute("data-chat-return")).toBe(
+      "latest",
+    );
+    expect(stream.scrollTop).toBe(300);
+
+    // An image loading changes the content height but is not a new Message or
+    // a reason to drag the reader.
+    Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1400 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stream.scrollTop).toBe(300);
+    expect(element(screen.container, "[data-chat-return]").getAttribute("data-chat-return")).toBe(
+      "latest",
+    );
+
+    // Near the foot the entry retracts and new Messages follow again.
+    stream.scrollTop = 990;
+    fireEvent.scroll(stream);
+    await waitFor(() => expect(screen.container.querySelector("[data-chat-return]")).toBeNull());
+    setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+    await waitFor(() => expect(stream.scrollTop).toBe(1400));
+  });
+
+  it("locates a folded document row and returns to the first place after folding only auto-opened groups", async () => {
+    const files = fileMap(["f1", "f2", "f3", "f4", "g1", "g2", "g3", "g4"]);
+    const [messages] = createSignal<Message[]>([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      docMessage("m2", "2", ["f1", "f2", "f3", "f4"], { run: "r1" }),
+      docMessage("m3", "3", ["g1", "g2", "g3", "g4"], {
+        run: "r2",
+        at: "2026-01-01T00:02:00.000Z",
+      }),
+    ]);
+    const [locate, setLocate] = createSignal<ChatLocateRequest | null>(null);
+    const screen = view({
+      messages,
+      files,
+      locate,
+      onLocateHandled: (request) =>
+        setLocate((current) => (current?.request === request ? null : current)),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelectorAll(".message-docs__head")).toHaveLength(2),
+    );
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const layout: StreamLayout = {
+      scrollTop: 300,
+      scrollHeight: 1600,
+      clientHeight: 400,
+      tops: { m1: 320, m2: 520, m3: 1100 },
+    };
+    installStreamLayout(stream, layout);
+    fireEvent.scroll(stream);
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Keep my draft" } }));
+    const heads = Array.from(
+      screen.container.querySelectorAll<HTMLButtonElement>(".message-docs__head"),
+    );
+    // The reader manually opens the second group before locating anything.
+    flush(() => fireEvent.click(heads[1]!, { detail: 1 }));
+    await waitFor(() => expect(heads[1]!.getAttribute("aria-expanded")).toBe("true"));
+
+    const scrolled: Element[] = [];
+    const restore = mockScrollIntoView((target) => {
+      scrolled.push(target);
+      layout.scrollTop = 700;
+    });
+    try {
+      flush(() =>
+        setLocate({ request: 1, chatId: "h1", kind: "file", messageId: "m2", fileId: "f3" }),
+      );
+      await waitFor(() => {
+        const row = screen.container.querySelector<HTMLElement>(
+          '[data-file="f3"][data-source-message="m2"]',
+        );
+        expect(row?.getAttribute("data-located")).toBe("true");
+      });
+      const row = element<HTMLElement>(
+        screen.container,
+        '[data-file="f3"][data-source-message="m2"]',
+      );
+      expect(row.hidden).toBe(false);
+      expect(row.getAttribute("data-locate-highlight")).toBe("true");
+      expect(row.contains(document.activeElement)).toBe(true);
+      expect(heads[0]!.getAttribute("aria-expanded")).toBe("true");
+      expect(element(screen.container, '[data-chat-return="previous"]').textContent).toContain(
+        "Back to where I was",
+      );
+      expect(scrolled.at(-1)).toBe(row);
+
+      // A second locate keeps the first return point.
+      flush(() =>
+        setLocate({ request: 2, chatId: "h1", kind: "file", messageId: "m2", fileId: "f4" }),
+      );
+      await waitFor(() =>
+        expect(
+          element<HTMLElement>(
+            screen.container,
+            '[data-file="f4"][data-source-message="m2"]',
+          ).getAttribute("data-located"),
+        ).toBe("true"),
+      );
+
+      // The layout reflows before the return. The original Message and its
+      // offset still place the reader, not the old absolute scrollTop.
+      layout.tops.m1 = 360;
+      flush(() =>
+        fireEvent.click(
+          element<HTMLButtonElement>(screen.container, '[data-chat-return="previous"]'),
+        ),
+      );
+      await waitFor(() => expect(layout.scrollTop).toBe(340));
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-chat-return="previous"]')).toBeNull(),
+      );
+      await waitFor(() => expect(heads[0]!.getAttribute("aria-expanded")).toBe("false"));
+      expect(heads[1]!.getAttribute("aria-expanded")).toBe("true");
+      await waitFor(() => expect(row.hidden).toBe(true));
+      expect(document.activeElement).toBe(element(screen.container, 'article[data-message="m1"]'));
+      expect(input.value).toBe("Keep my draft");
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns to the foot and follows when the reader was at the foot", async () => {
+    const files = fileMap(["f1", "f2", "f3", "f4"]);
+    const [messages, setMessages] = createSignal<Message[]>([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      docMessage("m2", "2", ["f1", "f2", "f3", "f4"]),
+    ]);
+    const [locate, setLocate] = createSignal<ChatLocateRequest | null>(null);
+    const screen = view({
+      messages,
+      files,
+      locate,
+      onLocateHandled: (request) =>
+        setLocate((current) => (current?.request === request ? null : current)),
+    });
+    await waitFor(() => expect(screen.container.querySelector(".message-docs__head")).toBeTruthy());
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const layout: StreamLayout = {
+      scrollTop: 1200,
+      scrollHeight: 1200,
+      clientHeight: 400,
+      tops: { m1: 900, m2: 1000 },
+    };
+    installStreamLayout(stream, layout);
+    const restore = mockScrollIntoView(() => {
+      layout.scrollTop = 400;
+    });
+    try {
+      flush(() =>
+        setLocate({ request: 3, chatId: "h1", kind: "file", messageId: "m2", fileId: "f3" }),
+      );
+      await waitFor(() =>
+        expect(
+          element<HTMLElement>(screen.container, '[data-file="f3"]').getAttribute("data-located"),
+        ).toBe("true"),
+      );
+      expect(element(screen.container, '[data-chat-return="previous"]')).toBeTruthy();
+      flush(() =>
+        fireEvent.click(
+          element<HTMLButtonElement>(screen.container, '[data-chat-return="previous"]'),
+        ),
+      );
+      await waitFor(() => expect(layout.scrollTop).toBe(1200));
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-chat-return="previous"]')).toBeNull(),
+      );
+      layout.scrollHeight = 1400;
+      setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+      await waitFor(() => expect(layout.scrollTop).toBe(1400));
+      expect(screen.container.querySelector("[data-chat-return]")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps one action when new messages arrive with a return point, and keeps the news after returning", async () => {
+    const files = fileMap(["f1", "f2", "f3", "f4"]);
+    const [messages, setMessages] = createSignal<Message[]>([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      docMessage("m2", "2", ["f1", "f2", "f3", "f4"]),
+    ]);
+    const [locate, setLocate] = createSignal<ChatLocateRequest | null>(null);
+    const screen = view({
+      messages,
+      files,
+      locate,
+      onLocateHandled: (request) =>
+        setLocate((current) => (current?.request === request ? null : current)),
+    });
+    await waitFor(() => expect(screen.container.querySelector(".message-docs__head")).toBeTruthy());
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const layout: StreamLayout = {
+      scrollTop: 300,
+      scrollHeight: 1600,
+      clientHeight: 400,
+      tops: { m1: 320, m2: 520 },
+    };
+    installStreamLayout(stream, layout);
+    fireEvent.scroll(stream);
+    const restore = mockScrollIntoView(() => {
+      layout.scrollTop = 700;
+    });
+    try {
+      flush(() =>
+        setLocate({ request: 4, chatId: "h1", kind: "file", messageId: "m2", fileId: "f3" }),
+      );
+      await waitFor(() =>
+        expect(element(screen.container, '[data-chat-return="previous"]')).toBeTruthy(),
+      );
+      setMessages((held) => [...held, message("third", "bot", "2026-01-01T00:02:00.000Z", "m3")]);
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-chat-return-state="new"]')).toBeTruthy(),
+      );
+      const entries = screen.container.querySelectorAll("[data-chat-return]");
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.getAttribute("data-chat-return")).toBe("previous");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(layout.scrollTop).toBe(700);
+
+      flush(() =>
+        fireEvent.click(
+          element<HTMLButtonElement>(screen.container, '[data-chat-return="previous"]'),
+        ),
+      );
+      await waitFor(() =>
+        expect(element(screen.container, '[data-chat-return="new"]').textContent).toContain(
+          "New messages",
+        ),
+      );
+      await waitFor(() => expect(layout.scrollTop).toBe(300));
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the reading place when the anchor or target is gone", async () => {
+    const files = fileMap(["f1", "f2", "f3", "f4"]);
+    const [messages, setMessages] = createSignal<Message[]>([
+      message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
+      docMessage("m2", "2", ["f1", "f2", "f3", "f4"]),
+      message("later", "bot", "2026-01-01T00:02:00.000Z", "m3"),
+    ]);
+    const [locate, setLocate] = createSignal<ChatLocateRequest | null>(null);
+    const screen = view({
+      messages,
+      files,
+      locate,
+      onLocateHandled: (request) =>
+        setLocate((current) => (current?.request === request ? null : current)),
+    });
+    await waitFor(() => expect(screen.container.querySelector(".message-docs__head")).toBeTruthy());
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    const layout: StreamLayout = {
+      scrollTop: 300,
+      scrollHeight: 1600,
+      clientHeight: 400,
+      tops: { m1: 320, m2: 520, m3: 1200 },
+    };
+    installStreamLayout(stream, layout);
+    fireEvent.scroll(stream);
+    const restore = mockScrollIntoView(() => {
+      layout.scrollTop = 700;
+    });
+    try {
+      // A locate request for another Chat is dropped without touching the view.
+      flush(() =>
+        setLocate({ request: 5, chatId: "h2", kind: "file", messageId: "m2", fileId: "f3" }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(layout.scrollTop).toBe(300);
+      expect(screen.container.querySelector("[data-located]")).toBeNull();
+      expect(screen.container.querySelector('[data-chat-return="previous"]')).toBeNull();
+
+      // A target that disappeared from the loaded Messages changes nothing.
+      flush(() =>
+        setLocate({ request: 6, chatId: "h1", kind: "file", messageId: "m2", fileId: "gone" }),
+      );
+      await waitFor(() =>
+        expect(screen.container.textContent).toContain(
+          "That item is no longer in this conversation.",
+        ),
+      );
+      expect(layout.scrollTop).toBe(300);
+      expect(screen.container.querySelector("[data-located]")).toBeNull();
+
+      // Locate for real, then remove the anchor Message; returning stays put,
+      // says so, and offers the way to the latest Message.
+      flush(() =>
+        setLocate({ request: 7, chatId: "h1", kind: "file", messageId: "m2", fileId: "f3" }),
+      );
+      await waitFor(() =>
+        expect(
+          element<HTMLElement>(screen.container, '[data-file="f3"]').getAttribute("data-located"),
+        ).toBe("true"),
+      );
+      setMessages((held) => held.filter((known) => known.id !== "m1"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const before = layout.scrollTop;
+      flush(() =>
+        fireEvent.click(
+          element<HTMLButtonElement>(screen.container, '[data-chat-return="previous"]'),
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.container.textContent).toContain("Your earlier place is no longer here."),
+      );
+      expect(layout.scrollTop).toBe(before);
+      expect(screen.container.querySelector('[data-chat-return="previous"]')).toBeNull();
+      expect(screen.container.querySelector('[data-chat-return="latest"]')).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
+  it("lands a deep link on the real row of an empty continuation Message", async () => {
+    const files = fileMap(["f1", "f2", "f3", "f4"]);
+    const [focusMessage, setFocusMessage] = createSignal<string | null>("m2");
+    const onFocused = vi.fn(() => setFocusMessage(null));
+    const screen = view({
+      files,
+      messages: [
+        docMessage("m1", "1", ["f1", "f2"], { run: "r1" }),
+        docMessage("m2", "2", ["f3", "f4"], {
+          run: "r1",
+          at: "2026-01-01T00:02:00.000Z",
+        }),
+      ],
+      focusMessage,
+      onFocused,
+    });
+    const restore = mockScrollIntoView(() => {});
+    try {
+      await waitFor(() => expect(onFocused).toHaveBeenCalled());
+      const row = element<HTMLElement>(
+        screen.container,
+        '[data-file="f3"][data-source-message="m2"]',
+      );
+      expect(row.hidden).toBe(false);
+      expect(element(screen.container, ".message-docs__head").getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+      expect(row.contains(document.activeElement)).toBe(true);
+    } finally {
+      restore();
+    }
   });
 
   it("does not jump to the foot before a deep-linked Card takes focus", async () => {

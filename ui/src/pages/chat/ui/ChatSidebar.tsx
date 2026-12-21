@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import type { Account, BoardView, Bot, Commands, User } from "@/shared/api";
+import type { Account, BoardView, Bot, Commands, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import IconButton from "@/shared/ui/IconButton";
 import TabBar from "@/shared/ui/TabBar";
+import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 import type { BotPanelEntry } from "./BotPanel";
 
@@ -32,6 +33,11 @@ export default function ChatSidebar(props: {
   onClose: () => void;
   /** The phone's full-page details use Back and put settings in the corner. */
   fullPage?: boolean;
+  // The single Chat on screen and its loaded Messages, so a Library row may
+  // offer a locate entry for its real origin.
+  chatId?: string | null;
+  messages?: readonly Message[];
+  onLocate?: (origin: LibraryOrigin) => void;
   children: JSX.Element;
 }) {
   const select = (name: SidebarTab) => props.onTab(name);
@@ -129,6 +135,9 @@ export default function ChatSidebar(props: {
             commands={props.commands}
             pageEvents={props.pageEvents}
             fileEvents={props.fileEvents}
+            chatId={props.chatId}
+            messages={props.messages}
+            onLocate={props.onLocate}
           />
         </Show>
       </div>
