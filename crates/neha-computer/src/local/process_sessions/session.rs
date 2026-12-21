@@ -1570,6 +1570,13 @@ pub(super) async fn finish(
         unconfirmed.fetch_add(1, Ordering::SeqCst);
     }
     session.disarm();
+    #[cfg(windows)]
+    {
+        // Re-clear `session.input` after disarming so a fast-exiting ConPTY
+        // child that raced ahead of `manager::start` never leaves its write
+        // pipe attached until eviction.
+        let _ = session.input.lock().await.take();
+    }
     drop(
         session
             ._guards

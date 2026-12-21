@@ -125,7 +125,7 @@ export function assertWindowsUpdateManifest(manifest, version) {
  */
 export function authenticodeVerificationCommand(binaryPath) {
   const escaped = binaryPath.replaceAll("'", "''");
-  return `$sig = Get-AuthenticodeSignature -LiteralPath '${escaped}'; if ($sig.Status -ne 'Valid') { throw "invalid Authenticode signature for ${escaped}: $($sig.Status) ($($sig.StatusMessage))" }`;
+  return `$sig = Get-AuthenticodeSignature -LiteralPath '${escaped}'; if ($sig.Status -ne 'Valid') { throw "invalid Authenticode signature for $($sig.Path): $($sig.Status) ($($sig.StatusMessage))" }`;
 }
 
 function run(command, args, env = process.env) {

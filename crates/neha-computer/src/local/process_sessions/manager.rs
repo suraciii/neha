@@ -675,7 +675,10 @@ impl ProcessManager {
         #[cfg(windows)]
         {
             if let Some(writer) = spawned.windows_terminal_in {
-                *session.input.lock().await = Some(SessionInput::WindowsTerminal(Arc::new(writer)));
+                let mut input = session.input.lock().await;
+                if session.require_live().is_ok() {
+                    *input = Some(SessionInput::WindowsTerminal(Arc::new(writer)));
+                }
             }
             if let Some(reader) = spawned.windows_terminal_out {
                 pumps.push(tokio::spawn(pump_windows_terminal(

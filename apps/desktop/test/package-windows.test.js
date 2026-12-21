@@ -107,7 +107,11 @@ test("checks all three signed Windows binaries and validates latest.yml version"
   );
   assert.throws(() => win.assertWindowsUpdateManifest("version: 2026.12.2\n", "2026.12.1"));
 
-  const cmd = win.authenticodeVerificationCommand("C:\\Users\\O'Brien\\Neha.exe");
-  assert.ok(cmd.includes("Get-AuthenticodeSignature -LiteralPath 'C:\\Users\\O''Brien\\Neha.exe'"));
+  const cmd = win.authenticodeVerificationCommand("C:\\Users\\O'Brien\\$tmp\\Neha.exe");
+  assert.ok(
+    cmd.includes("Get-AuthenticodeSignature -LiteralPath 'C:\\Users\\O''Brien\\$tmp\\Neha.exe'"),
+  );
   assert.ok(cmd.includes("$sig.Status -ne 'Valid'"));
+  assert.ok(cmd.includes("$($sig.Path)"));
+  assert.equal(cmd.includes("for C:\\Users"), false);
 });
