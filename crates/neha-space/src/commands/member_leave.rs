@@ -1166,7 +1166,7 @@ async fn stop_runs(
             &generation.to_be_bytes(),
         ],
     );
-    append_confirming(
+    let appended = append_confirming(
         context.store,
         command,
         format!("{fingerprint_prefix}:{account}:{generation}"),
@@ -1175,5 +1175,8 @@ async fn stop_runs(
         confirmations,
     )
     .await?;
+    if !appended.existing {
+        super::runs::release_ended_executions(context, &appended.events);
+    }
     Ok(())
 }

@@ -2064,12 +2064,15 @@ impl Recorder for RunRecorder<'_> {
         // repeated ID's last write can sit outside the Chat or the cutoff, and
         // re-deriving it would shift the prompt indices.
         let visible = self.log.history_cursors.as_slice();
-        // The Bot-reply gate keeps the event history: every Bot write in the
-        // Thread after the prior summary counts, even when a later human write
-        // reuses the same Message ID and the prompt shows only the human row.
-        let bot_replied = match prior.as_ref() {
-            None => true,
-            Some(view) => self
+        // The Bot-reply gate keeps the event history for proactive pressure
+        // compaction: every Bot write in the Thread after the prior summary
+        // counts, even when a later human write reuses the same Message ID.
+        // An overflow retry after a Provider `ContextTooLarge` error bypasses
+        // that gate so a Run that already compacted proactively (with a
+        // retained tail) can still recover by compacting down to zero tail.
+        let bot_replied = match (mode, prior.as_ref()) {
+            (CompactionMode::Overflow, _) | (_, None) => true,
+            (CompactionMode::Pressure, Some(view)) => self
                 .log
                 .store()
                 .reader()
@@ -2146,6 +2149,10 @@ impl Recorder for RunRecorder<'_> {
         self.log
             .record_compaction(thread, up_to_seq, summary.clone())
             .await?;
+        // Advance the Run's captured Chat-history cursors to match the
+        // shortened projection: a later overflow compaction in the same Run
+        // must address only the unsummarized Chat Messages that remain.
+        self.log.history_cursors.drain(..summarized);
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
         let system = self.refresh_instruction().await;

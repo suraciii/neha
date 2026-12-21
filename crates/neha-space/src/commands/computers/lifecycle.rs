@@ -683,7 +683,7 @@ async fn stop_computer_runs(
         ],
     );
     let stopped = runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    append_confirming(
+    let appended = append_confirming(
         context.store,
         command,
         format!("computer-force-stop-runs:{computer}"),
@@ -695,9 +695,7 @@ async fn stop_computer_runs(
     let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
     bots.sort_unstable();
     bots.dedup();
-    for run in &runs {
-        context.runs.release_first_use_for_run(run.id);
-    }
+    super::super::runs::release_ended_executions(context, &appended.events);
     Ok(bots)
 }
 
