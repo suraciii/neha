@@ -329,6 +329,8 @@ function loadMain(t, options = {}) {
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
     session: {
       defaultSession: {
+        setPermissionRequestHandler: () => {},
+        setPermissionCheckHandler: () => {},
         cookies: {
           get: async () => sessionCookies.map((cookie) => ({ ...cookie })),
           set: async (details) => {

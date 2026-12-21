@@ -1370,6 +1370,22 @@ async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordina
         .await
         .unwrap()
         .expect("ordinary finished child is in runs");
+    match crate::commands::board::delivery_decision_locked(
+        &scope.space.plane,
+        scope.bot,
+        &ordinary_view,
+    )
+    .await
+    .unwrap()
+    {
+        crate::commands::DeliveryDecision::Ordinary { excluded_runs } => {
+            assert!(
+                excluded_runs.contains(&claim_delivery) && excluded_runs.contains(&second),
+                "Ordinary delivery decision must exclude active claim-chain Runs: {excluded_runs:?}"
+            );
+        }
+        other => panic!("expected Ordinary delivery decision, got {other:?}"),
+    }
     neha_bot::run::enqueue_delivery_for_test(scope.space.deps(), scope.bot, &ordinary_view)
         .await
         .unwrap();
@@ -2029,5 +2045,350 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         ),
         "dependent Task must unlock when the revoked-grant background process settles the parent Task: {:?}",
         dep.state
+    );
+}
+
+#[tokio::test]
+async fn bot_host_verifies_board_task_and_process_event_origin_messages() {
+    use neha::record::RunOrigin;
+    use neha_bot::ports::{BotHost as _, RunOriginCheck, RunOriginMessage};
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let board = Id::new();
+    let direct_root = Id::new();
+    let direct_task = Id::new();
+    let direct_run = Id::new();
+    let routed_origin = Id::new();
+    let routed_root = Id::new();
+    let routed_task = Id::new();
+    let routed_run = Id::new();
+    let subagent = Id::new();
+    let child_run = Id::new();
+
+    space
+        .plane
+        .store
+        .append(neha_record_sql::store::AppendRequest::new(
+            Id::new(),
+            "verify-origin-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer, "owner": owner, "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot, "owner": owner, "name": "Scout",
+                        "computer": computer, "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(owner),
+                    json!({
+                        "board": board, "owner": owner, "name": "Ops",
+                        "standalone": true, "claimants": [bot], "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board, "principal": {"kind": "bot", "id": bot}, "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": direct_root, "chat": board, "text": "Direct request"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": direct_task, "group": board, "root_message": direct_root,
+                        "owner": owner, "state": "ready", "tags": [], "needs": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": direct_run, "chat": board, "bot": bot, "command": direct_run,
+                        "message": direct_root, "origin": "board_task",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": direct_run, "chat": board, "bot": bot, "command": direct_run,
+                        "message": direct_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": direct_task, "state": "claimed", "run": direct_run,
+                        "bot": bot, "by": owner,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": routed_root, "chat": board, "text": "Bot task summary"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "task": routed_task, "group": board, "root_message": routed_root,
+                        "owner": owner, "state": "ready", "tags": [], "needs": [],
+                        "origin_message": routed_origin,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": routed_run, "chat": board, "bot": bot, "command": routed_run,
+                        "message": routed_root, "origin": "board_task",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": routed_run, "chat": board, "bot": bot, "command": routed_run,
+                        "message": routed_root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": routed_task, "state": "claimed", "run": routed_run,
+                        "bot": bot, "by": owner,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child_run, "chat": board, "bot": bot, "command": child_run,
+                        "message": direct_root, "origin": "subagent", "subagent": subagent,
+                        "subagent_title": "Child", "subagent_parent": direct_run, "input": "go",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // BoardTask: direct Task resolves to Direct(root_message).
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: direct_run,
+                origin: RunOrigin::BoardTask,
+                parent_run: None,
+                chat: board,
+                thread: direct_root,
+                anchor_message: direct_root,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Direct(direct_root)
+    );
+    // BoardTask: routed Task resolves to Override(origin_message).
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: routed_run,
+                origin: RunOrigin::BoardTask,
+                parent_run: None,
+                chat: board,
+                thread: routed_root,
+                anchor_message: routed_root,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Override(routed_origin)
+    );
+    // BoardTask: wrong chat, wrong anchor message, and missing Run all fail closed with Unverifiable.
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: direct_run,
+                origin: RunOrigin::BoardTask,
+                parent_run: None,
+                chat: Id::new(),
+                thread: direct_root,
+                anchor_message: direct_root,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Unverifiable
+    );
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: direct_run,
+                origin: RunOrigin::BoardTask,
+                parent_run: None,
+                chat: board,
+                thread: direct_root,
+                anchor_message: Id::new(),
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Unverifiable
+    );
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: Id::new(),
+                origin: RunOrigin::BoardTask,
+                parent_run: None,
+                chat: board,
+                thread: direct_root,
+                anchor_message: direct_root,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Unverifiable
+    );
+
+    // ProcessEvent: bound directly or via parent_run inherits Override / Direct(task.root_message).
+    let wake_run = Id::new();
+    let reply_anchor = Id::new();
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: routed_run,
+                origin: RunOrigin::ProcessEvent,
+                parent_run: None,
+                chat: board,
+                thread: routed_root,
+                anchor_message: reply_anchor,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Override(routed_origin)
+    );
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: wake_run,
+                origin: RunOrigin::ProcessEvent,
+                parent_run: Some(routed_run),
+                chat: board,
+                thread: routed_root,
+                anchor_message: reply_anchor,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Override(routed_origin)
+    );
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: wake_run,
+                origin: RunOrigin::ProcessEvent,
+                parent_run: Some(direct_run),
+                chat: board,
+                thread: direct_root,
+                anchor_message: reply_anchor,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Direct(direct_root)
+    );
+    // ProcessEvent: mismatched thread or unbound wake (e.g. 1:1 Chat) falls back to anchor_message.
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: wake_run,
+                origin: RunOrigin::ProcessEvent,
+                parent_run: Some(routed_run),
+                chat: board,
+                thread: Id::new(),
+                anchor_message: reply_anchor,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Direct(reply_anchor)
+    );
+    let chat_anchor = Id::new();
+    assert_eq!(
+        space
+            .plane
+            .verify_run_origin_message(RunOriginCheck {
+                run: Id::new(),
+                origin: RunOrigin::ProcessEvent,
+                parent_run: None,
+                chat,
+                thread: chat_anchor,
+                anchor_message: chat_anchor,
+            })
+            .await
+            .unwrap(),
+        RunOriginMessage::Direct(chat_anchor)
+    );
+
+    // has_pending_claim_work distinguishes active claim child vs none.
+    assert!(
+        space
+            .plane
+            .has_pending_claim_work(direct_run)
+            .await
+            .unwrap(),
+        "active Subagent child keeps claim work pending"
+    );
+    assert!(
+        !space
+            .plane
+            .has_pending_claim_work(routed_run)
+            .await
+            .unwrap(),
+        "bound Run without active or undelivered children has no pending claim work"
+    );
+    assert!(
+        !space.plane.has_pending_claim_work(child_run).await.unwrap(),
+        "a Subagent Run itself never reports pending claim work"
     );
 }

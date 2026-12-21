@@ -150,6 +150,7 @@ mod sign_in;
 mod socket;
 mod startup;
 mod viewer;
+mod voice;
 
 /// How long a browser session cookie lasts: 400 days.
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
@@ -231,6 +232,8 @@ pub struct SpaceServer {
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
     uploads: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// One in-flight speech-to-text request per Account.
+    voice_locks: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
     /// The one external HTTPS origin a Local Space also serves, when its

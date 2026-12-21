@@ -268,7 +268,12 @@ reasoning?: number,
 /**
  * Long-context rates applied when total input exceeds 200,000 tokens.
  */
-context_over_200k?: TierPricing, };
+context_over_200k?: TierPricing,
+/**
+ * Audio input rate in micro-USD per minute of audio, when the Model bills
+ * transcription by audio duration instead of tokens.
+ */
+audio_input_per_minute?: number, };
 
 /**
  * Usage aggregated by Provider scope and Model.
@@ -536,7 +541,7 @@ reasoning: number, };
 /**
  * What kind of Model call produced a usage ledger entry.
  */
-export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review";
+export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review" | "transcribe";
 
 /**
  * Which usage families a summary or trend includes.

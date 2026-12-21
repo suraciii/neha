@@ -1,7 +1,18 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import {
+  createDictation,
+  DICTATION_WAVE_BAR_FACTORS,
+  type DictationFailure,
+  dictationBarHeight,
+  dictationFailureMessageKey,
+  dictationNoticeMessageKey,
+  dictationPolishEnabled,
+  formatDictationTime,
+  insertDictationText,
+} from "@/shared/audio";
+import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -21,6 +32,7 @@ type ComposerProps = Pick<
   | "group"
   | "bot"
   | "bots"
+  | "chat"
   | "models"
   | "providers"
   | "vendors"
@@ -37,6 +49,8 @@ type ComposerProps = Pick<
   | "allowPersonalProviders"
   | "onOpenModelsSettings"
   | "onOpenPersonalModelsSettings"
+  | "commands"
+  | "retiring"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -58,6 +72,30 @@ type ComposerProps = Pick<
   modelChoice?: ComposerModelChoice;
 };
 
+interface DictationRestore {
+  // The inserted transcript's span in `value`.
+  start: number;
+  end: number;
+  inserted: string;
+  rawText: string;
+  // The whole draft after insertion; any other draft change retires the offer.
+  value: string;
+}
+
+interface DictationPress {
+  pointerId: number;
+  startY: number;
+  holding: boolean;
+  locked: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+// Touch gestures: a 350ms hold reads as walkie-talkie talk; a shorter press is
+// a tap that toggles a longer recording. Slide up to cancel, further to lock.
+const HOLD_MS = 350;
+const CANCEL_SLIDE_PX = 48;
+const LOCK_SLIDE_PX = 132;
+
 // The Chat's one Message composer: draft field, File attachment, Group mention
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
@@ -67,6 +105,333 @@ export default function Composer(props: ComposerProps) {
   const canPost = () =>
     !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
   const { composer, identity, status } = props;
+  let inputEl: HTMLTextAreaElement | undefined;
+  let inputTouched = false;
+  let pendingSelection: { start: number; end: number } | undefined;
+  const setInput = (element: HTMLTextAreaElement | undefined) => {
+    inputEl = element;
+    composer.setComposer(element);
+  };
+  const [restore, setRestore] = createSignal<DictationRestore | null>(null);
+  const [pressActive, setPressActive] = createSignal(false);
+  const [pressZone, setPressZone] = createSignal<"none" | "cancel" | "lock">("none");
+  let press: DictationPress | null = null;
+  let suppressClick = false;
+  let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // An older Space that predates voice_input never shows the microphone nor
+  // answers the shortcut; the check is tolerant of lightweight command mocks.
+  const voiceSupported = () => {
+    const commands = props.commands;
+    if (commands && typeof commands.connectionRevision === "function") {
+      commands.connectionRevision();
+    }
+    return typeof commands?.supportsVoiceInput === "function" && commands.supportsVoiceInput();
+  };
+
+  const openModelSettings = (): (() => void) | undefined => {
+    if (props.onOpenModelsSettings) return () => props.onOpenModelsSettings?.();
+    if (props.onOpenPersonalModelsSettings) {
+      return () => props.onOpenPersonalModelsSettings?.();
+    }
+    return undefined;
+  };
+
+  function insertDictated(text: string, info: { rawText: string; polished: boolean }) {
+    const selection = pendingSelection;
+    pendingSelection = undefined;
+    const insertion = insertDictationText(props.draft, text, selection?.start, selection?.end);
+    composer.edit(insertion.value);
+    if (info.polished && info.rawText !== text) {
+      setRestore({
+        start: insertion.start,
+        end: insertion.start + text.length,
+        inserted: text,
+        rawText: info.rawText,
+        value: insertion.value,
+      });
+    } else {
+      setRestore(null);
+    }
+    queueMicrotask(() => {
+      if (!inputEl) return;
+      inputEl.focus();
+      inputEl.setSelectionRange(insertion.caret, insertion.caret);
+    });
+  }
+
+  function restoreDictation(): boolean {
+    const info = restore();
+    if (info === null) return false;
+    if (props.draft.slice(info.start, info.end) !== info.inserted) {
+      setRestore(null);
+      return false;
+    }
+    const value = `${props.draft.slice(0, info.start)}${info.rawText}${props.draft.slice(info.end)}`;
+    setRestore(null);
+    composer.edit(value);
+    const caret = info.start + info.rawText.length;
+    queueMicrotask(() => {
+      if (!inputEl) return;
+      inputEl.focus();
+      inputEl.setSelectionRange(caret, caret);
+    });
+    return true;
+  }
+
+  const dictation = createDictation({
+    voiceSupported,
+    polishEnabled: () => dictationPolishEnabled(),
+    chatId: () => props.chat?.id ?? props.bot?.chat ?? undefined,
+    onInsert: insertDictated,
+  });
+
+  const dictating = () => {
+    const current = dictation.phase();
+    return current === "starting" || current === "recording" || current === "transcribing";
+  };
+  const dictationNotice = (): DictationFailure | null => {
+    const current = dictation.failure();
+    return current !== null && dictation.phase() !== "failed" ? current : null;
+  };
+  const dictationFailure = (): DictationFailure | null => {
+    const current = dictation.failure();
+    return current !== null && dictation.phase() === "failed" ? current : null;
+  };
+  const dictationHint = (): MessageKey | null => {
+    if (pressActive()) {
+      if (pressZone() === "lock") return "chatActions.dictation.releaseLock";
+      if (pressZone() === "cancel") return "chatActions.dictation.releaseCancel";
+      if (dictation.locked()) return "chatActions.dictation.lockedHint";
+      return "chatActions.dictation.holdHint";
+    }
+    if (dictation.locked() && dictation.phase() === "recording") {
+      return "chatActions.dictation.lockedHint";
+    }
+    return null;
+  };
+
+  const micDisabled = () => props.submitting || !canPost() || (!props.bot && !props.group);
+
+  function beginDictation() {
+    if (!voiceSupported() || micDisabled()) return;
+    // Read the caret while the field is still mounted; the recording strip
+    // replaces it and a remounted field would start at position zero.
+    pendingSelection =
+      inputTouched && inputEl
+        ? { start: inputEl.selectionStart, end: inputEl.selectionEnd }
+        : undefined;
+    setRestore(null);
+    void dictation.toggle();
+  }
+
+  function detachPressListeners() {
+    window.removeEventListener("pointermove", onPressMove);
+    window.removeEventListener("pointerup", onPressUp);
+    window.removeEventListener("pointercancel", onPressCancel);
+  }
+
+  function clearPress() {
+    if (press?.timer !== undefined) clearTimeout(press.timer);
+    press = null;
+    detachPressListeners();
+    setPressActive(false);
+    setPressZone("none");
+  }
+
+  function onPressMove(event: PointerEvent) {
+    if (press === null || event.pointerId !== press.pointerId) return;
+    if (press.locked) {
+      setPressZone("lock");
+      return;
+    }
+    const travel = press.startY - event.clientY;
+    const zone = travel >= LOCK_SLIDE_PX ? "lock" : travel >= CANCEL_SLIDE_PX ? "cancel" : "none";
+    setPressZone(zone);
+    if (zone === "lock") {
+      press.locked = true;
+      dictation.lock();
+    }
+  }
+
+  function onPressUp(event: PointerEvent) {
+    if (press === null || event.pointerId !== press.pointerId) return;
+    const state = press;
+    const zone = pressZone();
+    if (state.timer !== undefined) clearTimeout(state.timer);
+    press = null;
+    detachPressListeners();
+    setPressActive(false);
+    setPressZone("none");
+    // A click synthesized after this touch pointerup belongs to the gesture
+    // already handled here and must not toggle a second time.
+    suppressClick = true;
+    if (suppressClickTimer !== undefined) clearTimeout(suppressClickTimer);
+    suppressClickTimer = setTimeout(() => {
+      suppressClick = false;
+      suppressClickTimer = undefined;
+    }, 400);
+    if (state.locked || zone === "lock") {
+      dictation.lock();
+      return;
+    }
+    if (zone === "cancel") {
+      void dictation.cancel();
+      return;
+    }
+    if (state.holding) {
+      const current = dictation.phase();
+      if (current === "recording") void dictation.stop();
+      else if (current === "starting") void dictation.cancel();
+    }
+    // A quick tap leaves the recording on until Done or another press.
+  }
+
+  function onPressCancel(event: PointerEvent) {
+    if (press === null || event.pointerId !== press.pointerId) return;
+    clearPress();
+    void dictation.cancel();
+  }
+
+  function onMicPointerDown(event: PointerEvent) {
+    // Only touch and pen carry hold-to-talk; a mouse click toggles on click.
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    if (micDisabled() || !voiceSupported()) return;
+    const current = dictation.phase();
+    if (current !== "idle" && current !== "failed") return;
+    if (event.cancelable) event.preventDefault();
+    clearPress();
+    press = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      holding: false,
+      locked: false,
+    };
+    press.timer = setTimeout(() => {
+      if (press !== null) press.holding = true;
+    }, HOLD_MS);
+    setPressActive(true);
+    setPressZone("none");
+    window.addEventListener("pointermove", onPressMove);
+    window.addEventListener("pointerup", onPressUp);
+    window.addEventListener("pointercancel", onPressCancel);
+    beginDictation();
+  }
+
+  function onMicClick(event: MouseEvent) {
+    if (suppressClick) {
+      suppressClick = false;
+      event.preventDefault();
+      return;
+    }
+    if (press !== null || micDisabled()) return;
+    beginDictation();
+  }
+
+  function onInputKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (event.isComposing || event.keyCode === 229) {
+      composer.onKeyDown(event);
+      return;
+    }
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.shiftKey && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "z" && restore() !== null) {
+        if (restoreDictation()) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (key === "d" && props.draft === "" && voiceSupported() && !micDisabled()) {
+        const current = dictation.phase();
+        if (current === "idle" || current === "failed") {
+          event.preventDefault();
+          beginDictation();
+          return;
+        }
+      }
+    }
+    composer.onKeyDown(event);
+  }
+
+  function onFormKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && dictating()) {
+      event.preventDefault();
+      clearPress();
+      void dictation.cancel();
+    }
+  }
+
+  const onWindowHidden = () => {
+    clearPress();
+    void dictation.cancel();
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) onWindowHidden();
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("neha:window-hidden", onWindowHidden);
+
+  // Any other draft change (a send, a suggestion, a restored failure) retires
+  // the one-shot Restore offer; a matching insertion keeps it.
+  createEffect(
+    () => {
+      const info = restore();
+      return info === null ? null : ([info, props.draft] as const);
+    },
+    (current) => {
+      if (current === null) return;
+      const [info, draft] = current;
+      if (draft !== info.value) setRestore(null);
+    },
+  );
+  // Switching Chat, Group, or Thread starts a fresh visit-local dictation.
+  let conversationKey: string | undefined;
+  createEffect(
+    () => `${props.bot?.id ?? ""}|${props.group?.id ?? ""}|${props.chat?.id ?? ""}`,
+    (next) => {
+      if (conversationKey === undefined) {
+        conversationKey = next;
+        return;
+      }
+      if (next === conversationKey) return;
+      conversationKey = next;
+      untrack(() => {
+        clearPress();
+        pendingSelection = undefined;
+        setRestore(null);
+        void dictation.cancel();
+      });
+    },
+  );
+  let wasRetiring: boolean | undefined;
+  createEffect(
+    () => props.retiring === true,
+    (retiring) => {
+      if (wasRetiring === undefined) {
+        wasRetiring = retiring;
+        return;
+      }
+      if (retiring === wasRetiring) return;
+      wasRetiring = retiring;
+      if (!retiring) return;
+      untrack(() => {
+        clearPress();
+        pendingSelection = undefined;
+        setRestore(null);
+        void dictation.cancel();
+      });
+    },
+  );
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("neha:window-hidden", onWindowHidden);
+    detachPressListeners();
+    if (press?.timer !== undefined) clearTimeout(press.timer);
+    if (suppressClickTimer !== undefined) clearTimeout(suppressClickTimer);
+    press = null;
+    dictation.dispose();
+  });
   // The Chat's Model value sits inside the composer, beside the field it
   // affects. Its one stable pair of inputs lets the element below mount once:
   // a Bot or Model read-back updates it in place and never remounts the
@@ -275,7 +640,16 @@ export default function Composer(props: ComposerProps) {
     <form
       ref={composer.setForm}
       class={`composer${composer.dragging() ? " composer--dragging" : ""}${modelBlocked() ? " composer--blocked" : ""}`}
-      onSubmit={(event) => void composer.send(event)}
+      onSubmit={(event) => {
+        if (dictating()) {
+          event.preventDefault();
+          return;
+        }
+        setRestore(null);
+        if (dictation.failure() !== null) dictation.dismiss();
+        void composer.send(event);
+      }}
+      onKeyDown={onFormKeyDown}
       onDragOver={(event) => {
         if (canPost()) composer.onDragOver(event);
       }}
@@ -391,6 +765,42 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
+      <Show when={dictationNotice() !== null || restore() !== null}>
+        <div class="composer__status">
+          <Show when={dictationNotice()}>
+            {(item) => (
+              <>
+                <p class="composer__pending" role="status">
+                  {t(dictationNoticeMessageKey(item()))}
+                </p>
+                <Show when={item().kind === "no-model" && openModelSettings() !== undefined}>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="composer__switch-model"
+                    onClick={() => openModelSettings()?.()}
+                  >
+                    {t("chatActions.dictation.openModels")}
+                  </Button>
+                </Show>
+              </>
+            )}
+          </Show>
+          <Show when={restore()}>
+            <p class="composer__pending" role="status">
+              {t("chatActions.dictation.polished")}
+            </p>
+            <Button
+              variant="link"
+              size="sm"
+              class="composer__restore"
+              onClick={() => restoreDictation()}
+            >
+              {t("chatActions.dictation.restore")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
       <Show when={statusLine()}>
         <div class="composer__status">
           <Show when={status.queueLabel()}>
@@ -454,6 +864,27 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
+      <Show when={dictationFailure()}>
+        {(item) => (
+          <div class="composer__failure">
+            <p class="composer__failure-text" role="alert">
+              <Icon name="alert" size="sm" />
+              <span>{t(dictationFailureMessageKey(item()))}</span>
+            </p>
+            <Show when={dictation.retryPending()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="composer__retry"
+                disabled={dictation.phase() === "transcribing"}
+                onClick={() => void dictation.retry()}
+              >
+                {t("chatActions.dictation.retry")}
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={modelError()}>
         {(message) => (
           <p class="chat-model__error" role="alert">
@@ -469,124 +900,229 @@ export default function Composer(props: ComposerProps) {
           </p>
         )}
       </Show>
+      <Show when={dictationHint()}>
+        {(hint) => (
+          <p class="composer__dictation-hint" role="status">
+            {t(hint())}
+          </p>
+        )}
+      </Show>
       <div class="composer__pill">
-        <button
-          class="composer__attach"
-          type="button"
-          aria-label={t("chat.attach")}
-          title={t("chat.attach")}
-          disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
-          onClick={composer.attach}
+        <Show
+          when={!dictating()}
+          fallback={
+            <div class="composer__dictation">
+              <button
+                class="composer__dictation-cancel"
+                type="button"
+                aria-label={t("chatActions.dictation.cancel")}
+                title={t("chatActions.dictation.cancel")}
+                onClick={() => {
+                  clearPress();
+                  void dictation.cancel();
+                }}
+              >
+                <Icon name="x" size="sm" />
+              </button>
+              <div class="composer__dictation-body">
+                <Show
+                  when={dictation.phase() === "transcribing"}
+                  fallback={
+                    <>
+                      <span class="composer__dictation-level" aria-hidden="true">
+                        <For each={DICTATION_WAVE_BAR_FACTORS}>
+                          {(factor) => (
+                            <span
+                              class="composer__dictation-bar"
+                              style={{ height: dictationBarHeight(dictation.level(), factor) }}
+                            />
+                          )}
+                        </For>
+                      </span>
+                      <Show when={dictation.phase() === "starting"}>
+                        <span class="composer__dictation-text" role="status">
+                          {t("chatActions.dictation.preparing")}
+                        </span>
+                      </Show>
+                      <span class="composer__dictation-time">
+                        {formatDictationTime(dictation.elapsedMs())}
+                      </span>
+                      <Show when={dictation.locked()}>
+                        <span class="composer__dictation-lock" role="status">
+                          <Icon name="lock" size="sm" />
+                          <span>{t("chatActions.dictation.locked")}</span>
+                        </span>
+                      </Show>
+                    </>
+                  }
+                >
+                  <span class="composer__dictation-text" role="status">
+                    {t("chatActions.dictation.transcribing")}
+                  </span>
+                </Show>
+              </div>
+              <Show when={dictation.phase() === "recording"}>
+                <button
+                  class="composer__dictation-done"
+                  type="button"
+                  aria-label={t("chatActions.dictation.done")}
+                  title={t("chatActions.dictation.done")}
+                  onClick={() => {
+                    clearPress();
+                    void dictation.stop();
+                  }}
+                >
+                  <Icon name="check" size="sm" />
+                </button>
+              </Show>
+            </div>
+          }
         >
-          <Icon name="plus" size="sm" />
-        </button>
-        <Show when={props.group}>
           <button
-            class="composer__mention"
+            class="composer__attach"
             type="button"
-            aria-label={t("group.mention.open")}
-            title={t("group.mention.open")}
-            aria-haspopup="listbox"
-            aria-expanded={composer.mentionOpen() ? "true" : "false"}
-            aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
-            disabled={props.submitting || !canPost()}
-            onClick={() => {
-              composer.setMentionQuery("");
-              composer.setMentionActive(0);
-              composer.setMentionOpen(!composer.mentionOpen());
-              queueMicrotask(() => composer.focus());
-            }}
+            aria-label={t("chat.attach")}
+            title={t("chat.attach")}
+            disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
+            onClick={composer.attach}
           >
-            <Icon name="at" size="sm" />
+            <Icon name="plus" size="sm" />
           </button>
-        </Show>
-        {/* On a phone the field and the `+` share one pill, as the reference
-            draws them; the wide composer keeps the same one pill, so the
-            wrapper generates no box there. */}
-        <div class="composer__field">
-          <Show
-            when={props.group}
-            fallback={
+          <Show when={props.group}>
+            <button
+              class="composer__mention"
+              type="button"
+              aria-label={t("group.mention.open")}
+              title={t("group.mention.open")}
+              aria-haspopup="listbox"
+              aria-expanded={composer.mentionOpen() ? "true" : "false"}
+              aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
+              disabled={props.submitting || !canPost()}
+              onClick={() => {
+                composer.setMentionQuery("");
+                composer.setMentionActive(0);
+                composer.setMentionOpen(!composer.mentionOpen());
+                queueMicrotask(() => composer.focus());
+              }}
+            >
+              <Icon name="at" size="sm" />
+            </button>
+          </Show>
+          {/* On a phone the field and the `+` share one pill, as the reference
+              draws them; the wide composer keeps the same one pill, so the
+              wrapper generates no box there. */}
+          <div class="composer__field">
+            <Show
+              when={props.group}
+              fallback={
+                <textarea
+                  ref={setInput}
+                  class="composer__input"
+                  name="message"
+                  rows={1}
+                  placeholder={fieldLabel()}
+                  aria-label={fieldLabel()}
+                  value={props.draft}
+                  disabled={!props.bot || !canPost()}
+                  aria-describedby={composer.hintId}
+                  onFocus={() => {
+                    inputTouched = true;
+                  }}
+                  onInput={(event) => {
+                    inputTouched = true;
+                    setRestore(null);
+                    composer.edit(event.currentTarget.value);
+                  }}
+                  onKeyDown={onInputKeyDown}
+                  onPaste={(event) => {
+                    if (canPost()) composer.onPaste(event);
+                  }}
+                />
+              }
+            >
               <textarea
-                ref={composer.setComposer}
+                ref={setInput}
                 class="composer__input"
                 name="message"
                 rows={1}
                 placeholder={fieldLabel()}
                 aria-label={fieldLabel()}
                 value={props.draft}
-                disabled={!props.bot || !canPost()}
+                disabled={!canPost()}
                 aria-describedby={composer.hintId}
-                onInput={(event) => composer.edit(event.currentTarget.value)}
-                onKeyDown={composer.onKeyDown}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={composer.mentionOpen() ? "true" : "false"}
+                aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
+                aria-activedescendant={composer.activeMentionOptionId()}
+                onFocus={() => {
+                  inputTouched = true;
+                }}
+                onInput={(event) => {
+                  inputTouched = true;
+                  setRestore(null);
+                  composer.edit(event.currentTarget.value);
+                }}
+                onKeyDown={onInputKeyDown}
                 onPaste={(event) => {
                   if (canPost()) composer.onPaste(event);
                 }}
               />
-            }
-          >
-            <textarea
-              ref={composer.setComposer}
-              class="composer__input"
-              name="message"
-              rows={1}
-              placeholder={fieldLabel()}
-              aria-label={fieldLabel()}
-              value={props.draft}
-              disabled={!canPost()}
-              aria-describedby={composer.hintId}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={composer.mentionOpen() ? "true" : "false"}
-              aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
-              aria-activedescendant={composer.activeMentionOptionId()}
-              onInput={(event) => composer.edit(event.currentTarget.value)}
-              onKeyDown={composer.onKeyDown}
-              onPaste={(event) => {
-                if (canPost()) composer.onPaste(event);
-              }}
-            />
-          </Show>
-          {/* The hint is for assistive tech only: the pill shows the field
-              and its two controls, as the reference does. */}
-          <span class="composer__hint sr-only" id={composer.hintId}>
-            {t("chat.hint")}
-          </span>
-          <Show when={modelValue()}>
-            {(value) => (
-              <ChatModelValue
-                account={props.account}
-                bot={value().bot}
-                models={value().models}
-                providers={props.providers ?? []}
-                vendors={props.vendors ?? []}
-                privateBot={privateBot()}
-                allowPersonalProviders={props.allowPersonalProviders !== false}
-                defaultThinking={props.defaultThinking}
-                defaultThinkingPreference={props.defaultThinkingPreference}
-                busy={props.submitting}
-                onModel={value().onModel}
-                modelPicker={props.modelPicker}
-                onError={setModelError}
-                onOpenModelsSettings={props.onOpenModelsSettings}
-                onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
-              />
-            )}
-          </Show>
-          <Button
-            variant="primary"
-            type="submit"
-            class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
-            ariaLabel={sendWord() ?? t("chat.send")}
-            disabled={!composer.canSubmit() || !canPost()}
-            icon={sendWord() ? undefined : "arrow-up"}
-            iconEnd={sendWord() ? "arrow-up" : undefined}
-          >
-            <Show when={sendWord()}>
-              {(word) => <span class="composer__send-word">{word()}</span>}
             </Show>
-          </Button>
-        </div>
+            {/* The hint is for assistive tech only: the pill shows the field
+                and its controls, as the reference does. */}
+            <span class="composer__hint sr-only" id={composer.hintId}>
+              {t("chat.hint")}
+            </span>
+            <Show when={modelValue()}>
+              {(value) => (
+                <ChatModelValue
+                  account={props.account}
+                  bot={value().bot}
+                  models={value().models}
+                  providers={props.providers ?? []}
+                  vendors={props.vendors ?? []}
+                  privateBot={privateBot()}
+                  allowPersonalProviders={props.allowPersonalProviders !== false}
+                  defaultThinking={props.defaultThinking}
+                  defaultThinkingPreference={props.defaultThinkingPreference}
+                  busy={props.submitting}
+                  onModel={value().onModel}
+                  modelPicker={props.modelPicker}
+                  onError={setModelError}
+                  onOpenModelsSettings={props.onOpenModelsSettings}
+                  onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
+                />
+              )}
+            </Show>
+            <Show when={voiceSupported()}>
+              <button
+                class="composer__mic"
+                type="button"
+                aria-label={t("chatActions.dictation.start")}
+                title={t("chatActions.dictation.start")}
+                disabled={micDisabled()}
+                onPointerDown={onMicPointerDown}
+                onClick={onMicClick}
+              >
+                <Icon name="mic" size="sm" />
+              </button>
+            </Show>
+            <Button
+              variant="primary"
+              type="submit"
+              class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+              ariaLabel={sendWord() ?? t("chat.send")}
+              disabled={!composer.canSubmit() || !canPost()}
+              icon={sendWord() ? undefined : "arrow-up"}
+              iconEnd={sendWord() ? "arrow-up" : undefined}
+            >
+              <Show when={sendWord()}>
+                {(word) => <span class="composer__send-word">{word()}</span>}
+              </Show>
+            </Button>
+          </div>
+        </Show>
       </div>
       <Show when={props.group && composer.mentionOpen()}>
         <div

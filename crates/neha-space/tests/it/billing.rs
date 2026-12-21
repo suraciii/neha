@@ -30,6 +30,7 @@ mod tests {
             cache_write: None,
             reasoning: None,
             context_over_200k: None,
+            audio_input_per_minute: None,
         };
         let usage = Usage {
             uncached_input: 500_000,
@@ -120,6 +121,7 @@ mod tests {
             cache_write: None,
             reasoning: None,
             context_over_200k: None,
+            audio_input_per_minute: None,
         };
         let call_usage = Usage {
             uncached_input: 1_000, // $0.01 = 10_000 micro-USD
@@ -219,6 +221,7 @@ mod tests {
             cache_write: None,
             reasoning: None,
             context_over_200k: None,
+            audio_input_per_minute: None,
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
@@ -282,15 +285,15 @@ mod tests {
         assert!(!has_space_unsynced(space_a));
     }
 
-    struct StubDelegatedModels {
-        credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
+    pub(super) struct StubDelegatedModels {
+        pub(super) credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
         /// The credit this seam reports after one Hosted Compute debit lands.
-        credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
-        compute_policy: Mutex<ComputePolicy>,
-        debit_ok: Mutex<bool>,
-        catalog: Mutex<neha_space::seam::DeploymentModelCatalog>,
-        recorded_debits: Mutex<Vec<neha_space::seam::DeploymentUsageDebit>>,
-        recorded_compute_debits: Mutex<Vec<neha_space::seam::ComputeUsageDebit>>,
+        pub(super) credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
+        pub(super) compute_policy: Mutex<ComputePolicy>,
+        pub(super) debit_ok: Mutex<bool>,
+        pub(super) catalog: Mutex<neha_space::seam::DeploymentModelCatalog>,
+        pub(super) recorded_debits: Mutex<Vec<neha_space::seam::DeploymentUsageDebit>>,
+        pub(super) recorded_compute_debits: Mutex<Vec<neha_space::seam::ComputeUsageDebit>>,
     }
 
     impl DelegatedModels for StubDelegatedModels {
@@ -1550,13 +1553,22 @@ mod tests {
 }
 
 mod proptests {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
     use neha::id::Id;
     use neha::time::Timestamp;
+    use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind};
+    use neha_record::billing::RunUsageMeter;
+    use neha_space::home::Home;
+    use neha_space::seam::DelegatedModels;
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
+    use super::tests::StubDelegatedModels;
     use super::{
-        MemberQuotaMode, StoredMemberQuota, StoredQuotaPolicy, resolve_member_quota_status,
+        ComputePolicy, MemberQuotaMode, StoredMemberQuota, StoredQuotaPolicy, build_credit_summary,
+        resolve_member_quota_status,
     };
 
     fn config() -> ProptestConfig {
@@ -1644,5 +1656,183 @@ mod proptests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn transcription_meter_records_every_attempt_and_bills_audio() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+
+        // A zero-usage, unpriced attempt still writes a Transcribe ledger row.
+        let unpriced = RunUsageMeter::transcribe(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "whisper-1".to_owned(),
+            None,
+        );
+        unpriced
+            .record_transcription_attempt(0, Usage::default(), 0, None)
+            .await;
+
+        // Token plus audio duration pricing: $1.00 input + $1.00 output +
+        // $0.006 for one minute of audio.
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 2_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+            audio_input_per_minute: Some(6_000),
+        };
+        let metered = RunUsageMeter::transcribe(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-4o-transcribe".to_owned(),
+            Some(pricing),
+        );
+        let usage = Usage {
+            uncached_input: 1_000_000,
+            output: 500_000,
+            ..Usage::default()
+        };
+        metered
+            .record_transcription_attempt(0, usage, 60_000, None)
+            .await;
+        // A reported exact cost wins over pricing and skips the audio add-on.
+        metered
+            .record_transcription_attempt(1, usage, 60_000, Some(42_000))
+            .await;
+        // Zero usage with duration still bills the audio minute when priced.
+        metered
+            .record_transcription_attempt(2, Usage::default(), 60_000, None)
+            .await;
+
+        // A Deployment attempt ignores the reported cost; with no Operator
+        // pricing it records a zero-cost row and still debits the Control Plane.
+        let space_id = Id::new();
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(100_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let deployment = RunUsageMeter::transcribe(
+            store.clone(),
+            Arc::clone(&clock),
+            Some(delegated),
+            Some(space_id),
+            user_id,
+            ProviderScope::Deployment,
+            provider_id,
+            "Hosted".to_owned(),
+            model_id,
+            "whisper-1".to_owned(),
+            None,
+        );
+        deployment
+            .record_transcription_attempt(0, usage, 60_000, Some(999_999))
+            .await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(rows.len(), 5, "every attempt must persist a row");
+
+        let unpriced_row = rows
+            .iter()
+            .find(|row| {
+                row.call_kind == UsageCallKind::Transcribe
+                    && row.provider_scope == ProviderScope::Space
+                    && row.pricing_status == PricingStatus::Unpriced
+            })
+            .expect("zero-usage attempt row");
+        assert_eq!(unpriced_row.usage, Usage::default());
+        assert_eq!(unpriced_row.cost_micro_usd, 0);
+        assert_eq!(unpriced_row.acting_user_id, user_id);
+        assert_eq!(unpriced_row.bot_id, None);
+        assert_eq!(unpriced_row.run_id, None);
+        assert_eq!(unpriced_row.provider_id, provider_id);
+        assert_eq!(unpriced_row.provider_name, "Space Provider");
+        assert_eq!(unpriced_row.model_name, "whisper-1");
+        assert!(
+            unpriced_row
+                .idempotency_key
+                .starts_with("assist:transcribe:")
+        );
+        assert!(unpriced_row.deployment_synced);
+
+        let priced: Vec<_> = rows
+            .iter()
+            .filter(|row| row.model_name == "gpt-4o-transcribe")
+            .collect();
+        assert_eq!(priced.len(), 3);
+        let token_audio = priced
+            .iter()
+            .find(|row| row.usage == usage && row.pricing_status == PricingStatus::Priced)
+            .expect("token plus audio row");
+        assert_eq!(token_audio.cost_micro_usd, 2_006_000);
+        let reported = priced
+            .iter()
+            .find(|row| row.pricing_status == PricingStatus::Reported)
+            .expect("reported row");
+        assert_eq!(reported.cost_micro_usd, 42_000);
+        let audio_only = priced
+            .iter()
+            .find(|row| {
+                row.usage == Usage::default() && row.pricing_status == PricingStatus::Priced
+            })
+            .expect("audio-only row");
+        assert_eq!(audio_only.cost_micro_usd, 6_000);
+        assert_eq!(
+            priced
+                .iter()
+                .map(|row| row.idempotency_key.as_str())
+                .collect::<HashSet<_>>()
+                .len(),
+            3
+        );
+
+        let deployment_row = rows
+            .iter()
+            .find(|row| row.provider_scope == ProviderScope::Deployment)
+            .expect("deployment row");
+        assert_eq!(deployment_row.call_kind, UsageCallKind::Transcribe);
+        assert_eq!(deployment_row.cost_micro_usd, 0);
+        assert_eq!(deployment_row.pricing_status, PricingStatus::Unpriced);
+        assert!(deployment_row.deployment_synced);
+        let debits = stub.recorded_debits.lock().unwrap();
+        assert_eq!(debits.len(), 1);
+        assert_eq!(debits[0].space_id, space_id);
+        assert_eq!(debits[0].cost_micro_usd, 0);
+        assert_eq!(debits[0].model_name, "whisper-1");
     }
 }

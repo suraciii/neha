@@ -1,5 +1,7 @@
 use super::*;
-use crate::ports::{BotDeliveryDecision, BotHost, BotToolFailureStatus};
+use crate::ports::{
+    BotDeliveryDecision, BotHost, BotToolFailureStatus, RunOriginCheck, RunOriginMessage,
+};
 use neha::record::{
     StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
 };
@@ -527,12 +529,30 @@ impl BotHost for HostReset {
         Box::pin(async { Vec::new() })
     }
 
-    fn board_delivery<'a>(
+    fn delivery_decision<'a>(
         &'a self,
         _bot: Id,
         _child: &'a neha_record::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, crate::error::BotError>> {
-        Box::pin(async { Ok(BotDeliveryDecision::Ordinary) })
+        Box::pin(async {
+            Ok(BotDeliveryDecision::Ordinary {
+                excluded_runs: Vec::new(),
+            })
+        })
+    }
+
+    fn has_pending_claim_work<'a>(
+        &'a self,
+        _run: Id,
+    ) -> BoxFuture<'a, Result<bool, crate::error::BotError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn verify_run_origin_message<'a>(
+        &'a self,
+        _check: RunOriginCheck,
+    ) -> BoxFuture<'a, Result<RunOriginMessage, crate::error::BotError>> {
+        Box::pin(async { Ok(RunOriginMessage::Unverifiable) })
     }
 
     fn delegated_member_active<'a>(

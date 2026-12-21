@@ -23,6 +23,7 @@ mod management;
 mod mcp;
 mod mcp_discovery;
 mod pause;
+mod preflight;
 mod recorder;
 mod replay;
 mod review;

@@ -2054,6 +2054,11 @@ export default function App() {
                                     openApprovalsSettings();
                                   });
                                 }}
+                                onOpenModelsSettings={() => {
+                                  void taskCard.closeThen(() => {
+                                    openModelsSettings();
+                                  });
+                                }}
                                 onOpenAction={(target) => {
                                   if (target.kind === "remote_access") {
                                     return openActionTarget(target);

@@ -3045,6 +3045,7 @@ const app = {
   "settings.usage.origin.group": "Group",
   "settings.usage.origin.review": "Auto review",
   "settings.usage.origin.subagent": "Subagent",
+  "settings.usage.origin.transcribe": "Voice input",
   "settings.usage.period.all": "All time",
   "settings.usage.period.days30": "Last 30 days",
   "settings.usage.period.days7": "Last 7 days",

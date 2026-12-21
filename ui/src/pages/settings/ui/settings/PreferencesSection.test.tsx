@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dictationPolishEnabled } from "@/shared/audio";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
 import { setTheme } from "@/shared/lib/interaction";
@@ -89,7 +90,7 @@ describe("PreferencesSection", () => {
 
   it("keeps the Automations pause off Preferences: the Automations page owns it", () => {
     const view = renderSection();
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.queryByRole("switch", { name: /Automations/ })).toBeNull();
     expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
     expect(view.queryByText("Automations")).toBeNull();
   });
@@ -219,5 +220,31 @@ describe("PreferencesSection", () => {
     flush(() => fireEvent.click(themeChoices[1] as HTMLButtonElement));
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(localStorage.getItem("neha.theme")).toBe("light");
+  });
+
+  it("keeps tidy-dictation on by default and remembers the choice on this device", () => {
+    localStorage.removeItem("neha.voice.dictation.polish");
+    const first = renderSection();
+    const tidy = () =>
+      first.getByRole<HTMLInputElement>("switch", {
+        name: "Tidy spoken dictation automatically",
+      });
+    expect(tidy().checked).toBe(true);
+    expect(dictationPolishEnabled()).toBe(true);
+
+    flush(() => fireEvent.click(tidy()));
+    expect(tidy().checked).toBe(false);
+    expect(dictationPolishEnabled()).toBe(false);
+    expect(localStorage.getItem("neha.voice.dictation.polish")).toBe("false");
+    first.unmount();
+
+    const second = renderSection();
+    const again = second.getByRole<HTMLInputElement>("switch", {
+      name: "Tidy spoken dictation automatically",
+    });
+    expect(again.checked).toBe(false);
+    flush(() => fireEvent.click(again));
+    expect(again.checked).toBe(true);
+    expect(dictationPolishEnabled()).toBe(true);
   });
 });

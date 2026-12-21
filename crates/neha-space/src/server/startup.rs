@@ -1261,6 +1261,7 @@ impl SpaceServer {
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
             uploads: Mutex::new(std::collections::HashMap::new()),
+            voice_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
             external_origin,
@@ -1311,6 +1312,21 @@ impl SpaceServer {
         locks.retain(|_, lock| lock.strong_count() > 0);
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(chat, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Returns the lock that serializes speech-to-text calls for one Account.
+    ///
+    /// An Account has at most one transcription in flight; a second call
+    /// while one runs is refused `429` instead of queueing behind it.
+    pub(super) fn voice_lock(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.voice_locks.lock().expect("voice lock");
+        if let Some(lock) = locks.get(&account).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(account, Arc::downgrade(&lock));
         lock
     }
 
@@ -1756,6 +1772,13 @@ impl SpaceServer {
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
             .route("/api/files/{id}", get(file_download))
+            .route("/api/voice/config", get(crate::server::voice::config))
+            .route(
+                "/api/voice/transcribe",
+                post(crate::server::voice::transcribe).layer(DefaultBodyLimit::max(
+                    crate::server::voice::MAX_VOICE_AUDIO_BYTES,
+                )),
+            )
             .route(
                 "/api/runs/{run}/actions/{action}/image",
                 get(run_action_image),
@@ -2204,7 +2227,7 @@ async fn start_bound(
         database_plan,
         clock,
         presence_clock,
-        ..
+        delegated,
     } = options;
     neha_telemetry::diagnostics::install_propagator();
     let _ = crate::metrics::install();
@@ -2238,7 +2261,7 @@ async fn start_bound(
         database_plan,
         clock,
         presence_clock,
-        delegated: None,
+        delegated,
     })
     .await?;
     let server = Arc::new(server);

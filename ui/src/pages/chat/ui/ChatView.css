@@ -2299,6 +2299,162 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
+  /* Dictation: one monochrome microphone beside Send, an in-place recording
+     strip that replaces the pill's contents, and a quiet hint row above it. */
+  .composer__mic {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    color: var(--ink);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__mic:hover:not(:disabled) {
+    background-color: var(--sunken);
+  }
+
+  .composer__mic:disabled {
+    color: var(--ink-4);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .composer__mic .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat--single .composer__mic {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .composer__dictation {
+    display: flex;
+    flex: 1;
+    align-self: stretch;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+  }
+
+  .composer__dictation-cancel,
+  .composer__dictation-done {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    color: var(--ink-2);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__dictation-cancel:hover:not(:disabled) {
+    background-color: var(--sunken);
+    color: var(--ink);
+  }
+
+  .composer__dictation-done {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .composer__dictation-done:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .composer__dictation-cancel .icon,
+  .composer__dictation-done .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat--single .composer__dictation-cancel,
+  .chat--single .composer__dictation-done {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .composer__dictation-body {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .composer__dictation-level {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 28px;
+    height: 20px;
+  }
+
+  .composer__dictation-bar {
+    display: block;
+    flex: 1;
+    min-height: var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    opacity: 0.6;
+    transition: height var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__dictation-time {
+    flex: none;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .composer__dictation-text {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__dictation-lock {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .composer__dictation-lock .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .composer__dictation-hint {
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   .composer__mention {
     display: grid;
     place-items: center;
@@ -2842,7 +2998,10 @@
     }
 
     .composer__attach,
-    .composer__mention {
+    .composer__mention,
+    .composer__mic,
+    .composer__dictation-cancel,
+    .composer__dictation-done {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
       margin: 0;

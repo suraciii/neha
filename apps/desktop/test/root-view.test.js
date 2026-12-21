@@ -110,6 +110,7 @@ async function bootShell(
   };
   const defaultSession = {
     setPermissionRequestHandler: () => {},
+    setPermissionCheckHandler: () => {},
     cookies: { get: async () => [], remove: async () => {} },
     fetch: async (url) => {
       fetches.push(url);

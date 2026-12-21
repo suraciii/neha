@@ -58,6 +58,7 @@ mod subagents;
 mod subscriptions;
 mod tools;
 mod vault;
+mod voice;
 mod workers;
 
 use std::time::Duration;

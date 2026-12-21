@@ -32,7 +32,7 @@ use tracing::Instrument as _;
 use super::lifecycle::{fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run};
 
 use crate::error::BotError;
-use crate::ports::{BotDeliveryDecision, BotLinksPort, BotModelPort, PlaneHolder};
+use crate::ports::{BotDeliveryDecision, BotHost, BotLinksPort, BotModelPort, PlaneHolder};
 use neha::diagnostics::scrub_error;
 use neha_record::state::{RunStatus, RunView};
 use neha_record::store::AppendRequest;
@@ -3677,16 +3677,15 @@ fn next_queued(
     Some(run)
 }
 
-/// Decides once whether one ending Run must leave its Board Task `claimed`.
+/// Decides once whether one ending Run must leave its active claim open for
+/// pending child work.
 ///
-/// Only a Run bound to a Task can defer: the answer says whether the Task's
-/// current claim still has a live child or an undelivered child result. The
-/// claim decides which children count, so a Subagent of another Run of the same
-/// Thread never defers a Task, and a claimed Task cannot stay claimed because a
-/// child nobody owns still runs.
+/// A Subagent Run itself never defers a claim. For a main Run, the host
+/// decides under the Bot's gate whether any active child or undelivered child
+/// result belonging to that Run's claim remains pending.
 pub async fn subagents_pending(
-    store: &neha_record::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
+    host: &dyn BotHost,
     run: Id,
 ) -> Result<bool, BotError> {
     {
@@ -3698,47 +3697,7 @@ pub async fn subagents_pending(
             return Ok(false);
         }
     }
-    let Some(task) = store
-        .reader()
-        .task_for_active_run(run)
-        .await
-        .map_err(BotError::from_store_error)?
-    else {
-        return Ok(false);
-    };
-    let chain = neha_record::state::task_chain::resolve(&store.reader(), state, &task)
-        .await
-        .map_err(|error| BotError::internal(error.to_string()))?;
-    {
-        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
-        if chain.children.iter().any(|child| {
-            state
-                .runs
-                .get(child)
-                .is_some_and(|child| child.status.is_active())
-        }) {
-            return Ok(true);
-        }
-    }
-    let (Some(bot), Some(acting)) = (task.claimed_by, chain.acting()) else {
-        return Ok(false);
-    };
-    let pending = store
-        .reader()
-        .pending_deliveries(PendingDeliveryQuery {
-            bot,
-            chat: Some(task.group),
-            acting: Some(acting),
-            cancelled: false,
-        })
-        .await
-        .map_err(BotError::from_store_error)?;
-    Ok(pending.iter().any(|child| {
-        !child.delivered
-            && child
-                .subagent_parent
-                .is_some_and(|parent| chain.is_claim(parent))
-    }))
+    host.has_pending_claim_work(run).await
 }
 
 /// Queues one delivery Run for a finished Subagent.
@@ -3974,10 +3933,11 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     let Some((current, current_from_hot)) = load_delivery_child(deps, child.id).await? else {
         return Ok(());
     };
-    // The Board owns the decision for a Task's claim; an ordinary Chat or
-    // Group Thread keeps the queue's own rule. The decision is asked under the
-    // Bot's gate, so the claim it reads cannot move before the write below.
-    let parent = match deps.plane.host.board_delivery(bot, &current).await? {
+    // The host owns the decision for an exclusive lane on the Thread; an
+    // ordinary Chat or Group Thread keeps the queue's own rule. The decision
+    // is asked under the Bot's gate, so the record it reads cannot move before
+    // the write below.
+    let parent = match deps.plane.host.delivery_decision(bot, &current).await? {
         BotDeliveryDecision::Wait => return Ok(()),
         BotDeliveryDecision::Settled { chat } => {
             drop(_gate);
@@ -3986,49 +3946,15 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             return Ok(());
         }
         BotDeliveryDecision::Continue { parent } => Some(parent),
-        BotDeliveryDecision::Ordinary => {
+        BotDeliveryDecision::Ordinary { excluded_runs } => {
             let context = delivery_context(deps, bot, &current, true).await?;
-            let thread = {
-                let state = deps
-                    .plane
-                    .state
-                    .read()
-                    .map_err(|_| BotError::internal("state lock"))?;
-                state.run_thread(&current)
-            };
-            let task = deps
-                .plane
-                .store
-                .reader()
-                .task_for_thread(current.chat, thread)
-                .await
-                .map_err(BotError::from_store_error)?;
-            let resolved_chain = match &task {
-                Some(task) => Some(
-                    neha_record::state::task_chain::resolve(
-                        &deps.plane.store.reader(),
-                        &deps.plane.state,
-                        task,
-                    )
-                    .await
-                    .map_err(BotError::from_store_error)?,
-                ),
-                None => None,
-            };
             let needs = {
                 let state = deps
                     .plane
                     .state
                     .read()
                     .map_err(|_| BotError::internal("state lock"))?;
-                delivery_needed_with_task(
-                    &state,
-                    bot,
-                    &current,
-                    &context.active_runs,
-                    task.as_ref(),
-                    resolved_chain.as_ref(),
-                )
+                delivery_needed(&state, bot, &current, &context.active_runs, &excluded_runs)
             };
             if !needs {
                 // A Run that already reads the Thread consumes it; a stopped
@@ -4236,27 +4162,15 @@ async fn schedule_for_idle_bot(deps: &RunDeps, bot: Id) {
 ///
 /// The projection narrows `active_runs` to `(bot, chat, acting)` active main
 /// Runs; Hot stays the authority for each candidate's live status, origin, and
-/// anchor Message Thread.
-#[cfg(test)]
+/// anchor Message Thread. Any Run ID in `excluded_runs` belongs to an
+/// exclusive lane on the same Thread (such as a live claim chain) and must not
+/// suppress an ordinary Subagent's delivery.
 fn delivery_needed(
     state: &neha_record::state::State,
     bot: Id,
     child: &RunView,
     active_runs: &[Id],
-    resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
-) -> bool {
-    // These tests exercise a Thread without a Board Task; the production path
-    // resolves the Task from the record before calling the same decision.
-    delivery_needed_with_task(state, bot, child, active_runs, None, resolved_chain)
-}
-
-fn delivery_needed_with_task(
-    state: &neha_record::state::State,
-    bot: Id,
-    child: &RunView,
-    active_runs: &[Id],
-    task: Option<&neha_record::state::TaskView>,
-    resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
+    excluded_runs: &[Id],
 ) -> bool {
     if child.delivered {
         return false;
@@ -4266,46 +4180,14 @@ fn delivery_needed_with_task(
         return false;
     }
     let thread = state.run_thread_id(child);
-    // Which Run may read this result decides who suppresses its delivery: the
-    // claim reads what its claim spawned, and an ordinary result belongs to a
-    // Run outside that claim. Reading it the other way round would let a bound
-    // Task swallow ordinary work, or an ordinary Run starve the claim.
-    let (chain, claim_child) = match task {
-        Some(task) => {
-            let chain = resolved_chain
-                .filter(|chain| {
-                    chain.task.task == task.task && chain.task.active_run == task.active_run
-                })
-                .cloned()
-                .unwrap_or_else(|| state.task_chain(task));
-            let claim_child = child
-                .subagent_parent
-                .is_some_and(|parent| chain.is_claim(parent))
-                || chain.is_child(child.id);
-            (Some(chain), claim_child)
-        }
-        None => (None, false),
-    };
-    // A delivery queued for the claim reads it before the queue binds it, so
-    // its recorded predecessor counts as membership too.
-    let in_claim = |run: &neha_record::state::RunView| -> bool {
-        chain.as_ref().is_some_and(|chain| {
-            chain.is_claim(run.id) || run.subagent_parent.is_some_and(|p| chain.is_claim(p))
-        })
-    };
     let may_read = |run: &neha_record::state::RunView| -> bool {
-        match &chain {
-            Some(_) if claim_child => in_claim(run),
-            Some(_) => !in_claim(run) && run.origin != RunOrigin::BoardTask,
-            None => state.may_consume_deliveries_for_task(run, None),
-        }
+        run.subagent.is_none() && !excluded_runs.contains(&run.id)
     };
     let working = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.bot == bot
                 && run.chat == child.chat
                 && run.acting == child.acting
-                && run.subagent.is_none()
                 && run.status == RunStatus::Running
                 && state.run_thread_id(run) == thread
                 && may_read(run)
@@ -4324,10 +4206,9 @@ fn delivery_needed_with_task(
         })
     });
     // A User Run already queued behind the parent reads the finished child
-    // when it starts; a separate delivery Run would only duplicate it. Whether
-    // it may read the child is the same question the other two branches ask,
-    // so a Task's claim never suppresses an ordinary result and an ordinary Run
-    // never suppresses the claim's.
+    // when it starts; a separate delivery Run would only duplicate it. Runs
+    // listed in `excluded_runs` belong to a separate lane and never suppress
+    // an ordinary result.
     let user_queued = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.origin == RunOrigin::User
@@ -5268,21 +5149,21 @@ mod tests {
         state.runs.insert(child.id, child.clone());
         state.runs.insert(user.id, user.clone());
         assert!(
-            !super::delivery_needed(&state, bot, &child, &[user.id], None),
+            !super::delivery_needed(&state, bot, &child, &[user.id], &[]),
             "a queued User Run reads the child when it starts"
         );
         user.status = RunStatus::Cancelled;
         state.runs.insert(user.id, user.clone());
         assert!(
-            super::delivery_needed(&state, bot, &child, &[user.id], None),
+            super::delivery_needed(&state, bot, &child, &[user.id], &[]),
             "a cancelled queued Run must not suppress the fallback delivery"
         );
         let mut delivered = child.clone();
         delivered.delivered = true;
-        assert!(!super::delivery_needed(&state, bot, &delivered, &[], None));
+        assert!(!super::delivery_needed(&state, bot, &delivered, &[], &[]));
         let mut cancelled = child;
         cancelled.status = RunStatus::Cancelled;
-        assert!(!super::delivery_needed(&state, bot, &cancelled, &[], None));
+        assert!(!super::delivery_needed(&state, bot, &cancelled, &[], &[]));
     }
     #[tokio::test]
     async fn an_old_guard_does_not_release_a_new_claim() {
@@ -5819,7 +5700,7 @@ mod delivery_guard_tests {
         state.runs.insert(child.id, child.clone());
         state.runs.insert(working.id, working.clone());
         assert!(
-            !delivery_needed(&state, bot, &child, &[working.id], None),
+            !delivery_needed(&state, bot, &child, &[working.id], &[]),
             "a working main Run consumes the result at its next step"
         );
 
@@ -5832,7 +5713,7 @@ mod delivery_guard_tests {
         queued.origin = RunOrigin::SubagentDelivery;
         state.runs.insert(queued.id, queued.clone());
         assert!(
-            !delivery_needed(&state, bot, &child, &[queued.id], None),
+            !delivery_needed(&state, bot, &child, &[queued.id], &[]),
             "one queued delivery Run owns the scope"
         );
 
@@ -5843,12 +5724,65 @@ mod delivery_guard_tests {
         user.acting = child.acting;
         state.runs.insert(user.id, user.clone());
         state.runs.remove(&queued.id);
-        assert!(!delivery_needed(&state, bot, &child, &[user.id], None));
+        assert!(!delivery_needed(&state, bot, &child, &[user.id], &[]));
         user.status = RunStatus::Cancelled;
         state.runs.insert(user.id, user.clone());
         assert!(
-            delivery_needed(&state, bot, &child, &[user.id], None),
+            delivery_needed(&state, bot, &child, &[user.id], &[]),
             "a cancelled queued Run must not starve the fallback delivery"
+        );
+    }
+
+    #[test]
+    fn excluded_runs_do_not_suppress_ordinary_delivery_on_mixed_thread() {
+        let bot = Id::new();
+        let child = view(Id::new(), Some(Id::new()), RunStatus::Succeeded);
+        let mut claim_working = view(Id::new(), None, RunStatus::Running);
+        claim_working.bot = bot;
+        claim_working.chat = child.chat;
+        claim_working.acting = child.acting;
+        claim_working.origin = RunOrigin::BoardTask;
+
+        let mut claim_delivery = view(Id::new(), None, RunStatus::Queued);
+        claim_delivery.bot = bot;
+        claim_delivery.chat = child.chat;
+        claim_delivery.acting = child.acting;
+        claim_delivery.origin = RunOrigin::SubagentDelivery;
+
+        let mut ordinary_working = view(Id::new(), None, RunStatus::Running);
+        ordinary_working.bot = bot;
+        ordinary_working.chat = child.chat;
+        ordinary_working.acting = child.acting;
+        ordinary_working.origin = RunOrigin::User;
+
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(child.id, child.clone());
+        state.runs.insert(claim_working.id, claim_working.clone());
+        state.runs.insert(claim_delivery.id, claim_delivery.clone());
+        state
+            .runs
+            .insert(ordinary_working.id, ordinary_working.clone());
+
+        let excluded = [claim_working.id, claim_delivery.id];
+        assert!(
+            delivery_needed(
+                &state,
+                bot,
+                &child,
+                &[claim_working.id, claim_delivery.id],
+                &excluded,
+            ),
+            "active claim-lane Runs excluded by delivery_decision must not suppress an ordinary child"
+        );
+        assert!(
+            !delivery_needed(
+                &state,
+                bot,
+                &child,
+                &[claim_working.id, ordinary_working.id],
+                &excluded,
+            ),
+            "a non-excluded ordinary working Run in the same Thread still suppresses duplicate delivery"
         );
     }
 }

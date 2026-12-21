@@ -90,6 +90,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
             cache_read: None,
             cache_write: None,
         })),
+        audio_input_per_minute: None,
     };
 
     let attempts = Arc::new(AtomicUsize::new(0));

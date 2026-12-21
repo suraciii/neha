@@ -23,7 +23,7 @@ neha = { path = "../neha" }
 neha-net = { path = "../neha-net" }
 neha-telemetry = { path = "../neha-telemetry" }
 rand.workspace = true
-reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
+reqwest = { workspace = true, features = ["json", "multipart", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true

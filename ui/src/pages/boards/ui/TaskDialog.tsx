@@ -17,6 +17,16 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
+import {
+  createDictation,
+  DICTATION_WAVE_BAR_FACTORS,
+  dictationBarHeight,
+  dictationFailureMessageKey,
+  dictationNoticeMessageKey,
+  dictationPolishEnabled,
+  formatDictationTime,
+  insertDictationText,
+} from "@/shared/audio";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
@@ -53,6 +63,15 @@ interface TrailEntry {
   scroll: number;
   // The Task link the reader followed out of this Target, to focus on return.
   focusTask?: string;
+}
+
+interface TaskDictationRestore {
+  key: string;
+  start: number;
+  end: number;
+  inserted: string;
+  rawText: string;
+  value: string;
 }
 
 // One Task card over whichever list the reader came from. The dialog owns its
@@ -900,6 +919,164 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
   }
 
+  // Dictation in the Task reply: the same controller as the Chat composer,
+  // inserting at the reply caret and keeping a polished take's raw text one
+  // undo away.
+  let replyTouched = false;
+  let pendingSelection: { start: number; end: number } | undefined;
+  const [restore, setRestore] = createSignal<TaskDictationRestore | null>(null);
+  const voiceSupported = () => {
+    const commands = props.commands;
+    if (commands && typeof commands.connectionRevision === "function") {
+      commands.connectionRevision();
+    }
+    return typeof commands?.supportsVoiceInput === "function" && commands.supportsVoiceInput();
+  };
+
+  function insertDictated(text: string, info: { rawText: string; polished: boolean }) {
+    const selection = pendingSelection;
+    pendingSelection = undefined;
+    const current = drafts.get(draftKey()) ?? "";
+    const key = draftKey();
+    const insertion = insertDictationText(current, text, selection?.start, selection?.end);
+    writeDraft(insertion.value);
+    if (info.polished && info.rawText !== text) {
+      setRestore({
+        key,
+        start: insertion.start,
+        end: insertion.start + text.length,
+        inserted: text,
+        rawText: info.rawText,
+        value: insertion.value,
+      });
+    } else {
+      setRestore(null);
+    }
+    queueMicrotask(() => {
+      if (!replyInput) return;
+      replyInput.focus();
+      replyInput.setSelectionRange(insertion.caret, insertion.caret);
+    });
+  }
+
+  function restoreDictation(): boolean {
+    const info = restore();
+    if (info === null) return false;
+    if (info.key !== draftKey()) {
+      setRestore(null);
+      return false;
+    }
+    const current = drafts.get(info.key) ?? "";
+    if (current.slice(info.start, info.end) !== info.inserted) {
+      setRestore(null);
+      return false;
+    }
+    const value = `${current.slice(0, info.start)}${info.rawText}${current.slice(info.end)}`;
+    setRestore(null);
+    writeDraft(value);
+    const caret = info.start + info.rawText.length;
+    queueMicrotask(() => {
+      if (!replyInput) return;
+      replyInput.focus();
+      replyInput.setSelectionRange(caret, caret);
+    });
+    return true;
+  }
+
+  const dictation = createDictation({
+    voiceSupported,
+    polishEnabled: () => dictationPolishEnabled(),
+    onInsert: insertDictated,
+  });
+  const dictating = () => {
+    const current = dictation.phase();
+    return current === "starting" || current === "recording" || current === "transcribing";
+  };
+  const dictationNotice = () => {
+    const current = dictation.failure();
+    return current !== null && dictation.phase() !== "failed" ? current : null;
+  };
+  const dictationFailure = () => {
+    const current = dictation.failure();
+    return current !== null && dictation.phase() === "failed" ? current : null;
+  };
+  const replyCanDictate = () =>
+    permissions()?.canPost === true && !sending() && shownTask() !== null;
+  const micDisabled = () => !voiceSupported() || !replyCanDictate();
+
+  function beginDictation() {
+    if (micDisabled()) return;
+    pendingSelection =
+      replyTouched && replyInput
+        ? { start: replyInput.selectionStart, end: replyInput.selectionEnd }
+        : undefined;
+    setRestore(null);
+    void dictation.toggle();
+  }
+
+  function onReplyKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (event.isComposing || event.keyCode === 229) return;
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.shiftKey && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "z" && restore() !== null) {
+        if (restoreDictation()) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (key === "d" && draftValue() === "" && !micDisabled()) {
+        const current = dictation.phase();
+        if (current === "idle" || current === "failed") {
+          event.preventDefault();
+          beginDictation();
+        }
+      }
+    }
+  }
+
+  createEffect(
+    () => {
+      const info = restore();
+      return info === null ? null : ([info, draftKey(), draftValue()] as const);
+    },
+    (current) => {
+      if (current === null) return;
+      const [info, key, value] = current;
+      if (info.key !== key || value !== info.value) setRestore(null);
+    },
+  );
+  let currentDraftKey: string | undefined;
+  createEffect(
+    () => draftKey(),
+    (next) => {
+      if (currentDraftKey === undefined) {
+        currentDraftKey = next;
+        return;
+      }
+      if (next === currentDraftKey) return;
+      currentDraftKey = next;
+      untrack(() => {
+        pendingSelection = undefined;
+        setRestore(null);
+        void dictation.cancel();
+      });
+    },
+  );
+  const onDictationHidden = () => {
+    void dictation.cancel();
+  };
+  const onDictationVisibility = () => {
+    if (document.hidden) onDictationHidden();
+  };
+  document.addEventListener("visibilitychange", onDictationVisibility);
+  window.addEventListener("neha:window-hidden", onDictationHidden);
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", onDictationVisibility);
+    window.removeEventListener("neha:window-hidden", onDictationHidden);
+    dictation.dispose();
+  });
+
   function usePrompt(text: string) {
     if (permissions()?.canPost !== true || sending()) return;
     const current = drafts.get(draftKey()) ?? "";
@@ -918,6 +1095,9 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   async function sendReply(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (dictating()) return;
+    setRestore(null);
+    if (dictation.failure() !== null) dictation.dismiss();
     const target = resolvedTarget();
     const key = taskDraftKey(props.account.id, currentTarget());
     const raw = drafts.get(key) ?? "";
@@ -1321,7 +1501,16 @@ export default function TaskDialog(props: TaskDialogProps) {
             </footer>
           }
         >
-          <form class="task-dialog__composer" onSubmit={(event) => void sendReply(event)}>
+          <form
+            class="task-dialog__composer"
+            onSubmit={(event) => void sendReply(event)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && dictating()) {
+                event.preventDefault();
+                void dictation.cancel();
+              }
+            }}
+          >
             <Show when={sendError()}>
               {(said) => (
                 <Banner tone="error" class="task-dialog__send-error">
@@ -1329,34 +1518,170 @@ export default function TaskDialog(props: TaskDialogProps) {
                 </Banner>
               )}
             </Show>
+            <Show when={dictationNotice() !== null || restore() !== null}>
+              <div class="task-dialog__dictation-status" role="status">
+                <Show when={dictationNotice()}>
+                  {(item) => (
+                    <>
+                      <p class="task-dialog__dictation-line">
+                        {t(dictationNoticeMessageKey(item()))}
+                      </p>
+                      <Show when={item().kind === "no-model" && props.onOpenModelsSettings}>
+                        <Button
+                          variant="link"
+                          size="sm"
+                          class="task-dialog__dictation-link"
+                          onClick={() => props.onOpenModelsSettings?.()}
+                        >
+                          {t("chatActions.dictation.openModels")}
+                        </Button>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+                <Show when={restore() !== null}>
+                  <p class="task-dialog__dictation-line">{t("chatActions.dictation.polished")}</p>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="task-dialog__dictation-link"
+                    onClick={() => restoreDictation()}
+                  >
+                    {t("chatActions.dictation.restore")}
+                  </Button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={dictationFailure()}>
+              {(item) => (
+                <div class="task-dialog__dictation-failure">
+                  <p class="task-dialog__dictation-line" role="alert">
+                    <Icon name="alert" size="sm" />
+                    <span>{t(dictationFailureMessageKey(item()))}</span>
+                  </p>
+                  <Show when={dictation.retryPending()}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="task-dialog__dictation-retry"
+                      disabled={dictation.phase() === "transcribing"}
+                      onClick={() => void dictation.retry()}
+                    >
+                      {t("chatActions.dictation.retry")}
+                    </Button>
+                  </Show>
+                </div>
+              )}
+            </Show>
             <div class="task-dialog__type">
-              <textarea
-                ref={(element) => {
-                  replyInput = element;
-                }}
-                class="task-dialog__input"
-                name="task_reply"
-                rows={1}
-                maxlength={800}
-                value={draftValue()}
-                placeholder={
-                  kind() === "group" ? t("group.threads.reply") : t("boards.threadPlaceholder")
+              <Show
+                when={!dictating()}
+                fallback={
+                  <div class="task-dialog__dictation">
+                    <button
+                      class="task-dialog__dictation-cancel"
+                      type="button"
+                      aria-label={t("chatActions.dictation.cancel")}
+                      title={t("chatActions.dictation.cancel")}
+                      onClick={() => void dictation.cancel()}
+                    >
+                      <Icon name="x" size="sm" />
+                    </button>
+                    <div class="task-dialog__dictation-body">
+                      <Show
+                        when={dictation.phase() === "transcribing"}
+                        fallback={
+                          <>
+                            <span class="task-dialog__dictation-level" aria-hidden="true">
+                              <For each={DICTATION_WAVE_BAR_FACTORS}>
+                                {(factor) => (
+                                  <span
+                                    class="task-dialog__dictation-bar"
+                                    style={{
+                                      height: dictationBarHeight(dictation.level(), factor),
+                                    }}
+                                  />
+                                )}
+                              </For>
+                            </span>
+                            <Show when={dictation.phase() === "starting"}>
+                              <span class="task-dialog__dictation-text" role="status">
+                                {t("chatActions.dictation.preparing")}
+                              </span>
+                            </Show>
+                            <span class="task-dialog__dictation-time">
+                              {formatDictationTime(dictation.elapsedMs())}
+                            </span>
+                          </>
+                        }
+                      >
+                        <span class="task-dialog__dictation-text" role="status">
+                          {t("chatActions.dictation.transcribing")}
+                        </span>
+                      </Show>
+                    </div>
+                    <Show when={dictation.phase() === "recording"}>
+                      <button
+                        class="task-dialog__dictation-done"
+                        type="button"
+                        aria-label={t("chatActions.dictation.done")}
+                        title={t("chatActions.dictation.done")}
+                        onClick={() => void dictation.stop()}
+                      >
+                        <Icon name="check" size="sm" />
+                      </button>
+                    </Show>
+                  </div>
                 }
-                aria-label={t("boards.threadReply")}
-                disabled={sending()}
-                onInput={(event) => writeDraft(event.currentTarget.value)}
-              />
-              <IconButton
-                class="task-dialog__send"
-                type="submit"
-                icon="arrow-up"
-                shape="circle"
-                variant="primary"
-                label={sending() ? t("boards.threadSending") : t("boards.threadSend")}
-                disabled={
-                  !(permissions()?.canPost === true) || sending() || draftValue().trim() === ""
-                }
-              />
+              >
+                <textarea
+                  ref={(element) => {
+                    replyInput = element;
+                  }}
+                  class="task-dialog__input"
+                  name="task_reply"
+                  rows={1}
+                  maxlength={800}
+                  value={draftValue()}
+                  placeholder={
+                    kind() === "group" ? t("group.threads.reply") : t("boards.threadPlaceholder")
+                  }
+                  aria-label={t("boards.threadReply")}
+                  disabled={sending()}
+                  onFocus={() => {
+                    replyTouched = true;
+                  }}
+                  onInput={(event) => {
+                    replyTouched = true;
+                    setRestore(null);
+                    writeDraft(event.currentTarget.value);
+                  }}
+                  onKeyDown={onReplyKeyDown}
+                />
+                <Show when={voiceSupported()}>
+                  <button
+                    class="task-dialog__mic"
+                    type="button"
+                    aria-label={t("chatActions.dictation.start")}
+                    title={t("chatActions.dictation.start")}
+                    disabled={micDisabled()}
+                    onClick={beginDictation}
+                  >
+                    <Icon name="mic" size="sm" />
+                  </button>
+                </Show>
+                <IconButton
+                  class="task-dialog__send"
+                  type="submit"
+                  icon="arrow-up"
+                  shape="circle"
+                  variant="primary"
+                  label={sending() ? t("boards.threadSending") : t("boards.threadSend")}
+                  disabled={
+                    !(permissions()?.canPost === true) || sending() || draftValue().trim() === ""
+                  }
+                />
+              </Show>
             </div>
           </form>
         </Show>

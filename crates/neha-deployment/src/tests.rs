@@ -1187,6 +1187,7 @@ async fn authenticated_space_socket(fixture: &Fixture, host: &str, cookie: &str)
                 neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 neha::surface::LABS_CAPABILITY.to_owned(),
+                neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
             ],
             release: Some(CLIENT_RELEASE.to_owned()),
         }

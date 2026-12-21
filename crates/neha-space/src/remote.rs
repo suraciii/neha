@@ -136,7 +136,7 @@ impl RemoteConnector {
                                 .map(|view| view.name.clone())
                         })
                         .unwrap_or_else(|| self.computer.to_string());
-                    format!("{name} is offline, so nothing can run there now")
+                    neha::computer::local_offline_refusal(&name)
                 })?;
             return Ok((link, None));
         }

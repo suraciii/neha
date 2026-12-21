@@ -15,6 +15,29 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.revoke.hint": "{name} 将无法再使用 {computer}。",
   "settingsGrants.revoke.confirm": "撤销访问",
   "settingsGrants.revoke.done": "已撤销访问",
+  // 语音听写：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
+  "settings.voice.title": "语音模型（可选）",
+  "settings.voice.note":
+    "语音听写会把录音转成文字；默认自动选用可用的语音识别模型，也可以在这里指定一个偏好的模型。",
+  "settings.voice.group": "语音输入",
+  "settings.voice.group.note": "仅保存在当前设备。",
+  "settings.voice.selectLabel": "语音识别模型",
+  "settings.voice.auto": "自动",
+  "settings.voice.autoOption": "自动（推荐）",
+  "settings.voice.autoWith": "自动 · {provider} · {model}",
+  "settings.voice.selected": "已选模型",
+  "settings.voice.option": "{provider} · {model} · {scope}",
+  "settings.voice.scope.personal": "个人",
+  "settings.voice.scope.space": "Space",
+  "settings.voice.scope.deployment": "部署",
+  "settings.voice.autoCurrent": "当前自动选用：{provider} · {model}",
+  "settings.voice.unavailable": "暂无可用语音模型",
+  "settings.voice.guide":
+    "还没有可用的语音识别模型。请在“模型”设置中连接一个支持语音转写的模型提供商。",
+  "settings.voice.loadFailed": "暂时无法读取语音模型，请稍后再试。",
+  "settings.voice.refresh": "刷新",
+  "settings.voice.polish": "听写自动整理口语",
+  "settings.voice.polishHint": "会去掉多余的口头语并修正一些小的口误；整理后可以一键还原原文。",
 };
 
 export default settingsGrants;

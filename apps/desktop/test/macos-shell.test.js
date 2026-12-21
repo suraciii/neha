@@ -638,7 +638,13 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       buildFromTemplate: (template) => template,
       setApplicationMenu: (template) => (appMenu = template),
     },
-    session: { defaultSession: { setPermissionRequestHandler() {} } },
+    session: {
+      defaultSession: {
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+      },
+    },
+    systemPreferences: { askForMediaAccess: async () => true },
     protocol: { registerSchemesAsPrivileged() {} },
   };
   const src = path.join(__dirname, "../src");

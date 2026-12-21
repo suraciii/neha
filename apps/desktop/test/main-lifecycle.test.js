@@ -1010,7 +1010,12 @@ function closeMainWindow({ platform, quitOnClose, quitting = false, capture = fa
     WebContentsView: class {},
     app: { isPackaged: false },
     protocol: {},
-    session: { defaultSession: { setPermissionRequestHandler() {} } },
+    session: {
+      defaultSession: {
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+      },
+    },
     shell: {},
   };
   const windows = createWindows({

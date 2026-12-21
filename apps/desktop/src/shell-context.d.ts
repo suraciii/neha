@@ -572,6 +572,7 @@ export interface ShellElectron {
   protocol: import("electron").Protocol;
   session: typeof import("electron").session;
   shell: import("electron").Shell;
+  systemPreferences: import("electron").SystemPreferences;
   Tray: typeof import("electron").Tray;
   WebContentsView: typeof import("electron").WebContentsView;
 }

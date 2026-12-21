@@ -986,7 +986,14 @@ pub(crate) async fn finish_run_with(
                         error: None,
                     };
                     return Box::pin(finish_completion(
-                        store, state, &pending, outcome, runs, None, None,
+                        store,
+                        state,
+                        &pending,
+                        outcome,
+                        runs,
+                        deps.plane.host.as_ref(),
+                        None,
+                        None,
                     ))
                     .await
                     .map_err(ApiError::from);
@@ -1004,7 +1011,14 @@ pub(crate) async fn finish_run_with(
                     error: None,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None, None,
+                    store,
+                    state,
+                    &pending,
+                    outcome,
+                    runs,
+                    deps.plane.host.as_ref(),
+                    None,
+                    None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -1058,7 +1072,14 @@ pub(crate) async fn finish_run_with(
                     error: None,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None, None,
+                    store,
+                    state,
+                    &pending,
+                    outcome,
+                    runs,
+                    deps.plane.host.as_ref(),
+                    None,
+                    None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -1076,7 +1097,14 @@ pub(crate) async fn finish_run_with(
                     error: None,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None, None,
+                    store,
+                    state,
+                    &pending,
+                    outcome,
+                    runs,
+                    deps.plane.host.as_ref(),
+                    None,
+                    None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -1119,7 +1147,14 @@ pub(crate) async fn finish_run_with(
                         error: None,
                     };
                     return Box::pin(finish_completion(
-                        store, state, &pending, outcome, runs, None, None,
+                        store,
+                        state,
+                        &pending,
+                        outcome,
+                        runs,
+                        deps.plane.host.as_ref(),
+                        None,
+                        None,
                     ))
                     .await
                     .map_err(ApiError::from);

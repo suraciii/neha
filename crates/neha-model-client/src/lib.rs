@@ -39,6 +39,7 @@ mod discovery;
 mod loop_model;
 mod openai_chat;
 mod openai_responses;
+pub mod speech;
 
 pub use catalog::{
     Catalog, CatalogCache, CatalogError, CatalogLookup, CatalogModel, CatalogModelSearchHit,
@@ -50,6 +51,7 @@ pub use discovery::{
     is_likely_chat_model, is_unsupported_listing,
 };
 pub use loop_model::SpaceModel;
+pub use speech::{TranscribeReply, TranscribeRequest};
 
 #[cfg(test)]
 use tests::{
@@ -824,6 +826,7 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
     neha::billing::CallEstimate {
         estimated_input_tokens,
         max_output_tokens: request.max_output.unwrap_or(0),
+        audio_milliseconds: 0,
     }
 }
 

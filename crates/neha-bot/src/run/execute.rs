@@ -21,7 +21,9 @@ use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
 use serde_json::{Value, json};
 
 use crate::error::BotError;
-use crate::ports::{BotBlobPort, BotComputerPort, BotLinksPort, BotModelPort, PrivateModelCall};
+use crate::ports::{
+    BotBlobPort, BotComputerPort, BotHost, BotLinksPort, BotModelPort, PrivateModelCall,
+};
 use crate::runtime::SharedRuntime;
 use neha::diagnostics::scrub_error;
 use neha_record::conversation::drafts::MessageDraft;
@@ -303,6 +305,7 @@ pub async fn finish_recovered_final(
     record_step: Option<u32>,
     reply_usage: neha::usage::Usage,
     runs: &RunQueue,
+    host: &dyn BotHost,
 ) -> Result<Finished, BotError> {
     // The recovered answer ends a Run whose recorder never ran in this
     // process, so the record rebuilds both taint levels the end persists.
@@ -355,11 +358,12 @@ pub async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
-    // A Board Task waits for the Subagents its bound Run spawned. The answer
-    // is decided once, here, because only the delivery queue can see both the
-    // active child Runs and the finished children still awaiting delivery.
+    // An active claim waits for the Subagents its bound Run spawned. The answer
+    // is decided once, here under the Bot's gate, because only the host can see
+    // both the active child Runs and the finished children still awaiting
+    // delivery.
     let subagents_pending = if succeeded {
-        super::queue::subagents_pending(store, state, run.id).await?
+        super::queue::subagents_pending(state, host, run.id).await?
     } else {
         false
     };
@@ -458,12 +462,14 @@ pub async fn record_standing_aside(
 }
 
 /// Writes the final events of a run that answered or failed.
+#[allow(clippy::too_many_arguments)]
 pub async fn finish_completion(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
     outcome: RunOutcome,
     runs: &RunQueue,
+    host: &dyn BotHost,
     tainted: Option<bool>,
     external_taint: Option<bool>,
 ) -> Result<Finished, BotError> {
@@ -520,10 +526,11 @@ pub async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    // A Board Task waits for the Subagents its bound Run spawned; only the
-    // natural end of the Run decides that once, and the end record carries it.
+    // An active claim waits for the Subagents its bound Run spawned; only the
+    // natural end of the Run decides that once under the Bot's gate, and the
+    // end record carries it.
     let subagents_pending = if succeeded {
-        super::queue::subagents_pending(store, state, pending.run).await?
+        super::queue::subagents_pending(state, host, pending.run).await?
     } else {
         false
     };
@@ -1401,6 +1408,7 @@ async fn finish_failed_completion(
     text: String,
     usage: neha::usage::Usage,
     runs: &RunQueue,
+    host: &dyn BotHost,
 ) -> Result<Finished, BotError> {
     // The Run ends before its recorder rebuilt the live flag; the record is the
     // one source that cannot launder a tainted Run.
@@ -1417,6 +1425,7 @@ async fn finish_failed_completion(
             error: None,
         },
         runs,
+        host,
         Some(taint.tainted),
         Some(taint.external),
     ))
@@ -1619,6 +1628,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                                     record_step,
                                     reply_usage,
                                     runs,
+                                    log.host(),
                                 )
                                 .await?
                                 {
@@ -1655,6 +1665,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                                 "I could not continue after the interruption: another action's result is unknown.".to_owned(),
                                 usage,
                                 runs,
+                                log.host(),
                             )
                             .await;
                             }
@@ -1667,6 +1678,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                                     format!("I could not continue after the interruption: {error}"),
                                     usage,
                                     runs,
+                                    log.host(),
                                 )
                                 .await;
                             }
@@ -1681,6 +1693,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                             unrecoverable_action_reply(&detail),
                             usage,
                             runs,
+                            log.host(),
                         )
                         .await;
                     }
@@ -1931,6 +1944,7 @@ pub async fn execute_run<R: RunActionRuntime>(
             &pending,
             outcome,
             runs,
+            recorder.log.host(),
             Some(recorder.tainted),
             Some(recorder.external_taint),
         ))

@@ -457,6 +457,154 @@
     flex: none;
   }
 
+  /* Dictation in the Task reply: one monochrome microphone beside Send, an
+     in-place recording strip, and quiet status/failure rows above the pill. */
+  .task-dialog__mic,
+  .task-dialog__dictation-cancel,
+  .task-dialog__dictation-done {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    color: var(--ink-2);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .task-dialog__mic:hover:not(:disabled),
+  .task-dialog__dictation-cancel:hover:not(:disabled) {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .task-dialog__mic:disabled {
+    color: var(--ink-4);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .task-dialog__dictation-done {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .task-dialog__dictation-done:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .task-dialog__mic .icon,
+  .task-dialog__dictation-cancel .icon,
+  .task-dialog__dictation-done .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .task-dialog__dictation-status,
+  .task-dialog__dictation-failure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin: 0;
+    padding-inline: var(--sp-1);
+  }
+
+  .task-dialog__dictation-failure {
+    align-items: center;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .task-dialog__dictation-line {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .task-dialog__dictation-failure .task-dialog__dictation-line {
+    color: var(--danger);
+  }
+
+  .task-dialog__dictation-line .icon {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  .task-dialog__type:has(.task-dialog__dictation) {
+    padding-inline: var(--sp-1);
+  }
+
+  .task-dialog__dictation {
+    display: flex;
+    flex: 1;
+    align-self: center;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+  }
+
+  .task-dialog__dictation-body {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .task-dialog__dictation-level {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 28px;
+    height: 20px;
+  }
+
+  .task-dialog__dictation-bar {
+    display: block;
+    flex: 1;
+    min-height: var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    opacity: 0.6;
+    transition: height var(--dur-fast) var(--ease-soft);
+  }
+
+  .task-dialog__dictation-time {
+    flex: none;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-dialog__dictation-text {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .task-dialog__readonly {
     display: flex;
     flex: none;

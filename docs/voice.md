@@ -1,0 +1,151 @@
+# Voice input
+
+Voice input turns a spoken recording into editable text at the caret of the
+current composer. It works in a Chat, a Group thread, and a Board Task thread,
+in a browser, in Neha Desktop, and in the Android app.
+
+Voice input inserts text. It does not send a message, attach an audio file, or
+create a separate conversation history. Read-aloud and real-time voice
+conversation are separate capabilities.
+
+## Dictate a message
+
+1. Open the composer and select the microphone button, or press `Cmd+D` on
+   macOS or `Ctrl+D` on Windows and Linux while the composer is empty.
+2. Speak. The pill becomes an in-place recording strip with a monochrome level
+   meter, a timer, **Cancel dictation**, and **Finish dictation**.
+3. Select **Finish dictation** to stop recording. The strip reads
+   **Transcribing…** while the Space sends the recording to the
+   speech-to-text Model.
+4. The transcript lands at the caret. Existing draft text, attachments,
+   Group mentions, and the reply target stay in place. Edit it like any other
+   draft, then send it as usual.
+
+In the Chat and Group composer on a touch screen, press and hold the
+microphone button to talk. Release to turn the recording into text. Slide up
+to the cancel area and release to discard the recording, or slide further up
+to the lock area to keep recording without holding. A short tap starts a
+recording that stays on until **Finish dictation** is selected. Board Task
+threads use the same tap-to-start and **Finish dictation** controls.
+
+The microphone button appears only when the Space advertises voice input. It
+stays available before any speech-to-text Model is configured, so selecting it
+explains what is missing instead of hiding the feature.
+
+## Recording failures and silence
+
+- **Silence is never uploaded.** A recording whose level never rises above the
+  background floor is discarded locally and shows
+  "No speech was picked up. Try again a little closer to the microphone."
+- **A failed upload keeps the recording in memory.** When the Space or the
+  speech-to-text Provider fails, the composer shows a calm failure row with
+  **Retry**. Retry sends the same recording again without asking you to speak
+  again.
+- **Leaving ends the recording.** Switching Chat, closing the view, hiding the
+  Desktop window to its tray, or hiding the page cancels the recording, aborts
+  the request, and discards any late answer.
+- **The microphone prompt waits for you.** No browser or system permission
+  prompt appears at startup. The first dictation asks for microphone access.
+  If access is blocked, the composer says so and points to the browser or
+  system permission settings.
+
+## Choose a speech-to-text Model
+
+The Space uses the acting User's usable speech-to-text Models through an
+OpenAI-compatible `POST {base_url}/audio/transcriptions` endpoint. The audio
+bytes leave the Space exactly as recorded. The Space never transcodes them.
+
+Models that serve speech-to-text are recognized from the Model name
+(`whisper`, `transcribe`, `asr`, `sensevoice`, `stt`). Anthropic Messages
+Providers never qualify because that protocol has no speech endpoint.
+
+### Automatic selection
+
+By default the Space chooses a Model for each dictation in this order:
+
+1. a Personal speech-to-text Model of the acting User;
+2. a Space speech-to-text Model;
+3. a Deployment hosted speech-to-text Model.
+
+Within one scope, preferred OpenAI-compatible speech Models lead: for example
+OpenAI `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, Groq
+`whisper-large-v3-turbo` or `whisper-large-v3`, DashScope `qwen3-asr-flash`, and
+SiliconFlow `FunAudioLLM/SenseVoiceSmall`. Remaining Models follow in name
+order. Paused Providers and Models, other Users' Personal Models, and
+Anthropic Messages Providers are skipped.
+
+### Override on this device
+
+Open **Settings → Models** or **Settings → Personal Models** and expand
+**Voice models (optional)**. Choose **Auto (recommended)** or one of the
+listed speech-to-text Models. The fold shows which Model Auto currently uses.
+
+The override is stored in this browser or app profile on this device, like the
+language, theme, and time zone preferences. It does not change another device's
+choice. If the chosen Model is no longer available, the page and the composer
+fall back to Auto and clear the stale choice.
+
+The Space validates every override. A dictation request names the Provider and
+Model it wants; the Space refuses a Model the acting User cannot use.
+
+### Tidy spoken dictation
+
+**Settings → Preferences** has **Tidy spoken dictation automatically**, on by
+default. When it is on, the Space passes the transcript through the existing
+lightweight assist call before inserting it:
+
+- filler words and false starts are removed;
+- self-corrections are applied;
+- clearly intended names of Bots and Boards the acting User can see are
+  corrected;
+- the reply is capped in length and must be a reasonable rewrite.
+
+Tidying is best effort. An absent assist Model, a timeout, a quota refusal, or
+a reply that does not pass validation leaves the raw transcript in place. The
+assist call uses the same Model resolution, quota admission, and usage ledger
+as Auto review and is billed under the `review` call kind.
+
+When tidying changes the transcript, the composer shows **Polished** and
+**Restore original** above the pill. Select **Restore original**, or press
+`Cmd+Z` on macOS or `Ctrl+Z` on Windows and Linux immediately after
+insertion, to replace the tidied text with the raw transcript. The offer lasts
+until the draft changes in another way, a new dictation starts, or the message
+is sent.
+
+## What is stored, and what is billed
+
+- The Space does not keep the audio, the raw transcript, or a voice message.
+  Only the text you edit and send becomes part of the Chat or Task Thread.
+- The Space does not log audio bytes or transcript text.
+- One recording may be at most 25 MiB. Accepted media types are `audio/webm`,
+  `audio/mp4` (including `audio/m4a` and `audio/x-m4a`), `audio/ogg`,
+  `audio/wav`, `audio/mpeg`, and `audio/aac`.
+- One Account may have one transcription request in flight at a time. A second
+  concurrent request is refused with HTTP 429.
+- Each successful transcription writes one usage ledger row with call kind `transcribe`,
+  attributed to the acting User. Token-based Providers record the tokens and
+  the configured token rates. When a Provider reports audio duration in its
+  `usage`, cost comes from the Model's audio-minute rate
+  (`audio_input_per_minute`, when configured). A Provider that reports no
+  duration is billed from the browser-measured duration, clamped to one hour.
+  The in-flight quota reservation uses a conservative one-hour audio upper
+  bound regardless of the browser's hint. An unpriced Model still records the
+  call with zero cost.
+- Provider admission follows the usual rules: a Personal Model is not metered
+  against Space limits; a Space Model passes Space monthly limits and is
+  refused when the acting User's limit is exhausted or the Model is unpriced
+  under a finite limit; a Deployment Model passes Deployment credit checks.
+- Quota refusals appear as a calm failure row. No ledger row is written when
+  admission refuses the call.
+
+## Troubleshooting
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| "No speech-to-text Model is connected yet. Add one in Settings → Models." | No usable speech-to-text Model is in scope. | Connect an OpenAI-compatible Provider with a `whisper` or `transcribe` Model, or declare that Model on a custom Provider. |
+| "The microphone is blocked." | The browser, Desktop, or operating system refused microphone access. | Allow microphone access for the Neha origin, or in the system privacy settings for Neha Desktop. |
+| "No speech was picked up." | The recording stayed below the silence floor or was too short. | Move closer to the microphone and dictate again. |
+| "Transcription did not go through. Your recording is kept, so Retry sends it again." | The speech-to-text Provider failed or could not be reached. | Fix or restore the Provider, then select **Retry**; no re-recording is needed. |
+| "The transcription was not accepted. Your recording is kept, so Retry sends it again." | The Provider refused the request, for example because its key is missing or the Model is unavailable. | Update the Provider in **Settings → Models**, then select **Retry**. |
+| "The speech-to-text service is busy. Your recording is kept, so try again shortly." | The Provider rate-limited the request. | Wait a moment, then select **Retry**. |
+| "No words were recognized. Your recording is kept, so you can Retry or record again." | The Provider returned an empty transcript. | Select **Retry** with the same recording or cancel and record again. |

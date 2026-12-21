@@ -1,0 +1,621 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type Account,
+  type Account as AccountType,
+  ApiError,
+  api,
+  type Bot,
+  type Commands,
+  type Group,
+  type Model,
+  type Provider,
+  type User,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Composer from "./Composer";
+import { createChatIdentity } from "./identity";
+import type { ChatViewProps } from "./props";
+import { createChatStatus } from "./status";
+import { createComposer } from "./useComposer";
+
+const recorderMocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  instances: [] as Array<{
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }>,
+}));
+
+vi.mock("@/shared/audio/recorder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/audio/recorder")>();
+  return {
+    ...actual,
+    createDictationRecorder: (options: unknown) => recorderMocks.create(options),
+  };
+});
+
+const account = {
+  id: "u1",
+  display_name: "Mira",
+  is_admin: true,
+  role: "owner",
+} as unknown as AccountType;
+
+const baseBot = {
+  id: "b1",
+  owner: "u1",
+  name: "Scout",
+  computer: "p1",
+  chat: "h1",
+  created: "2026-01-01T00:00:00.000Z",
+  access: { kind: "owner_only" },
+  manage_bots: false,
+  full_access: false,
+  grants: [],
+  read_grants: [],
+  computer_access: {},
+  thinking: null,
+  model: null,
+  response_mode: "mentions",
+  usage: {},
+  skills: [],
+  mcps: [],
+} as unknown as Bot;
+
+interface FakeRecorder {
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+  cancel: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+}
+
+function installRecorder(overrides: Partial<FakeRecorder> = {}): FakeRecorder {
+  const recorder: FakeRecorder = {
+    start: vi.fn(async () => {}),
+    stop: vi.fn(async () => ({
+      blob: new Blob(["take"], { type: "audio/webm" }),
+      durationMs: 1200,
+      mimeType: "audio/webm",
+      silent: false,
+    })),
+    cancel: vi.fn(async () => {}),
+    dispose: vi.fn(),
+    ...overrides,
+  };
+  recorderMocks.instances.push(recorder);
+  recorderMocks.create.mockReturnValue(recorder);
+  return recorder;
+}
+
+function mount(
+  options: {
+    draft?: string;
+    voiceSupported?: boolean;
+    commands?: Commands;
+    onOpenModelsSettings?: (() => void) | undefined;
+    onOpenPersonalModelsSettings?: (() => void) | undefined;
+    config?: {
+      available: boolean;
+      auto: unknown;
+      models: unknown[];
+    };
+  } = {},
+) {
+  const [draft, setDraft] = createSignal(options.draft ?? "");
+  const [bot, setBot] = createSignal<Bot | null>(baseBot);
+  const [retiring, setRetiring] = createSignal(false);
+  const edits = { count: 0 };
+  const onOpenModelsSettings =
+    "onOpenModelsSettings" in options ? options.onOpenModelsSettings : vi.fn();
+  const onOpenPersonalModelsSettings = options.onOpenPersonalModelsSettings ?? vi.fn();
+  const commands =
+    options.commands ??
+    ({
+      supportsVoiceInput: () => options.voiceSupported ?? true,
+      command: vi.fn(async () => ({})),
+    } as unknown as Commands);
+  const models: Model[] = [];
+  const providers: Provider[] = [];
+  const users: User[] = [];
+  let composerEl: HTMLTextAreaElement | undefined;
+  const view = render(() => {
+    const identity = createChatIdentity({
+      account,
+      bot: bot(),
+      chat: null,
+      group: null,
+      bots: [],
+      users: [],
+    });
+    const status = createChatStatus(
+      {
+        account,
+        group: null,
+        bot: bot(),
+        chat: null,
+        approvals: [],
+        credentials: [],
+        questions: {},
+        status: "idle",
+        queue: null,
+        waiting: null,
+        waitingRun: null,
+        groupWaitingOn: null,
+      } as Parameters<typeof createChatStatus>[0],
+      identity,
+    );
+    const composer = createComposer(
+      {
+        group: null,
+        bot: bot(),
+        submitting: false,
+        get draft() {
+          return draft();
+        },
+        get edits() {
+          return edits.count;
+        },
+        get retiring() {
+          return retiring();
+        },
+        onDraft: setDraft,
+        onEdit: (text: string) => {
+          edits.count += 1;
+          setDraft(text);
+        },
+        onSend: async () => "sent" as const,
+        messages: [],
+      },
+      identity,
+      () => {},
+    );
+    return (
+      <Composer
+        account={account}
+        bot={bot()}
+        chat={null}
+        group={null as Group | null}
+        models={models}
+        providers={providers}
+        vendors={[]}
+        groups={[]}
+        submitting={false}
+        draft={draft()}
+        mobile={false}
+        busy={false}
+        canStop={false}
+        inFlightMode="steer"
+        error={null}
+        onRefreshConversation={undefined}
+        onBotModel={undefined}
+        allowPersonalProviders={true}
+        onOpenModelsSettings={onOpenModelsSettings}
+        onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
+        commands={commands}
+        retiring={retiring()}
+        identity={identity}
+        status={status}
+        composer={composer}
+      />
+    );
+  });
+  composerEl = view.container.querySelector<HTMLTextAreaElement>(".composer__input") ?? undefined;
+  return {
+    view,
+    container: view.container,
+    setDraft,
+    draft,
+    setBot,
+    setRetiring,
+    onOpenModelsSettings,
+    onOpenPersonalModelsSettings,
+    composerEl,
+  };
+}
+
+function query<T extends Element>(container: HTMLElement, selector: string): T | null {
+  return container.querySelector<T>(selector);
+}
+
+function need<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = query<T>(container, selector);
+  if (!found) throw new Error(`no ${selector} in the composer`);
+  return found;
+}
+
+function touchEvent(target: EventTarget, type: string, clientY: number, pointerType = "touch") {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  for (const [name, value] of Object.entries({
+    pointerType,
+    pointerId: 7,
+    clientX: 10,
+    clientY,
+    button: 0,
+  })) {
+    Object.defineProperty(event, name, { value });
+  }
+  target.dispatchEvent(event);
+  return event;
+}
+
+async function startRecording(container: HTMLElement) {
+  const mic = need<HTMLButtonElement>(container, ".composer__mic");
+  flush(() => fireEvent.click(mic));
+  await waitFor(() => expect(query(container, ".composer__dictation-done")).not.toBeNull());
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  recorderMocks.create.mockReset();
+  recorderMocks.instances = [];
+  const auto = {
+    provider_id: "p1",
+    provider_name: "OpenAI",
+    provider_scope: "space" as const,
+    model_id: "m1",
+    model: "gpt-4o-transcribe",
+    display_name: "GPT-4o Transcribe",
+  };
+  vi.spyOn(api, "voiceConfig").mockResolvedValue({
+    available: true,
+    auto,
+    models: [auto],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  localStorage.clear();
+});
+
+describe("the composer's voice dictation", () => {
+  it("hides the microphone for an older Space or a Space without voice input", () => {
+    const legacy = mount({ commands: { command: vi.fn() } as unknown as Commands });
+    expect(query(legacy.container, ".composer__mic")).toBeNull();
+    legacy.view.unmount();
+
+    const unsupported = mount({ voiceSupported: false });
+    expect(query(unsupported.container, ".composer__mic")).toBeNull();
+    unsupported.view.unmount();
+
+    const supported = mount();
+    expect(need(supported.container, ".composer__mic").getAttribute("aria-label")).toBe(
+      t("chatActions.dictation.start"),
+    );
+  });
+
+  it("shows the recording strip, timer, and done control, then inserts at the caret", async () => {
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "there ",
+      text: "there ",
+    });
+    installRecorder();
+    const screen = mount({ draft: "Hello world" });
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => {
+      fireEvent.focus(input);
+      input.setSelectionRange(6, 6);
+    });
+
+    await startRecording(screen.container);
+    const strip = need(screen.container, ".composer__dictation");
+    expect(strip.querySelector(".composer__dictation-cancel")).toBeTruthy();
+    expect(strip.querySelector(".composer__dictation-bar")).toBeTruthy();
+    expect(strip.querySelector(".composer__dictation-time")?.textContent).toBe("0:00");
+    expect(strip.querySelector(".composer__dictation-done")).toBeTruthy();
+    expect(query(screen.container, ".composer__mic")).toBeNull();
+    expect(query(screen.container, ".composer__input")).toBeNull();
+
+    const done = need<HTMLButtonElement>(screen.container, ".composer__dictation-done");
+    flush(() => fireEvent.click(done));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe(
+        "Hello there world",
+      ),
+    );
+    const restored = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+    expect(restored.selectionStart).toBe("Hello there ".length);
+    const [, options] = transcribe.mock.calls[0] ?? [];
+    expect(options).toMatchObject({
+      polish: true,
+      durationMs: 1200,
+      provider: "p1",
+      model: "m1",
+      chat: "h1",
+    });
+  });
+
+  it("offers a one-shot Restore original for polished text and clears it on edits", async () => {
+    vi.spyOn(api, "transcribeAudio")
+      .mockResolvedValueOnce({ raw_text: "um hello", text: "Hello." })
+      .mockResolvedValueOnce({ raw_text: "um hello", text: "Hello." });
+    installRecorder();
+    const screen = mount();
+    await startRecording(screen.container);
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__restore")).not.toBeNull());
+    expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe("Hello.");
+    expect(screen.container.textContent).toContain(t("chatActions.dictation.polished"));
+
+    flush(() => fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__restore")));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe(
+        "um hello",
+      ),
+    );
+    expect(query(screen.container, ".composer__restore")).toBeNull();
+
+    // Cmd/Ctrl+Z restores the raw transcript as well.
+    flush(() => screen.setDraft(""));
+    recorderMocks.create.mockReset();
+    installRecorder();
+    await startRecording(screen.container);
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__restore")).not.toBeNull());
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const undo = new KeyboardEvent("keydown", {
+      key: "z",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    flush(() => input.dispatchEvent(undo));
+    expect(undo.defaultPrevented).toBe(true);
+    await waitFor(() => expect(input.value).toBe("um hello"));
+
+    // A manual edit clears the one-shot offer instead of restoring over it.
+    flush(() => screen.setDraft(""));
+    recorderMocks.create.mockReset();
+    installRecorder();
+    vi.mocked(api.transcribeAudio).mockResolvedValue({ raw_text: "raw", text: "Polished" });
+    await startRecording(screen.container);
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__restore")).not.toBeNull());
+    const edited = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(edited, { target: { value: "Polished and more" } }));
+    await waitFor(() => expect(query(screen.container, ".composer__restore")).toBeNull());
+    expect(edited.value).toBe("Polished and more");
+  });
+
+  it("keeps the recording for Retry after an upstream failure without recording again", async () => {
+    vi.spyOn(api, "transcribeAudio")
+      .mockRejectedValueOnce(new ApiError(500, "unavailable", "upstream failed"))
+      .mockResolvedValueOnce({ raw_text: "done", text: "done" });
+    installRecorder();
+    const screen = mount();
+    await startRecording(screen.container);
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__failure")).not.toBeNull());
+    expect(screen.container.querySelector(".composer__failure")?.textContent).toContain(
+      t("chatActions.dictation.failed.upstream"),
+    );
+    const retry = need<HTMLButtonElement>(screen.container, ".composer__retry");
+    expect(recorderMocks.create).toHaveBeenCalledTimes(1);
+    const blob = vi.mocked(api.transcribeAudio).mock.calls[0]?.[0];
+    flush(() => fireEvent.click(retry));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe("done"),
+    );
+    expect(api.transcribeAudio).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.transcribeAudio).mock.calls[1]?.[0]).toBe(blob);
+    expect(recorderMocks.create).toHaveBeenCalledTimes(1);
+    expect(query(screen.container, ".composer__failure")).toBeNull();
+  });
+
+  it("shows a calm no-model notice with the Model settings shortcut and never opens a microphone", async () => {
+    vi.mocked(api.voiceConfig).mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+    });
+    const onOpenModelsSettings = vi.fn();
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    const screen = mount({ onOpenModelsSettings });
+    flush(() => fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__mic")));
+    await waitFor(() => expect(query(screen.container, ".composer__status")).not.toBeNull());
+    expect(screen.container.querySelector(".composer__status")?.textContent).toContain(
+      t("chatActions.dictation.noModel"),
+    );
+    expect(query(screen.container, ".composer__failure")).toBeNull();
+    expect(recorderMocks.create).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    const shortcut = need<HTMLButtonElement>(screen.container, ".composer__switch-model");
+    expect(shortcut.textContent).toBe(t("chatActions.dictation.openModels"));
+    flush(() => fireEvent.click(shortcut));
+    expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the Personal Models shortcut when only that callback is supplied", async () => {
+    vi.mocked(api.voiceConfig).mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+    });
+    const onOpenPersonalModelsSettings = vi.fn();
+    const screen = mount({
+      onOpenModelsSettings: undefined,
+      onOpenPersonalModelsSettings,
+    });
+    flush(() => fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__mic")));
+    await waitFor(() => expect(query(screen.container, ".composer__switch-model")).not.toBeNull());
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__switch-model")),
+    );
+    expect(onOpenPersonalModelsSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts from an empty draft with Ctrl/Cmd+D and ignores it with text present", async () => {
+    installRecorder();
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    const nonEmpty = mount({ draft: "Already here" });
+    const prefilled = need<HTMLTextAreaElement>(nonEmpty.container, ".composer__input");
+    prefilled.focus();
+    flush(() =>
+      prefilled.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await Promise.resolve();
+    expect(recorderMocks.create).not.toHaveBeenCalled();
+
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "d",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    flush(() => input.dispatchEvent(shortcut));
+    expect(shortcut.defaultPrevented).toBe(true);
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).not.toBeNull());
+    await waitFor(() => expect(query(nonEmpty.container, ".composer__dictation")).toBeNull());
+  });
+
+  it("cancels on the desktop hidden event, visibility change, chat switch, and unmount", async () => {
+    installRecorder();
+    const screen = mount();
+    await startRecording(screen.container);
+    window.dispatchEvent(new Event("neha:window-hidden"));
+    await waitFor(() => expect(recorderMocks.instances[0]?.cancel).toHaveBeenCalledTimes(1));
+    expect(query(screen.container, ".composer__dictation")).toBeNull();
+
+    recorderMocks.create.mockReset();
+    installRecorder();
+    await startRecording(screen.container);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(recorderMocks.instances[1]?.cancel).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    }
+    expect(query(screen.container, ".composer__dictation")).toBeNull();
+
+    recorderMocks.create.mockReset();
+    installRecorder();
+    await startRecording(screen.container);
+    screen.setBot({ ...baseBot, id: "b2", name: "Other" });
+    await waitFor(() => expect(recorderMocks.instances[2]?.cancel).toHaveBeenCalledTimes(1));
+    expect(query(screen.container, ".composer__dictation")).toBeNull();
+
+    recorderMocks.create.mockReset();
+    installRecorder();
+    await startRecording(screen.container);
+    screen.view.unmount();
+    expect(recorderMocks.instances[3]?.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses touch press gestures: tap keeps recording, slide cancels, lock keeps, hold stops", async () => {
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "held", text: "held" });
+    installRecorder();
+    const screen = mount();
+    const mic = need<HTMLButtonElement>(screen.container, ".composer__mic");
+
+    // A quick tap leaves recording on for long dictation.
+    flush(() => touchEvent(mic, "pointerdown", 100));
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    flush(() => touchEvent(window, "pointerup", 100));
+    await Promise.resolve();
+    expect(recorderMocks.instances[0]?.stop).not.toHaveBeenCalled();
+    expect(query(screen.container, ".composer__dictation")).not.toBeNull();
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+
+    // Sliding up into the cancel zone releases by cancelling.
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const micAgain = need<HTMLButtonElement>(screen.container, ".composer__mic");
+    flush(() => touchEvent(micAgain, "pointerdown", 100));
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    flush(() => touchEvent(window, "pointermove", 40));
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseCancel")),
+    );
+    flush(() => touchEvent(window, "pointerup", 40));
+    await waitFor(() => expect(recorderMocks.instances[1]?.cancel).toHaveBeenCalledTimes(1));
+    expect(query(screen.container, ".composer__dictation")).toBeNull();
+
+    // Sliding further locks the recording across release.
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const micThird = need<HTMLButtonElement>(screen.container, ".composer__mic");
+    flush(() => touchEvent(micThird, "pointerdown", 100));
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    flush(() => touchEvent(window, "pointermove", -60));
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.releaseLock")),
+    );
+    flush(() => touchEvent(window, "pointerup", -60));
+    await Promise.resolve();
+    expect(recorderMocks.instances[2]?.stop).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(t("chatActions.dictation.locked")),
+    );
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+
+    // Holding beyond the threshold stops when released.
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const micFourth = need<HTMLButtonElement>(screen.container, ".composer__mic");
+    flush(() => touchEvent(micFourth, "pointerdown", 100));
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    flush(() => touchEvent(window, "pointerup", 100));
+    await waitFor(() => expect(api.transcribeAudio).toHaveBeenCalledTimes(2));
+  });
+
+  it("reveals the microphone once a hello greeting adds voice_input", async () => {
+    const [revision, setRevision] = createSignal(0);
+    const [supported, setSupported] = createSignal(false);
+    const commands = {
+      supportsVoiceInput: () => supported(),
+      connectionRevision: () => revision(),
+      command: vi.fn(async () => ({})),
+    } as unknown as Commands;
+    const screen = mount({ commands });
+    expect(query(screen.container, ".composer__mic")).toBeNull();
+    flush(() => {
+      setSupported(true);
+      setRevision((value) => value + 1);
+    });
+    await waitFor(() => expect(query(screen.container, ".composer__mic")).not.toBeNull());
+  });
+});

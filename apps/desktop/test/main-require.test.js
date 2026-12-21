@@ -135,6 +135,7 @@ function fakeElectron(home, calls, options = {}) {
           remove: async () => {},
         },
         setPermissionRequestHandler: () => {},
+        setPermissionCheckHandler: () => {},
         fetch: async () => new Response("{}", { status: 200 }),
       },
     },

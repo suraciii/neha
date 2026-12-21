@@ -1536,6 +1536,7 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                     cache_write,
                     reasoning: None,
                     context_over_200k: None,
+                    audio_input_per_minute: None,
                 }
             };
             let updated =
