@@ -42,7 +42,7 @@ fn request() -> ModelRequest {
             ),
         ],
         tools: Vec::new(),
-        max_output: 128,
+        max_output: Some(128),
         thinking: None,
         continuation: None,
         allow_empty: false,

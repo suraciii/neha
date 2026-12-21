@@ -146,6 +146,7 @@ const UNIT_COMMAND_NAMES = [
 
 const ARGUMENT_COMMAND_NAMES = [
   "catalog_show",
+  "catalog_search",
   "provider_add",
   "provider_connect",
   "provider_preview",

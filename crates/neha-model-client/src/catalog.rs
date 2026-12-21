@@ -515,6 +515,8 @@ struct CacheEnvelope {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Catalog {
     providers: BTreeMap<String, CatalogProvider>,
+    #[serde(skip, default)]
+    lookup_index: lookup::LookupIndexCell,
 }
 
 impl Catalog {
@@ -597,7 +599,10 @@ impl Catalog {
             })
             .collect();
 
-        Self { providers }
+        Self {
+            providers,
+            lookup_index: lookup::LookupIndexCell::default(),
+        }
     }
 }
 
@@ -1510,6 +1515,12 @@ pub(crate) struct WireReasoningOption {
     #[serde(default)]
     values: Vec<String>,
 }
+
+mod lookup;
+pub use lookup::{
+    CatalogLookup, CatalogModelSearchHit, base_model_id, normalized_model_id, normalized_tail_id,
+    strict_majority, strip_model_prefix_and_route, tolerant_limit_consensus,
+};
 
 #[cfg(test)]
 mod tests;

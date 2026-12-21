@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { modelFieldSource } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
@@ -162,6 +163,24 @@ export default function Composer(props: ComposerProps) {
   const imagesMayBeIgnored = () =>
     currentModel()?.reads_images === false &&
     composer.attachments().some((attachment) => isImageFile(attachment.file));
+  const currentModelProvider = () => {
+    const model = currentModel();
+    return model ? props.providers?.find((entry) => entry.id === model.provider) : undefined;
+  };
+  const imagesUnknownMetadata = () => {
+    const model = currentModel();
+    return (
+      model !== undefined &&
+      modelFieldSource(model, currentModelProvider()?.vendor, "reads_images") === "fallback"
+    );
+  };
+  const canConfigureCurrentModel = () => {
+    const model = currentModel();
+    if (!model || !props.onOpenModelsSettings) return false;
+    if (model.scope === "deployment") return false;
+    if (model.scope === "personal") return Boolean(props.allowPersonalProviders);
+    return props.account.is_admin;
+  };
   // A reader who cannot use the Model chooser gets the note without a button
   // that would do nothing: only the Bot's owner can change its Model, and only
   // while the view hands the composer a chooser to open.
@@ -243,8 +262,22 @@ export default function Composer(props: ComposerProps) {
           </Show>
           <Show when={imagesMayBeIgnored()}>
             <p class="composer__pending" role="status">
-              {t("chat.attachments.imagesIgnored")}
+              {imagesUnknownMetadata()
+                ? t("chat.attachments.imagesIgnoredUnknown")
+                : t("chat.attachments.imagesIgnored")}
             </p>
+            <Show when={imagesUnknownMetadata() && canConfigureCurrentModel()}>
+              <Button
+                variant="link"
+                size="sm"
+                class="composer__switch-model"
+                onClick={() =>
+                  props.onOpenModelsSettings?.(currentModel()?.id, currentModel()?.scope)
+                }
+              >
+                {t("chat.attachments.enableImages")}
+              </Button>
+            </Show>
             <Show when={canSwitchModel()}>
               <Button
                 variant="link"

@@ -3325,7 +3325,7 @@ async fn a_request_caps_its_reply_limit_into_the_room_the_projection_leaves() {
     );
     assert_eq!(
         model.requests.lock().unwrap()[0].max_output,
-        2_032,
+        Some(2_032),
         "the wire limit is capped below the declared 3,072"
     );
 
@@ -3341,7 +3341,21 @@ async fn a_request_caps_its_reply_limit_into_the_room_the_projection_leaves() {
     let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
 
     assert!(succeeded);
-    assert_eq!(model.requests.lock().unwrap()[0].max_output, 1_024);
+    assert_eq!(model.requests.lock().unwrap()[0].max_output, Some(1_024));
+
+    // When a Model's output limit was not stated by any authoritative source,
+    // the loop omits the wire cap while keeping the internal reserve.
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let request = RunRequest::new("system", vec![Message::user("hello")], 8_192)
+        .with_max_output_stated(false)
+        .with_context_window(128_000)
+        .with_tools(Vec::new());
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert!(succeeded);
+    assert_eq!(model.requests.lock().unwrap()[0].max_output, None);
 }
 
 #[tokio::test]

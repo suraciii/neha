@@ -21,6 +21,7 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderScope,
   ProviderTestResult,
   RunActivity,
   RunWait,
@@ -115,7 +116,7 @@ export interface ChatShellPorts {
     onOpenBoardTask: (board: string, task: string) => void;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     onOpenPlugins: () => void;
-    onOpenModelsSettings: () => void;
+    onOpenModelsSettings: (model?: string, scope?: ProviderScope) => void;
     onOpenPersonalModelsSettings: () => void;
     onOpenApprovalsSettings: () => void;
     // Opens Settings → Computers and asks it for the pairing-add flow.

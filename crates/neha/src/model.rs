@@ -170,8 +170,9 @@ pub struct ModelRequest {
     pub messages: Vec<Message>,
     /// The tools the Model may call.
     pub tools: Vec<ToolSpec>,
-    /// The largest reply in tokens.
-    pub max_output: u32,
+    /// The largest reply in tokens, or `None` when the Model's output limit
+    /// was not explicitly stated and the Provider should use its own default.
+    pub max_output: Option<u32>,
     /// How much thought the Model should give this reply.
     pub thinking: Option<ThinkingLevel>,
     /// Provider-native state from the previous step.

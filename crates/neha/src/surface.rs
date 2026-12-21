@@ -619,6 +619,8 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protocol: Option<ProviderProtocol>,
     },
+    /// Searches deduplicated catalog Model specs for filling in custom Models.
+    CatalogSearch(CatalogSearch),
     /// Shows the catalog's cache state.
     CatalogStatus,
     /// Fetches the catalog again.
@@ -2326,6 +2328,22 @@ pub struct ModelSet {
     pub model: Id,
     /// The fields the Admin states. An absent field keeps inheriting.
     pub overrides: ModelOverrides,
+}
+
+/// The parameters of `catalog_search`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSearch {
+    /// Free-text search query over Model ids, display names, and vendors.
+    #[serde(default)]
+    pub query: String,
+    /// The protocol to resolve thinking levels for.
+    pub protocol: ProviderProtocol,
+    /// Maximum number of matches to return (server-capped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
 }
 
 /// The parameters of `model_set_enabled`.

@@ -968,7 +968,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         hasReply={hasReply(run())}
         showBot={!!props.group}
         jobline={jobline}
-        onOpenSettingsModels={props.onOpenModelsSettings}
+        onOpenSettingsModels={
+          props.onOpenModelsSettings
+            ? () => props.onOpenModelsSettings?.(bot()?.model ?? "__default__")
+            : undefined
+        }
         onOpenRun={
           canReadRun(props.messages, props.account.id, run())
             ? (runId, trigger, focusAction) => props.onOpenRun?.(runId, trigger, focusAction)

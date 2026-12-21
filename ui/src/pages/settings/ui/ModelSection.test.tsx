@@ -10,6 +10,7 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
+import { clearModelConfigRequest, requestModelConfig } from "../model/route";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import type { SettingsSectionHead } from "./SettingsDialog";
 import { createModelSectionState } from "./settings/sectionState";
@@ -1570,5 +1571,179 @@ describe("ModelSection read states", () => {
     flush();
     expect(view.baseElement.textContent).toContain("https://catalog.example/v1.json");
     expect(view.queryByRole("button", { name: "Refresh catalog" })).toBeNull();
+  });
+
+  it("opens fallback model config from the info note, keeps auto max output unset, and fills from catalog search", async () => {
+    const customProvider: Provider = {
+      id: "p-custom",
+      protocol: "openai_responses",
+      base_url: "http://127.0.0.1:17840/v1",
+      vendor: null,
+    };
+    const aliasModel: Model = {
+      ...model("m-alias", "my-deepseek", "p-custom", { isDefault: true }),
+      source: { kind: "fallback" },
+      metadata_unavailable: true,
+      field_sources: {
+        context_limit: "fallback",
+        max_output: "fallback",
+        reads_images: "fallback",
+        tools: "fallback",
+        thinking: "fallback",
+        pricing: "unpriced",
+      },
+    };
+    const onSet = vi.fn(async () => true);
+    const onSearchCatalog = vi.fn(async () => [
+      {
+        id: "deepseek-v4.1-flash",
+        display_name: "DeepSeek V4.1 Flash",
+        vendor: "deepseek",
+        context_limit: 1_000_000,
+        max_output: 384_000,
+        reads_images: true,
+        tools: true,
+        thinking: {
+          levels: [
+            { level: "off" as const, api: null },
+            { level: "low" as const, api: "low" },
+            { level: "high" as const, api: "high" },
+          ],
+        },
+      },
+      {
+        id: "sparse-model",
+        display_name: "Sparse Model",
+        vendor: "sparse",
+        context_limit: 200_000,
+        max_output: null,
+        reads_images: false,
+        tools: true,
+        thinking: null,
+      },
+    ]);
+    const view = renderSection({
+      providers: [customProvider],
+      models: [aliasModel],
+      onSet,
+      onSearchCatalog,
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("expected Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models/ })));
+    const infoBtn = view.container.querySelector<HTMLButtonElement>(".model-note--action");
+    if (!infoBtn) throw new Error("expected clickable metadata fallback info button");
+    flush(() => fireEvent.click(infoBtn));
+
+    const maxOutInput = view.container.querySelector<HTMLInputElement>("#model-max-output");
+    if (!maxOutInput) throw new Error("expected max output input");
+    expect(maxOutInput.value).toBe("");
+
+    // Toggling reads_images without touching max_output never writes a fabricated 8192 cap.
+    const visionBox = view.container.querySelector<HTMLInputElement>('[name="model_reads_images"]');
+    if (!visionBox) throw new Error("expected reads_images checkbox");
+    flush(() => fireEvent.click(visionBox));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(onSet).toHaveBeenCalledOnce());
+    expect(onSet).toHaveBeenCalledWith("m-alias", { reads_images: true });
+
+    // Reopen via requestModelConfig deep-link and fill specs from catalog search.
+    onSet.mockClear();
+    flush(() => requestModelConfig("m-alias"));
+    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
+
+    const catalogTrigger = view.getByRole("button", { name: "Fill specs from catalog" });
+    flush(() => fireEvent.click(catalogTrigger));
+    await waitFor(() => expect(onSearchCatalog).toHaveBeenCalled());
+    const firstOption = await waitFor(() => {
+      const found = view.baseElement.querySelectorAll<HTMLButtonElement>('[role="option"]');
+      expect(found.length).toBeGreaterThanOrEqual(2);
+      const first = found[0];
+      if (!first) throw new Error("expected first catalog option");
+      return first;
+    });
+    // Pick the first hit, then switch to a hit with null max_output to confirm
+    // stale limits reset rather than leaking across selections, then pick hit 1.
+    flush(() => fireEvent.click(firstOption));
+    expect(view.container.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe(
+      "384000",
+    );
+    flush(() => fireEvent.click(catalogTrigger));
+    const sparseOption = await waitFor(() => {
+      const found = view.baseElement.querySelectorAll<HTMLButtonElement>('[role="option"]');
+      expect(found.length).toBeGreaterThanOrEqual(2);
+      const second = found[1];
+      if (!second) throw new Error("expected second catalog option");
+      return second;
+    });
+    flush(() => fireEvent.click(sparseOption));
+    expect(view.container.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe("");
+
+    flush(() => fireEvent.click(catalogTrigger));
+    const deepseekOption = await waitFor(() => {
+      const found = view.baseElement.querySelectorAll<HTMLButtonElement>('[role="option"]');
+      expect(found.length).toBeGreaterThanOrEqual(1);
+      const first = found[0];
+      if (!first) throw new Error("expected deepseek catalog option");
+      return first;
+    });
+    flush(() => fireEvent.click(deepseekOption));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(onSet).toHaveBeenCalledOnce());
+    expect(onSet).toHaveBeenCalledWith("m-alias", {
+      context_limit: 1_000_000,
+      max_output: 384_000,
+      reads_images: true,
+      tools: true,
+      thinking: {
+        mode: "mapping",
+        levels: [
+          { level: "off", api: null },
+          { level: "low", api: "low" },
+          { level: "high", api: "high" },
+        ],
+      },
+    });
+    clearModelConfigRequest();
+  });
+
+  it("does not offer Auto max output for catalog-backed models with a custom override", () => {
+    const openaiProvider: Provider = {
+      id: "p-openai",
+      protocol: "openai_responses",
+      base_url: "https://api.openai.com/v1",
+      vendor: "openai",
+    };
+    const catalogModel: Model = {
+      ...model("m-gpt", "gpt-4o", "p-openai", { isDefault: true }),
+      source: { kind: "catalog", vendor: "openai", model: "gpt-4o" },
+      metadata_unavailable: false,
+      max_output: 32_768,
+      overrides: { max_output: 32_768 },
+      field_sources: {
+        context_limit: "catalog",
+        max_output: "custom",
+        reads_images: "catalog",
+        tools: "catalog",
+        thinking: "catalog",
+        pricing: "catalog",
+      },
+    };
+    const view = renderSection({
+      providers: [openaiProvider],
+      models: [catalogModel],
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("expected Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models/ })));
+    const configBtn = view.container.querySelector<HTMLButtonElement>("[data-model-configure]");
+    if (!configBtn) throw new Error("expected configure button");
+    flush(() => fireEvent.click(configBtn));
+
+    const maxOutInput = view.container.querySelector<HTMLInputElement>("#model-max-output");
+    if (!maxOutInput) throw new Error("expected max output input");
+    expect(maxOutInput.placeholder).toBe("");
+    expect(view.queryByRole("button", { name: "Auto" })).toBeNull();
   });
 });

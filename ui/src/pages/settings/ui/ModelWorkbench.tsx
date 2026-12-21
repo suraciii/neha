@@ -8,6 +8,7 @@ import Banner from "@/shared/ui/Banner";
 import CheckRow from "@/shared/ui/CheckRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { consumeModelConfig, modelConfigRequest } from "../model/route";
 import type { SettingsReadStatus } from "../model/store";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import PersonalModelsSection from "./settings/PersonalModelsSection";
@@ -145,6 +146,40 @@ export default function ModelWorkbench(
     if (next !== "space") props.state.setArmedRemove(null);
     setChosenScope(next);
   };
+  // When a failure link asks to configure a specific Model, switch to the
+  // scope that owns it so the target section can open its configuration page.
+  createEffect(
+    () => [modelConfigRequest(), props.providersStatus, props.models] as const,
+    ([request, status, list]) => {
+      if (!request || status !== "ready") return;
+      if (request.scope === "personal") {
+        if (personalAvailable()) chooseScope("personal");
+        else consumeModelConfig(request.seq);
+        return;
+      }
+      if (request.scope === "space" || request.scope === "deployment") {
+        chooseScope("space");
+        return;
+      }
+      const spaceTarget =
+        request.model === "__default__"
+          ? list.find((entry) => entry.is_default && entry.scope !== "personal")
+          : (list.find((entry) => entry.id === request.model && entry.scope !== "personal") ??
+            list.find((entry) => entry.name === request.model && entry.scope !== "personal"));
+      if (spaceTarget) {
+        chooseScope("space");
+        return;
+      }
+      const personalTarget =
+        request.model === "__default__"
+          ? undefined
+          : (list.find((entry) => entry.id === request.model && entry.scope === "personal") ??
+            list.find((entry) => entry.name === request.model && entry.scope === "personal"));
+      if (personalTarget && personalAvailable()) {
+        chooseScope("personal");
+      }
+    },
+  );
 
   return (
     // The Settings pane already names the section it shows; the workbench is
@@ -214,6 +249,7 @@ export default function ModelWorkbench(
           onSet={props.onSet}
           onReset={props.onReset}
           onPreviewCatalog={props.onPreviewCatalog}
+          onSearchCatalog={props.onSearchCatalog}
           onPreviewProvider={props.onPreviewProvider}
           onTestProvider={props.onTestProvider}
           embedded
@@ -246,6 +282,7 @@ export default function ModelWorkbench(
           onSet={props.onSet}
           onReset={props.onReset}
           onPreviewCatalog={props.onPreviewCatalog}
+          onSearchCatalog={props.onSearchCatalog}
           onPreviewProvider={props.onPreviewProvider}
           onTestProvider={props.onTestProvider}
         />

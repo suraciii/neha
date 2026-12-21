@@ -62,8 +62,13 @@ pub struct RunRequest {
     pub system: String,
     /// The history ends with the results of the calls [`Resume::from`] covers.
     pub history: Vec<Message>,
-    /// The largest Model reply in tokens.
+    /// The largest Model reply in tokens, also used as the internal output
+    /// reserve when projecting and compacting context.
     pub max_output: u32,
+    /// Whether `max_output` came from an authoritative source and should be
+    /// enforced on the wire. When `false`, protocols with an optional output
+    /// limit omit it so unknown Models keep their native ceiling.
+    pub max_output_stated: bool,
     /// The Model's context window in tokens; zero means unknown, so the run
     /// neither prunes the projection nor compacts the conversation.
     pub context_window: u32,
@@ -100,6 +105,7 @@ impl RunRequest {
             system: system.into(),
             history,
             max_output,
+            max_output_stated: true,
             context_window: 0,
             thinking: None,
             continuation: None,
@@ -111,6 +117,14 @@ impl RunRequest {
             allow_empty: false,
             reads_images: false,
         }
+    }
+
+    /// Sets whether `max_output` was authoritatively stated and should be
+    /// enforced on the wire.
+    #[must_use]
+    pub fn with_max_output_stated(mut self, stated: bool) -> Self {
+        self.max_output_stated = stated;
+        self
     }
 
     /// Sets the Model's context window in tokens; zero means unknown.
@@ -998,6 +1012,7 @@ where
         system,
         history,
         max_output,
+        max_output_stated,
         context_window,
         thinking,
         continuation,
@@ -1073,6 +1088,7 @@ where
                     step,
                     tools: &tools,
                     max_output,
+                    max_output_stated,
                     context_window,
                     thinking,
                     allow_empty,

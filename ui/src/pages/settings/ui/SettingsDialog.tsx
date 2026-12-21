@@ -8,6 +8,7 @@ import type {
   AuthenticatorSetup,
   BoardView,
   Bot,
+  CatalogModelMatch,
   CatalogPreview,
   CatalogStatus,
   CatalogVendor,
@@ -414,6 +415,8 @@ export interface SettingsDialogActions {
   onResetModel: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   /** From createSettings().previewCatalog. */
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
+  /** From createSettings().searchCatalog. */
+  onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   /** From createSettings().previewProvider. */
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
   /** From createSettings().refreshCatalog. */
@@ -1179,6 +1182,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onSet={props.actions.onSet}
                 onReset={props.actions.onResetModel}
                 onPreviewCatalog={props.actions.onPreviewCatalog}
+                onSearchCatalog={props.actions.onSearchCatalog}
                 onPreviewProvider={props.actions.onPreviewProvider}
                 onCatalog={props.actions.onCatalog}
                 onNote={noteFor("models")}

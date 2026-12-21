@@ -50,7 +50,24 @@
     display: inline-flex;
     flex: none;
     align-items: center;
+    justify-content: center;
     color: var(--ink-4);
+  }
+
+  .model-note--action {
+    padding: 2px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .model-note--action:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--sunken);
   }
 
   .model-note .icon {

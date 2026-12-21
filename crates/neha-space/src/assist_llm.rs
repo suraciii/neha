@@ -431,7 +431,7 @@ impl Assist {
                     ChatMessage::new(ChatRole::User, input.as_str()),
                 ],
                 tools: Vec::new(),
-                max_output: max_output.clamp(1, ASSIST_MAX_OUTPUT),
+                max_output: Some(max_output.clamp(1, ASSIST_MAX_OUTPUT)),
                 protocol: target.protocol,
                 thinking: Some(ThinkingLevel::Off),
                 thinking_map: None,

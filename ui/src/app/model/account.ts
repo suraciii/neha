@@ -4,7 +4,7 @@
 // and leaving this browser's membership.
 import { untrack } from "solid-js";
 import type { ChatState } from "@/pages/chat";
-import { requestComputerAdd, type SettingsSection } from "@/pages/settings";
+import { requestComputerAdd, requestModelConfig, type SettingsSection } from "@/pages/settings";
 import {
   ApiError,
   api,
@@ -15,6 +15,7 @@ import {
   isLocalDeployment,
   type ProviderPreviewResult,
   type ProviderProtocol,
+  type ProviderScope,
   type ProviderTestResult,
   type ThinkingLevel,
 } from "@/shared/api";
@@ -172,10 +173,13 @@ export function createAccountActions(inputs: AccountActionsInputs) {
 
   // A Run that failed on its Model or Provider sends the reader to the one
   // place that can repair it. Run details and the Bot panel share the path.
-  function openModelsSettings() {
+  function openModelsSettings(model?: string, scope?: ProviderScope) {
     runDetails.close();
     openSettings();
     chooseSettingsSection("models");
+    if (typeof model === "string" && model.trim() !== "") {
+      requestModelConfig(model, scope);
+    }
   }
 
   // A Personal Model the member's own setup no longer serves sends that member

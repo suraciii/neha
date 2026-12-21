@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
+  CatalogModelMatch,
   CatalogPreview,
   CatalogVendor,
   Model,
@@ -23,6 +24,7 @@ import ProviderConnectForm, {
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
+import { consumeModelConfig, modelConfigRequest } from "../../model/route";
 import type { SettingsReadStatus } from "../../model/store";
 import ModelConfigDialog from "../ModelConfigDialog";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -74,6 +76,7 @@ export default function PersonalModelsSection(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
+  onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }) {
   const [enabledOnly, setEnabledOnly] = createSignal<Map<string, boolean>>(new Map());
@@ -184,6 +187,36 @@ export default function PersonalModelsSection(props: {
     () => props.allowPersonalProviders,
     (allowed) => {
       if (!allowed) setConfiguring(null);
+    },
+  );
+  createEffect(
+    () =>
+      [
+        modelConfigRequest(),
+        props.providersStatus,
+        props.models,
+        props.allowPersonalProviders,
+      ] as const,
+    ([request, status, list, allowed]) => {
+      if (!request || status !== "ready") return;
+      if (request.scope && request.scope !== "personal") return;
+      const target =
+        request.model === "__default__"
+          ? undefined
+          : (list.find((entry) => entry.id === request.model && entry.scope === "personal") ??
+            list.find((entry) => entry.name === request.model && entry.scope === "personal"));
+      if (!target) {
+        const spaceTarget =
+          request.model === "__default__"
+            ? list.find((entry) => entry.is_default && entry.scope !== "personal")
+            : (list.find((entry) => entry.id === request.model && entry.scope !== "personal") ??
+              list.find((entry) => entry.name === request.model && entry.scope !== "personal"));
+        if (request.scope === "personal" || !spaceTarget) consumeModelConfig(request.seq);
+        return;
+      }
+      if (!consumeModelConfig(request.seq)) return;
+      if (!allowed) return;
+      openConfig(target);
     },
   );
 
@@ -402,6 +435,7 @@ export default function PersonalModelsSection(props: {
               onClose={closeConfig}
               onSet={props.onSet}
               onReset={props.onReset}
+              onSearchCatalog={props.onSearchCatalog}
             />
           </div>
         )}
