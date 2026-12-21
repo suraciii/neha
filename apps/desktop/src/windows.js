@@ -8,6 +8,11 @@
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, validLocale } = require("./i18n");
 
+/** The DOM event a Space page hears when the window hides to its tray or Dock. */
+const WINDOW_HIDDEN_EVENT = "neha:window-hidden";
+/** The script that tells one Space page the window is hidden. */
+const WINDOW_HIDDEN_SCRIPT = `window.dispatchEvent(new Event(${JSON.stringify(WINDOW_HIDDEN_EVENT)}))`;
+
 /**
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
@@ -15,20 +20,140 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * @typedef {import("./shell-context").ShellContext} ShellContext
  * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string } }} SpaceEntry
  * @typedef {import("electron").WebContentsView} ViewLike
+ * @typedef {{
+ *   permission: unknown,
+ *   pageKind: unknown,
+ *   origin: string | null,
+ *   mediaTypes?: unknown,
+ *   allowedOrigins: ReadonlySet<string>,
+ * }} MediaRequestDecision
+ * @typedef {{
+ *   permission: unknown,
+ *   pageKind: unknown,
+ *   origin: string | null,
+ *   mediaType?: unknown,
+ *   allowedOrigins: ReadonlySet<string>,
+ * }} MediaCheckDecision
  */
+
+/**
+ * Normalizes an origin or URL through the shell's saved-address rule.
+ * Opaque origins (`"null"`) and unparseable values are never a Space origin.
+ * @param {unknown} value
+ * @param {(value: unknown) => string | null} originKey
+ * @returns {string | null}
+ */
+function permissionOrigin(value, originKey) {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  let origin;
+  try {
+    origin = originKey(value);
+  } catch {
+    return null;
+  }
+  if (typeof origin !== "string" || origin === "" || origin === "null") return null;
+  return origin;
+}
+
+/**
+ * The origin making a permission request. An explicit security origin wins:
+ * when it is present it is authoritative, so an opaque sandboxed frame
+ * (`securityOrigin: "null"`) cannot fall back to a URL that names a Space.
+ * @param {unknown} details
+ * @param {(value: unknown) => string | null} originKey
+ * @returns {string | null}
+ */
+function permissionRequesterOrigin(details, originKey) {
+  if (typeof details !== "object" || details === null) return null;
+  const source =
+    /** @type {{ securityOrigin?: unknown, requestingOrigin?: unknown, requestingUrl?: unknown }} */ (
+      details
+    );
+  for (const candidate of [source.securityOrigin, source.requestingOrigin, source.requestingUrl]) {
+    if (candidate === undefined || candidate === null) continue;
+    if (typeof candidate !== "string" || candidate.trim() === "") return null;
+    return permissionOrigin(candidate, originKey);
+  }
+  return null;
+}
+
+/**
+ * Whether a media permission request asks for audio capture only. Electron's
+ * `getUserMedia({ audio: true })` reports `["audio"]`; a missing, empty,
+ * camera-only, or mixed list is refused.
+ * @param {unknown} mediaTypes
+ * @returns {boolean}
+ */
+function audioOnlyMediaTypes(mediaTypes) {
+  return (
+    Array.isArray(mediaTypes) &&
+    mediaTypes.length > 0 &&
+    mediaTypes.every((type) => type === "audio")
+  );
+}
+
+/**
+ * Whether a `media` permission request may be granted. Only a Space page
+ * whose requesting origin belongs to a saved or live Space, and whose media
+ * types are audio alone, qualifies; every other permission and page is
+ * denied.
+ * @param {MediaRequestDecision} input
+ * @returns {boolean}
+ */
+function mediaRequestAllowed({ permission, pageKind, origin, mediaTypes, allowedOrigins }) {
+  return (
+    permission === "media" &&
+    pageKind === "space" &&
+    typeof origin === "string" &&
+    origin !== "null" &&
+    allowedOrigins.has(origin) &&
+    audioOnlyMediaTypes(mediaTypes)
+  );
+}
+
+/**
+ * Whether a `media` permission check may be granted to a Space page. Electron
+ * 45 passes the pending access in `details.mediaType` (`"audio"`, `"video"`,
+ * or `"unknown"`), not the request's `mediaTypes` array. The check admits only
+ * `"audio"` and fails closed on a missing or unknown media type, so a
+ * video-only check cannot pass on its own; the request handler independently
+ * enforces the audio-only `mediaTypes` list for every capture request.
+ * @param {MediaCheckDecision} input
+ * @returns {boolean}
+ */
+function mediaCheckAllowed({ permission, pageKind, origin, mediaType, allowedOrigins }) {
+  return (
+    permission === "media" &&
+    pageKind === "space" &&
+    typeof origin === "string" &&
+    origin !== "null" &&
+    allowedOrigins.has(origin) &&
+    mediaType === "audio"
+  );
+}
 
 /**
  * @param {import("./shell-context").ShellDeps} deps
  */
-module.exports = function createWindows({ ctx, electron, lib }) {
-  const { BrowserWindow, Notification, WebContentsView, app, nativeTheme, session, shell } =
-    electron;
+function createWindows({ ctx, electron, lib }) {
+  const {
+    BrowserWindow,
+    Notification,
+    WebContentsView,
+    app,
+    nativeTheme,
+    session,
+    shell,
+    systemPreferences,
+  } = electron;
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
   const MAX_EXTERNAL_LINK_LENGTH = 4096;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
   const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+  /** @type {WeakMap<object, string>} */
+  const viewPageKinds = new WeakMap();
 
   /**
    * @param {unknown} value
@@ -236,6 +361,201 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     showStaticLoadError(contents, failedUrl);
   }
 
+  /**
+   * The page kind the shell created for one webContents, or null for a
+   * contents the shell does not own.
+   * @param {unknown} contents
+   */
+  function pageKindOf(contents) {
+    if ((typeof contents !== "object" && typeof contents !== "function") || contents === null) {
+      return null;
+    }
+    if (/** @type {{ isDestroyed?: () => boolean }} */ (contents).isDestroyed?.()) return null;
+    return viewPageKinds.get(/** @type {object} */ (contents)) ?? null;
+  }
+
+  /**
+   * Every origin a Space page may hold: saved remote Spaces, live Space views,
+   * the active Space, and a SingleOrigin Hosted Space's shared root origin.
+   * Origins come only from the shell's saved addresses and live entries, never
+   * from the requesting page, so an outside origin can never match.
+   */
+  function spacePermissionOrigins() {
+    /** @type {Set<string>} */
+    const origins = new Set();
+    /** @param {unknown} value */
+    const add = (value) => {
+      const origin = permissionOrigin(value, selection.originKey);
+      if (origin !== null) origins.add(origin);
+    };
+    /** @param {unknown} key */
+    const addSingleOriginRoot = (key) => {
+      if (typeof key !== "string" || key === selection.LOCAL_KEY) return;
+      if (typeof selection.singleOriginRootFor !== "function") return;
+      add(selection.singleOriginRootFor(ctx.model, key));
+    };
+    for (const remote of ctx.model?.remotes ?? []) {
+      const origin = permissionOrigin(remote?.url, selection.originKey);
+      if (origin === null) continue;
+      origins.add(origin);
+      addSingleOriginRoot(origin);
+    }
+    for (const [key, entry] of ctx.spaces) {
+      if (key !== selection.LOCAL_KEY) {
+        const keyOrigin = permissionOrigin(key, selection.originKey);
+        if (keyOrigin !== null) {
+          origins.add(keyOrigin);
+          addSingleOriginRoot(key);
+        }
+      }
+      add(entry?.origin);
+      add(entry?.url);
+    }
+    if (typeof ctx.activeKey === "string" && ctx.activeKey !== ctx.LAUNCHER_KEY) {
+      if (ctx.activeKey !== selection.LOCAL_KEY) {
+        const active = permissionOrigin(ctx.activeKey, selection.originKey);
+        if (active !== null) {
+          origins.add(active);
+          addSingleOriginRoot(ctx.activeKey);
+        }
+      }
+    }
+    add(ctx.localOrigin);
+    return origins;
+  }
+
+  /**
+   * Grants an already-authorized audio request. On macOS, microphone capture
+   * also needs the operating system's consent, so the handler awaits
+   * `systemPreferences.askForMediaAccess("microphone")` and calls the Electron
+   * callback exactly once with its answer. Other platforms never ask. A
+   * missing or rejected request fails closed.
+   * @param {(allowed: boolean) => void} callback
+   */
+  function grantMediaRequest(callback) {
+    let answered = false;
+    /** @param {unknown} allowed */
+    const answer = (allowed) => {
+      if (answered) return;
+      answered = true;
+      callback(allowed === true);
+    };
+    if (process.platform !== "darwin") {
+      answer(true);
+      return;
+    }
+    if (!systemPreferences || typeof systemPreferences.askForMediaAccess !== "function") {
+      ctx.log("macOS microphone access could not be requested");
+      answer(false);
+      return;
+    }
+    try {
+      Promise.resolve(systemPreferences.askForMediaAccess("microphone")).then(
+        (granted) => answer(granted === true),
+        (error) => {
+          ctx.log(
+            "macOS microphone access could not be requested:",
+            /** @type {{ message?: string }} */ (error)?.message || String(error),
+          );
+          answer(false);
+        },
+      );
+    } catch (error) {
+      ctx.log(
+        "macOS microphone access could not be requested:",
+        /** @type {{ message?: string }} */ (error)?.message || String(error),
+      );
+      answer(false);
+    }
+  }
+
+  function installPermissionHandlers() {
+    // Every view and window shares the default session. Assigning the pair
+    // replaces the previous handlers, so creating the window again never
+    // stacks listeners or side effects.
+    session.defaultSession.setPermissionRequestHandler(
+      (
+        /** @type {import("electron").WebContents} */ contents,
+        /** @type {any} */ permission,
+        /** @type {(allowed: boolean) => void} */ callback,
+        /** @type {any} */ details,
+      ) => {
+        let allowed = false;
+        try {
+          allowed = mediaRequestAllowed({
+            permission,
+            pageKind: pageKindOf(contents),
+            origin: permissionRequesterOrigin(details, selection.originKey),
+            mediaTypes: details?.mediaTypes,
+            allowedOrigins: spacePermissionOrigins(),
+          });
+        } catch {
+          allowed = false;
+        }
+        if (!allowed) {
+          callback(false);
+          return;
+        }
+        grantMediaRequest(callback);
+      },
+    );
+    session.defaultSession.setPermissionCheckHandler(
+      (
+        /** @type {import("electron").WebContents | null} */ contents,
+        /** @type {any} */ permission,
+        /** @type {string} */ requestingOrigin,
+        /** @type {any} */ details,
+      ) => {
+        try {
+          const source = typeof details === "object" && details !== null ? details : {};
+          return mediaCheckAllowed({
+            permission,
+            pageKind: pageKindOf(contents),
+            origin: permissionRequesterOrigin({ ...source, requestingOrigin }, selection.originKey),
+            mediaType: /** @type {{ mediaType?: unknown }} */ (source).mediaType,
+            allowedOrigins: spacePermissionOrigins(),
+          });
+        } catch {
+          return false;
+        }
+      },
+    );
+  }
+
+  /**
+   * Tells every live Space page that the shell hid the window to its tray or
+   * Dock, so an active dictation can cancel and release the microphone. A
+   * tray hide does not reliably emit `visibilitychange` in every Space page;
+   * the main process dispatches a plain DOM event into each Space view. A
+   * closed page is skipped and a failed dispatch is ignored.
+   */
+  /** @param {ViewLike | null | undefined} view */
+  function notifySpaceViewHidden(view) {
+    const contents = view?.webContents;
+    if (!contents || contents.isDestroyed?.()) return;
+    if (typeof contents.executeJavaScript !== "function") return;
+    try {
+      void Promise.resolve(contents.executeJavaScript(WINDOW_HIDDEN_SCRIPT)).catch(() => {});
+    } catch {}
+  }
+
+  function notifyWindowHidden() {
+    for (const entry of ctx.spaces?.values?.() ?? []) {
+      notifySpaceViewHidden(entry?.view);
+    }
+  }
+
+  /**
+   * Tells every Space view except `kept` that it left the window, so switching
+   * Space, launcher, or root while recording cancels the take.
+   */
+  /** @param {ViewLike | null | undefined} kept */
+  function notifyDetachedSpaceViews(kept) {
+    for (const entry of ctx.spaces?.values?.() ?? []) {
+      if (entry?.view && entry.view !== kept) notifySpaceViewHidden(entry.view);
+    }
+  }
+
   function createWindow() {
     ctx.mainWindow = new BrowserWindow({
       width: 1200,
@@ -272,6 +592,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     window.on("hide", () => ctx.spaceMonitor?.setForeground(false));
     window.on("minimize", () => ctx.spaceMonitor?.setForeground(false));
     window.on("resize", () => ctx.layout());
+    // macOS Hide (Cmd+H) and app-level hides reach the window here rather than
+    // through the close path, so dictation still stops and releases the mic.
+    window.on("hide", notifyWindowHidden);
     window.on("close", (/** @type {{ preventDefault(): void }} */ event) => {
       if (
         hidesOnClose({
@@ -283,21 +606,14 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ) {
         event.preventDefault();
         window.hide();
+        notifyWindowHidden();
         showKeepRunningNotice();
       }
     });
     window.on("closed", () => {
       ctx.mainWindow = null;
     });
-    session.defaultSession.setPermissionRequestHandler(
-      (
-        /** @type {any} */ _contents,
-        /** @type {any} */ _permission,
-        /** @type {(allowed: boolean) => void} */ callback,
-      ) => {
-        callback(false);
-      },
-    );
+    installPermissionHandlers();
   }
 
   /**
@@ -442,6 +758,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       },
     });
     const contents = view.webContents;
+    if (contents && typeof contents === "object") viewPageKinds.set(contents, kind);
     contents.setWindowOpenHandler((/** @type {{ url: string }} */ options) => {
       const opened = options.url;
       if (isAllowedExternalLink(opened)) {
@@ -974,6 +1291,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     for (const known of ctx.allViews()) {
       if (known !== view) ctx.removeView(known);
     }
+    notifyDetachedSpaceViews(view);
     const picker = ctx.pickerView;
     if (ctx.pickerOpen && picker && ctx.liveView(picker))
       ctx.mainWindow.contentView.addChildView(picker);
@@ -1721,4 +2039,13 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     spaceEntries,
     watchTitle,
   };
-};
+}
+
+module.exports = Object.assign(createWindows, {
+  WINDOW_HIDDEN_EVENT,
+  audioOnlyMediaTypes,
+  mediaCheckAllowed,
+  mediaRequestAllowed,
+  permissionOrigin,
+  permissionRequesterOrigin,
+});

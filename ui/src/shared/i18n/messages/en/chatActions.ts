@@ -1,4 +1,4 @@
-// English copy for the Computer Grant surfaces.
+// English copy for the Computer Grant surfaces and the Composer's dictation.
 const chatActions = {
   // A Computer action outside the Bot's Home Computer names its machine before
   // the tool it used.
@@ -22,6 +22,46 @@ const chatActions = {
   // pasted path instead.
   "chatActions.composer.dropFolderHint":
     "To reference a folder, drag it into the Neha desktop app or paste its path.",
+
+  // Voice dictation in the Chat and Board composers. The microphone, the
+  // in-place recording strip, and its calm failure rows speak this one set.
+  "chatActions.dictation.start": "Voice input",
+  "chatActions.dictation.recording": "Recording",
+  "chatActions.dictation.cancel": "Cancel dictation",
+  "chatActions.dictation.done": "Finish dictation",
+  "chatActions.dictation.transcribing": "Transcribing…",
+  "chatActions.dictation.preparing": "Preparing…",
+  "chatActions.dictation.locked": "Locked",
+  "chatActions.dictation.holdHint": "Hold to talk. Slide up to cancel, or further up to lock.",
+  "chatActions.dictation.releaseCancel": "Release to cancel",
+  "chatActions.dictation.releaseLock": "Release to lock recording",
+  "chatActions.dictation.lockedHint": "Recording is locked. Tap Done to finish.",
+  "chatActions.dictation.retry": "Retry",
+  "chatActions.dictation.openModels": "Open model settings",
+  "chatActions.dictation.noModel":
+    "No speech-to-text Model is connected yet. Add one in Settings → Models.",
+  "chatActions.dictation.silent":
+    "No speech was picked up. Try again a little closer to the microphone.",
+  "chatActions.dictation.unsupported": "This browser or page cannot record audio.",
+  "chatActions.dictation.permission":
+    "The microphone is blocked. Allow microphone access in the browser or system settings.",
+  "chatActions.dictation.recordingFailed": "Recording did not start. Try again.",
+  "chatActions.dictation.checkFailed":
+    "Could not read the voice settings right now. Try again in a moment.",
+  "chatActions.dictation.polished": "Polished",
+  "chatActions.dictation.restore": "Restore original",
+  "chatActions.dictation.failed.network":
+    "The connection dropped. Your recording is kept, so Retry sends it again.",
+  "chatActions.dictation.failed.rateLimited":
+    "The speech-to-text service is busy. Your recording is kept, so try again shortly.",
+  "chatActions.dictation.failed.upstream":
+    "Transcription did not go through. Your recording is kept, so Retry sends it again.",
+  "chatActions.dictation.failed.rejected":
+    "The transcription was not accepted. Your recording is kept, so Retry sends it again.",
+  "chatActions.dictation.failed.rejectedFinal":
+    "The transcription was not accepted. Please record again.",
+  "chatActions.dictation.failed.empty":
+    "No words were recognized. Your recording is kept, so you can Retry or record again.",
 } as const;
 
 export default chatActions;

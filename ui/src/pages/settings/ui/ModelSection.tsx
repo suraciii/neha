@@ -53,6 +53,7 @@ import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
 import ModelRow from "./settings/ModelRow";
 import type { createModelSectionState } from "./settings/sectionState";
+import VoiceModelsFold from "./settings/VoiceModelsFold";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
@@ -702,6 +703,8 @@ export default function ModelSection(props: ModelSectionProps) {
             </For>
           </div>
         </Show>
+
+        <VoiceModelsFold />
 
         <Show when={!props.admin}>
           <p class="panel__note">{t("settings.providers.adminOnly")}</p>

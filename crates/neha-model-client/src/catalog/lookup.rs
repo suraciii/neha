@@ -673,7 +673,7 @@ impl Catalog {
         let mut groups: HashMap<String, Vec<(&str, &CatalogModel)>> = HashMap::new();
         for provider in self.providers() {
             for model in provider.models.values() {
-                if !is_likely_chat_model(&model.id) {
+                if model.speech.is_some() || !is_likely_chat_model(&model.id) {
                     continue;
                 }
                 let tail = normalized_tail_id(&model.id);

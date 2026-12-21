@@ -87,6 +87,7 @@ function samePricing(left: ModelPricing | null | undefined, right: ModelPricing 
           pricing.cache_read ?? null,
           pricing.cache_write ?? null,
           pricing.reasoning ?? null,
+          pricing.audio_input_per_minute ?? null,
           JSON.stringify(pricing.context_over_200k ?? null),
         ];
   return JSON.stringify(normal(left)) === JSON.stringify(normal(right));
@@ -302,6 +303,9 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         ...(read !== null ? { cache_read: read } : {}),
         ...(write !== null ? { cache_write: write } : {}),
         ...(current?.reasoning != null ? { reasoning: current.reasoning } : {}),
+        ...(current?.audio_input_per_minute != null
+          ? { audio_input_per_minute: current.audio_input_per_minute }
+          : {}),
         ...(current?.context_over_200k != null
           ? { context_over_200k: current.context_over_200k }
           : {}),

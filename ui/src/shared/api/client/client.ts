@@ -93,6 +93,38 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
+/** One speech-to-text Model the Space can run for dictation. */
+export interface VoiceModelOption {
+  provider_id: string;
+  provider_name: string;
+  provider_scope: "personal" | "space" | "deployment";
+  model_id: string;
+  model: string;
+  display_name: string;
+}
+
+/** The speech-to-text choices GET /api/voice/config resolves for this reader. */
+export interface VoiceConfig {
+  available: boolean;
+  auto: VoiceModelOption | null;
+  models: VoiceModelOption[];
+}
+
+/** One transcription answer: the raw transcript and its optional tidied text. */
+export interface VoiceTranscribeResult {
+  raw_text: string;
+  text: string;
+}
+
+export interface VoiceTranscribeOptions {
+  polish: boolean;
+  durationMs: number;
+  provider?: string;
+  model?: string;
+  chat?: string;
+  signal?: AbortSignal;
+}
+
 /**
  * What starts a provider sign-in. An invitation token is a secret, so a
  * sign-in that redeems one asks for the provider's address in a POST body
@@ -681,6 +713,33 @@ export const api = {
       // one is safe even though the method is POST.
       { retry: true },
     );
+  },
+  // The Space resolves which speech-to-text Models this reader can use. The
+  // answer is never cached: availability changes as Providers connect or
+  // disconnect in Settings.
+  voiceConfig: () => apiRequest<VoiceConfig>("/api/voice/config"),
+  // The recording bytes are the body; polish, duration, and the optional
+  // Provider/Model/Chat rides in the query. There is no automatic retry: a
+  // failed attempt keeps its Blob so the reader's Retry re-sends it once.
+  transcribeAudio: (blob: Blob, options: VoiceTranscribeOptions) => {
+    const query = new URLSearchParams();
+    query.set("polish", options.polish ? "true" : "false");
+    query.set("duration_ms", String(Math.max(0, Math.round(options.durationMs))));
+    if (options.provider !== undefined && options.provider !== "") {
+      query.set("provider", options.provider);
+    }
+    if (options.model !== undefined && options.model !== "") {
+      query.set("model", options.model);
+    }
+    if (options.chat !== undefined && options.chat !== "") {
+      query.set("chat", options.chat);
+    }
+    return apiRequest<VoiceTranscribeResult>(`/api/voice/transcribe?${query.toString()}`, {
+      method: "POST",
+      body: blob,
+      headers: { "content-type": blob.type || "audio/webm" },
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
   },
   pushStatus: () => apiRequest<PushStatus>("/api/push"),
   subscribePush: (body: PushSubscriptionBody) =>

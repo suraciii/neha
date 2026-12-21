@@ -480,7 +480,9 @@ fn resolve_model(
     let tools = overrides
         .tools
         .or_else(|| catalog.map(|metadata| metadata.tools))
-        .unwrap_or(true);
+        // A speech Model that no catalog entry describes must not become the
+        // chat default: only a Model that can call tools may hold that role.
+        .unwrap_or(neha::model::speech_role_for_name(name).is_none());
     let thinking = match &overrides.thinking {
         Some(ThinkingOverride::Disabled) => None,
         Some(ThinkingOverride::Mapping(mapping)) => {
@@ -567,7 +569,9 @@ fn resolve_model(
 }
 
 /// Filters clear non-chat utility/media endpoints from a live `/models`
-/// response without dropping any Model the catalog knows can call tools.
+/// response without dropping any Model the catalog knows can call tools or
+/// whose name names a speech role (`whisper`, `transcribe`, `asr`, `tts`,
+/// `speech`), so voice Models stay selectable for dictation and read-aloud.
 ///
 /// If every entry on an unusual proxy would be filtered out, keeps the
 /// original list so discovery never turns a non-empty response empty.
@@ -586,7 +590,9 @@ fn filter_discovered_chat_models(
             let catalog_supports_tools =
                 lookup_catalog_model(catalog, metadata_vendor, &model.name, protocol)
                     .is_some_and(|metadata| metadata.tools);
-            catalog_supports_tools || is_likely_chat_model(&model.name)
+            catalog_supports_tools
+                || is_likely_chat_model(&model.name)
+                || neha::model::speech_role_for_name(&model.name).is_some()
         })
         .cloned()
         .collect();
@@ -3262,12 +3268,87 @@ pub(super) fn ensure_event_fits(data: &Value) -> Result<(), ApiError> {
 mod tests {
     use super::{
         FALLBACK_CONTEXT_LIMIT, FALLBACK_MAX_OUTPUT, ResolvedModel, choose_default,
-        lookup_catalog_model,
+        filter_discovered_chat_models, lookup_catalog_model, resolve_model,
     };
     use crate::catalog::CatalogStore;
     use crate::config::{CatalogConfig, SecurityPolicy};
     use neha::surface::{ModelFieldSources, ModelOverrides, ModelSource, ProviderProtocol};
+    use neha_model_client::DiscoveredModel;
     use neha_model_client::catalog::{base_model_id, normalized_model_id, strict_majority};
+
+    #[test]
+    fn discovery_keeps_chat_and_speech_models() {
+        let discovered = [
+            "gpt-4o-transcribe",
+            "whisper-1",
+            "tts-1",
+            "claude-sonnet-4",
+            "text-embedding-3-large",
+            "gpt-4o-realtime-preview",
+            "gpt-4o-audio-preview",
+            "dall-e-3",
+        ]
+        .into_iter()
+        .map(|name| DiscoveredModel {
+            name: name.to_owned(),
+            display_name: None,
+            context_limit: None,
+            max_output: None,
+        })
+        .collect::<Vec<_>>();
+        let kept: Vec<String> = filter_discovered_chat_models(
+            discovered,
+            None,
+            None,
+            ProviderProtocol::ChatCompletions,
+        )
+        .into_iter()
+        .map(|model| model.name)
+        .collect();
+        assert_eq!(
+            kept,
+            ["gpt-4o-transcribe", "whisper-1", "tts-1", "claude-sonnet-4",]
+        );
+    }
+
+    #[test]
+    fn an_unknown_speech_model_cannot_become_the_chat_default() {
+        let overrides = ModelOverrides::default();
+        let chat = resolve_model(
+            "custom-chat",
+            None,
+            None,
+            &overrides,
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        let stt = resolve_model(
+            "my-whisper",
+            None,
+            None,
+            &overrides,
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        let tts = resolve_model(
+            "my-tts",
+            None,
+            None,
+            &overrides,
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert!(chat.tools);
+        assert!(
+            !stt.tools,
+            "an unknown speech-to-text Model cannot call tools"
+        );
+        assert!(!tts.tools, "an unknown speech Model cannot call tools");
+        assert_eq!(
+            choose_default(&[stt, chat, tts], None).unwrap(),
+            "custom-chat"
+        );
+    }
 
     #[test]
     fn normalized_model_ids_fold_dots_dashes_and_dates() {

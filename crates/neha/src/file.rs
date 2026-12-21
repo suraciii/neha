@@ -31,6 +31,12 @@ pub fn media_type_for(name: &str) -> &'static str {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "webm" => "audio/webm",
+        "aac" => "audio/aac",
         _ => "application/octet-stream",
     }
 }
@@ -67,6 +73,12 @@ mod tests {
             media_type_for("slides.Pptx"),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         );
+        assert_eq!(media_type_for("voice.mp3"), "audio/mpeg");
+        assert_eq!(media_type_for("VOICE.WAV"), "audio/wav");
+        assert_eq!(media_type_for("memo.ogg"), "audio/ogg");
+        assert_eq!(media_type_for("memo.m4a"), "audio/mp4");
+        assert_eq!(media_type_for("memo.webm"), "audio/webm");
+        assert_eq!(media_type_for("memo.AAC"), "audio/aac");
         assert_eq!(media_type_for("macro.docm"), "application/octet-stream");
         assert_eq!(media_type_for("macro.xlsm"), "application/octet-stream");
         assert_eq!(media_type_for("macro.pptm"), "application/octet-stream");

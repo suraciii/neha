@@ -2857,6 +2857,7 @@ const app: Record<AppKey, string> = {
   "settings.usage.origin.group": "群组",
   "settings.usage.origin.review": "自动审查",
   "settings.usage.origin.subagent": "子代理",
+  "settings.usage.origin.transcribe": "语音输入",
   "settings.usage.period.all": "全部时间",
   "settings.usage.period.days30": "近 30 天",
   "settings.usage.period.days7": "近 7 天",

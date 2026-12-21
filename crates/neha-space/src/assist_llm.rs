@@ -12,8 +12,10 @@
 //!   and the dynamic, already-redacted user input comes second, so a Provider's
 //!   prompt cache can reuse the system prefix across calls.
 //! - **Bounded and tool-free.** Every call offers no tools, asks for
-//!   `thinking: Off`, caps output at [`ASSIST_MAX_OUTPUT`] tokens (256), and is
-//!   cut off after [`ASSIST_TIMEOUT`] (4 seconds).
+//!   `thinking: Off`, caps output at [`ASSIST_MAX_OUTPUT`] tokens (256) —
+//!   except the transcript polish, whose larger rewrite may request up to
+//!   [`VOICE_POLISH_MAX_OUTPUT`] (1024) — and is cut off after
+//!   [`ASSIST_TIMEOUT`] (4 seconds).
 //! - **Silent degradation.** An absent Model, resolution failure, Provider
 //!   error, timeout, quota or credit refusal, or empty reply returns `None`;
 //!   failures are never cached and never surface as errors, so callers fall
@@ -57,6 +59,12 @@ pub(crate) const ASSIST_TIMEOUT: Duration = Duration::from_secs(4);
 /// The greatest number of output tokens one assist call asks for.
 pub(crate) const ASSIST_MAX_OUTPUT: u32 = 256;
 
+/// The greatest number of output tokens a voice transcript polish may ask for.
+///
+/// Tidying a long spoken transcript is a rewrite rather than a short summary,
+/// so this one task may request more tokens than the shared assist ceiling.
+pub(crate) const VOICE_POLISH_MAX_OUTPUT: u32 = 1024;
+
 /// How long one cached reply stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -80,6 +88,11 @@ pub(crate) enum AssistKind {
     /// The Primary Bot digest card's summary of waiting work and recent Board
     /// Task results.
     Digest,
+    /// Tidying a spoken transcript for a composer input box.
+    ///
+    /// The caller validates the reply and falls back to the raw transcript, so
+    /// it uses the uncached path and this variant stays inside the Space too.
+    VoicePolish,
 }
 
 impl AssistKind {
@@ -89,6 +102,17 @@ impl AssistKind {
             Self::WechatBatch => "wechat_batch",
             Self::ChatSuggestions => "chat_suggestions",
             Self::Digest => "digest",
+            Self::VoicePolish => "voice_polish",
+        }
+    }
+}
+
+/// Returns the output-token ceiling one assist kind may request.
+fn max_output_for(kind: AssistKind) -> u32 {
+    match kind {
+        AssistKind::VoicePolish => VOICE_POLISH_MAX_OUTPUT,
+        AssistKind::WechatBatch | AssistKind::ChatSuggestions | AssistKind::Digest => {
+            ASSIST_MAX_OUTPUT
         }
     }
 }
@@ -431,7 +455,7 @@ impl Assist {
                     ChatMessage::new(ChatRole::User, input.as_str()),
                 ],
                 tools: Vec::new(),
-                max_output: Some(max_output.clamp(1, ASSIST_MAX_OUTPUT)),
+                max_output: Some(max_output.clamp(1, max_output_for(kind))),
                 protocol: target.protocol,
                 thinking: Some(ThinkingLevel::Off),
                 thinking_map: None,
@@ -521,6 +545,10 @@ mod tests {
         assert_eq!(prompt.max_output, 256);
         assert_eq!(AssistKind::WechatBatch.as_str(), "wechat_batch");
         assert_eq!(AssistKind::ChatSuggestions.as_str(), "chat_suggestions");
+        assert_eq!(AssistKind::VoicePolish.as_str(), "voice_polish");
+        assert_eq!(VOICE_POLISH_MAX_OUTPUT, 1024);
+        assert_eq!(max_output_for(AssistKind::WechatBatch), 256);
+        assert_eq!(max_output_for(AssistKind::VoicePolish), 1024);
     }
 
     #[test]
@@ -950,6 +978,44 @@ mod tests {
         );
         assert_eq!(bodies[2]["max_tokens"].as_u64(), Some(256));
         assert_eq!(bodies[3]["max_tokens"].as_u64(), Some(1));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn voice_polish_requests_its_own_output_ceiling() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        let acting = Id::new();
+        let prompt = |max_output| {
+            let mut prompt = AssistPrompt::new(
+                AssistKind::VoicePolish,
+                "Tidy.",
+                "Transcript: hello".to_owned(),
+            );
+            prompt.max_output = max_output;
+            prompt
+        };
+
+        for requested in [999, 5_000, 0] {
+            assert_eq!(
+                space
+                    .plane
+                    .assist_complete_uncached(acting, prompt(requested))
+                    .await,
+                Some("trimmed reply".to_owned())
+            );
+        }
+
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(
+            bodies[0]["max_tokens"].as_u64(),
+            Some(999),
+            "voice polish keeps its requested ceiling up to 1024"
+        );
+        assert_eq!(bodies[1]["max_tokens"].as_u64(), Some(1024));
+        assert_eq!(bodies[2]["max_tokens"].as_u64(), Some(1));
         task.abort();
     }
 

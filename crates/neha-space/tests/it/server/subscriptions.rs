@@ -44,6 +44,7 @@ async fn the_socket_requires_a_token_and_answers_hello() {
                 neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 neha::surface::LABS_CAPABILITY.to_owned(),
+                neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
             ],
             release: None,
         }
@@ -452,6 +453,7 @@ async fn the_socket_checks_the_protocol_window() {
                 neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 neha::surface::LABS_CAPABILITY.to_owned(),
+                neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
             ],
             release: None,
         }

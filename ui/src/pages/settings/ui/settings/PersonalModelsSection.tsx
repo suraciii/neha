@@ -29,6 +29,7 @@ import type { SettingsReadStatus } from "../../model/store";
 import ModelConfigDialog from "../ModelConfigDialog";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import ConnectedProviderCards from "./ConnectedProviderCards";
+import VoiceModelsFold from "./VoiceModelsFold";
 
 // The Personal Models section: the Providers this User connected for their own
 // private Bots. It uses the same Provider card as the Space list, so a reader
@@ -407,6 +408,8 @@ export default function PersonalModelsSection(props: {
           </div>
         </Show>
       </Show>
+
+      <VoiceModelsFold />
     </>
   );
 

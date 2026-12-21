@@ -1,0 +1,71 @@
+# Voice input
+
+## Sub-features
+
+- `dictation-entry`: The composer's monochrome microphone button appears in every Chat, Group thread, and Board Task thread when the Space advertises `voice_input`. In an empty composer, `Cmd+D` (macOS) or `Ctrl+D` (Windows/Linux) starts the same flow. An older Space that does not advertise the capability hides the button and ignores the shortcut.
+- `dictation-flow`: Selecting the microphone checks `GET /api/voice/config` before touching the microphone. The pill becomes an in-place recording strip with **Cancel dictation**, a monochrome level meter and timer, and **Finish dictation**. Finishing shows **Transcribing…**, posts the original recording bytes to `POST /api/voice/transcribe`, and inserts the transcript at the caret without clearing the draft, attachments, Group mentions, or reply target. In the Chat and Group composer on a touch screen, holding the microphone speaks until release, sliding up enters the cancel area, sliding further locks the recording, and a quick tap toggles a longer recording. The Board Task thread uses the same tap-to-toggle, finish, retry, and restore controls.
+- `dictation-polish`: With **Tidy spoken dictation automatically** on in **Settings → Preferences** (the default), the Space tidies the transcript through its lightweight assist path, correcting filler words, self-corrections, and visible Bot/Board names. When the text changed, the composer shows **Polished** and **Restore original**; selecting it (or `Cmd+Z` / `Ctrl+Z` immediately after insertion) restores the raw transcript. A failed, timed-out, or implausible tidy-up returns the raw transcript with no interruption.
+- `dictation-recovery`: A silent take is discarded locally and sends no request. A failed upload keeps its Blob in memory and shows a calm failure row with **Retry**; Retry sends the same Blob without re-recording. Switching Chat or Group, closing the view, hiding the page (`visibilitychange`), or hiding Neha Desktop to its tray (`neha:window-hidden` dispatched by the shell) cancels recording, aborts the request, and drops late answers.
+- `dictation-model-setup`: With no usable speech-to-text Model, selecting the microphone sends no microphone request and shows "No speech-to-text Model is connected yet. Add one in Settings → Models." with **Open model settings**. **Settings → Models** and **Settings → Personal Models** include a folded **Voice models (optional)** section (Auto or a specific speech-to-text Model; the override is a device-local preference), and **Settings → Preferences** holds the tidy-up switch. The server resolves Auto as Personal then Space then Deployment speech-to-text Models and refuses overrides the acting User cannot use.
+- `dictation-billing`: `POST /api/voice/transcribe` admits each call through the usual quota and credit rules (an audio-priced call reserves a full hour of audio, never the browser hint), refuses a second in-flight request per Account with HTTP 429, enforces a 25 MiB body limit, accepts only webm/mp4/ogg/wav/mp3/aac Content-Types, and writes one `transcribe` usage ledger row per successful upstream answer (token usage plus audio duration: the Provider-reported duration when present, otherwise the clamped browser-measured duration; a failed upstream call writes no row).
+
+## How to get to it (user POV)
+
+- Sign in to a Local Space and connect an OpenAI-compatible Provider whose `/v1/models` lists a speech-to-text Model such as `whisper-1` or `gpt-4o-transcribe` (or declare one on a custom endpoint). A catalog Provider that lists speech models works the same way.
+- Open a Chat, Group thread, or Board Task thread. The microphone button sits in the composer beside the send control with the accessible name **Voice input**.
+- Without any speech-to-text Model (for example a text-only Provider, or an Anthropic Messages Provider), selecting the microphone shows the no-model notice and **Open model settings**; verify no `getUserMedia`/microphone prompt and no `/api/voice/transcribe` request happen.
+- Record a real or fake-device tone and select **Finish dictation**. The transcript lands at the caret; with polishing, the status line shows **Polished** and **Restore original**.
+- On a phone viewport (390×844), the same flow works in the composer; touch-and-hold shows the slide-to-cancel / slide-to-lock hints.
+- For failures, toggle the fake upstream to return HTTP 500 for `/v1/audio/transcriptions`, finish a recording, confirm the failure row with **Retry**, restore the upstream, and select **Retry**: the same Blob is sent without starting `getUserMedia` again.
+
+## Driving it with control-neha
+
+```bash
+STATE=/tmp/neha-voice-state.json
+node .agents/skills/verify-neha/control-neha.mjs launch \
+  --state "$STATE" --binary <built neha> --ui ui/dist
+node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
+# Then point the Owner session's browser at a fake OpenAI-compatible upstream
+# that serves /v1/models, /v1/chat/completions (SSE), and
+# /v1/audio/transcriptions (JSON with text and optional usage).
+node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
+```
+
+The fake upstream for PR 1 verification lives at
+`/data/workspaces/neha-project-context/work/voice-pr1-verify/fake-upstream.mjs`
+and its Playwright driver at `verify.mjs` in the same folder. Chromium needs
+`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream` and, for a
+deterministic tone or silence, `--use-file-for-fake-audio-capture=<wav>` with
+`--enable-features=WebRtcAllowUseFileForFakeAudioCapture`; grant the
+`microphone` permission on the Space origin.
+
+Relevant focused checks:
+
+```bash
+pnpm --dir ui exec vitest run src/shared/audio src/pages/chat/ui/chat/Composer.dictation.test.tsx src/pages/settings/ui/settings/VoiceModelsFold.test.tsx src/pages/settings/ui/settings/PreferencesSection.test.tsx
+cargo test --locked -p neha-model-client --lib speech::
+cargo test --locked -p neha-space --all-features --test it server::voice
+just desktop-check
+```
+
+## Gotchas
+
+- The server never transcodes audio: the browser's container (typically
+  `audio/webm;codecs=opus` in Chromium, `audio/mp4` in Safari) is forwarded to
+  the Provider's `/audio/transcriptions` multipart endpoint.
+- `AudioContext` must be created and resumed synchronously inside the click or
+  pointer gesture, before any `await`, or Chromium autoplay / Android WebView
+  keeps it suspended and the level analyser reads silence.
+- The `media-src 'self' blob:` CSP entry is required for any blob-backed audio
+  preview; SPA navigation and Strict CSP must stay free of errors.
+- The chosen voice Model override and the polish switch are device-local
+  preferences (`localStorage`); a second browser uses Auto unless it chooses
+  its own override.
+- Neha Desktop grants `media` (audio only) just for saved/active Space
+  origins; Console, launcher, picker, unknown origins, video capture, and every
+  non-media permission stay denied. macOS asks for microphone access through
+  `systemPreferences.askForMediaAccess`.
+- `neha:window-hidden` reaches live Space views when the Desktop window closes
+  to its tray, when macOS/app-level Hide fires (`window.on("hide")`), and when
+  a Space view is detached by switching Space, launcher, or root; the Web
+  client's own hiding uses `visibilitychange`.

@@ -468,6 +468,7 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
         "{csp}"
     );
     assert!(csp.contains("worker-src 'self'"), "{csp}");
+    assert!(csp.contains("media-src 'self' blob:"), "{csp}");
 
     // A phone installs from the same origin; the worker and manifest must
     // revalidate, while a content-named asset never does.
