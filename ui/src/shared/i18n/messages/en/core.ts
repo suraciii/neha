@@ -445,6 +445,7 @@ const core = {
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
+  "desktop.welcome.die": "Tap the die",
   "desktop.welcome.title": "Neha is here",
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
