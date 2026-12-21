@@ -500,7 +500,7 @@ pub(crate) fn scope_text(scope: &ApprovalScope) -> String {
     match scope {
         ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
         ApprovalScope::Files { path } => format!("“{path}”下的文件"),
-        ApprovalScope::Root {} => "Workspace 根目录下的文件".to_owned(),
+        ApprovalScope::Root {} => "工作目录根目录下的文件".to_owned(),
         ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
         ApprovalScope::Script { skill, script } => {
             format!("技能“{skill}”的脚本“{script}”")

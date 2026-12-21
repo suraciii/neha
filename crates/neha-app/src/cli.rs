@@ -566,9 +566,9 @@ fn file_scope(path: &str) -> String {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     match parent {
-        None => "files in the Workspace root".to_owned(),
+        None => "files in the working directory root".to_owned(),
         Some(parent) if parent == std::path::Path::new(".") => {
-            "files in the Workspace root".to_owned()
+            "files in the working directory root".to_owned()
         }
         Some(parent) => format!(
             "files under \"{}\"",
@@ -836,7 +836,7 @@ fn scope_text(scope: &neha_space::commands::responses::ApprovalScopeDisplay) -> 
                 Some(format!("shell commands starting with \"{prefix}\""))
             }
             ApprovalScope::Files { path } => Some(format!("files under \"{path}\"")),
-            ApprovalScope::Root {} => Some("files in the Workspace root".to_owned()),
+            ApprovalScope::Root {} => Some("files in the working directory root".to_owned()),
             ApprovalScope::Tool { tool } => Some(format!("all {tool} actions")),
             ApprovalScope::Script { skill, script } => {
                 Some(format!("the script {script} of skill {skill}"))

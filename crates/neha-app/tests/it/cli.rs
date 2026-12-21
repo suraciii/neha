@@ -1482,7 +1482,7 @@ fn pair_computer_to(
     // command, exactly as a User starts it.
     let mut daemon = ComputerDaemon::spawn(&machine, credential, &["computer", "run"]);
     daemon.expect_line(&format!("Computer {computer} is running for {url}."));
-    daemon.expect_line(&format!("Workspace root: {}", workspace.display()));
+    daemon.expect_line(&format!("Working directory: {}", workspace.display()));
     let listed = wait_for_computer_online(home, credential, &computer);
 
     PairedComputer {
@@ -2496,7 +2496,7 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
     assert!(shown.contains("sharing: owner only"), "{shown}");
     assert!(shown.contains("full access: off"), "{shown}");
     assert!(
-        shown.contains("Workspace: "),
+        shown.contains("Working directory: "),
         "the owner sees the Bot's Workspace:\n{shown}"
     );
     let access = run(&home, &credential, &["bot", "access", &bot]);
@@ -2529,7 +2529,7 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
     assert!(member_show.contains("sharing: Eve"), "{member_show}");
     assert!(member_show.contains("Chat: -"), "{member_show}");
     assert!(
-        !member_show.contains("Workspace:"),
+        !member_show.contains("Working directory:"),
         "another User's redacted Computer shows no Workspace line:\n{member_show}"
     );
     // The member never reads the owner's file access as fact.
@@ -2790,7 +2790,7 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
         .join(&hosted);
     let bot_dir = workspace.join("Other");
     assert!(
-        shown.contains(&format!("Workspace: {}", bot_dir.display())),
+        shown.contains(&format!("Working directory: {}", bot_dir.display())),
         "a Hosted Computer names its workspace:\n{shown}"
     );
     let listing = run(&home, &credential, &["computer", "list"]);

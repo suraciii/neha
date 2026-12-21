@@ -368,7 +368,7 @@ const MESSAGES = Object.freeze({
     pairDetail: (/** @type {string} */ origin, /** @type {string} */ workspace) =>
       [
         `Space: ${origin}`,
-        `Workspace: ${workspace}`,
+        `Working directory: ${workspace}`,
         "",
         "Neha will run a Local Computer here. Bots in this Space can use this machine only when you allow them.",
         "You can take it offline at any time by quitting Neha.",
