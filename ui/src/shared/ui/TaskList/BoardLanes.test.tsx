@@ -236,7 +236,7 @@ function Harness(props: HarnessProps) {
   const [filtersOpen, setFiltersOpen] = createSignal(props.filtersOpen ?? false);
   const rows = () => (typeof props.tasks === "function" ? props.tasks() : props.tasks);
   return (
-    <div data-test-scroll>
+    <div data-test-scroll style={{ "overflow-y": "auto" }}>
       <BoardTaskLanes
         tasks={rows()}
         titles={props.titles ?? titlesFor(rows())}
@@ -778,6 +778,93 @@ describe("BoardTaskLanes stacked jump", () => {
       } else {
         HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
       }
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("keeps the jump control on the last group when the list reaches its end", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const headingTops: Record<string, number> = {
+      attention: 10,
+      doing: 200,
+      todo: 380,
+      done: 560,
+    };
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const rect = originalRect.call(this);
+      if (this.classList?.contains("board-lanes")) {
+        return { ...rect, width: 700, height: 900, top: 0 } as DOMRect;
+      }
+      if (this.hasAttribute("data-test-scroll")) {
+        return { ...rect, width: 700, height: 400, top: 0 } as DOMRect;
+      }
+      if (this.classList?.contains("board-lanes__lane-title")) {
+        const lane = this.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? "";
+        return { ...rect, top: headingTops[lane] ?? 0, height: 52 } as DOMRect;
+      }
+      return rect;
+    };
+    try {
+      const rows = [
+        task("attention-1", "blocked"),
+        task("doing-1", "claimed"),
+        task("todo-1", "ready"),
+        task("done-1", "completed"),
+      ];
+      const view = render(() => <Harness tasks={rows} />);
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(
+            '[data-lane="attention"] .board-lanes__lane-title.is-current',
+          ),
+        ).toBeTruthy(),
+      );
+
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+      // At the end the Completed heading is still below the viewport top: the
+      // scroll container, not a heading crossing the top, decides the group.
+      headingTops.attention = -900;
+      headingTops.doing = -10;
+      headingTops.todo = 180;
+      headingTops.done = 403;
+      scroller.scrollTop = 600;
+      scroller.dispatchEvent(new Event("scroll"));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('[data-lane="done"] .board-lanes__lane-title.is-current'),
+        ).toBeTruthy(),
+      );
+      expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
+      expect(
+        view.container.querySelector('[data-lane="done"] .board-lanes__jump-control'),
+      ).toBeTruthy();
+
+      // Leaving the end restores the normal heading-at-top reading.
+      scroller.scrollTop = 300;
+      scroller.dispatchEvent(new Event("scroll"));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('[data-lane="doing"] .board-lanes__lane-title.is-current'),
+        ).toBeTruthy(),
+      );
+      expect(
+        view.container.querySelector('[data-lane="doing"] .board-lanes__jump-control'),
+      ).toBeTruthy();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,

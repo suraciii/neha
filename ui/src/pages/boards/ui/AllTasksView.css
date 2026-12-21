@@ -16,12 +16,6 @@
     gap: var(--sp-2);
   }
 
-  .all-tasks__filter.is-active {
-    border-color: var(--line-strong);
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
   .all-tasks__body {
     display: grid;
     flex: 1;

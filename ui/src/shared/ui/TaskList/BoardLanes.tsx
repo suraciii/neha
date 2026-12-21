@@ -120,6 +120,22 @@ function scrollHostOf(element: HTMLElement): HTMLElement | Window {
   return window;
 }
 
+// At the end of the scroll the last group's heading may never reach the top:
+// the content simply runs out. The last group is then the one in view, so the
+// jump control stays on it instead of retiring to the group above.
+function atScrollEnd(host: HTMLElement | Window): boolean {
+  if (host instanceof HTMLElement) {
+    return (
+      host.scrollHeight > host.clientHeight + 1 &&
+      host.scrollTop + host.clientHeight >= host.scrollHeight - 2
+    );
+  }
+  const doc = document.documentElement;
+  const height = window.innerHeight || doc.clientHeight;
+  const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight ?? 0);
+  return scrollHeight > height + 1 && window.scrollY + height >= scrollHeight - 2;
+}
+
 // A Board's own Task rows, grouped into four reading lanes. A Task has one
 // entry, one assignee, and at most one dependency sentence; the lane count and
 // the cards always describe the same visible set.
@@ -140,12 +156,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   onSettled(() => {
     if (!root) return;
+    scrollHost = scrollHostOf(root);
     const measure = () => {
       setWidth(root?.getBoundingClientRect().width ?? 0);
       markTopmost();
     };
     measure();
-    scrollHost = scrollHostOf(root);
     const doc = root.ownerDocument;
     const onScroll = () => markTopmost();
     scrollHost.addEventListener("scroll", onScroll, { passive: true });
@@ -255,6 +271,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       headings.some((heading) => heading.top !== 0 || heading.height !== 0);
     if (!laidOut) {
       setTopmost(headings[0]?.lane ?? null);
+      return;
+    }
+    if (atScrollEnd(scrollHost)) {
+      setTopmost(list.at(-1) ?? headings[0]?.lane ?? null);
       return;
     }
     const atTop = headings.filter((heading) => heading.top <= top + 2).at(-1);
