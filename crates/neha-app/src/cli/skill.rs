@@ -1,8 +1,9 @@
 //! The `neha skill` command family.
 
+use std::path::PathBuf;
+
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
-use neha::id::Id;
 use neha::record::SkillLibrary;
 use neha::surface::{CommandCall, SkillAdd, SkillAddScript, SkillUpdate};
 use neha_space::commands::responses::{
@@ -10,6 +11,7 @@ use neha_space::commands::responses::{
 };
 
 use super::escape_text;
+use super::resolve::{confirm_destructive, resolve_bot, resolve_skill};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -17,22 +19,16 @@ pub(super) enum SkillCommand {
     /// Add a skill from a directory that holds a SKILL.md and its scripts.
     Add {
         /// The skill's directory: SKILL.md, and scripts directly in scripts/.
-        path: std::path::PathBuf,
-        /// The Bot whose library holds it; without it the Space's library
-        /// holds it, which only the Admin may add to.
+        path: PathBuf,
+        /// The Bot whose library holds it (id or exact name); without it the
+        /// Space's library holds it, which only the Admin may add to.
         #[arg(long)]
-        bot: Option<Id>,
-    },
-    /// List skills: the Space's and your Bots', or one Bot's enabled skills.
-    List {
-        /// Only the skills this Bot may use.
-        #[arg(long)]
-        bot: Option<Id>,
+        bot: Option<String>,
     },
     /// Show one skill's document and scripts, or read one script by name.
     Show {
-        /// The skill identifier.
-        skill: Id,
+        /// The skill identifier or exact name.
+        skill: String,
         /// Read one exact script by file name instead of the skill summary.
         #[arg(long)]
         script: Option<String>,
@@ -40,25 +36,34 @@ pub(super) enum SkillCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Update a custom skill's description, body, or scripts.
+    /// Update a custom skill from a directory or inline description/body/script flags.
     #[command(group(
         clap::ArgGroup::new("skill_update_fields")
-            .args(["description", "body", "scripts_dir", "clear_scripts"])
+            .args(["path", "description", "body", "body_file", "scripts_dir", "clear_scripts"])
             .required(true)
             .multiple(true)
     ))]
     Update {
-        /// The custom skill identifier.
-        skill: Id,
-        /// Replace the skill's description.
+        /// The skill identifier or exact name.
+        skill: String,
+        /// Optional skill directory containing SKILL.md and scripts/.
+        #[arg(
+            value_name = "DIR",
+            conflicts_with_all = ["description", "body", "body_file", "scripts_dir", "clear_scripts"]
+        )]
+        path: Option<PathBuf>,
+        /// Replace the skill's description (keeps existing if omitted).
         #[arg(long)]
         description: Option<String>,
-        /// Replace the skill's body (without frontmatter).
-        #[arg(long)]
+        /// Replace the skill's Markdown body without frontmatter.
+        #[arg(long, conflicts_with = "body_file")]
         body: Option<String>,
+        /// Read replacement Markdown body from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "body")]
+        body_file: Option<PathBuf>,
         /// Replace the skill's scripts with the regular files directly in DIR.
         #[arg(long, value_name = "DIR", conflicts_with = "clear_scripts")]
-        scripts_dir: Option<std::path::PathBuf>,
+        scripts_dir: Option<PathBuf>,
         /// Remove every script from the skill.
         #[arg(long, conflicts_with = "scripts_dir")]
         clear_scripts: bool,
@@ -66,18 +71,34 @@ pub(super) enum SkillCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List skills: the Space's and your Bots', or one Bot's enabled skills.
+    List {
+        /// Only the skills this Bot may use (id or exact name).
+        #[arg(long)]
+        bot: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a skill from its library.
     Remove {
-        /// The skill identifier.
-        skill: Id,
+        /// The skill identifier or exact name.
+        skill: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
-/// Adds, lists, and removes skills.
+/// Adds, shows, updates, lists, and removes skills.
 pub(super) async fn run(command: SkillCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         SkillCommand::Add { path, bot } => {
+            let bot = match bot {
+                Some(raw) => Some(resolve_bot(&credential, &raw).await?),
+                None => None,
+            };
             let (document, scripts) = read_skill_directory(&path)?;
             let library = if bot.is_some() {
                 SkillLibrary::Bot
@@ -107,22 +128,16 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
                 );
             }
         }
-        SkillCommand::List { bot } => {
-            let list: Vec<Skill> =
-                client::command_typed(&credential, CommandCall::SkillList { bot }).await?;
-            for row in skill_rows(&list) {
-                println!("{row}");
-            }
-        }
         SkillCommand::Show {
             skill,
             script,
             json,
         } => {
+            let skill_id = resolve_skill(&credential, &skill).await?;
             let detail: SkillDetail = client::command_typed(
                 &credential,
                 CommandCall::SkillDetail {
-                    skill,
+                    skill: skill_id,
                     script: script.clone(),
                 },
             )
@@ -137,46 +152,67 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
         }
         SkillCommand::Update {
             skill,
+            path,
             description,
             body,
+            body_file,
             scripts_dir,
             clear_scripts,
             json,
         } => {
-            let scripts = if clear_scripts {
-                Some(Vec::new())
-            } else if let Some(dir) = scripts_dir.as_deref() {
-                Some(read_standalone_scripts_directory(dir)?)
+            let skill_id = resolve_skill(&credential, &skill).await?;
+            let update = if let Some(dir) = path {
+                let (document, scripts) = read_skill_directory(&dir)?;
+                let parsed = neha_space::skills::parse(&document).context("invalid SKILL.md")?;
+                SkillUpdate {
+                    skill: skill_id,
+                    description: parsed.description,
+                    body: parsed.body,
+                    scripts: Some(scripts),
+                }
             } else {
-                None
-            };
-            let (description, body) = match (description, body) {
-                (Some(description), Some(body)) => (description, body),
-                (description, body) => {
-                    let current: SkillDetail = client::command_typed(
-                        &credential,
-                        CommandCall::SkillDetail {
-                            skill,
-                            script: None,
-                        },
-                    )
-                    .await?;
-                    (
-                        description.unwrap_or(current.description),
-                        body.unwrap_or(current.body),
-                    )
+                let scripts = if clear_scripts {
+                    Some(Vec::new())
+                } else if let Some(dir) = scripts_dir.as_deref() {
+                    Some(read_standalone_scripts_directory(dir)?)
+                } else {
+                    None
+                };
+                let body_override = match (body, body_file) {
+                    (Some(text), None) => Some(text),
+                    (None, Some(file)) => Some(
+                        std::fs::read_to_string(&file)
+                            .with_context(|| format!("cannot read {}", file.display()))?,
+                    ),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => unreachable!("clap enforces conflict"),
+                };
+                let (next_description, next_body) = match (description, body_override) {
+                    (Some(description), Some(body)) => (description, body),
+                    (description, body) => {
+                        let current: SkillDetail = client::command_typed(
+                            &credential,
+                            CommandCall::SkillDetail {
+                                skill: skill_id,
+                                script: None,
+                            },
+                        )
+                        .await?;
+                        (
+                            description.unwrap_or(current.description),
+                            body.unwrap_or(current.body),
+                        )
+                    }
+                };
+                SkillUpdate {
+                    skill: skill_id,
+                    description: next_description,
+                    body: next_body,
+                    scripts,
                 }
             };
-            let result: SkillUpdateSummary = client::command_typed(
-                &credential,
-                CommandCall::SkillUpdate(SkillUpdate {
-                    skill,
-                    description,
-                    body,
-                    scripts,
-                }),
-            )
-            .await?;
+            let result: SkillUpdateSummary =
+                client::command_typed(&credential, CommandCall::SkillUpdate(update)).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
@@ -188,9 +224,27 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
                 );
             }
         }
-        SkillCommand::Remove { skill } => {
+        SkillCommand::List { bot, json } => {
+            let bot_id = match bot {
+                Some(raw) => Some(resolve_bot(&credential, &raw).await?),
+                None => None,
+            };
+            let list: Vec<Skill> =
+                client::command_typed(&credential, CommandCall::SkillList { bot: bot_id }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            for row in skill_rows(&list) {
+                println!("{row}");
+            }
+        }
+        SkillCommand::Remove { skill, yes } => {
+            let skill_id = resolve_skill(&credential, &skill).await?;
+            confirm_destructive(yes, &format!("Remove skill {skill_id}?"))?;
             let result: SkillRemoveResult =
-                client::command_typed(&credential, CommandCall::SkillRemove { skill }).await?;
+                client::command_typed(&credential, CommandCall::SkillRemove { skill: skill_id })
+                    .await?;
             println!("Removed skill {}.", result.name);
         }
     }
@@ -201,15 +255,12 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
 /// The largest `SKILL.md` a skill directory carries: its frontmatter and its
 /// body. The Space holds the body to its own limit; this bound refuses a stray
 /// file before its bytes are read.
-#[cfg(unix)]
 const MAX_SKILL_DOCUMENT_BYTES: u64 = 256 * 1024;
 /// The largest script a skill directory carries. The Space refuses the same
 /// size, so the CLI reports it before it uploads.
-#[cfg(unix)]
 const MAX_SKILL_SCRIPT_BYTES: u64 = 64 * 1024;
 /// The most scripts a skill directory carries. The Space refuses the same
 /// count, so the CLI reports it before it uploads.
-#[cfg(unix)]
 const MAX_SKILL_SCRIPTS: usize = 16;
 
 /// Reads a skill's directory: its `SKILL.md`, and every file directly in its
@@ -219,12 +270,10 @@ const MAX_SKILL_SCRIPTS: usize = 16;
 /// `SKILL.md`, `scripts/`, or an entry in it — could carry a file the user
 /// never picked, so every level must be the real thing.
 ///
-/// On Unix the directory is opened once, and every member is opened relative
-/// to that descriptor through `/proc/self/fd/<dir_fd>/<name>`. The metadata
-/// that authorizes a read is the opened handle's own metadata, and the bytes
-/// come from that same handle, so replacing a path between the check and the
-/// read cannot redirect the upload. Every read is bounded on the stream, so a
-/// file that grows after its metadata is taken is still refused.
+/// On Unix (Linux and macOS) the directory is opened once via `rustix::fs::openat`
+/// with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, and every member is opened and
+/// enumerated relative to that descriptor with zero `unsafe` and without relying
+/// on Linux-specific `/proc/self/fd`.
 #[cfg(unix)]
 fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddScript>)> {
     let directory = open_skill_directory(path)?;
@@ -234,123 +283,72 @@ fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddS
     ))
 }
 
-/// A platform with no directory descriptor to read through refuses the
-/// import instead of checking a pathname and later reopening it.
-///
-/// The Unix path above opens the directory once and reads every member through
-/// its descriptor, so the metadata that authorizes a read and the bytes read
-/// are the same object. This build has no such handle elsewhere, so it fails
-/// closed rather than upload whatever a racing writer put at the path.
-#[cfg(not(unix))]
-fn read_skill_directory(_path: &std::path::Path) -> Result<(String, Vec<SkillAddScript>)> {
-    bail!("adding a skill from a directory needs a Unix platform yet")
+#[cfg(unix)]
+fn is_symlink_at(parent: rustix::fd::BorrowedFd<'_>, name: &std::ffi::OsStr) -> bool {
+    rustix::fs::statat(parent, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Symlink
+    })
 }
 
 /// Reads every script file directly in `path` for `neha skill update --scripts-dir`.
 #[cfg(unix)]
 fn read_standalone_scripts_directory(path: &std::path::Path) -> Result<Vec<SkillAddScript>> {
-    let scripts = open_skill_directory(path)?;
-    read_scripts_from_handle(&scripts, path)
+    let scripts_fd = open_skill_directory(path)?;
+    read_scripts_from_fd(&scripts_fd, path)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn read_standalone_scripts_directory(path: &std::path::Path) -> Result<Vec<SkillAddScript>> {
+    read_scripts_directory_windows(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_standalone_scripts_directory(_path: &std::path::Path) -> Result<Vec<SkillAddScript>> {
-    bail!("updating skill scripts from a directory needs a Unix platform yet")
+    bail!("updating skill scripts from a directory is not supported on this platform")
 }
 
-/// The path of an opened descriptor. It names the object the descriptor holds,
-/// whatever happens to the pathname it was opened from.
 #[cfg(unix)]
-fn descriptor_path(file: &std::fs::File) -> std::path::PathBuf {
-    use std::os::fd::AsRawFd as _;
-
-    std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
-/// The path of one member of an opened directory, resolved through the
-/// directory's descriptor rather than through its pathname.
-#[cfg(unix)]
-fn descriptor_member_path(directory: &std::fs::File, name: &std::ffi::OsStr) -> std::path::PathBuf {
-    descriptor_path(directory).join(name)
-}
-
-/// Opens one member of an opened directory with `flags`, never following a
-/// final symlink. The caller checks and reads the returned handle, so a
-/// replacement after the check cannot change what is read.
-#[cfg(unix)]
-fn open_directory_member(
-    directory: &std::fs::File,
-    name: &std::ffi::OsStr,
-    flags: libc::c_int,
-) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(descriptor_member_path(directory, name))
-}
-
-/// Returns whether the pathname itself is a symlink, without following it.
-/// A final symlink opened with `O_DIRECTORY | O_NOFOLLOW` is reported as
-/// `ENOTDIR` on Linux, so this only picks the message of a refusal that already
-/// happened; nothing is read through it.
-#[cfg(unix)]
-fn is_symlink(path: &std::path::Path) -> bool {
+fn is_symlink_path(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
-/// Opens the skill directory itself as a directory, never a symlink to one.
-/// It is the descriptor every member below is opened through.
 #[cfg(unix)]
-fn open_skill_directory(path: &std::path::Path) -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+fn open_skill_directory(path: &std::path::Path) -> Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    use rustix::io::Errno;
 
-    match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-    {
-        Ok(directory) => Ok(directory),
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ELOOP) => bail!("{} is a symlink, which is not followed", path.display()),
-            Some(libc::ENOTDIR) if is_symlink(path) => {
-                bail!("{} is a symlink, which is not followed", path.display())
-            }
-            Some(libc::ENOTDIR | libc::ENOENT) => {
-                bail!("{} is not a directory", path.display())
-            }
-            _ => Err(error).with_context(|| format!("{} cannot be read", path.display())),
-        },
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match openat(CWD, path, flags, Mode::empty()) {
+        Ok(fd) => Ok(fd),
+        Err(Errno::LOOP) => bail!("{} is a symlink, which is not followed", path.display()),
+        Err(Errno::NOTDIR) if is_symlink_path(path) => {
+            bail!("{} is a symlink, which is not followed", path.display())
+        }
+        Err(Errno::NOTDIR | Errno::NOENT) => bail!("{} is not a directory", path.display()),
+        Err(error) => Err(std::io::Error::from(error))
+            .with_context(|| format!("{} cannot be read", path.display())),
     }
 }
 
-/// Reads the skill's `SKILL.md` through the skill directory's descriptor: one
-/// regular file, checked and bounded on the same opened handle that is read.
 #[cfg(unix)]
-fn read_skill_document(directory: &std::fs::File, path: &std::path::Path) -> Result<String> {
+fn read_skill_document(directory: &rustix::fd::OwnedFd, path: &std::path::Path) -> Result<String> {
+    use rustix::fd::AsFd as _;
+    use rustix::fs::{Mode, OFlags, openat};
+    use rustix::io::Errno;
+
     let document = path.join("SKILL.md");
-    let mut skill_file = match open_directory_member(
-        directory,
-        std::ffi::OsStr::new("SKILL.md"),
-        libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-    ) {
-        Ok(file) => file,
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT) => bail!("{} has no SKILL.md", path.display()),
-            Some(libc::ELOOP) => {
-                bail!("{} is a symlink, which is not followed", document.display())
-            }
-            // A directory, or a socket that cannot be opened, is not a file.
-            Some(libc::EISDIR | libc::ENXIO) => {
-                bail!("{} is not a regular file", document.display())
-            }
-            _ => {
-                return Err(error)
-                    .with_context(|| format!("{} cannot be read", document.display()));
-            }
-        },
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let fd = match openat(directory.as_fd(), "SKILL.md", flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => bail!("{} has no SKILL.md", path.display()),
+        Err(Errno::LOOP) => bail!("{} is a symlink, which is not followed", document.display()),
+        Err(Errno::ISDIR | Errno::NXIO) => bail!("{} is not a regular file", document.display()),
+        Err(error) => {
+            return Err(std::io::Error::from(error))
+                .with_context(|| format!("{} cannot be read", document.display()));
+        }
     };
+    let mut skill_file = std::fs::File::from(fd);
     let metadata = skill_file
         .metadata()
         .with_context(|| format!("{} cannot be read", document.display()))?;
@@ -376,73 +374,89 @@ fn read_skill_document(directory: &std::fs::File, path: &std::path::Path) -> Res
     String::from_utf8(bytes).with_context(|| format!("{} is not readable text", document.display()))
 }
 
-/// Reads every file directly in the skill's `scripts/` folder, bounded the way
-/// the Space bounds them.
-///
-/// A `scripts/` that is absent carries no scripts; one that is a symlink, or is
-/// not a directory, is refused. Every entry is opened relative to the
-/// `scripts/` descriptor and checked by its opened handle: a folder is not a
-/// script, a symlink and a special file are refused, and a regular file's bytes
-/// are read from the handle that was checked.
+#[cfg(unix)]
+fn open_scripts_directory(
+    directory: &rustix::fd::OwnedFd,
+    shown: &std::path::Path,
+) -> Result<Option<rustix::fd::OwnedFd>> {
+    use rustix::fd::AsFd as _;
+    use rustix::fs::{Mode, OFlags, openat};
+    use rustix::io::Errno;
+
+    let name = std::ffi::OsStr::new("scripts");
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match openat(directory.as_fd(), name, flags, Mode::empty()) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP) => bail!("{} is a symlink, which is not followed", shown.display()),
+        Err(Errno::NOTDIR) if is_symlink_at(directory.as_fd(), name) => {
+            bail!("{} is a symlink, which is not followed", shown.display())
+        }
+        Err(Errno::NOTDIR) => bail!("{} is not a directory", shown.display()),
+        Err(error) => Err(std::io::Error::from(error))
+            .with_context(|| format!("{} cannot be read", shown.display())),
+    }
+}
+
 #[cfg(unix)]
 fn read_skill_scripts(
-    directory: &std::fs::File,
+    directory: &rustix::fd::OwnedFd,
     path: &std::path::Path,
 ) -> Result<Vec<SkillAddScript>> {
     let scripts_dir = path.join("scripts");
-    let Some(scripts) = open_scripts_directory(directory, &scripts_dir)? else {
+    let Some(scripts_fd) = open_scripts_directory(directory, &scripts_dir)? else {
         return Ok(Vec::new());
     };
-    read_scripts_from_handle(&scripts, &scripts_dir)
+    read_scripts_from_fd(&scripts_fd, &scripts_dir)
 }
 
-/// Reads regular script files directly under an already-opened directory handle.
+/// Reads regular script files directly under an already-opened directory fd.
 #[cfg(unix)]
-fn read_scripts_from_handle(
-    scripts: &std::fs::File,
+fn read_scripts_from_fd(
+    scripts_fd: &rustix::fd::OwnedFd,
     scripts_dir: &std::path::Path,
 ) -> Result<Vec<SkillAddScript>> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use rustix::fd::AsFd as _;
+    use rustix::fs::{Dir, Mode, OFlags, openat};
+    use rustix::io::Errno;
+
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(descriptor_path(scripts))
-        .with_context(|| format!("{} cannot be read", scripts_dir.display()))?
-    {
-        let entry = entry.with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
-        names.push(entry.file_name());
+    let dir = Dir::read_from(scripts_fd.as_fd())
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+    for entry in dir {
+        let entry = entry
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+        let raw_name = entry.file_name().to_bytes();
+        if raw_name == b"." || raw_name == b".." {
+            continue;
+        }
+        names.push(std::ffi::OsStr::from_bytes(raw_name).to_os_string());
     }
     names.sort();
-    // Open every entry first: the opened handle's metadata decides what is a
-    // script and what is refused, and the handles that pass are the ones read
-    // below. No script's bytes are read until the count is within the limit.
+
+    let file_flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let mut opened: Vec<(std::ffi::OsString, std::fs::File, std::fs::Metadata)> = Vec::new();
     for name in names {
         let shown = scripts_dir.join(&name);
-        let file = match open_directory_member(
-            scripts,
-            &name,
-            libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-        ) {
-            Ok(file) => file,
-            Err(error) => match error.raw_os_error() {
-                // The entry vanished between the listing and the open.
-                Some(libc::ENOENT) => continue,
-                Some(libc::ELOOP) => {
-                    bail!("{} is a symlink, which is not followed", shown.display())
-                }
-                // A folder in `scripts/` is not a script, as it has never been one.
-                Some(libc::EISDIR) => continue,
-                // A socket cannot be opened, and is not a regular file.
-                Some(libc::ENXIO) => bail!("{} is not a regular file", shown.display()),
-                _ => {
-                    return Err(error)
-                        .with_context(|| format!("{} cannot be read", shown.display()));
-                }
-            },
+        let fd = match openat(scripts_fd.as_fd(), &name, file_flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => continue,
+            Err(Errno::LOOP) => bail!("{} is a symlink, which is not followed", shown.display()),
+            Err(Errno::ISDIR) => continue,
+            Err(Errno::NXIO) => bail!("{} is not a regular file", shown.display()),
+            Err(error) => {
+                return Err(std::io::Error::from(error))
+                    .with_context(|| format!("{} cannot be read", shown.display()));
+            }
         };
+        let file = std::fs::File::from(fd);
         let metadata = file
             .metadata()
             .with_context(|| format!("{} cannot be read", shown.display()))?;
-        // A directory does not open through `O_NOFOLLOW` on every platform, so
-        // the opened handle may be the first thing to say it is a folder.
         if metadata.is_dir() {
             continue;
         }
@@ -454,6 +468,208 @@ fn read_scripts_from_handle(
             bail!("a skill carries at most {MAX_SKILL_SCRIPTS} scripts");
         }
     }
+    read_opened_scripts(scripts_dir, opened)
+}
+
+/// On Windows, opens each directory and file with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` and rejects any handle carrying
+/// `FILE_ATTRIBUTE_REPARSE_POINT` (symlinks / junctions).
+#[cfg(windows)]
+fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddScript>)> {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let open_dir_no_reparse = |dir_path: &std::path::Path| -> Result<()> {
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir_path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    anyhow::anyhow!("{} is not a directory", dir_path.display())
+                } else {
+                    anyhow::Error::new(error)
+                        .context(format!("{} cannot be read", dir_path.display()))
+                }
+            })?;
+        let meta = handle
+            .metadata()
+            .with_context(|| format!("{} cannot be read", dir_path.display()))?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            bail!("{} is a symlink, which is not followed", dir_path.display());
+        }
+        if !meta.is_dir() {
+            bail!("{} is not a directory", dir_path.display());
+        }
+        Ok(())
+    };
+
+    open_dir_no_reparse(path)?;
+
+    let document_path = path.join("SKILL.md");
+    let mut doc_file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&document_path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!("{} has no SKILL.md", path.display())
+            } else {
+                anyhow::Error::new(error)
+                    .context(format!("{} cannot be read", document_path.display()))
+            }
+        })?;
+    let doc_meta = doc_file
+        .metadata()
+        .with_context(|| format!("{} cannot be read", document_path.display()))?;
+    if (doc_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        bail!(
+            "{} is a symlink, which is not followed",
+            document_path.display()
+        );
+    }
+    if !doc_meta.is_file() {
+        bail!("{} is not a regular file", document_path.display());
+    }
+    if doc_meta.len() > MAX_SKILL_DOCUMENT_BYTES {
+        bail!(
+            "{} is {} bytes; a skill document is at most {MAX_SKILL_DOCUMENT_BYTES} bytes",
+            document_path.display(),
+            doc_meta.len()
+        );
+    }
+    let Some(doc_bytes) = read_within_limit(&mut doc_file, MAX_SKILL_DOCUMENT_BYTES)
+        .with_context(|| format!("{} cannot be read", document_path.display()))?
+    else {
+        bail!(
+            "{} holds more than {MAX_SKILL_DOCUMENT_BYTES} bytes; a skill document is at most \
+             {MAX_SKILL_DOCUMENT_BYTES} bytes",
+            document_path.display()
+        );
+    };
+    let document = String::from_utf8(doc_bytes)
+        .with_context(|| format!("{} is not readable text", document_path.display()))?;
+
+    let scripts_dir = path.join("scripts");
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&scripts_dir)
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((document, Vec::new()));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("{} cannot be read", scripts_dir.display()));
+        }
+        Ok(handle) => {
+            let meta = handle
+                .metadata()
+                .with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                bail!(
+                    "{} is a symlink, which is not followed",
+                    scripts_dir.display()
+                );
+            }
+            if !meta.is_dir() {
+                bail!("{} is not a directory", scripts_dir.display());
+            }
+        }
+    }
+
+    let scripts = read_scripts_directory_windows(&scripts_dir)?;
+    Ok((document, scripts))
+}
+
+#[cfg(windows)]
+fn read_scripts_directory_windows(scripts_dir: &std::path::Path) -> Result<Vec<SkillAddScript>> {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(scripts_dir)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!("{} is not a directory", scripts_dir.display())
+            } else {
+                anyhow::Error::new(error)
+                    .context(format!("{} cannot be read", scripts_dir.display()))
+            }
+        })?;
+    let meta = handle
+        .metadata()
+        .with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        bail!(
+            "{} is a symlink, which is not followed",
+            scripts_dir.display()
+        );
+    }
+    if !meta.is_dir() {
+        bail!("{} is not a directory", scripts_dir.display());
+    }
+
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(scripts_dir)
+        .with_context(|| format!("{} cannot be read", scripts_dir.display()))?
+    {
+        let entry = entry.with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+        names.push(entry.file_name());
+    }
+    names.sort();
+
+    let mut opened = Vec::new();
+    for name in names {
+        let shown = scripts_dir.join(&name);
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&shown)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("{} cannot be read", shown.display()));
+            }
+        };
+        let meta = file
+            .metadata()
+            .with_context(|| format!("{} cannot be read", shown.display()))?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            bail!("{} is a symlink, which is not followed", shown.display());
+        }
+        if meta.is_dir() {
+            continue;
+        }
+        if !meta.is_file() {
+            bail!("{} is not a regular file", shown.display());
+        }
+        opened.push((name, file, meta));
+        if opened.len() > MAX_SKILL_SCRIPTS {
+            bail!("a skill carries at most {MAX_SKILL_SCRIPTS} scripts");
+        }
+    }
+    read_opened_scripts(scripts_dir, opened)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_skill_directory(_path: &std::path::Path) -> Result<(String, Vec<SkillAddScript>)> {
+    bail!("adding a skill from a directory is not supported on this platform")
+}
+
+fn read_opened_scripts(
+    scripts_dir: &std::path::Path,
+    opened: Vec<(std::ffi::OsString, std::fs::File, std::fs::Metadata)>,
+) -> Result<Vec<SkillAddScript>> {
     let mut scripts = Vec::with_capacity(opened.len());
     for (name, mut file, metadata) in opened {
         let shown = scripts_dir.join(&name);
@@ -484,40 +700,7 @@ fn read_scripts_from_handle(
     Ok(scripts)
 }
 
-/// Opens the skill's `scripts/` folder relative to the skill directory.
-/// `None` means there is no `scripts/` entry; a symlink there, or anything else
-/// that is not a directory, is refused.
-#[cfg(unix)]
-fn open_scripts_directory(
-    directory: &std::fs::File,
-    shown: &std::path::Path,
-) -> Result<Option<std::fs::File>> {
-    let name = std::ffi::OsStr::new("scripts");
-    match open_directory_member(
-        directory,
-        name,
-        libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    ) {
-        Ok(scripts) => Ok(Some(scripts)),
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            Some(libc::ELOOP) => bail!("{} is a symlink, which is not followed", shown.display()),
-            Some(libc::ENOTDIR) if is_symlink(&descriptor_member_path(directory, name)) => {
-                bail!("{} is a symlink, which is not followed", shown.display())
-            }
-            Some(libc::ENOTDIR) => bail!("{} is not a directory", shown.display()),
-            _ => Err(error).with_context(|| format!("{} cannot be read", shown.display())),
-        },
-    }
-}
-
 /// Reads at most `limit` bytes from an opened file.
-///
-/// `None` means the file held more than `limit` bytes: its bytes are refused
-/// rather than truncated or uploaded. The bound applies to the stream, not only
-/// to the size the metadata reported before the read, so a file that grows
-/// after that snapshot cannot grow past the limit.
-#[cfg(unix)]
 fn read_within_limit(file: &mut std::fs::File, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read as _;
 
@@ -623,11 +806,10 @@ mod tests {
     use neha::id::Id;
 
     use super::super::{Cli, Top};
-    #[cfg(unix)]
     use super::{
-        MAX_SKILL_DOCUMENT_BYTES, MAX_SKILL_SCRIPT_BYTES, MAX_SKILL_SCRIPTS, read_within_limit,
+        MAX_SKILL_DOCUMENT_BYTES, MAX_SKILL_SCRIPT_BYTES, MAX_SKILL_SCRIPTS, SkillCommand,
+        read_skill_directory, read_within_limit,
     };
-    use super::{SkillCommand, read_skill_directory};
 
     /// Parses a CLI command line.
     fn parse(args: &[&str]) -> Top {
@@ -661,26 +843,109 @@ mod tests {
                     SkillCommand::Add {
                         bot: Some(shown), ..
                     },
-            } => assert_eq!(shown, bot),
+            } => assert_eq!(shown, bot_text),
             _ => panic!("skill add --bot did not parse"),
         }
         match parse(&["skill", "list"]) {
             Top::Skill {
-                command: SkillCommand::List { bot: None },
+                command:
+                    SkillCommand::List {
+                        bot: None,
+                        json: false,
+                    },
             } => {}
             _ => panic!("skill list did not parse"),
         }
+        match parse(&[
+            "skill",
+            "show",
+            skill_text.as_str(),
+            "--script",
+            "run.sh",
+            "--json",
+        ]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Show {
+                        skill: shown,
+                        script,
+                        json: true,
+                    },
+            } => {
+                assert_eq!(shown, skill_text);
+                assert_eq!(script.as_deref(), Some("run.sh"));
+            }
+            _ => panic!("skill show did not parse"),
+        }
+        match parse(&[
+            "skill",
+            "update",
+            skill_text.as_str(),
+            "--description",
+            "Updated",
+            "--body",
+            "New body",
+        ]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Update {
+                        skill: shown,
+                        path: None,
+                        description,
+                        body,
+                        body_file: None,
+                        scripts_dir: None,
+                        clear_scripts: false,
+                        json: false,
+                    },
+            } => {
+                assert_eq!(shown, skill_text);
+                assert_eq!(description.as_deref(), Some("Updated"));
+                assert_eq!(body.as_deref(), Some("New body"));
+            }
+            _ => panic!("skill update did not parse"),
+        }
         match parse(&["skill", "remove", skill_text.as_str()]) {
             Top::Skill {
-                command: SkillCommand::Remove { skill: shown },
-            } => assert_eq!(shown, skill),
+                command:
+                    SkillCommand::Remove {
+                        skill: shown,
+                        yes: false,
+                    },
+            } => assert_eq!(shown, skill_text),
             _ => panic!("skill remove did not parse"),
         }
         assert!(Cli::try_parse_from(["neha", "skill", "add"]).is_err());
     }
 
     #[test]
-    #[cfg(unix)]
+    fn skill_update_reuses_authoritative_yaml_frontmatter_parser() {
+        let folded = neha_space::skills::parse(
+            "---\nname: hello\ndescription: >-\n  Say \"hello\"\n  across lines.\n---\nRun it.\n",
+        )
+        .unwrap();
+        assert_eq!(folded.description, "Say \"hello\" across lines.");
+        assert_eq!(folded.body, "Run it.\n");
+
+        let literal = neha_space::skills::parse(
+            "---\nname: hello\ndescription: |\n  Line one.\n  Line two.\n---\nBody text.\n",
+        )
+        .unwrap();
+        assert_eq!(literal.description, "Line one.\nLine two.");
+        assert_eq!(literal.body, "Body text.\n");
+
+        let quoted = neha_space::skills::parse(
+            "---\nname: hello\ndescription: \"Say \\\"hello\\\"\\nnow.\"\n---\nRun it.\n",
+        )
+        .unwrap();
+        assert_eq!(quoted.description, "Say \"hello\"\nnow.");
+        assert_eq!(quoted.body, "Run it.\n");
+
+        assert!(neha_space::skills::parse("no frontmatter").is_err());
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
     fn a_skill_directory_reads_its_document_and_scripts() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -707,25 +972,8 @@ mod tests {
         assert!(read_skill_directory(&directory.path().join("missing")).is_err());
     }
 
-    /// A platform without directory descriptors refuses a directory import
-    /// instead of uploading whatever a racing writer put at a path.
-    #[cfg(not(unix))]
-    #[test]
-    fn a_skill_directory_import_is_refused_off_unix() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(
-            directory.path().join("SKILL.md"),
-            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
-        )
-        .unwrap();
-        let error = read_skill_directory(directory.path())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Unix platform"), "{error}");
-    }
-
     /// A skill directory with a `SKILL.md` and one script in `scripts/`.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn skill_directory() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -742,8 +990,6 @@ mod tests {
         directory
     }
 
-    /// A skill directory that is itself a symlink is refused: the link could
-    /// name a folder the user never picked.
     #[test]
     #[cfg(unix)]
     fn a_symlinked_skill_directory_is_refused() {
@@ -756,8 +1002,6 @@ mod tests {
         assert!(error.contains("is a symlink"), "{error}");
     }
 
-    /// A `SKILL.md` that is a symlink is refused, so a skill cannot carry a
-    /// document that lives outside the directory the user picked.
     #[test]
     #[cfg(unix)]
     fn a_symlinked_skill_document_is_refused() {
@@ -781,8 +1025,6 @@ mod tests {
         assert!(error.contains("is a symlink"), "{error}");
     }
 
-    /// A `scripts/` that is a symlink is refused, so a skill cannot carry
-    /// scripts that live outside the directory the user picked.
     #[test]
     #[cfg(unix)]
     fn a_symlinked_scripts_folder_is_refused() {
@@ -798,7 +1040,6 @@ mod tests {
         assert!(error.contains("is a symlink"), "{error}");
     }
 
-    /// A script that is a symlink is refused, whatever it points at.
     #[test]
     #[cfg(unix)]
     fn a_symlinked_script_is_refused() {
@@ -818,15 +1059,13 @@ mod tests {
         assert!(error.contains("is a symlink"), "{error}");
     }
 
-    /// A script that is not a regular file is refused: reading a FIFO can block
-    /// forever, and a socket or a device is not a file the user picked.
     #[test]
     #[cfg(unix)]
     fn a_script_that_is_not_a_regular_file_is_refused() {
         let directory = skill_directory();
         let fifo = directory.path().join("scripts").join("pipe.sh");
         let Ok(made) = std::process::Command::new("mkfifo").arg(&fifo).status() else {
-            return; // No mkfifo here, so the check is not exercised.
+            return;
         };
         assert!(made.success(), "mkfifo did not make a FIFO");
 
@@ -836,10 +1075,8 @@ mod tests {
         assert!(error.contains("is not a regular file"), "{error}");
     }
 
-    /// A `SKILL.md` past the bound is refused before it is read, and the
-    /// message names the limit.
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn an_oversized_skill_document_is_refused() {
         let directory = skill_directory();
         std::fs::write(
@@ -857,10 +1094,8 @@ mod tests {
         );
     }
 
-    /// A script past the bound is refused before it is read, and the message
-    /// names the limit.
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn an_oversized_script_is_refused() {
         let directory = skill_directory();
         std::fs::write(
@@ -878,11 +1113,7 @@ mod tests {
         );
     }
 
-    /// A file that holds more than the limit is refused by the read bound
-    /// itself, not only by the size the metadata reported before the read, so a
-    /// file that grows after that snapshot cannot be uploaded past the bound.
     #[test]
-    #[cfg(unix)]
     fn a_file_that_grows_past_the_limit_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let grown = directory.path().join("grown.sh");
@@ -895,7 +1126,6 @@ mod tests {
             "a file holding more than the limit is refused"
         );
 
-        // A file exactly at the limit is still read whole.
         let exact = directory.path().join("exact.sh");
         std::fs::write(&exact, "x".repeat(MAX_SKILL_SCRIPT_BYTES as usize)).unwrap();
         let mut file = std::fs::File::open(&exact).unwrap();
@@ -905,9 +1135,8 @@ mod tests {
         assert_eq!(bytes.len() as u64, MAX_SKILL_SCRIPT_BYTES);
     }
 
-    /// More scripts than a skill carries is refused before any of them is read.
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn too_many_scripts_are_refused() {
         let directory = skill_directory();
         for index in 0..=MAX_SKILL_SCRIPTS {
@@ -930,10 +1159,8 @@ mod tests {
         );
     }
 
-    /// A skill with no `scripts/` folder, or one holding only folders, carries
-    /// no scripts.
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn a_skill_without_scripts_carries_none() {
         let bare = skill_directory();
         std::fs::remove_dir_all(bare.path().join("scripts")).unwrap();

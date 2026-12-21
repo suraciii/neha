@@ -16,6 +16,7 @@ use neha_space::commands::responses::{
     ComputerGrantResult, ComputerMachineResult, ComputerResetResult, ControlReleaseResult,
 };
 
+use super::resolve::{confirm_destructive, resolve_bot, resolve_computer};
 use super::{escape_text, format_compute_price, format_duration};
 use crate::client;
 use crate::client::Credential;
@@ -144,16 +145,26 @@ pub(super) enum ComputerCommand {
     },
     /// Choose how much your Bots may do natively on one of your Local Computers.
     Policy {
-        /// The Local Computer identifier.
-        computer: Id,
+        /// The Local Computer identifier or exact name.
+        computer: String,
         /// allow | ask-first | ask-every
         #[arg(value_name = "POLICY")]
         policy: PolicyValue,
     },
+    /// Rename a Computer you own.
+    Rename {
+        /// The Computer identifier or exact name.
+        computer: String,
+        /// The Computer's new name.
+        name: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Change who may use a Computer or set its working directory.
     Update {
-        /// The Computer identifier.
-        computer: Id,
+        /// The Computer identifier or exact name.
+        computer: String,
         /// Let more than one Bot use it.
         #[arg(long)]
         shared: bool,
@@ -180,13 +191,13 @@ pub(super) enum ComputerCommand {
     },
     /// Clear a Hosted Computer's working directory.
     Reset {
-        /// The Hosted Computer identifier.
-        computer: Id,
+        /// The Hosted Computer identifier or exact name.
+        computer: String,
     },
     /// Revoke a Local Computer's credential and disconnect its daemon.
     Revoke {
-        /// The Local Computer identifier.
-        computer: Id,
+        /// The Local Computer identifier or exact name.
+        computer: String,
     },
     /// Delete a Computer you own, with its stored credential.
     ///
@@ -194,42 +205,35 @@ pub(super) enum ComputerCommand {
     /// waits until no Bot Grant and no Run sees it. Revoke a Local Computer
     /// instead to keep its record.
     Delete {
-        /// The Computer identifier.
-        computer: Id,
+        /// The Computer identifier or exact name.
+        computer: String,
+        /// Delete without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Let one of your Bots use one of your Computers beside its Home Computer.
     Grant {
-        /// The Computer the Bot may use.
-        computer: Id,
-        /// The Bot that may use it.
-        bot: Id,
+        /// The Computer the Bot may use (id or exact name).
+        computer: String,
+        /// The Bot that may use it (id or exact name).
+        bot: String,
     },
     /// Revoke a Bot's use of one of your Computers.
     Ungrant {
-        /// The Computer the Bot may no longer use.
-        computer: Id,
-        /// The Bot that may no longer use it.
-        bot: Id,
+        /// The Computer the Bot may no longer use (id or exact name).
+        computer: String,
+        /// The Bot that may no longer use it (id or exact name).
+        bot: String,
     },
     /// Wake a worker-backed Hosted Computer.
     Wake {
-        /// The Hosted Computer identifier.
-        computer: Id,
+        /// The Hosted Computer identifier or exact name.
+        computer: String,
     },
     /// Put an idle worker-backed Hosted Computer to sleep.
     Stop {
-        /// The Hosted Computer identifier.
-        computer: Id,
-    },
-    /// Rename a Computer you own.
-    Rename {
-        /// The Computer identifier.
-        computer: Id,
-        /// Its new name.
-        name: String,
-        /// Print the answer as JSON.
-        #[arg(long)]
-        json: bool,
+        /// The Hosted Computer identifier or exact name.
+        computer: String,
     },
     /// Inspect and stop Hosted Computers across the Space (Owner or Admin).
     Admin {
@@ -264,7 +268,11 @@ pub(super) enum ComputerCommand {
         command: mcp::McpCommand,
     },
     /// List the Computers you own.
-    List,
+    List {
+        /// Print the Computer list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Pairing-table operations the desktop shell drives.
@@ -484,6 +492,26 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             );
             println!("  Working directory: {}", result.workspace);
         }
+        ComputerCommand::Rename {
+            computer,
+            name,
+            json,
+        } => {
+            let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
+            let result: ComputerView =
+                client::command_typed(&credential, CommandCall::ComputerRename { computer, name })
+                    .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Renamed Computer {} to {}.",
+                    result.id,
+                    escape_text(&result.name)
+                );
+            }
+        }
         ComputerCommand::Update {
             computer,
             shared,
@@ -500,6 +528,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 );
             }
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let sharing = if shared {
                 Some(ComputerSharing::Shared)
             } else if exclusive {
@@ -543,6 +572,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Policy { computer, policy } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let result: ComputerView = client::command_typed(
                 &credential,
                 CommandCall::ComputerExecutionPolicySet {
@@ -565,12 +595,14 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         ComputerCommand::Service { command } => service::run(command)?,
         ComputerCommand::Reset { computer } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let result: ComputerResetResult =
                 client::command_typed(&credential, CommandCall::ComputerReset { computer }).await?;
             println!("Reset Computer {} ({}).", result.computer, result.kind);
         }
         ComputerCommand::Revoke { computer } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let result: ComputerView =
                 client::command_typed(&credential, CommandCall::ComputerRevoke { computer })
                     .await?;
@@ -579,8 +611,10 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
             );
         }
-        ComputerCommand::Delete { computer } => {
+        ComputerCommand::Delete { computer, yes } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
+            confirm_destructive(yes, &format!("Delete Computer {computer}?"))?;
             let result: ComputerDeleteResult =
                 client::command_typed(&credential, CommandCall::ComputerDelete { computer })
                     .await?;
@@ -588,6 +622,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Grant { computer, bot } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
+            let bot = resolve_bot(&credential, &bot).await?;
             let result: ComputerGrantResult =
                 client::command_typed(&credential, CommandCall::ComputerGrantAdd { computer, bot })
                     .await?;
@@ -599,6 +635,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Ungrant { computer, bot } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
+            let bot = resolve_bot(&credential, &bot).await?;
             let result: ComputerGrantResult = client::command_typed(
                 &credential,
                 CommandCall::ComputerGrantRemove { computer, bot },
@@ -612,6 +650,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Wake { computer } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let result: ComputerMachineResult =
                 client::command_typed(&credential, CommandCall::ComputerWake { computer }).await?;
             let view = &result.computer;
@@ -623,6 +662,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Stop { computer } => {
             let credential = Credential::load()?;
+            let computer = resolve_computer(&credential, &computer).await?;
             let result: ComputerMachineResult =
                 client::command_typed(&credential, CommandCall::ComputerStop { computer }).await?;
             let view = &result.computer;
@@ -631,25 +671,6 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 escape_text(&view.name),
                 computer_phase(view)
             );
-        }
-        ComputerCommand::Rename {
-            computer,
-            name,
-            json,
-        } => {
-            let credential = Credential::load()?;
-            let result: ComputerView =
-                client::command_typed(&credential, CommandCall::ComputerRename { computer, name })
-                    .await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
-            } else {
-                println!(
-                    "Renamed Computer {} to {}.",
-                    result.id,
-                    escape_text(&result.name)
-                );
-            }
         }
         ComputerCommand::Admin { command } => {
             let credential = Credential::load()?;
@@ -774,10 +795,14 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             desktop,
             command,
         } => mcp::run(command, computer_home, desktop).await?,
-        ComputerCommand::List => {
+        ComputerCommand::List { json } => {
             let credential = Credential::load()?;
             let result: Vec<ComputerView> =
                 client::command_typed(&credential, CommandCall::ComputerList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             // The Space's rate and pause belong to the whole deployment, so
             // one capabilities read describes every row and the page footer.
             let capabilities: ComputerCapability =
@@ -1521,8 +1546,8 @@ mod tests {
                         bot: shown_bot,
                     },
             } => {
-                assert_eq!(shown, computer);
-                assert_eq!(shown_bot, bot);
+                assert_eq!(shown, computer_text);
+                assert_eq!(shown_bot, bot_text);
             }
             _ => panic!("computer grant did not parse"),
         }
@@ -1543,8 +1568,8 @@ mod tests {
                         bot: shown_bot,
                     },
             } => {
-                assert_eq!(shown, computer);
-                assert_eq!(shown_bot, bot);
+                assert_eq!(shown, computer_text);
+                assert_eq!(shown_bot, bot_text);
             }
             _ => panic!("computer ungrant did not parse"),
         }
@@ -1768,7 +1793,7 @@ mod tests {
         else {
             panic!("expected a policy command");
         };
-        assert_eq!(named, computer);
+        assert_eq!(named, computer.to_string());
         assert_eq!(
             LocalExecutionPolicy::from(policy),
             LocalExecutionPolicy::AskEvery

@@ -271,6 +271,7 @@ command_specs! {
         // though it appends no event; repeating it with no newer outcome only
         // advances the reported time.
         CommandCall::DigestAck { .. } => Spec::write(),
+        CommandCall::StandingWorkCreate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),
         CommandCall::StandingWorkUpdate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),
         CommandCall::StandingWorkRemove { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),
         CommandCall::StandingWorkRun { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),

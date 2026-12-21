@@ -7,7 +7,10 @@ use clap::Subcommand;
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
-use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
+use neha::surface::{
+    BotComputer, BotCreate, BotPicture, BotResponseMode, BotSharing, BotUpdate, CommandCall,
+    ThinkingLevel,
+};
 use neha_record::state::BotView;
 use neha_space::commands::responses::{
     BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
@@ -15,6 +18,7 @@ use neha_space::commands::responses::{
     MemorySaveResult,
 };
 
+use super::resolve::{resolve_bot, resolve_computer, resolve_mcp, resolve_skill};
 use super::{parse_thinking, visible_text};
 use crate::client;
 use crate::client::Credential;
@@ -56,13 +60,14 @@ pub(super) enum BotCommand {
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
     },
-    /// Change your Bot's Model, thinking level, instructions, or description.
+    /// Change your Bot's Model, thinking level, instructions, description,
+    /// response mode, or picture.
     ///
     /// Space management belongs to your built-in Primary Bot, which cannot
     /// be changed.
     Set {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
         /// The Model the Bot uses.
         #[arg(long)]
         model: Option<Id>,
@@ -87,6 +92,12 @@ pub(super) enum BotCommand {
         /// Remove the Bot's description.
         #[arg(long)]
         clear_description: bool,
+        /// How the Bot answers in Groups: `mentions` (only when addressed) or `all`.
+        #[arg(long, value_name = "mentions|all", value_parser = parse_response_mode)]
+        response_mode: Option<BotResponseMode>,
+        /// Avatar picture spec (e.g. `gummy:amber`, `dice:blue:20`, `cat-coats:b1`, `cat-ears:a1:orange`, `grokbot:round:left:cyan`, `pixel-guild:c1:a`, or JSON).
+        #[arg(long, value_name = "SPEC", value_parser = parse_bot_picture)]
+        picture: Option<BotPicture>,
     },
     /// Show your built-in Primary Bot.
     Primary {
@@ -95,23 +106,23 @@ pub(super) enum BotCommand {
     },
     /// Move your Bot to another Computer you own.
     Move {
-        /// The Bot identifier.
-        bot: Id,
-        /// The Computer it should work on.
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The Computer it should work on (id or exact name).
         #[arg(long)]
-        computer: Id,
+        computer: String,
     },
     /// Rename your Bot.
     Rename {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
         /// Its new name.
         name: String,
     },
     /// Show your Bot's file access.
     Access {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
     },
     /// Grant your Bot write access to another folder on a fenced Local Computer.
     ///
@@ -119,6 +130,7 @@ pub(super) enum BotCommand {
     /// folder fence, so they ignore grants; the Bot works in its own folder
     /// inside the Computer's working directory, governed by the Computer's
     /// execution policy.
+    #[command(hide = true)]
     Grant {
         /// The Bot identifier.
         bot: Id,
@@ -134,6 +146,7 @@ pub(super) enum BotCommand {
     /// Take one granted folder away from your Bot on a fenced Local Computer.
     ///
     /// Current native Local Computers have no folder grants to take away.
+    #[command(hide = true)]
     Revoke {
         /// The Bot identifier.
         bot: Id,
@@ -151,6 +164,7 @@ pub(super) enum BotCommand {
     /// Current native Local Computers run as your machine user and have no
     /// folder fence, so full access changes nothing for them; use the
     /// Computer's execution policy instead.
+    #[command(hide = true)]
     FullAccess {
         /// The Bot identifier.
         bot: Id,
@@ -167,8 +181,8 @@ pub(super) enum BotCommand {
     },
     /// Let other Users of the Space use your Bot.
     Share {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
         /// Let every User of the Space use the Bot.
         #[arg(long)]
         everyone: bool,
@@ -179,8 +193,8 @@ pub(super) enum BotCommand {
     },
     /// Take your Bot back to its owner alone, or take named Users out of it.
     Unshare {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
         /// The User to take out of the named list; repeat the option to take
         /// more than one. Without it the Bot goes back to its owner alone.
         #[arg(long = "user", value_name = "USER")]
@@ -188,13 +202,16 @@ pub(super) enum BotCommand {
     },
     /// Show your Bot, its Chat, and its Computer.
     Show {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// Print the Bot details as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Delete your Bot after confirmation.
     Delete {
-        /// The Bot identifier.
-        bot: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
         /// Delete without asking for confirmation.
         #[arg(long)]
         yes: bool,
@@ -207,7 +224,11 @@ pub(super) enum BotCommand {
         command: Option<MemoryCommand>,
     },
     /// List your Bots.
-    List,
+    List {
+        /// Print the Bot list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Give your Bot a skill, or take one away.
     Skill {
         #[command(subcommand)]
@@ -224,17 +245,17 @@ pub(super) enum BotCommand {
 pub(super) enum BotSkillCommand {
     /// Give a Bot a skill.
     Enable {
-        /// The Bot identifier.
-        bot: Id,
-        /// The skill identifier.
-        skill: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The skill identifier or exact name.
+        skill: String,
     },
     /// Take a skill away from a Bot.
     Disable {
-        /// The Bot identifier.
-        bot: Id,
-        /// The skill identifier.
-        skill: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The skill identifier or exact name.
+        skill: String,
     },
 }
 
@@ -242,6 +263,7 @@ pub(super) enum BotSkillCommand {
 #[derive(Subcommand)]
 pub(super) enum BotPrimaryCommand {
     /// Retired: the Primary Bot is built in and cannot be changed.
+    #[command(hide = true)]
     Set {
         /// The Bot identifier.
         bot: Id,
@@ -252,17 +274,17 @@ pub(super) enum BotPrimaryCommand {
 pub(super) enum BotMcpCommand {
     /// Give a Bot the tools of an MCP server.
     Enable {
-        /// The Bot identifier.
-        bot: Id,
-        /// The MCP server identifier.
-        server: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The MCP server identifier or exact name.
+        server: String,
     },
     /// Take an MCP server's tools away from a Bot.
     Disable {
-        /// The Bot identifier.
-        bot: Id,
-        /// The MCP server identifier.
-        server: Id,
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The MCP server identifier or exact name.
+        server: String,
     },
 }
 
@@ -415,7 +437,10 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             clear_instructions,
             description,
             clear_description,
+            response_mode,
+            picture,
         } => {
+            let bot = resolve_bot(&credential, &bot).await?;
             set(
                 &credential,
                 SetBot {
@@ -428,14 +453,26 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     clear_instructions,
                     description,
                     clear_description,
+                    response_mode,
+                    picture,
                 },
             )
             .await?
         }
         BotCommand::Primary { command } => primary(&credential, command).await?,
-        BotCommand::Move { bot, computer } => move_bot(&credential, bot, computer).await?,
-        BotCommand::Rename { bot, name } => rename(&credential, bot, name).await?,
-        BotCommand::Access { bot } => access(&credential, bot).await?,
+        BotCommand::Move { bot, computer } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            let computer = resolve_computer(&credential, &computer).await?;
+            move_bot(&credential, bot, computer).await?
+        }
+        BotCommand::Rename { bot, name } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            rename(&credential, bot, name).await?
+        }
+        BotCommand::Access { bot } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            access(&credential, bot).await?
+        }
         BotCommand::Grant {
             bot,
             path,
@@ -458,12 +495,24 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             bot,
             everyone,
             users,
-        } => share(&credential, bot, everyone, users).await?,
-        BotCommand::Unshare { bot, users } => unshare(&credential, bot, users).await?,
-        BotCommand::Show { bot } => show(&credential, bot).await?,
-        BotCommand::Delete { bot, yes } => delete(&credential, bot, yes).await?,
+        } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            share(&credential, bot, everyone, users).await?
+        }
+        BotCommand::Unshare { bot, users } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            unshare(&credential, bot, users).await?
+        }
+        BotCommand::Show { bot, json } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            show(&credential, bot, json).await?
+        }
+        BotCommand::Delete { bot, yes } => {
+            let bot = resolve_bot(&credential, &bot).await?;
+            delete(&credential, bot, yes).await?
+        }
         BotCommand::Memory { bot, command } => memory(&credential, bot, command).await?,
-        BotCommand::List => list(&credential).await?,
+        BotCommand::List { json } => list(&credential, json).await?,
         BotCommand::Skill { command } => bot_skill(command).await?,
         BotCommand::Mcp { command } => bot_mcp(command).await?,
     }
@@ -531,6 +580,8 @@ struct SetBot {
     clear_instructions: bool,
     description: Option<String>,
     clear_description: bool,
+    response_mode: Option<BotResponseMode>,
+    picture: Option<BotPicture>,
 }
 
 /// Updates a Bot and prints what changed.
@@ -545,6 +596,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         clear_instructions,
         description,
         clear_description,
+        response_mode,
+        picture,
     } = arguments;
     if model.is_none()
         && thinking.is_none()
@@ -554,9 +607,11 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         && !clear_instructions
         && description.is_none()
         && !clear_description
+        && response_mode.is_none()
+        && picture.is_none()
     {
         bail!(
-            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, or --clear-description"
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, --clear-description, --response-mode, or --picture"
         );
     }
     if instructions.is_some() && clear_instructions {
@@ -576,6 +631,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
             reset_thinking,
             instructions,
             clear_instructions,
+            response_mode,
+            picture,
             ..access_update(bot)
         }),
     )
@@ -590,6 +647,17 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         Some(thinking) => println!("  thinking: {}", thinking.as_str()),
         None if reset_thinking => println!("  thinking: Space default"),
         None => {}
+    }
+    if response_mode.is_some() {
+        println!(
+            "  response mode: {}",
+            response_mode_label(result.bot.response_mode)
+        );
+    }
+    if picture.is_some()
+        && let Some(picture) = result.bot.picture
+    {
+        println!("  picture: {}", format_bot_picture(&picture));
     }
     if let Some(instructions) = result.bot.instructions.as_deref() {
         println!("  instructions: {instructions}");
@@ -834,9 +902,13 @@ async fn unshare(credential: &Credential, bot: Id, users: Vec<String>) -> Result
 }
 
 /// Shows a Bot: its Chat, Computer, access, sharing, and choices.
-async fn show(credential: &Credential, bot: Id) -> Result<()> {
+async fn show(credential: &Credential, bot: Id, json: bool) -> Result<()> {
     let result: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     let view = &result.bot.bot;
     println!("Bot {} ({})", view.id, visible_text(&view.name));
     // A User the Bot allows may have no Chat with it yet; the owner
@@ -892,6 +964,13 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     }
     if let Some(thinking) = view.thinking {
         println!("  thinking: {}", thinking.as_str());
+    }
+    println!(
+        "  response mode: {}",
+        response_mode_label(view.response_mode)
+    );
+    if let Some(picture) = view.picture {
+        println!("  picture: {}", format_bot_picture(&picture));
     }
     if let Some(description) = view.description.as_deref() {
         println!("  description: {}", visible_text(description));
@@ -1057,8 +1136,12 @@ async fn memory_target(
 }
 
 /// Lists the Bots the caller may use.
-async fn list(credential: &Credential) -> Result<()> {
+async fn list(credential: &Credential, json: bool) -> Result<()> {
     let bots: Vec<BotListEntry> = client::command_typed(credential, CommandCall::BotList).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&bots)?);
+        return Ok(());
+    }
     // A named sharing prints display names, which only the Space's
     // User list holds.
     let users = if bots.iter().any(|bot| named_sharing_access(&bot.bot.access)) {
@@ -1099,6 +1182,8 @@ async fn bot_skill(command: BotSkillCommand) -> Result<()> {
         BotSkillCommand::Enable { bot, skill } => (bot, skill, true),
         BotSkillCommand::Disable { bot, skill } => (bot, skill, false),
     };
+    let bot = resolve_bot(&credential, &bot).await?;
+    let skill = resolve_skill(&credential, &skill).await?;
     let call = if enabled {
         CommandCall::BotSkillEnable { bot, skill }
     } else {
@@ -1122,6 +1207,8 @@ async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
         BotMcpCommand::Enable { bot, server } => (bot, server, true),
         BotMcpCommand::Disable { bot, server } => (bot, server, false),
     };
+    let bot = resolve_bot(&credential, &bot).await?;
+    let server = resolve_mcp(&credential, &server).await?;
     let call = if enabled {
         CommandCall::BotMcpEnable { bot, server }
     } else {
@@ -1136,6 +1223,94 @@ async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Parses `--response-mode`: `mentions` or `all`.
+fn parse_response_mode(value: &str) -> Result<BotResponseMode> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "mentions" => Ok(BotResponseMode::Mentions),
+        "all" => Ok(BotResponseMode::All),
+        other => bail!("unknown response mode {other:?}; use `mentions` or `all`"),
+    }
+}
+
+fn response_mode_label(mode: BotResponseMode) -> &'static str {
+    match mode {
+        BotResponseMode::Mentions => "mentions",
+        BotResponseMode::All => "all",
+    }
+}
+
+/// Parses `--picture <SPEC>` from either JSON (`{"engine":...}`) or colon shorthand:
+/// - `gummy:<material>`
+/// - `dice:<colour>:<1..=20>`
+/// - `grokbot:<shape>:<gaze>:<colour>`
+/// - `cat-ears:<cat>:<colour>` (or `cat_ears:...`)
+/// - `cat-coats:<cat>` (or `cat_coats:...`)
+/// - `pixel-guild:<companion>:<a|b>` (or `pixel_guild:...`)
+pub(super) fn parse_bot_picture(raw: &str) -> Result<BotPicture> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let picture: BotPicture = serde_json::from_str(trimmed)
+            .with_context(|| format!("invalid --picture JSON {trimmed:?}"))?;
+        picture.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(picture);
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    let engine = parts
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let json_val = match (engine.as_str(), parts.as_slice()) {
+        ("gummy", [_, material]) => serde_json::json!({
+            "engine": "gummy",
+            "material": material.to_ascii_lowercase(),
+        }),
+        ("dice", [_, colour, value]) => {
+            let value = value
+                .parse::<u8>()
+                .with_context(|| format!("invalid dice value {value:?}; use 1 through 20"))?;
+            serde_json::json!({
+                "engine": "dice",
+                "colour": colour.to_ascii_lowercase(),
+                "value": value,
+            })
+        }
+        ("grokbot", [_, shape, gaze, colour]) => serde_json::json!({
+            "engine": "grokbot",
+            "shape": shape.to_ascii_lowercase(),
+            "gaze": gaze.to_ascii_lowercase(),
+            "colour": colour.to_ascii_lowercase(),
+        }),
+        ("cat-ears" | "cat_ears", [_, cat, colour]) => serde_json::json!({
+            "engine": "cat_ears",
+            "cat": cat.to_ascii_lowercase(),
+            "colour": colour.to_ascii_lowercase(),
+        }),
+        ("cat-coats" | "cat_coats", [_, cat]) => serde_json::json!({
+            "engine": "cat_coats",
+            "cat": cat.to_ascii_lowercase(),
+        }),
+        ("pixel-guild" | "pixel_guild", [_, companion, variant]) => serde_json::json!({
+            "engine": "pixel_guild",
+            "companion": companion.to_ascii_lowercase(),
+            "variant": variant.to_ascii_lowercase(),
+        }),
+        _ => bail!(
+            "invalid --picture {raw:?}; use gummy:<material>, dice:<colour>:<1-20>, \
+             grokbot:<shape>:<gaze>:<colour>, cat-ears:<cat>:<colour>, cat-coats:<cat>, \
+             pixel-guild:<companion>:<a|b>, or JSON"
+        ),
+    };
+    let picture: BotPicture = serde_json::from_value(json_val)
+        .with_context(|| format!("invalid --picture spec {raw:?}"))?;
+    picture.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(picture)
+}
+
+fn format_bot_picture(picture: &BotPicture) -> String {
+    serde_json::to_string(picture).unwrap_or_else(|_| format!("{picture:?}"))
 }
 
 /// Parses the value of `--computer`: `local`, `hosted`, `ssh`, or a Computer id.

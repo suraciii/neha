@@ -56,9 +56,16 @@ pub(super) enum PluginCommand {
     Show {
         /// The package identifier, or the source the package comes from.
         target: String,
+        /// Print the package details as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List the installed packages and what they brought.
-    List,
+    List {
+        /// Print the installed packages as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the configured package indexes and the packages they offer.
     ///
     /// The built-in official directory comes first when the Operator enabled
@@ -223,7 +230,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             );
             print_cleanup(result.cleanup.as_deref(), CleanupStyle::Detail);
         }
-        PluginCommand::Show { target } => {
+        PluginCommand::Show { target, json } => {
             // A target with a path shape is a source, so a directory whose name
             // is identifier-shaped can still be read with `./`.
             let is_source = target.contains(['/', '\\'])
@@ -238,11 +245,19 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                     .map_err(|_| anyhow::anyhow!("a package identifier"))?;
                 client::command_typed(&credential, CommandCall::PluginDetail { plugin }).await?
             };
-            print!("{}", package_report(&result));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                print!("{}", package_report(&result));
+            }
         }
-        PluginCommand::List => {
+        PluginCommand::List { json } => {
             let list: Vec<InstalledPackage> =
                 client::command_typed(&credential, CommandCall::PluginList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             for row in plugin_rows(&list) {
                 println!("{row}");
             }

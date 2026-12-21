@@ -2988,6 +2988,7 @@ dependencies = [
  "rand 0.10.5",
  "reqwest",
  "rpassword",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

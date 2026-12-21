@@ -728,21 +728,28 @@ On a Local deployment, export from the desktop app's Local Settings under
 security**) with the quiet **Export local data** button. The desktop app asks
 where to save the archive, proposes `neha-space-export.tar.gz`, streams the
 Space's own export route into a temporary file, and reports the chosen path. A
-browser or a Hosted Space shows no such button. The same export is available
-offline with:
+browser or a Hosted Space shows no such button. From the CLI, export a running
+Space online over HTTP or a stopped Local Space offline from disk:
 
 ```bash
-neha space export --to /path/neha-space-export.tar.gz \
+# Online export via GET /api/space/export (default)
+neha space export --to /path/neha-space-export.tar.gz
+
+# Offline export from a stopped Local Space on disk
+neha space export --offline --to /path/neha-space-export.tar.gz \
   [--space <space-id>] [--data <deployment-root>]
 ```
 
-`--data` defaults to `NEHA_HOME`. A Local deployment root holds `spaces/<id>/`
-for each Space; a single Space is chosen automatically, while several Spaces
-need `--space <id>`. A legacy single-Space root with `db/neha.sqlite3` directly
-under it also works. Stop the Space before running the CLI export; a running
-Space is refused with a clear message, while the desktop button and the
-Space's HTTP export use a read-only database snapshot beside the running
-Space. The CLI's stopped-Space check runs before the snapshot; if a Space
+Online mode is the default even when `NEHA_HOME` is set in the environment.
+Pass `--offline` (which defaults `--data` to `NEHA_HOME`) or `--data <dir>` to
+read a stopped Local Space directly from disk. A Local deployment root holds
+`spaces/<id>/` for each Space; a single Space is chosen automatically, while
+several Spaces need `--space <id>`. A legacy single-Space root with
+`db/neha.sqlite3` directly under it also works. Stop the Space before running
+an offline CLI export; a running Space is refused with a clear message, while
+online export (`neha space export --to ...`, the desktop button, and the
+Space's HTTP export) uses a read-only database snapshot beside the running
+Space. The offline stopped-Space check runs before the snapshot; if a Space
 starts between that check and the read, the snapshot still reads one
 consistent point in time, so the race cannot corrupt the archive.
 

@@ -16,12 +16,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        124,
-        "every other command is a write, including Labs toggles, the digest watermark, Library pins, and the owner's Computer MCP configuration save"
+        125,
+        "every other command is a write, including Labs toggles, Standing Work creation, the digest watermark, Library pins, and the owner's Computer MCP configuration save"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        197,
+        198,
         "CommandCall's variant count"
     );
 }

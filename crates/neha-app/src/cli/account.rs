@@ -13,14 +13,21 @@ use neha_record::state::UserView;
 use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
 
+use crate::cli::resolve::confirm_destructive;
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
-use crate::host::{self, HostCredential, LinkedIdentity};
+use crate::host::{
+    self, HostCredential, InvitationLanding, InvitationLandingKind, LinkedIdentity, PasskeyView,
+};
 
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
     /// List the Space's Users and their roles.
-    List,
+    List {
+        /// Print the User list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Change a User's role; only the Space Owner may.
     Role {
         /// The User's display name, or their identifier with --id.
@@ -56,24 +63,37 @@ pub(super) enum UserCommand {
 #[derive(Subcommand)]
 pub(super) enum SessionCommand {
     /// List the clients signed in as you.
-    List,
+    List {
+        /// Print the session list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// End one of your sessions.
     Revoke {
         /// The session identifier from `neha session list`.
         session: String,
     },
+    /// End every other client session except this one.
+    #[command(visible_alias = "revoke-other")]
+    RevokeOthers,
 }
 
 #[derive(Subcommand)]
 pub(super) enum InvitationCommand {
-    /// Make an invitation link; the link appears once.
+    /// Make an invitation link (or direct email invite); a link appears once.
     Create {
         /// A short label naming who the invitation is for, shown by `list`.
-        #[arg(long = "for")]
+        #[arg(long = "for", visible_alias = "label")]
         r#for: Option<String>,
         /// Send a one-Account invitation to this email address (Hosted deployments only).
-        #[arg(long, value_name = "EMAIL")]
+        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group"])]
         to: Option<String>,
+        /// Land the new Member on this Board, which you manage.
+        #[arg(long, value_name = "ID", conflicts_with = "group")]
+        board: Option<Id>,
+        /// Land the new Member on this Group, which you manage.
+        #[arg(long, value_name = "ID")]
+        group: Option<Id>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
         /// A direct invitation admits one Account, so it takes no `--max-uses`.
         #[arg(long, default_value_t = 1, conflicts_with = "to")]
@@ -83,7 +103,11 @@ pub(super) enum InvitationCommand {
         json: bool,
     },
     /// List the Space's invitations and their usage counts.
-    List,
+    List {
+        /// Print the invitation list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Revoke a pending invitation.
     Revoke {
         /// The invitation identifier.
@@ -144,6 +168,12 @@ pub(super) enum DeviceCommand {
         /// it in shell history.
         code: Option<String>,
     },
+    /// Decline a pending terminal or browser device sign-in request.
+    Deny {
+        /// The code the CLI showed; omit it to type the code without leaving
+        /// it in shell history.
+        code: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -192,6 +222,36 @@ pub(super) enum AccountCommand {
     Identities {
         #[command(subcommand)]
         command: IdentitiesCommand,
+    },
+    /// Manage the Passkeys registered on this Account.
+    Passkeys {
+        #[command(subcommand)]
+        command: PasskeysCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum PasskeysCommand {
+    /// List the Passkeys registered on this Account.
+    List {
+        /// Print the deployment's JSON answer instead of lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rename one registered Passkey.
+    Rename {
+        /// The Passkey identifier from `neha account passkeys list`.
+        passkey: String,
+        /// Its new display name.
+        name: String,
+    },
+    /// Remove one registered Passkey from this Account.
+    Remove {
+        /// The Passkey identifier from `neha account passkeys list`.
+        passkey: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -509,17 +569,18 @@ fn account_taken(error: &anyhow::Error) -> bool {
         .is_some_and(|refusal| refusal.is_account_exists() || refusal.is_username_taken())
 }
 
-/// Signs in to a Deployment root with a password or a device code.
+/// Signs in to a Deployment root with a password, email code, or device code.
 pub(super) async fn login(
     name: Option<String>,
     url: Option<String>,
     password: bool,
     device_code: bool,
+    email_code: bool,
     code: Option<String>,
 ) -> Result<()> {
     let _ = password;
     if device_code && name.is_some() {
-        bail!("--name signs in with a password; leave it out with --device-code");
+        bail!("--name signs in with a password or email code; leave it out with --device-code");
     }
     let server = match url {
         Some(server) => computer_runtime::normalized_any_space_url(&server)?,
@@ -532,6 +593,46 @@ pub(super) async fn login(
     let config = host::config(&server).await?;
     if device_code {
         return login_with_device_code(&server, &config).await;
+    }
+    if email_code {
+        let email = match name {
+            Some(email) => email.trim().to_owned(),
+            None => read_secret_input("Email: ", "NEHA_EMAIL", None, "email address")?
+                .trim()
+                .to_owned(),
+        };
+        if email.is_empty() {
+            bail!("an email address is required");
+        }
+        host::request_email_otp(&server, &email).await?;
+        println!(
+            "Sent a one-time sign-in code to {}.",
+            crate::cli::escape_text(&email)
+        );
+        let otp = read_secret_input(
+            "Email code: ",
+            "NEHA_EMAIL_CODE",
+            None,
+            "email sign-in code",
+        )?;
+        let credential = match host::verify_email_otp(&server, &email, &otp, None).await? {
+            host::LoginOutcome::SignedIn(credential) => credential,
+            host::LoginOutcome::Authenticator { challenge } => {
+                let totp = match code {
+                    Some(code) => code,
+                    None => read_secret_input(
+                        "Enter the six-digit code from the Authenticator: ",
+                        "NEHA_AUTHENTICATOR_CODE",
+                        None,
+                        "Authenticator code",
+                    )?,
+                };
+                host::login_totp(&server, &challenge, &totp).await?
+            }
+        };
+        finish_sign_in(credential, &config, None, None).await?;
+        print_credential_isolation_notice();
+        return Ok(());
     }
     if !config.password_login {
         bail!(
@@ -823,6 +924,61 @@ async fn wait_for_device_approval(
     }
 }
 
+/// Registers a new Account on a Deployment with open registration.
+pub(super) async fn signup(
+    url: String,
+    email: Option<String>,
+    username: Option<String>,
+    name: Option<String>,
+    code: Option<String>,
+) -> Result<()> {
+    let server = computer_runtime::normalized_any_space_url(&url)?;
+    let config = host::config(&server).await?;
+    let (email, username) = if config.require_email {
+        let email = match email {
+            Some(email) => email.trim().to_owned(),
+            None => read_secret_input("Email: ", "NEHA_EMAIL", None, "email address")?
+                .trim()
+                .to_owned(),
+        };
+        if email.is_empty() {
+            bail!("an email address is required");
+        }
+        (Some(email), username)
+    } else {
+        let username = match username {
+            Some(u) => u.trim().to_owned(),
+            None => read_secret_input("Username: ", "NEHA_USERNAME", None, "username")?
+                .trim()
+                .to_owned(),
+        };
+        if username.is_empty() {
+            bail!("a username is required");
+        }
+        (email, Some(username))
+    };
+    let display_name = name.or_else(|| {
+        email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .map(str::to_owned)
+            .or_else(|| username.clone())
+    });
+    let password = read_password()?;
+    let credential = host::register_open(
+        &server,
+        email.as_deref(),
+        username.as_deref(),
+        display_name.as_deref(),
+        &password,
+        code.as_deref(),
+    )
+    .await?;
+    finish_sign_in(credential, &config, None, None).await?;
+    print_credential_isolation_notice();
+    Ok(())
+}
+
 /// Prints the live Account and, when selected, the live Space Membership.
 pub(super) async fn whoami() -> Result<()> {
     let mut credential = HostCredential::load()?;
@@ -942,8 +1098,12 @@ fn print_users(users: &[UserView]) {
 pub(super) async fn user(command: UserCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        UserCommand::List => {
+        UserCommand::List { json } => {
             let members = host::space_members(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&members)?);
+                return Ok(());
+            }
             for member in members {
                 println!(
                     "{:<7} {}  {}",
@@ -1011,10 +1171,10 @@ pub(super) async fn user(command: UserCommand) -> Result<()> {
                 "Their access and sessions in this Space have ended; their Account and other Spaces are unchanged."
             );
             if cleanup_pending {
-                println!("成员已移除，清理将在后台完成");
+                println!("Member removed; resource cleanup will complete in the background.");
             } else {
                 println!(
-                    "Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+                    "Their Bots, Automations, Vault entries, personal MCP credentials, and Computers were cleaned up."
                 );
                 println!("Groups chose in-Group successors.");
                 println!(
@@ -1040,7 +1200,7 @@ fn confirm_member_remove(
     )?;
     writeln!(
         output,
-        "Their access and sessions in this Space end immediately. Their Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+        "Their access and sessions in this Space end immediately. Their Bots, Automations, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
     )?;
     writeln!(
         output,
@@ -1066,7 +1226,14 @@ fn confirm_member_remove(
 pub(super) async fn session(command: SessionCommand) -> Result<()> {
     let credential = HostCredential::load()?;
     match command {
-        SessionCommand::List => print_sessions(&host::sessions(&credential).await?),
+        SessionCommand::List { json } => {
+            let sessions = host::sessions(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else {
+                print_sessions(&sessions);
+            }
+        }
         SessionCommand::Revoke { session } => {
             let session = session
                 .trim()
@@ -1074,6 +1241,10 @@ pub(super) async fn session(command: SessionCommand) -> Result<()> {
                 .context("that is not a session identifier")?;
             host::revoke_session(&credential, &session.to_string()).await?;
             println!("Signed that client out.");
+        }
+        SessionCommand::RevokeOthers => {
+            host::revoke_other_sessions(&credential).await?;
+            println!("Signed out all other clients; this session remains active.");
         }
     }
     Ok(())
@@ -1163,7 +1334,59 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
 pub(super) async fn account(command: AccountCommand) -> Result<()> {
     match command {
         AccountCommand::Identities { command } => identities(command).await,
+        AccountCommand::Passkeys { command } => passkeys(command).await,
     }
+}
+
+async fn passkeys(command: PasskeysCommand) -> Result<()> {
+    let credential = HostCredential::load()?;
+    match command {
+        PasskeysCommand::List { json } => {
+            let items: Vec<PasskeyView> = host::passkeys(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
+            if items.is_empty() {
+                println!("No passkeys registered on this Account.");
+                return Ok(());
+            }
+            for item in &items {
+                let name = item.name.as_deref().unwrap_or("(unnamed)");
+                println!(
+                    "{}{}  {}  added {}  sessions={}",
+                    if item.current_session { "* " } else { "  " },
+                    crate::cli::escape_text(&item.id),
+                    crate::cli::escape_text(name),
+                    instant(Some(item.created_at)),
+                    item.session_count
+                );
+            }
+        }
+        PasskeysCommand::Rename { passkey, name } => {
+            host::rename_passkey(&credential, passkey.trim(), &name).await?;
+            println!(
+                "Renamed passkey {} to {}.",
+                crate::cli::escape_text(passkey.trim()),
+                crate::cli::escape_text(&name)
+            );
+        }
+        PasskeysCommand::Remove { passkey, yes } => {
+            confirm_destructive(
+                yes,
+                &format!(
+                    "Remove passkey {}?",
+                    crate::cli::escape_text(passkey.trim())
+                ),
+            )?;
+            host::remove_passkey(&credential, passkey.trim()).await?;
+            println!(
+                "Removed passkey {}.",
+                crate::cli::escape_text(passkey.trim())
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn identities(command: IdentitiesCommand) -> Result<()> {
@@ -1493,67 +1716,115 @@ struct AcceptedSpaceInvitationAnswer<'a> {
     url: String,
 }
 
+/// Shared authoritative handler for `neha invitation create` and `neha space invite`.
+pub(super) async fn create_space_invitation_cmd(
+    label: Option<&str>,
+    to: Option<&str>,
+    board: Option<Id>,
+    group: Option<Id>,
+    max_uses: u32,
+    json: bool,
+) -> Result<()> {
+    if to.is_some_and(|to| to.trim().is_empty()) {
+        bail!("--to needs an email address");
+    }
+    if to.is_some() && max_uses != 1 {
+        bail!("a direct invitation admits one Account; leave out --max-uses");
+    }
+    let landing = board
+        .map(|id| InvitationLanding {
+            kind: InvitationLandingKind::Board,
+            id,
+        })
+        .or(group.map(|id| InvitationLanding {
+            kind: InvitationLandingKind::Group,
+            id,
+        }));
+    let label = label.map(str::trim).filter(|label| !label.is_empty());
+    if let Some(label) = label
+        && label.chars().count() > 64
+    {
+        bail!("--label is at most 64 characters");
+    }
+    let credential = Credential::load()?;
+    let (url, invitation) =
+        host::create_space_invitation(&credential, label, max_uses, to, landing)
+            .await
+            .map_err(|error| create_invitation_refusal(error, landing.is_some()))?;
+    if json {
+        let answer = CreatedSpaceInvitationAnswer {
+            url: url.as_deref(),
+            invitation: &invitation,
+        };
+        println!("{}", serde_json::to_string_pretty(&answer)?);
+        return Ok(());
+    }
+    if let Some(url) = url {
+        println!("Invitation: {url}");
+    } else if let Some(to) = to {
+        println!("Invitation sent to {}", crate::cli::escape_text(to));
+    } else {
+        println!("The invitation already exists; its one-time link is not available again.");
+    }
+    if let Some(landing) = landing {
+        let kind = match landing.kind {
+            InvitationLandingKind::Board => "Board",
+            InvitationLandingKind::Group => "Group",
+        };
+        println!("Landing: {kind} {}", landing.id);
+    }
+    println!("Expires: {}", instant(Some(invitation.expires_at)));
+    let lands = match landing.map(|landing| landing.kind) {
+        Some(InvitationLandingKind::Board) => " and lands on that Board",
+        Some(InvitationLandingKind::Group) => " and lands on that Group",
+        None => "",
+    };
+    if to.is_some() {
+        println!("The invitation admits one Account as a Member{lands} when they sign in.");
+    } else {
+        match invitation.max_uses {
+            0 => println!(
+                "The link admits multiple Accounts as a Member{lands} until revoked or expired and is shown only once."
+            ),
+            1 => println!("The link admits one Account as a Member{lands} and is shown only once."),
+            max => {
+                println!(
+                    "The link admits up to {max} Accounts as a Member{lands} and is shown only once."
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
     match command {
         InvitationCommand::Create {
             r#for,
             to,
+            board,
+            group,
             max_uses,
             json,
         } => {
-            if to.as_deref().is_some_and(|to| to.trim().is_empty()) {
-                bail!("--to needs an email address");
-            }
-            if to.is_some() && max_uses != 1 {
-                bail!("a direct invitation admits one Account; leave out --max-uses");
-            }
-            let credential = Credential::load()?;
-            let label = r#for
-                .as_deref()
-                .map(str::trim)
-                .filter(|label| !label.is_empty());
-            let (url, invitation) =
-                host::create_space_invitation(&credential, label, max_uses, to.as_deref(), None)
-                    .await
-                    .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
-            if json {
-                let answer = CreatedSpaceInvitationAnswer {
-                    url: url.as_deref(),
-                    invitation: &invitation,
-                };
-                println!("{}", serde_json::to_string_pretty(&answer)?);
-                return Ok(());
-            }
-            if let Some(url) = url {
-                println!("Invitation: {url}");
-            } else if let Some(to) = to.as_deref() {
-                println!("Invitation sent to {}", crate::cli::escape_text(to));
-            } else {
-                println!(
-                    "The invitation already exists; its one-time link is not available again."
-                );
-            }
-            println!("Expires: {}", instant(Some(invitation.expires_at)));
-            if to.is_some() {
-                println!("The invitation admits one Account as a Member when they sign in.");
-            } else {
-                match invitation.max_uses {
-                    0 => println!(
-                        "The link admits multiple Accounts as Members until revoked or expired and is shown only once."
-                    ),
-                    1 => {
-                        println!("The link admits one Account as a Member and is shown only once.")
-                    }
-                    max => println!(
-                        "The link admits up to {max} Accounts as Members and is shown only once."
-                    ),
-                }
-            }
+            create_space_invitation_cmd(
+                r#for.as_deref(),
+                to.as_deref(),
+                board,
+                group,
+                max_uses,
+                json,
+            )
+            .await?;
         }
-        InvitationCommand::List => {
+        InvitationCommand::List { json } => {
             let credential = Credential::load()?;
             let invitations: Vec<SpaceDirectoryInvitation> =
                 host::space_invitations(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&invitations)?);
+                return Ok(());
+            }
             if invitations.is_empty() {
                 println!("No invitations yet.");
             } else {
@@ -1732,6 +2003,23 @@ impl InvitationList {
 }
 
 /// Adds a recovery hint to a refusal from an invitation command.
+fn create_invitation_refusal(error: anyhow::Error, has_landing: bool) -> anyhow::Error {
+    if has_landing && let Some(refusal) = error.downcast_ref::<host::HostRefusal>() {
+        match refusal.status() {
+            reqwest::StatusCode::NOT_FOUND => {
+                return error.context(
+                    "the Space answers not found when --board or --group names nothing you can read here, when your Account is not this Space's Owner or Admin, or when this Space has no invitation directory (run `neha whoami` for your role and `neha board list` or `neha group list` for identifiers)",
+                );
+            }
+            reqwest::StatusCode::FORBIDDEN => {
+                return error.context("the Board or Group must be one you manage in this Space");
+            }
+            _ => {}
+        }
+    }
+    invitation_refusal(error, InvitationList::Sent)
+}
+
 fn invitation_refusal(error: anyhow::Error, list: InvitationList) -> anyhow::Error {
     let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
         return error;
@@ -1839,35 +2127,46 @@ pub(super) async fn authenticator(command: AuthenticatorCommand) -> Result<()> {
 }
 
 pub(super) async fn device_command(command: DeviceCommand) -> Result<()> {
-    let DeviceCommand::Approve { code } = command;
     let credential = HostCredential::load()?;
-    let code = match code {
-        Some(code) => code,
-        None => {
-            print!("Enter the code the CLI showed: ");
-            std::io::stdout()
-                .flush()
-                .context("cannot write the prompt")?;
-            let mut line = String::new();
-            std::io::stdin()
-                .lock()
-                .read_line(&mut line)
-                .context("cannot read the code")?;
-            line.trim().to_owned()
+    let read_code = |code: Option<String>| -> Result<String> {
+        match code {
+            Some(code) => Ok(code),
+            None => {
+                print!("Enter the code the CLI showed: ");
+                std::io::stdout()
+                    .flush()
+                    .context("cannot write the prompt")?;
+                let mut line = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_line(&mut line)
+                    .context("cannot read the code")?;
+                Ok(line.trim().to_owned())
+            }
         }
     };
-    println!(
-        "This approves a terminal to act as {} on {}.",
-        credential.account.display_name, credential.url
-    );
-    println!(
-        "Only approve a terminal you just started. Its session lasts until it signs out; closing the terminal does not end it."
-    );
-    let result: DeviceApprovalResponse = host::approve_device(&credential, &code).await?;
-    println!(
-        "Approved a sign-in for {} on {}.",
-        result.account.display_name, credential.url
-    );
+    match command {
+        DeviceCommand::Approve { code } => {
+            let code = read_code(code)?;
+            println!(
+                "This approves a terminal to act as {} on {}.",
+                credential.account.display_name, credential.url
+            );
+            println!(
+                "Only approve a terminal you just started. Its session lasts until it signs out; closing the terminal does not end it."
+            );
+            let result: DeviceApprovalResponse = host::approve_device(&credential, &code).await?;
+            println!(
+                "Approved a sign-in for {} on {}.",
+                result.account.display_name, credential.url
+            );
+        }
+        DeviceCommand::Deny { code } => {
+            let code = read_code(code)?;
+            host::deny_device(&credential, &code).await?;
+            println!("Denied device sign-in request on {}.", credential.url);
+        }
+    }
     Ok(())
 }
 

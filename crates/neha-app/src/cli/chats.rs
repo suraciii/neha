@@ -25,13 +25,18 @@ use neha_space::commands::responses::{
     GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
 };
 
+use super::resolve::confirm_destructive;
 use super::{Follow, escape_text, follow_run, waiting_advice, waiting_question_advice};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum ChatCommand {
     /// List your Chats.
-    List,
+    List {
+        /// Print the Chat list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Send a Message, with an optional File, and wait for the Bot's reply.
     #[command(group(
         ArgGroup::new("payload")
@@ -341,11 +346,18 @@ pub(super) enum GroupCommand {
         clear_description: bool,
     },
     /// List your Groups.
-    List,
+    List {
+        /// Print the Group list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show a Group's owner and members.
     Show {
         /// The Group identifier.
         group: Id,
+        /// Print the Group as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Change a Bot's Group behavior.
     Bot {
@@ -361,6 +373,9 @@ pub(super) enum GroupCommand {
     Delete {
         /// The Group identifier.
         group: Id,
+        /// Delete without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Add or remove one Group member.
     Member {
@@ -409,9 +424,16 @@ pub(super) enum GroupCanvasCommand {
     Write {
         /// The Group identifier.
         group: Id,
-        /// The Markdown file to save.
-        #[arg(long)]
-        file: std::path::PathBuf,
+        /// The Markdown file to save, when not named with --file.
+        #[arg(
+            required_unless_present = "named",
+            conflicts_with = "named",
+            value_name = "FILE"
+        )]
+        file: Option<std::path::PathBuf>,
+        /// The Markdown file to save instead of the positional path.
+        #[arg(long = "file", value_name = "PATH")]
+        named: Option<std::path::PathBuf>,
         /// The revision you read; defaults to the current one.
         #[arg(long)]
         expected_revision: Option<u64>,
@@ -556,9 +578,13 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     }
     let credential = Credential::load()?;
     match command {
-        ChatCommand::List => {
+        ChatCommand::List { json } => {
             let result: Vec<ChatListEntry> =
                 client::command_typed(&credential, CommandCall::ChatList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             for chat in &result {
                 println!("{}", chat_list_row(chat));
             }
@@ -1119,9 +1145,13 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             .await?;
             println!("Updated Group {}.", result.group);
         }
-        GroupCommand::List => {
+        GroupCommand::List { json } => {
             let result: Vec<GroupView> =
                 client::command_typed(&credential, CommandCall::GroupList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             for group in &result {
                 println!(
                     "{}  {}  owner {}{}",
@@ -1138,9 +1168,13 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 );
             }
         }
-        GroupCommand::Show { group } => {
+        GroupCommand::Show { group, json } => {
             let result: GroupView =
                 client::command_typed(&credential, CommandCall::GroupShow { group }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             println!("Group {}: {}", result.id, escape_text(&result.name));
             println!("  owner {}", result.owner);
             if let Some(description) = &result.description {
@@ -1216,7 +1250,8 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::GroupLeave { group }).await?;
             println!("Left Group {group}.");
         }
-        GroupCommand::Delete { group } => {
+        GroupCommand::Delete { group, yes } => {
+            confirm_destructive(yes, &format!("Delete Group {group}?"))?;
             let _: GroupDeleteResult =
                 client::command_typed(&credential, CommandCall::GroupDelete { group }).await?;
             println!("Deleted Group {group}.");
@@ -1384,8 +1419,12 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             GroupCanvasCommand::Write {
                 group,
                 file,
+                named,
                 expected_revision,
             } => {
+                let file = file.or(named).context(
+                    "a Canvas write needs a Markdown file: --file <path> or one positional path",
+                )?;
                 let content = std::fs::read_to_string(&file)
                     .with_context(|| format!("cannot read {}", file.display()))?;
                 let expected_revision = match expected_revision {

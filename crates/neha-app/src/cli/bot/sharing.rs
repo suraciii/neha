@@ -196,7 +196,7 @@ mod tests {
                         users,
                     },
             } => {
-                assert_eq!(shown, bot);
+                assert_eq!(shown, bot_text);
                 assert!(everyone);
                 assert!(users.is_empty());
             }
@@ -219,7 +219,7 @@ mod tests {
                         users,
                     },
             } => {
-                assert_eq!(shown, bot);
+                assert_eq!(shown, bot_text);
                 assert!(!everyone);
                 assert_eq!(users, ["Ada", "Eve"]);
             }
@@ -229,7 +229,7 @@ mod tests {
             Top::Bot {
                 command: BotCommand::Unshare { bot: shown, users },
             } => {
-                assert_eq!(shown, bot);
+                assert_eq!(shown, bot_text);
                 assert_eq!(users, ["Ada"]);
             }
             _ => panic!("bot unshare did not parse"),

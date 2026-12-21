@@ -213,7 +213,8 @@ A Space can be exported from a Local deployment and imported as a new Space on
 another deployment. On the desktop app, open Local Settings → **Devices &
 security** (or **Account & security** when the Local Space has other Members)
 and choose **Export local data**; the archive is saved where you choose. From
-the CLI, stop the Space and run `neha space export --to <archive.tar.gz>`
+the CLI, run `neha space export --to <archive.tar.gz>` against a running Space,
+or stop a Local Space and run `neha space export --offline --to <archive.tar.gz>`
 (see [Host many Spaces on one deployment](multi-space.md#exporting-and-importing-a-space)).
 An Operator imports the archive with
 `neha operator space import <archive.tar.gz> --owner <account>`.

@@ -316,6 +316,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "user_primary_bot_set",
   "presence_report",
   "standing_work_list",
+  "standing_work_create",
   "standing_work_update",
   "standing_work_remove",
   "standing_work_run",

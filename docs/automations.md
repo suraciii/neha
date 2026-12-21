@@ -89,26 +89,43 @@ An Admin can pause all Automations from the Automations page, with **Pause all A
 
 ## Use the CLI
 
-List Automations, optionally narrowed to one Bot. `neha automation` is the command; `neha standing-work` stays an alias for older scripts, and the printed lines keep the record's term, Standing Work:
+List Automations, optionally narrowed to one Bot. `neha automation` is the canonical command (`neha standing-work` stays an alias for older scripts). Add `--json` on `list`, `show`, `create`, or `update` for machine-readable output:
 
 ```bash
-target/debug/neha automation list
-target/debug/neha automation list --bot "$BOT_ID"
+neha automation list
+neha automation list --bot "$BOT_ID" --json
 ```
 
-Show one Automation and its recent Firings, then manage it by id:
+Create an Automation directly from the CLI with a schedule (`--at`, `--every`, `--daily`, `--weekly`, `--monthly`, `--workdays`) or Watcher (`--watch` with optional `--watch-every`):
+
+```bash
+neha automation create \
+  --bot "$BOT_ID" \
+  --name "Daily brief" \
+  --daily 09:00 \
+  --time-zone Asia/Shanghai \
+  --prompt "Summarize overnight updates."
+
+neha automation create \
+  --bot "$BOT_ID" \
+  --name "Git watch" \
+  --watch "git status --porcelain" \
+  --watch-every 15m \
+  --prompt "Report changed files."
+```
+
+Show one Automation and its recent Firings, then update or manage it by id:
 
 ```bash
 AUTOMATION_ID="<the Automation's id>"
-target/debug/neha automation show "$AUTOMATION_ID"
-target/debug/neha automation pause "$AUTOMATION_ID"
-target/debug/neha automation resume "$AUTOMATION_ID"
-target/debug/neha automation run "$AUTOMATION_ID"
-target/debug/neha automation delete "$AUTOMATION_ID"
-target/debug/neha automation update "$AUTOMATION_ID" --workdays CN:07:30
+neha automation show "$AUTOMATION_ID"
+neha automation update "$AUTOMATION_ID" --name "Weekday brief" --workdays CN:07:30
+neha automation update "$AUTOMATION_ID" --weekly mon,wed,fri:09:00 --prompt "Check progress."
+neha automation pause "$AUTOMATION_ID"
+neha automation resume "$AUTOMATION_ID"
+neha automation run "$AUTOMATION_ID"
+neha automation delete "$AUTOMATION_ID"
 ```
-
-The CLI has no create command and no direct edit for other triggers. Ask the Bot in a Chat or Group.
 
 ## Not included
 

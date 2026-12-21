@@ -189,7 +189,11 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route(
             "/api/host/admin/providers/{id}",
-            delete(admin_delete_deployment_provider),
+            patch(admin_update_deployment_provider).delete(admin_delete_deployment_provider),
+        )
+        .route(
+            "/api/host/admin/providers/{id}/test",
+            post(admin_test_deployment_provider),
         )
         .route("/api/host/admin/models", get(admin_list_deployment_models))
         .route(
@@ -1081,16 +1085,16 @@ async fn verify_invitation(
 pub use neha_host_api::routes::{
     AcceptInvitationResponse, AcceptReceivedSpaceInvitationRequest, AdminAccountView,
     AdminAccountsResponse, AdminCatalogResponse, AdminModelUpdatedResponse, AdminModelsResponse,
-    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
-    AdminSpaceView, AdminSpacesResponse, AdminSystemView, AuthenticatorSetup,
-    BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart, BrowserConnectStarted,
-    ConnectPairResponse, ConnectPairState, ConsoleAccountCapability, ConsoleAdminCapabilities,
-    ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability,
-    CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse,
-    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
-    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
-    SpacesResponse, UrlResponse,
+    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProviderUpdatedResponse,
+    AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse, AdminSystemView,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, ConsoleAccountCapability,
+    ConsoleAdminCapabilities, ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection,
+    ConsoleSpacesCapability, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse,
+    InvitationsResponse, LinkedIdentityResponse, LinkedIdentityView, MailTestResponse,
+    ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse, SessionView,
+    SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub fn account_json(account: &HostAccount) -> Value {
@@ -2765,6 +2769,39 @@ async fn admin_preview_deployment_provider_models(
         .admin_preview_deployment_models(&authed.account, request)
         .await?;
     Ok(Json(AdminPreviewModelsResponse { models }))
+}
+
+async fn admin_update_deployment_provider(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(patch): Json<super::AdminUpdateProviderRequest>,
+) -> Result<Json<AdminProviderUpdatedResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Provider"))?;
+    let provider = hosting
+        .admin_update_deployment_provider(&authed.account, id, patch)
+        .await?;
+    Ok(Json(AdminProviderUpdatedResponse { provider }))
+}
+
+async fn admin_test_deployment_provider(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<super::AdminProviderTestResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Provider"))?;
+    let result = hosting
+        .admin_test_deployment_provider(&authed.account, id)
+        .await?;
+    Ok(Json(result))
 }
 
 async fn admin_delete_deployment_provider(

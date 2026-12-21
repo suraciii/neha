@@ -3,13 +3,87 @@
 use std::io::Write;
 
 use anyhow::Result;
+use clap::Subcommand;
+use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
-use neha_space::commands::responses::{AttentionItem, AttentionKind, AttentionListResult};
+use neha_space::commands::responses::{
+    AttentionItem, AttentionKind, AttentionListResult, DigestAckResult, DigestSnapshotResult,
+};
 
 use super::approvals::remaining_minutes;
 use super::escape_text;
 use crate::client::{self, Credential};
+
+#[derive(Subcommand)]
+pub(super) enum DigestCommand {
+    /// Show the current attention & recent outcomes digest.
+    Show {
+        /// Preferred language for generated summaries: `en` or `zh`.
+        #[arg(long, value_parser = ["en", "zh"])]
+        locale: Option<String>,
+        /// Print the digest snapshot as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark recent Board Task outcomes in the digest as seen.
+    Ack {
+        /// Advance the watermark up to this sequence number (defaults to current end).
+        #[arg(long, value_name = "SEQ")]
+        up_to_seq: Option<i64>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Shows or acknowledges the caller's digest.
+pub(super) async fn digest(command: Option<DigestCommand>) -> Result<()> {
+    let credential = Credential::load()?;
+    match command.unwrap_or(DigestCommand::Show {
+        locale: None,
+        json: false,
+    }) {
+        DigestCommand::Show { locale, json } => {
+            let result: DigestSnapshotResult =
+                client::command_typed(&credential, CommandCall::DigestSnapshot { locale }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
+            write_digest(&mut std::io::stdout().lock(), &result)?;
+        }
+        DigestCommand::Ack { up_to_seq, json } => {
+            let seq = up_to_seq
+                .map(|raw| {
+                    Seq::from_i64(raw)
+                        .ok_or_else(|| anyhow::anyhow!("--up-to-seq must be a positive sequence"))
+                })
+                .transpose()?;
+            let result: DigestAckResult =
+                client::command_typed(&credential, CommandCall::DigestAck { up_to_seq: seq })
+                    .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Acknowledged digest at {}.", result.seen_at);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_digest(out: &mut impl Write, result: &DigestSnapshotResult) -> Result<()> {
+    writeln!(
+        out,
+        "Backlog: {} ({} waiting, {} unread outcomes)",
+        result.backlog, result.waiting, result.unread_outcomes
+    )?;
+    if let Some(summary) = result.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        writeln!(out, "Summary: {}", escape_text(summary))?;
+    }
+    Ok(())
+}
 
 /// Lists every request that waits for the caller across Chats and Groups.
 ///

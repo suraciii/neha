@@ -14,7 +14,8 @@ use neha::usage::{
 use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 use serde_json::{Value, json};
 
-use crate::cli::providers::{parse_protocol, provider_key};
+use crate::cli::providers::{parse_protocol, provider_key, read_provider_key};
+use crate::cli::resolve::confirm_destructive;
 use crate::cli::usage::UsageKind;
 use crate::cli::{compute_usage_text, escape_text, format_compute_price, format_duration};
 use crate::host::{
@@ -24,15 +25,35 @@ use crate::host::{
 
 #[derive(Subcommand)]
 pub(super) enum OperatorCommand {
+    /// Show the Deployment's read-only system configuration snapshot.
+    System {
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List catalog vendors available for Deployment hosted Providers.
+    Catalog {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// List every deployment Account.
-    Accounts,
+    Accounts {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Disable or restore a deployment Account.
     Account {
         #[command(subcommand)]
         command: AccountCommand,
     },
     /// List every deployment Space.
-    Spaces,
+    Spaces {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Disable, restore, or import a deployment Space.
     Space {
         #[command(subcommand)]
@@ -50,7 +71,11 @@ pub(super) enum OperatorCommand {
         quota: u32,
     },
     /// List Account invitations and whether they are pending, used, or expired.
-    Invitations,
+    Invitations {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Revoke an unused Account invitation.
     Revoke {
         /// The full invitation identifier from `neha operator invitations`.
@@ -129,7 +154,32 @@ pub(super) enum OperatorCommand {
 #[derive(Subcommand)]
 pub(super) enum OperatorProviderCommand {
     /// List Deployment hosted Providers.
-    List,
+    List {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview the Models an endpoint lists without saving a Provider or key.
+    Preview {
+        /// Catalog vendor id to resolve protocol and base URL from.
+        #[arg(long)]
+        vendor: Option<String>,
+        /// Endpoint base URL (required without --vendor).
+        #[arg(long, required_unless_present = "vendor")]
+        base_url: Option<String>,
+        /// Protocol override: chat-completions, openai-responses, or anthropic-messages.
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
+        /// Read an optional API key from stdin.
+        #[arg(long, conflicts_with = "api_key_file")]
+        api_key_stdin: bool,
+        /// Read an optional API key from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "api_key_stdin")]
+        api_key_file: Option<PathBuf>,
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Connect a catalog vendor as a Deployment hosted Provider.
     Connect {
         /// Catalog vendor id (e.g. openai, anthropic, deepseek).
@@ -169,17 +219,68 @@ pub(super) enum OperatorProviderCommand {
         #[arg(long, conflicts_with = "models")]
         discover: bool,
     },
+    /// Edit a Deployment hosted Provider's label, base URL, API key, or enabled state.
+    Edit {
+        /// Deployment Provider identifier.
+        id: Id,
+        /// New Provider display name.
+        #[arg(long)]
+        name: Option<String>,
+        /// New endpoint base URL.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Rotate the Provider's sealed API key (reads from NEHA_PROVIDER_KEY or hidden prompt).
+        #[arg(long)]
+        rotate_key: bool,
+        /// Read a new API key from stdin.
+        #[arg(long, conflicts_with = "api_key_file")]
+        api_key_stdin: bool,
+        /// Read a new API key from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "api_key_stdin")]
+        api_key_file: Option<PathBuf>,
+        /// Enable or disable the Provider (`true` or `false`).
+        #[arg(long, value_name = "BOOL")]
+        enabled: Option<bool>,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Test a Deployment hosted Provider's stored endpoint and sealed API key.
+    Test {
+        /// Deployment Provider identifier.
+        id: Id,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a Deployment hosted Provider.
+    Enable {
+        /// Deployment Provider identifier.
+        id: Id,
+    },
+    /// Disable a Deployment hosted Provider without removing it.
+    Disable {
+        /// Deployment Provider identifier.
+        id: Id,
+    },
     /// Remove a Deployment hosted Provider and its Models.
     Remove {
         /// Deployment Provider identifier.
         id: Id,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
 #[derive(Subcommand)]
 pub(super) enum OperatorModelCommand {
     /// List all Deployment hosted Models with publish state and pricing.
-    List,
+    List {
+        /// Print raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Publish a priced Deployment Model so funded Spaces can use it.
     Publish {
         /// Deployment Model id or exact name.
@@ -518,8 +619,16 @@ pub(super) enum SpaceCommand {
     },
     /// Import a verified export archive as a new Space owned by --owner.
     Import {
-        /// The exported `.tar.gz` archive.
-        file: PathBuf,
+        /// The exported `.tar.gz` archive, when not named with --file.
+        #[arg(
+            required_unless_present = "named",
+            conflicts_with = "named",
+            value_name = "FILE"
+        )]
+        file: Option<PathBuf>,
+        /// The exported `.tar.gz` archive instead of the positional path.
+        #[arg(long = "file", value_name = "PATH")]
+        named: Option<PathBuf>,
         /// The deployment Account that becomes the new Space's Owner (id or email).
         #[arg(long, value_name = "ACCOUNT")]
         owner: String,
@@ -575,13 +684,15 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Accept { .. } => {
             unreachable!("handled before the Operator gate")
         }
-        OperatorCommand::Accounts => accounts(credential).await,
+        OperatorCommand::System { json } => operator_system(credential, json).await,
+        OperatorCommand::Catalog { json } => operator_catalog(credential, json).await,
+        OperatorCommand::Accounts { json } => accounts(credential, json).await,
         OperatorCommand::Account { command } => account(credential, command).await,
-        OperatorCommand::Spaces => spaces(credential).await,
+        OperatorCommand::Spaces { json } => spaces(credential, json).await,
         OperatorCommand::Space { command } => space(credential, command).await,
         OperatorCommand::Address { command } => address(credential, command).await,
         OperatorCommand::Invite { quota } => invite(credential, quota).await,
-        OperatorCommand::Invitations => invitations(credential).await,
+        OperatorCommand::Invitations { json } => invitations(credential, json).await,
         OperatorCommand::Revoke { id } => revoke(credential, &id).await,
         OperatorCommand::Mail { command } => operator_mail(credential, command).await,
         OperatorCommand::Provider { command } => operator_provider(credential, command).await,
@@ -606,8 +717,82 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
     }
 }
 
-async fn accounts(credential: HostCredential) -> Result<()> {
+async fn operator_system(credential: HostCredential, json_out: bool) -> Result<()> {
+    let sys = host::admin_system(&credential).await?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&sys)?);
+        return Ok(());
+    }
+    println!("Version: {}", escape_text(&sys.version));
+    println!("Schema version: {}", sys.schema_version);
+    println!("Deployment mode: {:?}", sys.deployment_mode);
+    println!("Address mode: {:?}", sys.address_mode);
+    println!("Domain: {}", escape_text(&sys.domain));
+    println!("Origin: {}", escape_text(&sys.origin));
+    println!("Database: {}", escape_text(&sys.database_backend));
+    println!("Storage: {}", escape_text(&sys.storage_backend));
+    println!("Require email: {}", sys.require_email);
+    println!("Password login: {}", sys.password_login);
+    println!("Passkey enabled: {}", sys.passkey_enabled);
+    println!("Mail configured: {}", sys.mail_configured);
+    if let Some(transport) = sys.mail_transport.as_deref() {
+        println!("Mail transport: {}", escape_text(transport));
+    }
+    if let Some(from) = sys.mail_from.as_deref() {
+        println!("Mail from: {}", escape_text(from));
+    }
+    println!("Workers enabled: {}", sys.workers_enabled);
+    println!("Workers always on: {}", sys.workers_always_on);
+    println!("Allow private endpoints: {}", sys.allow_private_endpoints);
+    println!("Allow stdio MCP: {}", sys.allow_stdio_mcp);
+    println!(
+        "Outbound proxy configured: {}",
+        sys.outbound_proxy_configured
+    );
+    if let Some(max_spaces) = sys.max_spaces {
+        println!("Max spaces: {max_spaces}");
+    }
+    Ok(())
+}
+
+async fn operator_catalog(credential: HostCredential, json_out: bool) -> Result<()> {
+    let catalog = host::admin_catalog(&credential).await?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&catalog)?);
+        return Ok(());
+    }
+    if catalog.vendors.is_empty() {
+        println!("No catalog vendors.");
+        return Ok(());
+    }
+    println!(
+        "{:<18} {:<24} {:<18} {:<8} {:<8} BASE URL",
+        "VENDOR", "NAME", "PROTOCOL", "MODELS", "PRICED"
+    );
+    for vendor in &catalog.vendors {
+        let protocol = vendor
+            .protocol
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_else(|| "-".to_owned());
+        println!(
+            "{:<18} {:<24} {:<18} {:<8} {:<8} {}",
+            escape_text(&vendor.id),
+            escape_text(&vendor.name),
+            protocol,
+            vendor.model_count,
+            vendor.priced_model_count,
+            escape_text(vendor.base_url.as_deref().unwrap_or("-")),
+        );
+    }
+    Ok(())
+}
+
+async fn accounts(credential: HostCredential, json_out: bool) -> Result<()> {
     let accounts = host::admin_accounts(&credential).await?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&accounts)?);
+        return Ok(());
+    }
     if accounts.is_empty() {
         println!("No Accounts.");
         return Ok(());
@@ -679,8 +864,12 @@ async fn account_id(credential: &HostCredential, target: &str) -> Result<String>
         .with_context(|| format!("no Account with identifier {target}"))
 }
 
-async fn spaces(credential: HostCredential) -> Result<()> {
+async fn spaces(credential: HostCredential, json_out: bool) -> Result<()> {
     let spaces = host::admin_spaces(&credential).await?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&spaces)?);
+        return Ok(());
+    }
     if spaces.is_empty() {
         println!("No Spaces.");
         return Ok(());
@@ -708,10 +897,14 @@ async fn space(credential: HostCredential, command: SpaceCommand) -> Result<()> 
     match command {
         SpaceCommand::Import {
             file,
+            named,
             owner,
             name,
             address,
         } => {
+            let file = file
+                .or(named)
+                .context("an import needs an archive file: --file <path> or one positional path")?;
             import_space(
                 &credential,
                 &file,
@@ -888,8 +1081,12 @@ async fn invite(credential: HostCredential, quota: u32) -> Result<()> {
     Ok(())
 }
 
-async fn invitations(credential: HostCredential) -> Result<()> {
+async fn invitations(credential: HostCredential, json_out: bool) -> Result<()> {
     let invitations = host::invitations(&credential).await?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&invitations)?);
+        return Ok(());
+    }
     if invitations.is_empty() {
         println!("No Account invitations.");
         return Ok(());
@@ -973,25 +1170,77 @@ async fn operator_provider(
     command: OperatorProviderCommand,
 ) -> Result<()> {
     match command {
-        OperatorProviderCommand::List => {
+        OperatorProviderCommand::List { json: json_out } => {
             let body = host::admin_providers(&credential).await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&body)?);
+                return Ok(());
+            }
             let providers = &body.providers;
             if providers.is_empty() {
                 println!("No Deployment hosted Providers.");
                 return Ok(());
             }
             println!(
-                "{:<38} {:<20} {:<18} {:<10} BASE URL",
-                "ID", "NAME", "PROTOCOL", "PUBLISHED"
+                "{:<38} {:<20} {:<18} {:<8} {:<10} BASE URL",
+                "ID", "NAME", "PROTOCOL", "STATE", "PUBLISHED"
             );
             for p in providers {
                 println!(
-                    "{:<38} {:<20} {:<18} {:<10} {}",
+                    "{:<38} {:<20} {:<18} {:<8} {:<10} {}",
                     p.id,
                     escape_text(&p.name),
                     p.protocol,
+                    if p.enabled { "enabled" } else { "disabled" },
                     format!("{}/{}", p.published_count, p.model_count),
                     escape_text(&p.base_url),
+                );
+            }
+        }
+        OperatorProviderCommand::Preview {
+            vendor,
+            base_url,
+            protocol,
+            api_key_stdin,
+            api_key_file,
+            json: json_out,
+        } => {
+            let api_key = if api_key_stdin || api_key_file.is_some() {
+                Some(read_provider_key(api_key_stdin, api_key_file.as_deref())?)
+            } else {
+                std::env::var("NEHA_PROVIDER_KEY")
+                    .ok()
+                    .map(|k| k.trim().to_owned())
+                    .filter(|k| !k.is_empty())
+            };
+            let body = host::admin_preview_provider(
+                &credential,
+                &json!({
+                    "vendor": vendor,
+                    "base_url": base_url,
+                    "protocol": protocol,
+                    "api_key": api_key,
+                }),
+            )
+            .await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&body)?);
+                return Ok(());
+            }
+            if body.models.is_empty() {
+                println!("Endpoint returned no Models.");
+                return Ok(());
+            }
+            println!("{:<32} {:<10} {:<10} TOOLS", "MODEL", "CONTEXT", "OUTPUT");
+            for m in &body.models {
+                println!(
+                    "{:<32} {:<10} {:<10} {}",
+                    escape_text(&m.name),
+                    m.context_limit
+                        .map_or_else(|| "-".to_owned(), |v| v.to_string()),
+                    m.max_output
+                        .map_or_else(|| "-".to_owned(), |v| v.to_string()),
+                    if m.tools { "yes" } else { "no" },
                 );
             }
         }
@@ -1051,7 +1300,109 @@ async fn operator_provider(
                 body.provider.model_count,
             );
         }
-        OperatorProviderCommand::Remove { id } => {
+        OperatorProviderCommand::Edit {
+            id,
+            name,
+            base_url,
+            rotate_key,
+            api_key_stdin,
+            api_key_file,
+            enabled,
+            json: json_out,
+        } => {
+            let api_key = if rotate_key || api_key_stdin || api_key_file.is_some() {
+                Some(read_provider_key(api_key_stdin, api_key_file.as_deref())?)
+            } else {
+                None
+            };
+            let mut patch = serde_json::Map::new();
+            if let Some(name) = name {
+                patch.insert("name".to_owned(), json!(name));
+            }
+            if let Some(base_url) = base_url {
+                patch.insert("base_url".to_owned(), json!(base_url));
+            }
+            if let Some(api_key) = api_key {
+                patch.insert("api_key".to_owned(), json!(api_key));
+            }
+            if let Some(enabled) = enabled {
+                patch.insert("enabled".to_owned(), json!(enabled));
+            }
+            if patch.is_empty() {
+                bail!(
+                    "specify at least one of --name, --base-url, --rotate-key, --api-key-stdin, --api-key-file, or --enabled"
+                );
+            }
+            let updated =
+                host::admin_update_provider(&credential, &id.to_string(), &Value::Object(patch))
+                    .await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&updated)?);
+                return Ok(());
+            }
+            println!(
+                "Updated Deployment Provider {} ({}, {}).",
+                updated.provider.id,
+                escape_text(&updated.provider.name),
+                if updated.provider.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            );
+        }
+        OperatorProviderCommand::Test { id, json: json_out } => {
+            let tested = host::admin_test_provider(&credential, &id.to_string()).await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&tested)?);
+                if !tested.ok {
+                    bail!(
+                        "Deployment Provider test failed: {}",
+                        tested.error.as_deref().unwrap_or("unknown error")
+                    );
+                }
+                return Ok(());
+            }
+            if tested.ok {
+                println!(
+                    "Deployment Provider {id} is reachable ({} model(s) listed).",
+                    tested.model_count
+                );
+            } else {
+                bail!(
+                    "Deployment Provider {id} test failed: {}",
+                    tested.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
+        OperatorProviderCommand::Enable { id } => {
+            let updated = host::admin_update_provider(
+                &credential,
+                &id.to_string(),
+                &json!({ "enabled": true }),
+            )
+            .await?;
+            println!(
+                "Enabled Deployment Provider {} ({}).",
+                updated.provider.id,
+                escape_text(&updated.provider.name)
+            );
+        }
+        OperatorProviderCommand::Disable { id } => {
+            let updated = host::admin_update_provider(
+                &credential,
+                &id.to_string(),
+                &json!({ "enabled": false }),
+            )
+            .await?;
+            println!(
+                "Disabled Deployment Provider {} ({}).",
+                updated.provider.id,
+                escape_text(&updated.provider.name)
+            );
+        }
+        OperatorProviderCommand::Remove { id, yes } => {
+            confirm_destructive(yes, &format!("Remove Deployment Provider {id}?"))?;
             host::admin_delete_provider(&credential, &id.to_string()).await?;
             println!("Removed Deployment Provider {id}.");
         }
@@ -1079,8 +1430,12 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
 
 async fn operator_model(credential: HostCredential, command: OperatorModelCommand) -> Result<()> {
     match command {
-        OperatorModelCommand::List => {
+        OperatorModelCommand::List { json: json_out } => {
             let body = host::admin_models(&credential).await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&body)?);
+                return Ok(());
+            }
             let models = &body.models;
             if models.is_empty() {
                 println!("No Deployment hosted Models.");
@@ -2426,7 +2781,7 @@ mod tests {
                 .unwrap()
                 .command,
             Top::Operator {
-                command: OperatorCommand::Accounts
+                command: OperatorCommand::Accounts { json: false }
             }
         ));
 
@@ -2474,7 +2829,7 @@ mod tests {
                 .unwrap()
                 .command,
             Top::Operator {
-                command: OperatorCommand::Spaces
+                command: OperatorCommand::Spaces { json: false }
             }
         ));
 
@@ -2547,7 +2902,7 @@ mod tests {
                 .unwrap()
                 .command,
             Top::Operator {
-                command: OperatorCommand::Invitations
+                command: OperatorCommand::Invitations { json: false }
             }
         ));
 
@@ -3791,6 +4146,7 @@ mod tests {
                     command:
                         SpaceCommand::Import {
                             file,
+                            named,
                             owner,
                             name,
                             address,
@@ -3814,7 +4170,8 @@ mod tests {
         else {
             panic!("`neha operator space import` is the Import command");
         };
-        assert_eq!(file, std::path::PathBuf::from("export.tar.gz"));
+        assert_eq!(file, Some(std::path::PathBuf::from("export.tar.gz")));
+        assert_eq!(named, None);
         assert_eq!(owner, "ada@example.test");
         assert_eq!(name.as_deref(), Some("Work"));
         assert_eq!(address.as_deref(), Some("work"));
@@ -3825,6 +4182,7 @@ mod tests {
                     command:
                         SpaceCommand::Import {
                             file,
+                            named,
                             owner,
                             name,
                             address,
@@ -3835,6 +4193,7 @@ mod tests {
             "operator",
             "space",
             "import",
+            "--file",
             "export.tar.gz",
             "--owner",
             "01890a5d-ac96-774b-bcce-b302099a805d",
@@ -3842,15 +4201,30 @@ mod tests {
         .unwrap()
         .command
         else {
-            panic!("`neha operator space import` accepts only --owner");
+            panic!("`neha operator space import` accepts --file and --owner");
         };
-        assert_eq!(file, std::path::PathBuf::from("export.tar.gz"));
+        assert_eq!(file, None);
+        assert_eq!(named, Some(std::path::PathBuf::from("export.tar.gz")));
         assert_eq!(owner, "01890a5d-ac96-774b-bcce-b302099a805d");
         assert_eq!(name, None);
         assert_eq!(address, None);
 
         assert!(
             Cli::try_parse_from(["neha", "operator", "space", "import", "export.tar.gz"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "space",
+                "import",
+                "a.tar.gz",
+                "--file",
+                "b.tar.gz",
+                "--owner",
+                "ada@example.test",
+            ])
+            .is_err()
         );
     }
 

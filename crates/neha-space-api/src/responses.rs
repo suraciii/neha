@@ -60,6 +60,7 @@ macro_rules! with_command_results {
             "user_primary_bot_set" => $crate::responses::UserPrimaryBotSetResult,
             "presence_report" => $crate::responses::PresenceReportResult,
             "standing_work_list" => ::std::vec::Vec<$crate::state::StandingWorkView>,
+            "standing_work_create" => $crate::responses::StandingWorkCreateResult,
             "standing_work_update" => $crate::responses::StandingWorkUpdateResult,
             "standing_work_remove" => $crate::responses::StandingWorkRemoveResult,
             "standing_work_run" => $crate::responses::StandingWorkRunResult,
@@ -483,6 +484,28 @@ pub struct UserPrimaryBotSetResult {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct PresenceReportResult {}
+
+/// The Standing Work a creation added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct StandingWorkCreateResult {
+    /// The User who created the Standing Work.
+    pub user: Id,
+    /// The created Standing Work identifier.
+    pub work: Id,
+    /// When the Standing Work is next due, or null when none is scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub next_due: Option<Timestamp>,
+    /// Present and true when the Space currently has all Automations paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_paused: Option<bool>,
+    /// Optional Hosted Compute billing notice for a Watcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notice: Option<String>,
+}
 
 /// The Standing Work an update changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -3891,6 +3914,11 @@ mod tests {
                 CommandCall::StandingWorkList { .. } => {
                     result_type("standing_work_list").expect("the map answers standing_work_list");
                     "standing_work_list"
+                }
+                CommandCall::StandingWorkCreate(..) => {
+                    result_type("standing_work_create")
+                        .expect("the map answers standing_work_create");
+                    "standing_work_create"
                 }
                 CommandCall::StandingWorkUpdate(..) => {
                     result_type("standing_work_update")

@@ -36,7 +36,7 @@ node "$EVIDENCE/verify-pr2.mjs" "$STATE" "$EVIDENCE" "$PWD"
 node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
 ```
 
-CLI entry points (`crates/neha-app/src/cli/pages.rs`): `neha page show <id>` (owner sees `public_link.url` only there), `neha page share <id> --public` (prints the URL), `neha page share <id> --revoke-public`, `neha page list --bot <bot>`, `neha page get <id>`, `neha page save --file <path> [--title <title>] [--page <id>]`.
+CLI entry points (`crates/neha-app/src/cli/pages.rs`): `neha page show <id> [--json]` (human-readable by default, JSON with `--json`; owner sees `public_link.url` only there), `neha page share <id> --public` (prints the URL), `neha page share <id> --revoke-public`, `neha page list --bot <bot> [--json]` (human-readable by default, JSON with `--json`), `neha page get <id> [--out <path|->]>` (alias `download`; available to both normal Users via `/api/pages/<id>/download` and Bot shells), `neha page save --file <path> [--title <title>] [--page <id>]`.
 
 HTTP entry points (`crates/neha-space/src/server/files.rs`, `public_pages.rs`): authenticated `/api/pages/<id>/content`, `/print`, `/download`; public `GET /p/<token>` on the public origin only. Print answers `Cache-Control: no-store`; public snapshots are `public, max-age=30`. File uploads use only `POST /api/chats/<chat>/files`; `/api/files/<id>` always streams `200`/`206`/`304`/`416` through the Space and never redirects to S3. Inline File responses send a canonical allowlisted `Content-Type`, `nosniff`, and a no-script CSP; PDFs additionally send `X-Frame-Options: SAMEORIGIN` with `default-src 'none'; object-src 'self'; frame-ancestors 'self'; script-src 'none'`.
 

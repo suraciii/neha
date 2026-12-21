@@ -32,17 +32,20 @@ weekly-report/
 Then add the directory:
 
 ```bash
-target/debug/neha skill add ./weekly-report
-target/debug/neha skill add ./weekly-report --bot <bot-id>
+neha skill add ./weekly-report
+neha skill add ./weekly-report --bot <bot-id>
 ```
 
-Without `--bot` the skill is kept for the Space, and only an Admin may add it. With `--bot` it is kept for that Bot, and only the Bot's owner may add it. A Space or a Bot holds one skill under each name; remove the old one before adding another under the same name.
+Without `--bot` the skill is kept for the Space, and only an Admin may add it. With `--bot` it is kept for that Bot, and only the Bot's owner may add it. A Space or a Bot holds one skill under each name; update it in place with `neha skill update` or remove the old one before adding another.
 
-Adding a skill from a directory needs the CLI on a Unix machine; that machine may run the CLI against any Space. A Windows build refuses the command instead of reading a path a racing writer could change.
+Adding or updating a skill from a directory works on Linux, macOS, and Windows while refusing symlinks and reparse points at every level.
 
 ```bash
-target/debug/neha skill list
-target/debug/neha skill remove <skill-id>
+neha skill list [--json]
+neha skill show <skill> [--script <name>] [--json]
+neha skill update <skill> ./weekly-report
+neha skill update <skill> --description "..." --body-file SKILL-body.md
+neha skill remove <skill>
 ```
 
 ## Give a skill to a Bot

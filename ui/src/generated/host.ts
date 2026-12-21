@@ -426,6 +426,28 @@ vendor?: string | null, };
 export type AdminProviderCreatedResponse = { provider: AdminProviderView, models: Array<AdminModelView>, };
 
 /**
+ * Response payload for testing one Deployment hosted Provider's connection.
+ */
+export type AdminProviderTestResponse = {
+/**
+ * Whether the upstream endpoint accepted the sealed API key.
+ */
+ok: boolean,
+/**
+ * Number of Models discovered from the endpoint when `ok` is true.
+ */
+model_count: number,
+/**
+ * Optional error summary when `ok` is false.
+ */
+error?: string | null, };
+
+/**
+ * The answer that updates one Deployment hosted Provider.
+ */
+export type AdminProviderUpdatedResponse = { provider: AdminProviderView, };
+
+/**
  * Public Operator-facing view of a Deployment Provider (never exposes API keys).
  */
 export type AdminProviderView = { id: string, name: string, protocol: string, base_url: string, vendor: string | null, enabled: boolean, created_at: number, updated_at: number, model_count: number, published_count: number, };
@@ -466,6 +488,27 @@ export type AdminSystemView = { version: string, schema_version: number, deploym
  * Request payload for updating one Deployment hosted Model.
  */
 export type AdminUpdateModelRequest = { display_name?: string | null, pricing?: ModelPricing | null, published?: boolean | null, is_default?: boolean | null, tools?: boolean | null, reads_images?: boolean | null, context_limit?: number | null, max_output?: number | null, };
+
+/**
+ * Request payload for updating one Deployment hosted Provider.
+ */
+export type AdminUpdateProviderRequest = {
+/**
+ * New human-readable Provider label.
+ */
+name?: string | null,
+/**
+ * New endpoint base URL.
+ */
+base_url?: string | null,
+/**
+ * New upstream API key (re-sealed at rest; never returned).
+ */
+api_key?: string | null,
+/**
+ * Whether the Provider is enabled for Space Model resolution.
+ */
+enabled?: boolean | null, };
 
 /**
  * Operator-facing Deployment hosted Model usage summary.

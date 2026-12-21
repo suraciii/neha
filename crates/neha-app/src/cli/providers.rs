@@ -1,5 +1,7 @@
 //! The `neha provider`, `neha catalog`, and `neha model` command families.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
@@ -7,8 +9,8 @@ use neha::surface::ModelSource;
 use neha::surface::{
     CatalogSearch, CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet,
     ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol,
-    ProviderTest, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-    ThinkingOverride,
+    ProviderTest, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput,
+    ThinkingOption, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
 use neha_record::state::{ModelView, ProviderView};
@@ -20,6 +22,7 @@ use neha_space::commands::responses::{
     SpaceSettings,
 };
 
+use super::resolve::{confirm_destructive, read_secret, resolve_provider};
 use super::{parse_thinking, visible_text};
 use crate::client::{self, Credential};
 
@@ -144,18 +147,33 @@ pub(super) enum ProviderCommand {
     },
     /// Enable a disabled Provider again.
     Enable {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
     },
     /// Disable a Provider without removing it or its saved key.
     Disable {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
     },
-    /// Change a Provider's name, address, protocol, or metadata vendor.
+    /// Replace a Provider's API key (Space or Personal).
+    ///
+    /// Reads the new key from `--api-key-stdin`, `--api-key-file`,
+    /// `NEHA_PROVIDER_KEY`, or a hidden terminal prompt.
+    #[command(visible_alias = "set-key")]
+    Update {
+        /// The Provider identifier or exact name.
+        provider: String,
+        /// Read the new API key from stdin.
+        #[arg(long, conflicts_with = "api_key_file")]
+        api_key_stdin: bool,
+        /// Read the new API key from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "api_key_stdin")]
+        api_key_file: Option<PathBuf>,
+    },
+    /// Change a Provider's name, address, protocol, metadata vendor, or API key.
     Edit {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
         /// A friendly name; an empty value clears it.
         #[arg(long)]
         name: Option<String>,
@@ -174,33 +192,53 @@ pub(super) enum ProviderCommand {
         /// A Model name to remove from a custom Provider; repeat for more.
         #[arg(long = "remove-model", value_name = "NAME")]
         remove_models: Vec<String>,
+        /// Rotate the Provider's API key (reads from NEHA_PROVIDER_KEY or a hidden prompt).
+        #[arg(long)]
+        rotate_key: bool,
+        /// Read a new API key from stdin and rotate it.
+        #[arg(long, conflicts_with = "api_key_file")]
+        api_key_stdin: bool,
+        /// Read a new API key from a file and rotate it.
+        #[arg(long, value_name = "PATH", conflicts_with = "api_key_stdin")]
+        api_key_file: Option<PathBuf>,
     },
     /// Probe a saved Provider's endpoint without changing anything.
     Test {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
         /// A Model name to look for in the listing.
         #[arg(long)]
         model: Option<String>,
     },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
     },
     /// Remove a Provider, its Models, and its saved key.
     Remove {
-        /// The Provider identifier.
-        provider: Id,
+        /// The Provider identifier or exact name.
+        provider: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// List connected Providers.
-    List,
+    List {
+        /// Print the Provider list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
 pub(super) enum CatalogCommand {
     /// List the Providers the catalog knows.
-    List,
+    List {
+        /// Print the catalog list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show how a catalog vendor's Models resolve, without writing.
     Show {
         /// The catalog id of the Provider, such as openai or deepseek.
@@ -208,6 +246,9 @@ pub(super) enum CatalogCommand {
         /// Override the preset protocol.
         #[arg(long, value_parser = parse_protocol)]
         protocol: Option<ProviderProtocol>,
+        /// Print the catalog preview as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Search catalog Models by id, display name, or vendor for one protocol.
     Search {
@@ -225,7 +266,11 @@ pub(super) enum CatalogCommand {
         json: bool,
     },
     /// Show the catalog cache state.
-    Status,
+    Status {
+        /// Print the catalog status as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Fetch the catalog from models.dev.
     Refresh,
 }
@@ -233,7 +278,11 @@ pub(super) enum CatalogCommand {
 #[derive(Subcommand)]
 pub(super) enum ModelCommand {
     /// List the Models the Space offers.
-    List,
+    List {
+        /// Print the Model list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Make a Model the Space's default Model.
     Default {
         /// The Model identifier or exact Model name.
@@ -492,6 +541,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             }
         }
         ProviderCommand::Refresh { provider } => {
+            let provider = resolve_provider(&credential, &provider).await?;
             let result: ProviderRefreshResult =
                 client::command_typed(&credential, CommandCall::ProviderRefresh { provider })
                     .await?;
@@ -499,18 +549,37 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 println!("  Model {} ({})", model.id, visible_text(&model.name));
             }
         }
-        ProviderCommand::Enable { provider } | ProviderCommand::Disable { provider } => {
-            let enabled = matches!(command, ProviderCommand::Enable { .. });
+        ProviderCommand::Enable { provider } => {
+            let provider = resolve_provider(&credential, &provider).await?;
             let result: ProviderEditResult = client::command_typed(
                 &credential,
-                CommandCall::ProviderEdit(provider_state_edit(provider, enabled)),
+                CommandCall::ProviderEdit(provider_state_edit(provider, true)),
             )
             .await?;
-            println!(
-                "{} Provider {}.",
-                if enabled { "Enabled" } else { "Disabled" },
-                result.provider
-            );
+            println!("Enabled Provider {}.", result.provider);
+        }
+        ProviderCommand::Disable { provider } => {
+            let provider = resolve_provider(&credential, &provider).await?;
+            let result: ProviderEditResult = client::command_typed(
+                &credential,
+                CommandCall::ProviderEdit(provider_state_edit(provider, false)),
+            )
+            .await?;
+            println!("Disabled Provider {}.", result.provider);
+        }
+        ProviderCommand::Update {
+            provider,
+            api_key_stdin,
+            api_key_file,
+        } => {
+            let provider = resolve_provider(&credential, &provider).await?;
+            let api_key = read_provider_key(api_key_stdin, api_key_file.as_deref())?;
+            let result: ProviderKeyResult = client::command_typed(
+                &credential,
+                CommandCall::ProviderUpdate(ProviderUpdate { provider, api_key }),
+            )
+            .await?;
+            println!("Updated API key for Provider {}.", result.provider);
         }
         ProviderCommand::Edit {
             provider,
@@ -520,26 +589,49 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             metadata_vendor,
             add_models,
             remove_models,
+            rotate_key,
+            api_key_stdin,
+            api_key_file,
         } => {
-            let edit = provider_edit(
-                provider,
-                name,
-                base_url,
-                protocol,
-                metadata_vendor,
-                add_models,
-                remove_models,
-            )?;
-            let result: ProviderEditResult =
-                client::command_typed(&credential, CommandCall::ProviderEdit(edit)).await?;
-            println!("Updated Provider {}.", result.provider);
-            if let Some(models) = result.models.as_ref() {
-                for model in models {
-                    println!("  Model {} ({})", model.id, visible_text(&model.name));
+            let provider = resolve_provider(&credential, &provider).await?;
+            let wants_key = rotate_key || api_key_stdin || api_key_file.is_some();
+            let has_edit_fields = name.is_some()
+                || base_url.is_some()
+                || protocol.is_some()
+                || metadata_vendor.is_some()
+                || !add_models.is_empty()
+                || !remove_models.is_empty();
+            if has_edit_fields || !wants_key {
+                let edit = provider_edit(
+                    provider,
+                    name,
+                    base_url,
+                    protocol,
+                    metadata_vendor,
+                    add_models,
+                    remove_models,
+                )?;
+                let result: ProviderEditResult =
+                    client::command_typed(&credential, CommandCall::ProviderEdit(edit)).await?;
+                println!("Updated Provider {}.", result.provider);
+                if let Some(models) = result.models.as_ref() {
+                    for model in models {
+                        println!("  Model {} ({})", model.id, visible_text(&model.name));
+                    }
                 }
+            }
+            if wants_key {
+                let api_key = read_provider_key(api_key_stdin, api_key_file.as_deref())?;
+                let result: ProviderKeyResult = client::command_typed(
+                    &credential,
+                    CommandCall::ProviderUpdate(ProviderUpdate { provider, api_key }),
+                )
+                .await?;
+                println!("Updated API key for Provider {}.", result.provider);
             }
         }
         ProviderCommand::Test { provider, model } => {
+            let provider = resolve_provider(&credential, &provider).await?;
             let result: ProviderTestResult = client::command_typed(
                 &credential,
                 CommandCall::ProviderTest(ProviderTest {
@@ -557,15 +649,21 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 bail!("Provider test failed: {}", result.status.as_str());
             }
         }
-        ProviderCommand::Remove { provider } => {
+        ProviderCommand::Remove { provider, yes } => {
+            let provider = resolve_provider(&credential, &provider).await?;
+            confirm_destructive(yes, &format!("Remove Provider {provider}?"))?;
             let _: ProviderKeyResult =
                 client::command_typed(&credential, CommandCall::ProviderRemove { provider })
                     .await?;
             println!("Removed Provider {provider}.");
         }
-        ProviderCommand::List => {
+        ProviderCommand::List { json } => {
             let result: Vec<ProviderView> =
                 client::command_typed(&credential, CommandCall::ProviderList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             for provider in &result {
                 println!("{}", provider_row(provider));
             }
@@ -578,9 +676,13 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
 pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        CatalogCommand::List => {
+        CatalogCommand::List { json } => {
             let result: Vec<CatalogVendor> =
                 client::command_typed(&credential, CommandCall::CatalogList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             for provider in &result {
                 let protocol = provider.protocol.map_or_else(
                     || "unsupported".to_owned(),
@@ -600,11 +702,19 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
                 );
             }
         }
-        CatalogCommand::Show { vendor, protocol } => {
+        CatalogCommand::Show {
+            vendor,
+            protocol,
+            json,
+        } => {
             let title = format!("Catalog {vendor}");
             let result: CatalogPreview =
                 client::command_typed(&credential, CommandCall::CatalogShow { vendor, protocol })
                     .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             print_resolved_provider(
                 &title,
                 result.protocol.as_str(),
@@ -638,9 +748,13 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
                 }
             }
         }
-        CatalogCommand::Status => {
+        CatalogCommand::Status { json } => {
             let status: CatalogStatus =
                 client::command_typed(&credential, CommandCall::CatalogStatus).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
             println!(
                 "Catalog: {} ({} Providers, {} Models)",
                 status.source, status.provider_count, status.model_count
@@ -705,9 +819,13 @@ fn catalog_search_row(entry: &CatalogModelMatch) -> String {
 pub(super) async fn model(command: ModelCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        ModelCommand::List => {
+        ModelCommand::List { json } => {
             let models: Vec<ModelView> =
                 client::command_typed(&credential, CommandCall::ModelList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&models)?);
+                return Ok(());
+            }
             let settings: SpaceSettings =
                 client::command_typed(&credential, CommandCall::SpaceSettings).await?;
             let default = models.iter().find(|model| model.is_default);
@@ -1560,13 +1678,19 @@ fn thinking_line(thinking: Option<&Thinking>) -> String {
 }
 
 pub(super) fn provider_key() -> Result<String> {
-    if let Ok(key) = std::env::var("NEHA_PROVIDER_KEY")
-        && !key.trim().is_empty()
-    {
-        return Ok(key);
-    }
+    read_provider_key(false, None)
+}
 
-    rpassword::prompt_password("Provider API key: ").context("cannot read the API key")
+pub(super) fn read_provider_key(
+    api_key_stdin: bool,
+    api_key_file: Option<&Path>,
+) -> Result<String> {
+    read_secret(
+        "Provider API key",
+        "NEHA_PROVIDER_KEY",
+        api_key_stdin,
+        api_key_file,
+    )
 }
 
 /// Reads a key from the environment, without a prompt or shell argument.

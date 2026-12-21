@@ -1,6 +1,7 @@
 //! The `neha page` command family.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
@@ -10,6 +11,8 @@ use neha::surface::{CommandCall, LibraryPinKind, PageLibraryView};
 use neha_record::state::PageView;
 use neha_space::commands::responses::{LibraryPinSetResult, PageWriteResult};
 
+use super::escape_text;
+use super::resolve::{confirm_destructive, resolve_bot};
 use crate::client::{self, Credential};
 
 /// The item a pin names and the Library scope it lives in.
@@ -80,11 +83,12 @@ pub(super) enum LibraryCommand {
 
 #[derive(Subcommand)]
 pub(super) enum PageCommand {
-    /// Download one Page from this Bot's Conversation or Board Library into the Workspace.
+    /// Download one Page's HTML document (to `--out`, or stdout when omitted for a User).
+    #[command(visible_alias = "download")]
     Get {
         /// The Page identifier.
         page: Id,
-        /// Write here instead of the Bot's Workspace directory.
+        /// Write here (`-` for stdout). In a Bot's shell, defaults to the Workspace directory.
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -115,12 +119,18 @@ pub(super) enum PageCommand {
     Show {
         /// The Page identifier.
         page: Id,
+        /// Print the Page metadata as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List a Bot's Pages and the Files it delivered.
     List {
-        /// The Bot.
+        /// The Bot (id or exact name).
         #[arg(long)]
-        bot: Id,
+        bot: String,
+        /// Print the Library as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Rename a Page; only its owner may.
     Rename {
@@ -153,6 +163,9 @@ pub(super) enum PageCommand {
     Delete {
         /// The Page.
         page: Id,
+        /// Delete without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -185,7 +198,7 @@ pub(super) async fn library(command: LibraryCommand) -> Result<()> {
                     "page  {}  v{}  {}",
                     page.id,
                     page.current_version,
-                    super::escape_text(&page.title)
+                    escape_text(&page.title)
                 );
             }
             for file in &result.files {
@@ -194,7 +207,7 @@ pub(super) async fn library(command: LibraryCommand) -> Result<()> {
                     file.id,
                     file.size,
                     file.media_type,
-                    super::escape_text(&file.name)
+                    escape_text(&file.name)
                 );
             }
             Ok(())
@@ -244,6 +257,10 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
         match command {
             PageCommand::Get { page, out } => {
                 let (name, bytes) = bot.download_page(page).await?;
+                if out.as_deref() == Some(Path::new("-")) {
+                    std::io::stdout().write_all(&bytes)?;
+                    return Ok(());
+                }
                 let workspace = if out.is_none() {
                     Some(super::chats::bot_workspace_dir()?)
                 } else {
@@ -279,24 +296,47 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
     let credential = Credential::load()?;
     reject_bot_shell_only_page_command(&command)?;
     match command {
-        PageCommand::Get { .. } | PageCommand::Save { .. } => {
+        PageCommand::Save { .. } => {
             unreachable!("bot-shell-only commands are refused above")
         }
-        PageCommand::Show { page } => {
+        PageCommand::Get { page, out } => {
+            let (name, bytes) = client::download_page(&credential, page).await?;
+            match out {
+                None => {
+                    std::io::stdout().write_all(&bytes)?;
+                }
+                Some(path) if path == Path::new("-") => {
+                    std::io::stdout().write_all(&bytes)?;
+                }
+                Some(path) => {
+                    super::chats::write_downloaded(name, bytes, Some(path), None)?;
+                }
+            }
+        }
+        PageCommand::Show { page, json } => {
             let result: PageView =
                 client::command_typed(&credential, CommandCall::PageShow { page }).await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
-            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+                );
+            } else {
+                write_page_show(&mut std::io::stdout().lock(), &result)?;
+            }
         }
-        PageCommand::List { bot } => {
+        PageCommand::List { bot, json } => {
+            let bot = resolve_bot(&credential, &bot).await?;
             let result: PageLibraryView =
                 client::command_typed(&credential, CommandCall::PageLibrary { bot }).await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
-            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+                );
+            } else {
+                write_page_library(&mut std::io::stdout().lock(), &result)?;
+            }
         }
         PageCommand::Rename { page, title } => {
             let result: PageWriteResult =
@@ -347,7 +387,8 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
                     .await?;
             println!("Changed the sharing of Page {page}.");
         }
-        PageCommand::Delete { page } => {
+        PageCommand::Delete { page, yes } => {
+            confirm_destructive(yes, &format!("Delete Page {page}?"))?;
             let _: neha_space::commands::responses::PageDeleteResult =
                 client::command_typed(&credential, CommandCall::PageDelete { page }).await?;
             println!("Deleted Page {page}.");
@@ -357,11 +398,59 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
     Ok(())
 }
 
+fn page_access_label(access: &PageAccess) -> String {
+    match access {
+        PageAccess::OwnerOnly => "private".to_owned(),
+        PageAccess::Space => "space".to_owned(),
+        PageAccess::Group => "group".to_owned(),
+        PageAccess::Board => "board".to_owned(),
+        PageAccess::People { users } => format!("people ({})", users.len()),
+    }
+}
+
+fn write_page_show(out: &mut impl Write, page: &PageView) -> Result<()> {
+    writeln!(out, "Page {}: {}", page.id, escape_text(&page.title))?;
+    writeln!(out, "  version {}", page.current_version)?;
+    writeln!(out, "  owner {}", page.owner)?;
+    writeln!(out, "  conversation {}", page.chat)?;
+    writeln!(out, "  access {}", page_access_label(&page.access))?;
+    if let Some(link) = &page.public_link {
+        writeln!(out, "  public_link {}", escape_text(&link.url))?;
+    }
+    writeln!(out, "  updated {}", page.updated)?;
+    Ok(())
+}
+
+fn write_page_library(out: &mut impl Write, library: &PageLibraryView) -> Result<()> {
+    if library.pages.is_empty() && library.files.is_empty() {
+        writeln!(out, "Library is empty.")?;
+        return Ok(());
+    }
+    for page in &library.pages {
+        writeln!(
+            out,
+            "page  {}  v{}  {}  {}",
+            page.id,
+            page.current_version,
+            page_access_label(&page.access),
+            escape_text(&page.title)
+        )?;
+    }
+    for file in &library.files {
+        writeln!(
+            out,
+            "file  {}  {}B  {}  {}",
+            file.id,
+            file.size,
+            file.media_type,
+            escape_text(&file.name)
+        )?;
+    }
+    Ok(())
+}
+
 fn reject_bot_shell_only_page_command(command: &PageCommand) -> Result<()> {
     match command {
-        PageCommand::Get { .. } => {
-            bail!("only a Bot's shell downloads a Page with `neha page get`; use `neha page show`")
-        }
         PageCommand::Save { .. } => {
             bail!("only a Bot's shell creates or updates a Page")
         }
@@ -384,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn page_save_and_get_are_refused_outside_a_bot_shell() {
+    fn page_save_is_refused_outside_a_bot_shell_while_page_get_is_allowed() {
         let save = reject_bot_shell_only_page_command(&PageCommand::Save {
             file: Some(PathBuf::from("page.html")),
             named: None,
@@ -398,12 +487,13 @@ mod tests {
             "{save}"
         );
 
-        let get = reject_bot_shell_only_page_command(&PageCommand::Get {
-            page: Id::new(),
-            out: None,
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(get.contains("only a Bot's shell downloads a Page"), "{get}");
+        assert!(
+            reject_bot_shell_only_page_command(&PageCommand::Get {
+                page: Id::new(),
+                out: None,
+            })
+            .is_ok(),
+            "normal Users may download readable Pages with `neha page get`"
+        );
     }
 }

@@ -14,6 +14,7 @@ use neha_space::commands::responses::{
 use std::io::IsTerminal as _;
 
 use super::escape_text;
+use super::resolve::confirm_destructive;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -63,7 +64,12 @@ pub(super) enum TaskCommand {
         json: bool,
     },
     /// Show one Task.
-    Show { task: Id },
+    Show {
+        task: Id,
+        /// Print the Task as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Cancel a Task and its active Run.
     Cancel { task: Id },
     /// Return a completed or failed Task to ready.
@@ -122,6 +128,9 @@ pub(super) enum BoardCommand {
         /// Select archived Boards instead of active Boards.
         #[arg(long)]
         archived: bool,
+        /// Print the Board list as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Read the Board or Group a Bot's shell is bound to.
     Read {
@@ -183,7 +192,12 @@ pub(super) enum BoardCommand {
         clear_tags: bool,
     },
     /// Delete a Board.
-    Delete { board: Id },
+    Delete {
+        board: Id,
+        /// Delete without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Args)]
@@ -227,8 +241,16 @@ pub(super) enum BoardCanvasCommand {
     #[command(visible_alias = "save")]
     Write {
         board: Id,
-        #[arg(long)]
-        file: std::path::PathBuf,
+        /// The Markdown file, when not named with --file.
+        #[arg(
+            required_unless_present = "named",
+            conflicts_with = "named",
+            value_name = "FILE"
+        )]
+        file: Option<std::path::PathBuf>,
+        /// The Markdown file instead of the positional path.
+        #[arg(long = "file", value_name = "PATH")]
+        named: Option<std::path::PathBuf>,
         #[arg(long)]
         expected_revision: Option<u64>,
     },
@@ -245,12 +267,26 @@ pub(super) enum BoardLibraryCommand {
     /// Upload a reference File directly into the Board's Library.
     Upload {
         board: Id,
-        #[arg(long)]
-        file: std::path::PathBuf,
+        /// The File to upload, when not named with --file.
+        #[arg(
+            required_unless_present = "named",
+            conflicts_with = "named",
+            value_name = "FILE"
+        )]
+        file: Option<std::path::PathBuf>,
+        /// The File to upload instead of the positional path.
+        #[arg(long = "file", value_name = "PATH")]
+        named: Option<std::path::PathBuf>,
     },
     /// Remove a File from the Board's Library.
     #[command(visible_alias = "delete")]
-    Remove { board: Id, file: Id },
+    Remove {
+        board: Id,
+        file: Id,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 pub(super) async fn task(command: TaskCommand) -> Result<()> {
@@ -366,10 +402,14 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 print_task(&result)?;
             }
         }
-        TaskCommand::Show { task } => {
+        TaskCommand::Show { task, json } => {
             let result: TaskView =
                 client::command_typed(&credential, CommandCall::TaskShow { task }).await?;
-            print_task(&result)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                print_task(&result)?;
+            }
         }
         TaskCommand::Cancel { task } => {
             let _: TaskStateResult =
@@ -589,9 +629,13 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             .await?;
             println!("Created Board {}.", result.board);
         }
-        BoardCommand::List { archived } => {
+        BoardCommand::List { archived, json } => {
             let result: Vec<BoardView> =
                 client::command_typed(&credential, CommandCall::BoardList { archived }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             for board in &result {
                 println!(
                     "{}  {}  {} claimant(s){}",
@@ -683,7 +727,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             .await?;
             println!("Updated Board {board}.");
         }
-        BoardCommand::Delete { board } => {
+        BoardCommand::Delete { board, yes } => {
+            confirm_destructive(yes, &format!("Delete Board {board}?"))?;
             let _: BoardResult =
                 client::command_typed(&credential, CommandCall::BoardDelete { board }).await?;
             println!("Deleted Board {board}.");
@@ -782,8 +827,11 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             }
         }
         BoardCommand::Library {
-            command: BoardLibraryCommand::Upload { board, file },
+            command: BoardLibraryCommand::Upload { board, file, named },
         } => {
+            let file = file
+                .or(named)
+                .context("a Library upload needs a file: --file <path> or one positional path")?;
             let uploaded = client::upload_file(&credential, board, &file).await?;
             println!(
                 "Uploaded {} ({}, {} bytes) to Board {board}.",
@@ -793,8 +841,9 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             );
         }
         BoardCommand::Library {
-            command: BoardLibraryCommand::Remove { board, file },
+            command: BoardLibraryCommand::Remove { board, file, yes },
         } => {
+            confirm_destructive(yes, &format!("Remove File {file} from Board {board}?"))?;
             let removed: BoardFileDeleteResult =
                 client::command_typed(&credential, CommandCall::BoardFileDelete { board, file })
                     .await?;
@@ -829,9 +878,13 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 BoardCanvasCommand::Write {
                     board,
                     file,
+                    named,
                     expected_revision,
                 },
         } => {
+            let file = file.or(named).context(
+                "a Canvas write needs a Markdown file: --file <path> or one positional path",
+            )?;
             let content = std::fs::read_to_string(&file)
                 .with_context(|| format!("cannot read {}", file.display()))?;
             let expected_revision = if let Some(value) = expected_revision {
