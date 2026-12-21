@@ -2783,8 +2783,8 @@ pub fn run_tools_and_skills(
                 })
                 .collect::<Vec<_>>();
             // The read-only built-in Office Skill is visible before the User
-            // installs the package, unless an explicit install, a disabled
-            // package, or an enabled same-name Skill takes over.
+            // installs the package and stays visible unless a disabled
+            // package or an enabled same-name Skill hides it.
             if state.offers_implicit_office_skill(bot)
                 && let Some(package) = neha::builtin_plugins::find("office")
             {

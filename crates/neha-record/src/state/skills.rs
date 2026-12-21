@@ -292,18 +292,21 @@ impl State {
 
     /// Whether the Bot should see the read-only built-in `office` Skill.
     ///
-    /// The built-in Skill answers only while the Bot has no enabled Skill
-    /// named `office` and the Space has not installed a package named
-    /// `office`. Enabling a same-name Skill shadows the built-in, and
-    /// installing the package takes over explicitly: disabling the package
-    /// then hides the built-in too instead of bringing it back.
+    /// The built-in Skill answers while the Bot has no enabled Skill named
+    /// `office` and the Space has no disabled installed package named
+    /// `office`. Installing a package does not by itself hide the fallback:
+    /// the package's Skill takes over once the Bot enables it, while disabling
+    /// the package hides the fallback so that explicit choice stands.
     #[must_use]
     pub fn offers_implicit_office_skill(&self, bot: Id) -> bool {
         !self
             .skills_of(bot)
             .into_iter()
             .any(|skill| skill.name == "office")
-            && !self.plugins.iter().any(|plugin| plugin.name == "office")
+            && !self
+                .plugins
+                .iter()
+                .any(|plugin| plugin.name == "office" && !plugin.enabled)
     }
 
     /// Whether a skill a User adds to a library is theirs to add.
@@ -464,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn implicit_office_skill_yields_to_enabled_namesakes_and_installed_packages() {
+    fn implicit_office_skill_yields_to_enabled_namesakes_and_disabled_packages() {
         let owner = Id::new();
         let mut state = State::default();
         let bot = super::super::tests::a_bot(&mut state, owner, 1);
@@ -512,8 +515,9 @@ mod tests {
             .unwrap();
         assert!(state.offers_implicit_office_skill(bot));
 
-        // Installing an `office` package takes over; disabling it keeps the
-        // built-in hidden, so the User's explicit choice stands.
+        // Installing an `office` package does not hide the fallback by itself;
+        // the package's Skill takes over when the Bot enables it. Disabling
+        // the package hides the fallback so the User's explicit choice stands.
         let plugin = Id::new();
         state
             .apply(&super::super::tests::event(
@@ -529,7 +533,10 @@ mod tests {
                 6,
             ))
             .unwrap();
-        assert!(!state.offers_implicit_office_skill(bot));
+        assert!(
+            state.offers_implicit_office_skill(bot),
+            "an enabled package without an enabled same-name Skill leaves the fallback"
+        );
         state
             .apply(&super::super::tests::event(
                 EventKind::PluginDisabled,
@@ -539,5 +546,29 @@ mod tests {
             ))
             .unwrap();
         assert!(!state.offers_implicit_office_skill(bot));
+        state
+            .apply(&super::super::tests::event(
+                EventKind::PluginEnabled,
+                Author::User(owner),
+                serde_json::json!({"plugin": plugin}),
+                8,
+            ))
+            .unwrap();
+        assert!(
+            state.offers_implicit_office_skill(bot),
+            "re-enabling the package restores the fallback until its Skill is enabled"
+        );
+        state
+            .apply(&super::super::tests::event(
+                EventKind::PluginRemoved,
+                Author::User(owner),
+                serde_json::json!({"plugin": plugin}),
+                9,
+            ))
+            .unwrap();
+        assert!(
+            state.offers_implicit_office_skill(bot),
+            "removing the package restores the fallback"
+        );
     }
 }

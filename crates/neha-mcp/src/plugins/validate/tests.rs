@@ -1720,6 +1720,42 @@ fn reads_the_setup_declaration_and_trims_its_prompt() {
 }
 
 #[test]
+fn setup_with_mcp_servers_is_reported_and_ignored() {
+    let extension = serde_json::json!({
+        "setup": {
+            "credential": "himalaya-password",
+            "prompt": "Connect my mailbox for the email plugin."
+        }
+    });
+    let manifest = plugin_json_with_extension("email", &extension.to_string());
+    let mcp = format!(
+        r#"{{"$schema":"{MCP_SCHEMA_1_0}","mcpServers":{{"reports":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+    );
+    let files = package(&[
+        ("plugin.json", &manifest),
+        ("mcp.json", &mcp),
+        (
+            "skills/email/SKILL.md",
+            &skill_md("email", "Read and send mail."),
+        ),
+    ]);
+
+    let loaded = validate(&files).expect("a package with setup and a server still loads");
+
+    assert_eq!(loaded.servers.len(), 1, "{:?}", loaded.skipped);
+    assert_eq!(loaded.skills.len(), 1, "{:?}", loaded.skipped);
+    assert_eq!(loaded.setup, None);
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("setup") && line.contains("no MCP servers")),
+        "{:?}",
+        loaded.skipped
+    );
+}
+
+#[test]
 fn malformed_setup_is_reported_and_ignored_without_refusing_the_package() {
     let prompt = "Connect my mailbox for the email plugin.";
     let cases = [

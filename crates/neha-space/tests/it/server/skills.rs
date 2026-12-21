@@ -984,10 +984,11 @@ async fn a_built_in_guide_loads_through_the_skill_tool() {
 }
 
 /// The read-only built-in Office Skill answers through the `skill` tool
-/// before anyone installs the package; installing and disabling the package
-/// takes over and hides it.
+/// before anyone installs the package. Installing the package leaves the
+/// fallback available until the Bot enables its own Skill; disabling the
+/// package hides the fallback.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_implicit_office_skill_loads_until_the_plugin_is_installed() {
+async fn the_implicit_office_skill_yields_to_an_enabled_package_skill_or_a_disabled_package() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let official = neha_space::builtin_plugins::OFFICIAL;
@@ -1062,8 +1063,9 @@ async fn the_implicit_office_skill_loads_until_the_plugin_is_installed() {
         );
     }
 
-    // Installing the office package takes over explicitly, and disabling it
-    // leaves the built-in hidden instead of bringing it back.
+    // Installing the office package does not hide the fallback until its own
+    // Skill is enabled for this Bot. Disabling the package then leaves the
+    // built-in hidden instead of bringing it back.
     let preview = command(
         &mut socket,
         Id::new(),
@@ -1086,6 +1088,26 @@ async fn the_implicit_office_skill_loads_until_the_plugin_is_installed() {
     )
     .await;
     let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let installed_skill: Id =
+        serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+    assert!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .offers_implicit_office_skill(bot),
+        "installing the Office package without enabling its Skill leaves the fallback"
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot,
+            skill: installed_skill,
+        },
+    )
+    .await;
     assert!(
         !running
             .test_fields()
@@ -1093,7 +1115,7 @@ async fn the_implicit_office_skill_loads_until_the_plugin_is_installed() {
             .read()
             .unwrap()
             .offers_implicit_office_skill(bot),
-        "installing the Office package takes over the built-in Skill"
+        "enabling the package's office Skill takes over the built-in Skill"
     );
     command(
         &mut socket,
@@ -2101,5 +2123,107 @@ async fn minimal_prompts_runs_a_local_shell_and_a_skill_script_without_a_card() 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_email_script_reaches_the_recorded_approval_card_without_the_not_undoable_caution()
+ {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool(
+            "run_skill_script",
+            json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+        ),
+        text("read answered"),
+        tool(
+            "run_skill_script",
+            json!({
+                "skill": "email",
+                "script": "mail-send.sh",
+                "arguments": ["--to", "ada@example.com", "--subject", "Hi", "--body", "Hello"],
+            }),
+        ),
+        text("send answered"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    let official = neha_space::builtin_plugins::OFFICIAL;
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "email".to_owned(),
+        },
+    )
+    .await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "email".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "email", "mail-read.sh"),
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "read my folders", None).await;
+    let read_run = run_of(&queued);
+    wait_status(&mut socket, read_run, "waiting").await;
+    let approval = approval_for_run(&mut socket, read_run).await;
+    assert_eq!(approval["tool"], "run_skill_script");
+    assert_eq!(approval["arguments"]["skill"], "email");
+    assert_eq!(approval["arguments"]["script"], "mail-read.sh");
+    assert_eq!(
+        approval["cautions"],
+        json!([]),
+        "the production approval card omits NotUndoable for readOnly mail-read"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, false, false).await;
+    let finished = wait_run(&mut socket, read_run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    let queued = submit(&mut socket, chat, "send a draft", None).await;
+    let send_run = run_of(&queued);
+    wait_status(&mut socket, send_run, "waiting").await;
+    let approval = approval_for_run(&mut socket, send_run).await;
+    assert_eq!(approval["tool"], "run_skill_script");
+    assert_eq!(approval["arguments"]["script"], "mail-send.sh");
+    assert_eq!(
+        approval["cautions"],
+        json!(["not_undoable"]),
+        "mail-send keeps its NotUndoable caution"
+    );
+    assert!(
+        approval["outgoing_draft"].is_object(),
+        "mail-send still reaches the card with an editable draft: {approval}"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, false, false).await;
+    let finished = wait_run(&mut socket, send_run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
     running.shutdown().await;
 }
