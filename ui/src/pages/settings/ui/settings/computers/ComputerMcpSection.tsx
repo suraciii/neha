@@ -272,7 +272,11 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
 
   function nextServerOf(current: Draft): ComputerMcpServerConfig | null {
     const name = current.name.trim();
-    const command = current.command.trim();
+    const original = current.original;
+    const command =
+      original !== null && current.command === original.command
+        ? original.command
+        : current.command.trim();
     if (name === "") {
       setFormError(t("settings.computers.mcp.error.nameRequired"));
       return null;
@@ -291,15 +295,22 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
       setFormError(t("settings.computers.mcp.error.envKey"));
       return null;
     }
-    const args = current.args
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== "");
     // Start from the complete entry Get returned so `cwd` and the three
     // timeout overrides survive a round trip the form does not show.
-    const server: ComputerMcpServerConfig = { ...(current.original ?? {}), name, command };
-    if (args.length > 0) server.args = args;
-    else delete server.args;
+    const server: ComputerMcpServerConfig = { ...(original ?? {}), name, command };
+    // The one-argument-per-line textarea cannot represent empty arguments or
+    // leading/trailing spaces losslessly. When the reader did not edit it, keep
+    // the complete argument vector Get returned instead of normalizing it.
+    const originalArgsText = (original?.args ?? []).join("\n");
+    const argsUnchanged = original !== null && current.args === originalArgsText;
+    if (!argsUnchanged) {
+      const args = current.args
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "");
+      if (args.length > 0) server.args = args;
+      else delete server.args;
+    }
     if (rows.length > 0) {
       const env: Record<string, string> = {};
       for (const row of rows) env[row.key.trim()] = row.value;

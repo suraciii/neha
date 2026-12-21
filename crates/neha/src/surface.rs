@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::computer::ComputerMcpServerConfig;
+use crate::computer::ComputerMcpServerConfigInput;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
@@ -742,7 +742,7 @@ pub enum CommandCall {
         /// The Computer whose local MCP servers change.
         computer: Id,
         /// The complete server table the owner chose.
-        servers: Vec<ComputerMcpServerConfig>,
+        servers: Vec<ComputerMcpServerConfigInput>,
     },
     /// Renames a Desktop.
     ComputerRename {

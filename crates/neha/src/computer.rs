@@ -2166,6 +2166,49 @@ pub struct ComputerMcpServerConfig {
     pub call_timeout_secs: Option<u64>,
 }
 
+/// The strict client-to-Space request shape for one Computer-local MCP server.
+///
+/// This mirrors [`ComputerMcpServerConfig`] field for field, but refuses
+/// unknown fields. A Set replaces the complete table, so a typo such as
+/// `envz` must fail instead of silently clearing the stored environment. The
+/// tolerant [`ComputerMcpServerConfig`] remains the response and channel
+/// shape, where a newer writer's extra field is ignored by an older reader.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "state.ts")]
+pub struct ComputerMcpServerConfigInput {
+    /// The server's configured name.
+    pub name: String,
+    /// The executable to start.
+    pub command: String,
+    /// The arguments passed to `command`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Environment entries for this server only. These are the owner's local
+    /// configuration, never a Space Vault credential.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// The working directory to start the server in; absent uses the daemon's
+    /// Working directory when one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// How long the server may sit idle before its process group is stopped;
+    /// absent uses the default idle window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub idle_timeout_secs: Option<u64>,
+    /// Total time the server may take to start and finish its tool listing;
+    /// absent uses the default startup window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub startup_timeout_secs: Option<u64>,
+    /// How long one tool call may take; absent uses the default call window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub call_timeout_secs: Option<u64>,
+}
+
 impl std::fmt::Debug for ComputerMcpServerConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -2182,6 +2225,40 @@ impl std::fmt::Debug for ComputerMcpServerConfig {
             .field("startup_timeout_secs", &self.startup_timeout_secs)
             .field("call_timeout_secs", &self.call_timeout_secs)
             .finish()
+    }
+}
+
+impl std::fmt::Debug for ComputerMcpServerConfigInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ComputerMcpServerConfigInput")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field(
+                "env",
+                &format_args!("<{} entries redacted>", self.env.len()),
+            )
+            .field("cwd", &self.cwd)
+            .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .field("startup_timeout_secs", &self.startup_timeout_secs)
+            .field("call_timeout_secs", &self.call_timeout_secs)
+            .finish()
+    }
+}
+
+impl From<ComputerMcpServerConfigInput> for ComputerMcpServerConfig {
+    fn from(input: ComputerMcpServerConfigInput) -> Self {
+        Self {
+            name: input.name,
+            command: input.command,
+            args: input.args,
+            env: input.env,
+            cwd: input.cwd,
+            idle_timeout_secs: input.idle_timeout_secs,
+            startup_timeout_secs: input.startup_timeout_secs,
+            call_timeout_secs: input.call_timeout_secs,
+        }
     }
 }
 
@@ -2769,8 +2846,9 @@ fn signal_name(signal: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppAction, AppControlDriver, AppMouseButton, BrowserAction, FileContent, HEAD_BYTES,
-        MAX_READ_BYTES, Picture, PictureFormat, ScreenCommand, SecretText, ShellStream, TAIL_BYTES,
+        AppAction, AppControlDriver, AppMouseButton, BrowserAction, ComputerMcpServerConfig,
+        ComputerMcpServerConfigInput, FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture,
+        PictureFormat, ScreenCommand, SecretText, ShellStream, TAIL_BYTES,
         app_observe_version_refusal, render_file, truncate,
     };
     use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -3063,5 +3141,34 @@ mod tests {
         let mut clone = clone;
         clone.zeroize();
         assert!(clone.as_str().is_empty());
+    }
+
+    #[test]
+    fn a_mcp_config_request_refuses_unknown_fields_while_a_response_ignores_them() {
+        let typed_unknown = serde_json::json!({
+            "name": "echo",
+            "command": "node",
+            "envz": {"API_KEY": "abc"},
+        });
+        let refused = serde_json::from_value::<ComputerMcpServerConfigInput>(typed_unknown.clone())
+            .expect_err("a request typo must not silently clear a field");
+        assert!(
+            refused.to_string().contains("unknown field"),
+            "the refusal names the unknown field: {refused}"
+        );
+        let tolerant: ComputerMcpServerConfig = serde_json::from_value(typed_unknown)
+            .expect("a response ignores a field a newer writer added");
+        assert_eq!(tolerant.name, "echo");
+
+        let input: ComputerMcpServerConfigInput = serde_json::from_value(serde_json::json!({
+            "name": "echo",
+            "command": "node",
+            "env": {"API_KEY": "abc"},
+        }))
+        .expect("a complete request decodes");
+        let config: ComputerMcpServerConfig = input.into();
+        assert_eq!(config.env["API_KEY"], "abc");
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("abc"), "{debug}");
     }
 }

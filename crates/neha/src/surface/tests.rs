@@ -1556,7 +1556,7 @@ fn computer_mcp_config_commands_carry_the_complete_owner_table() {
     );
     assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), get);
 
-    let servers = vec![crate::computer::ComputerMcpServerConfig {
+    let servers = vec![crate::computer::ComputerMcpServerConfigInput {
         name: "local".to_owned(),
         command: "npx".to_owned(),
         args: vec!["-y".to_owned()],
@@ -1581,4 +1581,12 @@ fn computer_mcp_config_commands_carry_the_complete_owner_table() {
     assert_eq!(wire["args"]["servers"][0]["startup_timeout_secs"], 30);
     assert_eq!(wire["args"]["servers"][0]["call_timeout_secs"], 120);
     assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), set);
+    let mut misspelled = serde_json::to_value(&set).unwrap();
+    misspelled["args"]["servers"][0]["envz"] = serde_json::json!({
+        "API_TOKEN": "owner-local-value"
+    });
+    assert!(
+        serde_json::from_value::<CommandCall>(misspelled).is_err(),
+        "a misspelled request field must not clear the stored environment"
+    );
 }

@@ -68,6 +68,7 @@ fn main() {
         neha::computer::McpServerInfo,
         neha::computer::McpServerState,
         neha::computer::ComputerMcpServerConfig,
+        neha::computer::ComputerMcpServerConfigInput,
         neha::record::SshAuthKind,
         neha::record::SshComputerConfig,
         neha::record::CredentialExpired,

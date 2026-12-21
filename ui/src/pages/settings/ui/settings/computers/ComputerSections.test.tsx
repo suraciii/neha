@@ -593,6 +593,47 @@ describe("Computer MCP section", () => {
     );
   });
 
+  it("keeps untouched command and argument text exactly when only the name changes", async () => {
+    const raw: ComputerMcpServerConfig = {
+      ...alphaConfig,
+      command: "  /opt/my tool/node  ",
+      args: ["", " --stdio ", ""],
+    };
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [raw] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [{ name: "alpha", state: "running", tool_count: 2 }],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+    fireEvent.click(view.getByRole("button", { name: "Edit alpha" }));
+    await waitFor(() =>
+      expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy(),
+    );
+    const name = view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]');
+    const command = view.container.querySelector<HTMLInputElement>(
+      'input[name="mcp_server_command"]',
+    );
+    const args = view.container.querySelector<HTMLTextAreaElement>(
+      'textarea[name="mcp_server_args"]',
+    );
+    if (!name || !command || !args) throw new Error("no MCP server form fields");
+    expect(command.value).toBe("  /opt/my tool/node  ");
+    expect(args.value).toBe("\n --stdio \n");
+    enter(name, "alpha-renamed");
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        { ...raw, name: "alpha-renamed" },
+      ]),
+    );
+  });
+
   it("removes a server only after an inline confirmation and keeps the other entries complete", async () => {
     const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig, betaConfig] }));
     const onSetMcpConfig = vi.fn(

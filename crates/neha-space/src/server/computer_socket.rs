@@ -22,12 +22,12 @@
 //! unknown frame, so the request is refused with an upgrade message instead.
 //! Version 24 adds the Hosted browser semantic commands and the horizontal
 //! axis on a screen pointer scroll; a Space sends neither to a version 23 or
-//! older Computer. Version 26 adds the owner-editable Computer MCP
+//! older Computer. Version 27 adds the owner-editable Computer MCP
 //! configuration: `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet`,
 //! answered by `DeviceFrame::McpConfig`, and the `DeviceFrame::McpInventoryUpdated`
 //! push after a hot reload; it also pre-reserves the one-way
 //! `HostFrame::RemoveEmptyBotDir` notice. A Space sends none of those frames
-//! to a version 25 or older Computer.
+//! to a version 26 or older Computer.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary. A relative File

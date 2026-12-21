@@ -3707,7 +3707,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_remove_empty_bot_dir_notice_reaches_only_version_26_links() {
+    async fn a_remove_empty_bot_dir_notice_reaches_only_version_27_links() {
         let (links, computer, _link, mut outgoing) = connected();
         assert!(links.remove_empty_bot_dir(computer, "bot-1"));
         assert_eq!(

@@ -833,6 +833,53 @@ startup_timeout_secs?: number,
 call_timeout_secs?: number, };
 
 /**
+ * The strict client-to-Space request shape for one Computer-local MCP server.
+ *
+ * This mirrors [`ComputerMcpServerConfig`] field for field, but refuses
+ * unknown fields. A Set replaces the complete table, so a typo such as
+ * `envz` must fail instead of silently clearing the stored environment. The
+ * tolerant [`ComputerMcpServerConfig`] remains the response and channel
+ * shape, where a newer writer's extra field is ignored by an older reader.
+ */
+export type ComputerMcpServerConfigInput = {
+/**
+ * The server's configured name.
+ */
+name: string,
+/**
+ * The executable to start.
+ */
+command: string,
+/**
+ * The arguments passed to `command`.
+ */
+args?: Array<string>,
+/**
+ * Environment entries for this server only. These are the owner's local
+ * configuration, never a Space Vault credential.
+ */
+env?: { [key in string]: string },
+/**
+ * The working directory to start the server in; absent uses the daemon's
+ * Working directory when one is known.
+ */
+cwd?: string,
+/**
+ * How long the server may sit idle before its process group is stopped;
+ * absent uses the default idle window.
+ */
+idle_timeout_secs?: number,
+/**
+ * Total time the server may take to start and finish its tool listing;
+ * absent uses the default startup window.
+ */
+startup_timeout_secs?: number,
+/**
+ * How long one tool call may take; absent uses the default call window.
+ */
+call_timeout_secs?: number, };
+
+/**
  * A Computer.
  */
 export type ComputerView = {

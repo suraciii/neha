@@ -772,12 +772,17 @@ fn remove_private_file_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Atomically writes a validated `<directory>/mcp.json` with private Unix
-/// permissions.
+/// Atomically replaces the validated Computer MCP configuration: the server
+/// table in `<directory>/mcp.json` and the timeout overrides in its sidecar.
 ///
 /// Per-server timeout overrides live in [`TIMEOUTS_FILE_NAME`] instead of
 /// `mcp.json`, so an older daemon whose schema denies unknown fields can still
 /// read the server list.
+///
+/// The two files are committed together: an existing regular file is staged
+/// aside, both replacements are written, and only a complete save discards the
+/// staged copies. If the sidecar cannot be written, the previous `mcp.json` is
+/// restored so the disk and the live configuration keep the same table.
 pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
     validate_config(config)?;
     std::fs::create_dir_all(directory)
@@ -799,7 +804,6 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
             "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
         ));
     }
-    write_private_file(&config_path(directory), &bytes)?;
     let store = TimeoutStore {
         servers: config
             .servers
@@ -815,19 +819,108 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
             .collect(),
     };
     let timeouts = timeouts_path(directory);
-    if store.servers.is_empty() {
-        remove_private_file_if_exists(&timeouts)?;
+    let timeout_bytes = if store.servers.is_empty() {
+        None
     } else {
-        let bytes = serde_json::to_vec_pretty(&store)
+        let timeout_bytes = serde_json::to_vec_pretty(&store)
             .map_err(|error| format!("cannot encode {}: {error}", timeouts.display()))?;
-        if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+        if timeout_bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
             return Err(format!(
                 "{TIMEOUTS_FILE_NAME} would be larger than {MAX_CONFIG_BYTES} bytes"
             ));
         }
-        write_private_file(&timeouts, &bytes)?;
+        Some(timeout_bytes)
+    };
+    let mcp_path = config_path(directory);
+    let mcp_staged = stage_private_file(&mcp_path)?;
+    let timeouts_staged = match stage_private_file(&timeouts) {
+        Ok(staged) => staged,
+        Err(error) => {
+            restore_staged_private_file(&mcp_path, mcp_staged);
+            return Err(error);
+        }
+    };
+    let written = (|| -> Result<(), String> {
+        write_private_file(&mcp_path, &bytes)?;
+        match &timeout_bytes {
+            Some(bytes) => write_private_file(&timeouts, bytes)?,
+            None => remove_private_file_if_exists(&timeouts)?,
+        }
+        Ok(())
+    })();
+    match written {
+        Ok(()) => {
+            discard_staged_private_file(mcp_staged);
+            discard_staged_private_file(timeouts_staged);
+            Ok(())
+        }
+        Err(error) => {
+            restore_staged_private_file(&mcp_path, mcp_staged);
+            restore_staged_private_file(&timeouts, timeouts_staged);
+            Err(error)
+        }
     }
-    Ok(())
+}
+
+/// Where an existing configuration file went while the two-file save runs.
+enum StagedPrivateFile {
+    /// No file existed before this save.
+    Absent,
+    /// A regular file was renamed aside and can restore the previous bytes.
+    Backup(PathBuf),
+    /// A non-regular path was left in place for the write itself to refuse.
+    InPlace,
+}
+
+fn staged_backup_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config");
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let backup = path.with_file_name(format!(
+            ".{name}.{}.{sequence}.rollback",
+            std::process::id()
+        ));
+        if !backup.exists() {
+            return backup;
+        }
+    }
+}
+
+fn stage_private_file(path: &Path) -> Result<StagedPrivateFile, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            let backup = staged_backup_path(path);
+            std::fs::rename(path, &backup)
+                .map_err(|error| format!("cannot stage {}: {error}", path.display()))?;
+            Ok(StagedPrivateFile::Backup(backup))
+        }
+        Ok(_) => Ok(StagedPrivateFile::InPlace),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(StagedPrivateFile::Absent),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+    }
+}
+
+fn restore_staged_private_file(path: &Path, staged: StagedPrivateFile) {
+    match staged {
+        StagedPrivateFile::Absent => {
+            let _ = std::fs::remove_file(path);
+        }
+        StagedPrivateFile::Backup(backup) => {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::rename(backup, path);
+        }
+        StagedPrivateFile::InPlace => {}
+    }
+}
+
+fn discard_staged_private_file(staged: StagedPrivateFile) {
+    if let StagedPrivateFile::Backup(backup) = staged {
+        let _ = std::fs::remove_file(backup);
+    }
 }
 
 /// Adds one server entry to `<directory>/mcp.json`.
@@ -3807,6 +3900,38 @@ mod tests {
         }
         remove_server(directory.path(), "dsh").unwrap();
         assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn a_failed_timeout_sidecar_save_restores_the_previous_server_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut old = McpConfig::default();
+        old.servers
+            .insert("old".to_owned(), config_with("node", &["old.js"]));
+        save_config(directory.path(), &old).unwrap();
+        let path = config_path(directory.path());
+        let before = std::fs::read(&path).unwrap();
+        let sidecar = timeouts_path(directory.path());
+        std::fs::create_dir(&sidecar).unwrap();
+
+        let mut next = old.clone();
+        next.servers
+            .insert("new".to_owned(), config_with("node", &["new.js"]));
+        let error = save_config(directory.path(), &next)
+            .expect_err("a directory cannot stand in for the timeout sidecar");
+        assert!(error.contains("mcp-timeouts.json"), "{error}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "the previous server table survives a failed two-file save"
+        );
+        let rollbacks = std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".rollback"))
+            .count();
+        assert_eq!(rollbacks, 0, "no staged copy is left behind");
+        std::fs::remove_dir(&sidecar).unwrap();
     }
 
     #[test]

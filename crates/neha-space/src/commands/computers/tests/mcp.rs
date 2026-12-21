@@ -278,7 +278,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() 
     let error = computer_mcp_config_get(&context, &account, computer)
         .await
         .err()
-        .expect("a v25 daemon cannot read its MCP configuration");
+        .expect("a v26 daemon cannot read its MCP configuration");
     assert!(
         error
             .message()
@@ -289,7 +289,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() 
     let error = computer_mcp_config_set(&context, &account, computer, vec![])
         .await
         .err()
-        .expect("a v25 daemon cannot change its MCP configuration");
+        .expect("a v26 daemon cannot change its MCP configuration");
     assert!(
         error
             .message()
@@ -299,7 +299,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() 
     );
     assert!(
         outgoing.try_recv().is_err(),
-        "an upgrade refusal never reaches a v25 Computer"
+        "an upgrade refusal never reaches a v26 Computer"
     );
 }
 

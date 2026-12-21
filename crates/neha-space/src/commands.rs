@@ -777,6 +777,7 @@ async fn execute_inner(
             computer_mcp_config_get(context, account, computer).await
         }
         CommandCall::ComputerMcpConfigSet { computer, servers } => {
+            let servers = servers.into_iter().map(Into::into).collect();
             computer_mcp_config_set(context, account, computer, servers).await
         }
         CommandCall::ComputerRename { computer, name } => {

@@ -4,7 +4,7 @@ import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
 import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
-import type { ComputerMcpServerConfig } from "./state";
+import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -512,7 +512,7 @@ computer: string,
 /**
  * The complete server table the owner chose.
  */
-servers: Array<ComputerMcpServerConfig>, } } | { "name": "computer_rename", "args": {
+servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
