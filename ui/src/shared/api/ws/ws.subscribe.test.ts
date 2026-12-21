@@ -37,7 +37,7 @@ class FakeSocket {
   // The client build the Space serves; null answers no release.
   static release: string | null = null;
   // The subscription capabilities the fake Space advertises.
-  static capabilities: string[] = ["subscribe_tail", "message_files_v1"];
+  static capabilities: string[] = ["subscribe_tail", "message_files_v1", "feature_flags"];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
   // When true, the Space opens the socket but never answers hello, so a test
@@ -214,7 +214,7 @@ afterEach(() => {
   FakeSocket.asyncRefuseUpgrade = false;
   FakeSocket.closeAfterHello = false;
   FakeSocket.release = null;
-  FakeSocket.capabilities = ["subscribe_tail", "message_files_v1"];
+  FakeSocket.capabilities = ["subscribe_tail", "message_files_v1", "feature_flags"];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
   FakeSocket.onHelloSent = null;
@@ -244,6 +244,7 @@ describe("record subscription", () => {
     expect(commands.supportsBackgroundProcesses()).toBe(false);
     expect(commands.supportsChatSuggestions()).toBe(false);
     expect(commands.supportsMessageFiles()).toBe(false);
+    expect(commands.supportsFeatureFlags()).toBe(false);
     expect(commands.supportsOutgoingDraftEdits()).toBe(false);
     expect(commands.serverProtocolVersion()).toBeNull();
     await commands.subscribe(handlers);
@@ -254,6 +255,7 @@ describe("record subscription", () => {
     expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(commands.supportsChatSuggestions()).toBe(true);
     expect(commands.supportsMessageFiles()).toBe(true);
+    expect(commands.supportsFeatureFlags()).toBe(true);
     expect(commands.supportsOutgoingDraftEdits()).toBe(true);
     expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
@@ -324,6 +326,7 @@ describe("record subscription", () => {
     const commands = new Commands();
     await commands.subscribe({ onSnapshot: vi.fn() });
     expect(commands.supportsMessageFiles()).toBe(false);
+    expect(commands.supportsFeatureFlags()).toBe(false);
     await commands.close();
   });
 

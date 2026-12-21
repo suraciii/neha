@@ -25,9 +25,10 @@ use crate::error::ApiError;
 use crate::secrets::Secrets;
 use neha_bot::error::BotError;
 use neha_bot::ports::{
-    BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
-    BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort, BotRunExecutor,
-    BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall, ResolvedRunModel,
+    BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotFlagsPort, BotHost,
+    BotLinksPort, BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort,
+    BotRunExecutor, BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall,
+    ResolvedRunModel,
 };
 use neha_bot::run::RunDeps;
 use neha_bot::run::auto_review::{
@@ -81,8 +82,16 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         computer: Arc::clone(plane) as Arc<dyn BotComputerPort>,
         host: Arc::clone(plane) as Arc<dyn BotHost>,
         quota: Arc::clone(plane) as Arc<dyn BotQuotaPort>,
+        flags: Arc::clone(plane) as Arc<dyn BotFlagsPort>,
         executor: Arc::clone(plane) as Arc<dyn BotRunExecutor>,
     })
+}
+
+impl BotFlagsPort for CommandPlane {
+    fn snapshot_run_flags(&self, acting: Id) -> neha::flags::RunFlags {
+        let ruleset = self.effective_flags();
+        crate::commands::feature_flags::snapshot_run_flags(&ruleset, acting)
+    }
 }
 
 impl BotBlobPort for CommandPlane {

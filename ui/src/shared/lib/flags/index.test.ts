@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import type { LabFlagView } from "@/shared/api";
+import { isFeatureEnabled, knownLabs } from "./index";
+
+describe("feature flag helpers", () => {
+  it("fails closed for absent or disabled flags", () => {
+    expect(isFeatureEnabled({}, "channel_weixin")).toBe(false);
+    expect(isFeatureEnabled({ channel_weixin: false }, "channel_weixin")).toBe(false);
+    expect(isFeatureEnabled({ channel_weixin: true }, "channel_weixin")).toBe(true);
+  });
+
+  it("filters Labs entries to keys with localized copy and ignores prototype keys", () => {
+    const labs: LabFlagView[] = [
+      {
+        key: "known_lab",
+        scope: "user",
+        enabled: true,
+        base_enabled: false,
+        override_enabled: true,
+        can_edit: true,
+        locked_off: false,
+        reason: "labs_opt_in",
+      },
+      {
+        key: "unknown_future_lab",
+        scope: "space",
+        enabled: false,
+        base_enabled: false,
+        can_edit: true,
+        locked_off: false,
+        reason: "default",
+      },
+      {
+        key: "toString",
+        scope: "user",
+        enabled: false,
+        base_enabled: false,
+        can_edit: true,
+        locked_off: false,
+        reason: "default",
+      },
+    ];
+    const copy = {
+      known_lab: { title: "Known Lab", description: "Try this out." },
+    };
+
+    const matched = knownLabs(labs, copy);
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.lab.key).toBe("known_lab");
+    expect(matched[0]?.copy.title).toBe("Known Lab");
+  });
+});

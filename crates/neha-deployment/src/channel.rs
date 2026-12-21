@@ -31,7 +31,7 @@ use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
     ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
-    STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, reconcile_interval, secret_name,
+    STATUS_REAUTH_REQUIRED, now_micros, reconcile_interval, secret_name,
 };
 use neha_space::home::Home;
 
@@ -206,7 +206,11 @@ impl Manager {
         // no longer acknowledge, and a draining Pod hands its connections to
         // the next Owner instead of keeping them until the process exits.
         let fenced_or_draining = hosting.cluster_fenced_or_draining();
-        if !enabled_from_env() || !hosting.placement.hosts_spaces() || fenced_or_draining {
+        let weixin_enabled = hosting.feature_flags.is_enabled(
+            neha::flags::FeatureFlag::ChannelWeixin,
+            neha::flags::LabsOverride::default(),
+        );
+        if !weixin_enabled || !hosting.placement.hosts_spaces() || fenced_or_draining {
             let current_pod_id = pod_id(hosting);
             let draining = pod_is_draining(hosting);
             self.stop_all().await;

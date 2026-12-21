@@ -11,6 +11,7 @@
 //! field is one every answer carries.
 
 use neha::deployment::DeploymentMode;
+use neha::flags::{FlagReason, FlagStage, LabsScope};
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
@@ -236,6 +237,7 @@ macro_rules! with_command_results {
             "user_list" => ::std::vec::Vec<$crate::state::UserView>,
             "space_settings" => $crate::responses::SpaceSettings,
             "space_info" => $crate::responses::SpaceInfoResult,
+            "feature_flags" => $crate::responses::FeatureFlagsResult,
             "space_update" => $crate::responses::SpaceUpdateResult,
             "space_quotas_update" => $crate::responses::SpaceQuotasUpdateResult,
             "user_set_role" => $crate::responses::UserRoleResult,
@@ -3598,6 +3600,65 @@ pub struct SpaceInfoSsh {
     pub refusal_reason: Option<String>,
 }
 
+/// The caller's evaluated feature flags and visible experimental features.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct FeatureFlagsResult {
+    /// Monotonic revision of the deployment flag ruleset (`0` for static seeds).
+    pub revision: u64,
+    /// Resolved boolean values for active `Wip` flags plus all `Ops` and `Labs`
+    /// flags. Disabled `Wip` keys are intentionally omitted.
+    #[serde(default)]
+    pub flags: BTreeMap<String, bool>,
+    /// Experimental (`Labs`) features exposed to Settings and CLI.
+    #[serde(default)]
+    pub labs: Vec<LabFlagView>,
+    /// Detailed evaluation rows for every key present in `flags`, used by CLI
+    /// inspection (`neha feature list --all`). Disabled `Wip` flags are omitted.
+    #[serde(default)]
+    pub details: Vec<FeatureFlagDetailView>,
+}
+
+/// One experimental (`Labs`) feature as Settings and CLI display it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct LabFlagView {
+    /// Canonical flag key.
+    pub key: String,
+    /// Whether the toggle is per-User or Space-wide.
+    pub scope: LabsScope,
+    /// Effective boolean state for this caller.
+    pub enabled: bool,
+    /// Deployment-layer base state before any persisted Labs override.
+    pub base_enabled: bool,
+    /// Persisted override in the Space Record, when explicitly set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub override_enabled: Option<bool>,
+    /// Whether this caller holds authority to modify this toggle.
+    pub can_edit: bool,
+    /// Whether deployment `ForceOff` locked this feature off.
+    pub locked_off: bool,
+    /// Why the feature evaluated to `enabled`.
+    pub reason: FlagReason,
+}
+
+/// One visible feature flag evaluation entry for CLI diagnostics (`--all`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct FeatureFlagDetailView {
+    /// Canonical flag key.
+    pub key: String,
+    /// Lifecycle stage (`ops`, `wip`, or `labs`).
+    pub stage: FlagStage,
+    /// Effective boolean state.
+    pub enabled: bool,
+    /// Whether deployment `ForceOff` locked this feature off.
+    pub locked_off: bool,
+    /// Why the feature evaluated to `enabled`.
+    pub reason: FlagReason,
+}
+
 /// The Space settings an update changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -4518,6 +4579,10 @@ mod tests {
                     result_type("space_info").expect("the map answers space_info");
                     "space_info"
                 }
+                CommandCall::FeatureFlags => {
+                    result_type("feature_flags").expect("the map answers feature_flags");
+                    "feature_flags"
+                }
                 CommandCall::SpaceUpdate { .. } => {
                     result_type("space_update").expect("the map answers space_update");
                     "space_update"
@@ -4570,6 +4635,7 @@ mod tests {
             (&CommandCall::UserList, "user_list"),
             (&CommandCall::SpaceSettings, "space_settings"),
             (&CommandCall::SpaceInfo, "space_info"),
+            (&CommandCall::FeatureFlags, "feature_flags"),
         ];
         for (command, expected) in unit_results {
             assert_eq!(declared_result(command), expected);

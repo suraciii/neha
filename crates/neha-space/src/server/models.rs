@@ -7,6 +7,7 @@
 //! callers under `server`.
 
 pub use crate::seam::{
-    ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit, HostedComputePricing,
+    ComputeUsageDebit, DelegatedModels, DeploymentFlags, DeploymentModelCatalog,
+    DeploymentModelRuntime, DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit,
+    HostedComputePricing, StaticDeploymentFlags,
 };

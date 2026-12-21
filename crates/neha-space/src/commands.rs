@@ -92,6 +92,7 @@ pub mod channel_outbound;
 mod chats;
 pub(crate) mod computers;
 pub(crate) mod expiry_loop;
+pub(crate) mod feature_flags;
 pub(crate) mod landing;
 pub(crate) mod management;
 mod mcp;
@@ -485,6 +486,8 @@ pub struct CommandContext<'a> {
     /// The Control Plane's Deployment plugin settings seam, when this Space
     /// runs under a Hosting process.
     pub(crate) deployment_plugins: Option<&'a Arc<dyn crate::seam::DeploymentPlugins>>,
+    /// The Deployment's feature flag seam, when this Space runs under Hosting.
+    pub(crate) deployment_flags: Option<&'a Arc<dyn crate::seam::DeploymentFlags>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: &'a Arc<neha_record::billing::QuotaReservations>,
 }
@@ -498,6 +501,11 @@ impl<'a> CommandContext<'a> {
         &self,
     ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
         crate::seam::deployment_plugin_snapshot(self.deployment_plugins, self.config).await
+    }
+
+    /// Returns the effective deployment feature flag ruleset.
+    pub(crate) fn deployment_flags(&self) -> Arc<neha::flags::FlagRuleSet> {
+        crate::seam::effective_flag_ruleset(self.deployment_flags, self.config)
     }
 
     /// Returns the parsed Space identifier and Deployment Models seam, when
@@ -1754,6 +1762,7 @@ async fn execute_inner(
         }
         CommandCall::SpaceSettings => space_settings(context).await,
         CommandCall::SpaceInfo => space_info::space_info_command(context).await,
+        CommandCall::FeatureFlags => feature_flags::feature_flags_command(context, account).await,
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,

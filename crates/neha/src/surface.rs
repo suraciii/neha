@@ -315,6 +315,13 @@ pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
 /// existed: `outgoing_draft` is removed and the event version falls back to 1.
 pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
 
+/// The capability a Space advertises in its hello answer to show that it
+/// supports the authenticated `feature_flags` read command.
+///
+/// Clients gate calling `feature_flags` on seeing this capability so an older
+/// N-1 Space never receives an unknown command frame.
+pub const FEATURE_FLAGS_CAPABILITY: &str = "feature_flags";
+
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 
@@ -1731,6 +1738,8 @@ pub enum CommandCall {
     SpaceSettings,
     /// Reads the Space's name, authoritative origin, and Computer support.
     SpaceInfo,
+    /// Reads the caller's resolved feature flags and experimental feature list.
+    FeatureFlags,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
     ///
     /// Each setting is a patch: an absent field keeps the current value.

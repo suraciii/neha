@@ -3618,3 +3618,76 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     };
     assert!(shared && !exclusive);
 }
+
+#[test]
+fn feature_list_parses_flags_and_formats_labs_and_details() {
+    let Top::Feature {
+        command: super::feature::FeatureCommand::List { all, json },
+    } = parse(&["feature", "list"])
+    else {
+        panic!("expected feature list");
+    };
+    assert!(!all && !json);
+
+    let Top::Feature {
+        command: super::feature::FeatureCommand::List { all, json },
+    } = parse(&["feature", "list", "--all", "--json"])
+    else {
+        panic!("expected feature list --all --json");
+    };
+    assert!(all && json);
+
+    let empty = neha_space::commands::responses::FeatureFlagsResult {
+        revision: 0,
+        flags: std::collections::BTreeMap::from([("channel_weixin".to_owned(), true)]),
+        labs: Vec::new(),
+        details: vec![neha_space::commands::responses::FeatureFlagDetailView {
+            key: "channel_weixin".to_owned(),
+            stage: neha::flags::FlagStage::Ops,
+            enabled: true,
+            locked_off: false,
+            reason: neha::flags::FlagReason::Default,
+        }],
+    };
+    assert_eq!(
+        super::feature::format_list(&empty, false),
+        "No experimental features are currently available.\n"
+    );
+    assert_eq!(
+        super::feature::format_list(&empty, true),
+        "channel_weixin\tops\ton\tdefault\n"
+    );
+
+    let with_labs = neha_space::commands::responses::FeatureFlagsResult {
+        revision: 2,
+        flags: std::collections::BTreeMap::from([
+            ("channel_weixin".to_owned(), false),
+            ("demo_lab".to_owned(), true),
+        ]),
+        labs: vec![neha_space::commands::responses::LabFlagView {
+            key: "demo_lab".to_owned(),
+            scope: neha::flags::LabsScope::Space,
+            enabled: true,
+            base_enabled: false,
+            override_enabled: Some(true),
+            can_edit: false,
+            locked_off: false,
+            reason: neha::flags::FlagReason::LabsOptIn,
+        }],
+        details: vec![neha_space::commands::responses::FeatureFlagDetailView {
+            key: "channel_weixin".to_owned(),
+            stage: neha::flags::FlagStage::Ops,
+            enabled: false,
+            locked_off: true,
+            reason: neha::flags::FlagReason::KillSwitch,
+        }],
+    };
+    assert_eq!(
+        super::feature::format_list(&with_labs, false),
+        "demo_lab\tspace\ton\tlabs_opt_in\t[read-only]\n"
+    );
+    assert_eq!(
+        super::feature::format_list(&with_labs, true),
+        "channel_weixin\tops\toff\tkill_switch\t[locked_off]\n"
+    );
+}

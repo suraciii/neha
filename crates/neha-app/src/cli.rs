@@ -26,6 +26,7 @@ mod computer;
 mod connect;
 mod db;
 mod deployment;
+mod feature;
 mod guide;
 mod mcp;
 #[cfg(feature = "postgres")]
@@ -198,6 +199,11 @@ enum Top {
     Preference {
         #[command(subcommand)]
         command: preferences::PreferenceCommand,
+    },
+    /// Inspect feature flags and experimental features.
+    Feature {
+        #[command(subcommand)]
+        command: feature::FeatureCommand,
     },
     /// Connect or list Providers.
     Provider {
@@ -426,6 +432,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Email { command } => account::email(command).await,
         Top::Account { command } => account::account(command).await,
         Top::Preference { command } => preferences::run(command).await,
+        Top::Feature { command } => feature::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
         Top::Model { command } => providers::model(command).await,

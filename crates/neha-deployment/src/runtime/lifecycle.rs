@@ -591,6 +591,9 @@ impl DeploymentRuntime {
                 deployment_plugins: Some(
                     Arc::clone(self) as Arc<dyn neha_space::server::DeploymentPlugins>
                 ),
+                deployment_flags: Some(
+                    Arc::clone(self) as Arc<dyn neha_space::server::DeploymentFlags>
+                ),
                 hosted_compute,
             }),
         };

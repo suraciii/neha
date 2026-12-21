@@ -1368,7 +1368,7 @@ value?: string | null,
 /**
  * The secret fields, keyed by schema field.
  */
-secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "space_update", "args": {
+secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "feature_flags" } | { "name": "space_update", "args": {
 /**
  * Retired: ignored, because a joining User always receives a Primary
  * Bot. Old clients still send the boolean.
