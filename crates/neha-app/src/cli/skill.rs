@@ -163,11 +163,11 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
             let skill_id = resolve_skill(&credential, &skill).await?;
             let update = if let Some(dir) = path {
                 let (document, scripts) = read_skill_directory(&dir)?;
-                let (parsed_description, parsed_body) = split_skill_document(&document)?;
+                let parsed = neha_space::skills::parse(&document).context("invalid SKILL.md")?;
                 SkillUpdate {
                     skill: skill_id,
-                    description: parsed_description,
-                    body: parsed_body,
+                    description: parsed.description,
+                    body: parsed.body,
                     scripts: Some(scripts),
                 }
             } else {
@@ -250,48 +250,6 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Splits a `SKILL.md` document's YAML frontmatter `description:` and Markdown
-/// body for `CommandCall::SkillUpdate`.
-fn split_skill_document(document: &str) -> Result<(String, String)> {
-    let trimmed = document.trim_start_matches('\u{feff}');
-    let rest = trimmed
-        .strip_prefix("---\n")
-        .or_else(|| trimmed.strip_prefix("---\r\n"))
-        .context("SKILL.md must begin with YAML frontmatter delimited by `---`")?;
-    let mut frontmatter_lines = Vec::new();
-    let mut body_offset = None;
-    let mut offset = 0usize;
-    for line in rest.split_inclusive('\n') {
-        let clean = line.trim_end_matches(['\r', '\n']);
-        offset += line.len();
-        if clean == "---" {
-            body_offset = Some(offset);
-            break;
-        }
-        frontmatter_lines.push(clean);
-    }
-    let body_offset = body_offset.context("SKILL.md frontmatter is missing a closing `---`")?;
-    let mut description = None;
-    for line in frontmatter_lines {
-        if let Some(value) = line.strip_prefix("description:") {
-            let value = value.trim();
-            let unquoted = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-                .unwrap_or(value);
-            description = Some(unquoted.to_owned());
-        }
-    }
-    let description = description
-        .filter(|d| !d.trim().is_empty())
-        .context("SKILL.md frontmatter must declare a non-empty `description:`")?;
-    let body = rest[body_offset..]
-        .trim_start_matches(['\r', '\n'])
-        .to_owned();
-    Ok((description, body))
 }
 
 /// The largest `SKILL.md` a skill directory carries: its frontmatter and its
@@ -510,7 +468,7 @@ fn read_scripts_from_fd(
             bail!("a skill carries at most {MAX_SKILL_SCRIPTS} scripts");
         }
     }
-    read_opened_scripts(&scripts_dir, opened)
+    read_opened_scripts(scripts_dir, opened)
 }
 
 /// On Windows, opens each directory and file with
@@ -524,7 +482,7 @@ fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddS
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
-    let open_dir_no_reparse = |dir_path: &std::path::Path| -> Result<std::fs::Metadata> {
+    let open_dir_no_reparse = |dir_path: &std::path::Path| -> Result<()> {
         let handle = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -546,15 +504,15 @@ fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddS
         if !meta.is_dir() {
             bail!("{} is not a directory", dir_path.display());
         }
-        Ok(meta)
+        Ok(())
     };
 
-    let _ = open_dir_no_reparse(path)?;
+    open_dir_no_reparse(path)?;
 
     let document_path = path.join("SKILL.md");
     let mut doc_file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(&document_path)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -596,15 +554,30 @@ fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddS
         .with_context(|| format!("{} is not readable text", document_path.display()))?;
 
     let scripts_dir = path.join("scripts");
-    match std::fs::symlink_metadata(&scripts_dir) {
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&scripts_dir)
+    {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((document, Vec::new()));
         }
         Err(error) => {
             return Err(error).with_context(|| format!("{} cannot be read", scripts_dir.display()));
         }
-        Ok(_) => {
-            let _ = open_dir_no_reparse(&scripts_dir)?;
+        Ok(handle) => {
+            let meta = handle
+                .metadata()
+                .with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                bail!(
+                    "{} is a symlink, which is not followed",
+                    scripts_dir.display()
+                );
+            }
+            if !meta.is_dir() {
+                bail!("{} is not a directory", scripts_dir.display());
+            }
         }
     }
 
@@ -835,7 +808,7 @@ mod tests {
     use super::super::{Cli, Top};
     use super::{
         MAX_SKILL_DOCUMENT_BYTES, MAX_SKILL_SCRIPT_BYTES, MAX_SKILL_SCRIPTS, SkillCommand,
-        read_skill_directory, read_within_limit, split_skill_document,
+        read_skill_directory, read_within_limit,
     };
 
     /// Parses a CLI command line.
@@ -946,13 +919,29 @@ mod tests {
     }
 
     #[test]
-    fn split_skill_document_extracts_description_and_body() {
-        let (desc, body) =
-            split_skill_document("---\nname: hello\ndescription: \"Say hello.\"\n---\nRun it.\n")
-                .unwrap();
-        assert_eq!(desc, "Say hello.");
-        assert_eq!(body, "Run it.\n");
-        assert!(split_skill_document("no frontmatter").is_err());
+    fn skill_update_reuses_authoritative_yaml_frontmatter_parser() {
+        let folded = neha_space::skills::parse(
+            "---\nname: hello\ndescription: >-\n  Say \"hello\"\n  across lines.\n---\nRun it.\n",
+        )
+        .unwrap();
+        assert_eq!(folded.description, "Say \"hello\" across lines.");
+        assert_eq!(folded.body, "Run it.\n");
+
+        let literal = neha_space::skills::parse(
+            "---\nname: hello\ndescription: |\n  Line one.\n  Line two.\n---\nBody text.\n",
+        )
+        .unwrap();
+        assert_eq!(literal.description, "Line one.\nLine two.");
+        assert_eq!(literal.body, "Body text.\n");
+
+        let quoted = neha_space::skills::parse(
+            "---\nname: hello\ndescription: \"Say \\\"hello\\\"\\nnow.\"\n---\nRun it.\n",
+        )
+        .unwrap();
+        assert_eq!(quoted.description, "Say \"hello\"\nnow.");
+        assert_eq!(quoted.body, "Run it.\n");
+
+        assert!(neha_space::skills::parse("no frontmatter").is_err());
     }
 
     #[test]

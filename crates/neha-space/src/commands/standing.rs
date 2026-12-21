@@ -99,7 +99,7 @@ pub(crate) async fn create(
                     .is_some_and(|chat| chat.bot == arguments.bot)
                 {
                     Some(conversation)
-                } else if state.groups.contains_key(&conversation) {
+                } else if state.reads_group(conversation, account.id).is_some() {
                     if !state
                         .group_role(conversation, account.id)
                         .is_some_and(|role| role.includes(GroupRole::Post))

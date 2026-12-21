@@ -85,12 +85,9 @@ pub(super) enum SpaceCommand {
         /// Send a one-Account invitation to this email address (Hosted deployments only).
         #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group", "max_uses"])]
         to: Option<String>,
-        /// Maximum Accounts this link may admit.
-        #[arg(
-            long,
-            default_value_t = 1,
-            value_parser = clap::value_parser!(u32).range(1..=10)
-        )]
+        /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
+        /// A direct invitation admits one Account, so it takes no `--max-uses`.
+        #[arg(long, default_value_t = 1)]
         max_uses: u32,
         /// Print the invitation metadata as JSON.
         #[arg(long)]
@@ -1181,6 +1178,10 @@ mod tests {
         assert_eq!(
             invite(&["--group", GROUP, "--max-uses", "10", "--label", " Ada "]),
             (None, Some(group), Some(" Ada ".to_owned()), None, 10, false)
+        );
+        assert_eq!(
+            invite(&["--max-uses", "0"]),
+            (None, None, None, None, 0, false)
         );
         assert_eq!(
             invite(&["--to", "ada@example.com", "--json"]),
