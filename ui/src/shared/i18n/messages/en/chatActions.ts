@@ -75,6 +75,51 @@ const chatActions = {
     "No speech synthesis Model is connected yet. Add one in Settings → Models.",
   "chatActions.speech.unsupported": "This browser cannot play streamed speech.",
   "chatActions.speech.openModels": "Open model settings",
+
+  // A live voice conversation in a single Chat. The dock names its state, its
+  // controls, the waits it only briefs aloud, and each calm failure it can
+  // recover from. High-risk approvals and credentials stay on screen.
+  "chatActions.voiceDock.open": "Start a voice conversation",
+  "chatActions.voiceDock.close": "Close voice conversation",
+  "chatActions.voiceDock.hangup": "Hang up",
+  "chatActions.voiceDock.mute": "Mute microphone",
+  "chatActions.voiceDock.unmute": "Unmute microphone",
+  "chatActions.voiceDock.handsFree": "Hands-free",
+  "chatActions.voiceDock.pushToTalk": "Hold to talk",
+  "chatActions.voiceDock.switchToHandsFree": "Switch to hands-free",
+  "chatActions.voiceDock.switchToPushToTalk": "Switch to hold-to-talk",
+  "chatActions.voiceDock.holdToTalk": "Hold to talk",
+  "chatActions.voiceDock.releaseToSend": "Release to send",
+  "chatActions.voiceDock.switchToKeyboard": "Switch to keyboard",
+  "chatActions.voiceDock.listening": "Listening",
+  "chatActions.voiceDock.thinking": "Thinking",
+  "chatActions.voiceDock.speaking": "Speaking",
+  "chatActions.voiceDock.working": "Working in background",
+  "chatActions.voiceDock.waiting": "Waiting for you",
+  "chatActions.voiceDock.connecting": "Connecting…",
+  "chatActions.voiceDock.ended": "Voice conversation ended",
+  "chatActions.voiceDock.answerQuestion": "You can answer aloud.",
+  "chatActions.voiceDock.tapToAnswer": "You can also use the question card on screen.",
+  "chatActions.voiceDock.waitingApproval":
+    "An approval is waiting on screen. Open it there to review and allow or decline it.",
+  "chatActions.voiceDock.waitingCredential":
+    "A credential is waiting on the card on screen. Fill it in there.",
+  "chatActions.voiceDock.waitingTakeover":
+    "Control is waiting on screen. Take over there to continue.",
+  "chatActions.voiceDock.noSpeech":
+    "No speech was picked up. Try again a little closer to the microphone.",
+  "chatActions.voiceDock.noModel":
+    "No speech-to-text Model is connected yet. Add one in Settings → Models.",
+  "chatActions.voiceDock.noTts": "No speech Model is connected yet. Add one in Settings → Models.",
+  "chatActions.voiceDock.sessionFailed":
+    "The voice conversation could not continue. Try again in a moment.",
+  "chatActions.voiceDock.rateLimited": "The voice service is busy. Try again shortly.",
+  "chatActions.voiceDock.quota": "Voice usage has reached its limit for now.",
+  "chatActions.voiceDock.permissionDenied":
+    "The microphone is blocked. Allow microphone access in the browser or system settings.",
+  "chatActions.voiceDock.unsupported": "This browser or page cannot run a voice conversation.",
+  "chatActions.voiceDock.retry": "Try again",
+  "chatActions.voiceDock.openModels": "Open model settings",
 } as const;
 
 export default chatActions;

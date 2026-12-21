@@ -3947,6 +3947,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         meter: None,
         compactor: super::super::Compactor {
             model_port: &model,
+            run: neha::id::Id::new(),
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: String::new(),
             model: "test-model".to_owned(),

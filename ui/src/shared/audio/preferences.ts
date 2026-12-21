@@ -6,6 +6,12 @@ const POLISH_KEY = "neha.voice.dictation.polish";
 const VOICE_CHOICE_KEY = "neha.voice.dictation.stt";
 const SPEECH_VOICE_CHOICE_KEY = "neha.voice.speech.tts";
 const BOT_VOICE_CHOICE_KEY = "neha.voice.speech.botVoice";
+const VOICE_SESSION_MODE_KEY = "neha.voice.session.mode";
+
+// How a voice conversation decides when the User is speaking: open hands-free
+// with local energy detection, or held down like a walkie-talkie. The Device
+// keeps the preference and a Space's `ready` frame may name its own default.
+export type VoiceSessionMode = "hands_free" | "push_to_talk";
 
 // One explicit Model override for dictation, addressed by the Provider and
 // Model identifiers the voice config answer names.
@@ -155,4 +161,27 @@ export function setBotVoiceChoice(botId: string, voice: string | null): void {
     voices[botId] = next;
   }
   writeBotVoiceMap(voices);
+}
+
+// A missing, unreadable, or unknown stored value falls back to hands-free, so
+// a corrupt preference can never leave the voice dock in a broken mode.
+export function voiceSessionMode(): VoiceSessionMode {
+  try {
+    return localStorage.getItem(VOICE_SESSION_MODE_KEY) === "push_to_talk"
+      ? "push_to_talk"
+      : "hands_free";
+  } catch {
+    return "hands_free";
+  }
+}
+
+export function setVoiceSessionMode(mode: VoiceSessionMode): void {
+  try {
+    localStorage.setItem(
+      VOICE_SESSION_MODE_KEY,
+      mode === "push_to_talk" ? "push_to_talk" : "hands_free",
+    );
+  } catch {
+    // Storage is best effort; the default hands-free mode stays usable.
+  }
 }

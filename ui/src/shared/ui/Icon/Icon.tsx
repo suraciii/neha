@@ -86,7 +86,11 @@ export type IconName =
   | "kanban"
   | "tasks"
   | "routine"
-  | "extension";
+  | "extension"
+  | "voice"
+  | "volume"
+  | "volume-off"
+  | "phone-off";
 
 interface IconProps {
   name: IconName;

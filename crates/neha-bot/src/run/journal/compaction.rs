@@ -97,6 +97,8 @@ const TRANSCRIPT_LINE_TAIL_CHARS: usize = 4_096;
 pub struct Compactor<'a> {
     /// The Bot Model port that performs each private call.
     pub model_port: &'a dyn BotModelPort,
+    /// The Run the private calls belong to, for attribution.
+    pub run: Id,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -139,6 +141,7 @@ impl<'a> Compactor<'a> {
     ) -> Self {
         Self {
             model_port: model,
+            run: pending.run,
             base_url: pending.provider.base_url.clone(),
             api_key: pending.api_key.clone(),
             model: pending.model.name.clone(),
@@ -205,6 +208,10 @@ impl<'a> Compactor<'a> {
             disable_tools,
         };
         let call = PrivateModelCall {
+            run: self.run,
+            // A private call is never spoken into a voice conversation: the
+            // Run's cached prefix and its summary calls stay unchanged.
+            chat: None,
             base_url: &self.base_url,
             api_key: &self.api_key,
             model: &self.model,
@@ -888,6 +895,7 @@ mod tests {
     fn flush_compactor<'a>(model: &'a dyn BotModelPort, base_url: &str) -> Compactor<'a> {
         Compactor {
             model_port: model,
+            run: Id::new(),
             base_url: base_url.to_owned(),
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),

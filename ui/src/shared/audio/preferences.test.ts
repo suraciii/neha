@@ -8,7 +8,9 @@ import {
   setDictationPolishEnabled,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
+  setVoiceSessionMode,
   speechVoiceChoice,
+  voiceSessionMode,
 } from "./preferences";
 
 afterEach(() => localStorage.clear());
@@ -122,5 +124,20 @@ describe("read-aloud preferences", () => {
     expect(botVoiceChoice("")).toBeNull();
     setBotVoiceChoice("", "nova");
     expect(localStorage.getItem("neha.voice.speech.botVoice")).toBe(JSON.stringify(["nova"]));
+  });
+});
+
+describe("voice conversation preferences", () => {
+  it("defaults to hands-free, remembers hold-to-talk, and falls back on bad values", () => {
+    expect(voiceSessionMode()).toBe("hands_free");
+    setVoiceSessionMode("push_to_talk");
+    expect(localStorage.getItem("neha.voice.session.mode")).toBe("push_to_talk");
+    expect(voiceSessionMode()).toBe("push_to_talk");
+    setVoiceSessionMode("hands_free");
+    expect(voiceSessionMode()).toBe("hands_free");
+
+    localStorage.setItem("neha.voice.session.mode", "something-else");
+    expect(voiceSessionMode()).toBe("hands_free");
+    expect(localStorage.getItem("neha.voice.session.mode")).toBe("something-else");
   });
 });

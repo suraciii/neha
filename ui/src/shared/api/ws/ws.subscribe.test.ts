@@ -44,6 +44,7 @@ class FakeSocket {
     "labs",
     "voice_input",
     "voice_speech",
+    "voice_session",
   ];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
@@ -228,6 +229,7 @@ afterEach(() => {
     "labs",
     "voice_input",
     "voice_speech",
+    "voice_session",
   ];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
@@ -262,6 +264,7 @@ describe("record subscription", () => {
     expect(commands.supportsLabs()).toBe(false);
     expect(commands.supportsVoiceInput()).toBe(false);
     expect(commands.supportsVoiceSpeech()).toBe(false);
+    expect(commands.supportsVoiceSession()).toBe(false);
     expect(commands.supportsOutgoingDraftEdits()).toBe(false);
     expect(commands.serverProtocolVersion()).toBeNull();
     await commands.subscribe(handlers);
@@ -276,6 +279,7 @@ describe("record subscription", () => {
     expect(commands.supportsLabs()).toBe(true);
     expect(commands.supportsVoiceInput()).toBe(true);
     expect(commands.supportsVoiceSpeech()).toBe(true);
+    expect(commands.supportsVoiceSession()).toBe(true);
     expect(commands.supportsOutgoingDraftEdits()).toBe(true);
     expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
@@ -328,6 +332,7 @@ describe("record subscription", () => {
         "labs",
         "voice_input",
         "voice_speech",
+        "voice_session",
       ],
     });
     await commands.close();
@@ -353,6 +358,7 @@ describe("record subscription", () => {
     expect(commands.supportsLabs()).toBe(false);
     expect(commands.supportsVoiceInput()).toBe(false);
     expect(commands.supportsVoiceSpeech()).toBe(false);
+    expect(commands.supportsVoiceSession()).toBe(false);
     await commands.close();
   });
 
@@ -562,6 +568,7 @@ describe("record subscription", () => {
         "labs",
         "voice_input",
         "voice_speech",
+        "voice_session",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

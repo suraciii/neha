@@ -385,33 +385,38 @@ impl AnthropicBlock {
         }
     }
 
-    fn push_delta(&mut self, delta: &Value) {
+    /// Appends one content delta; the text it appended, if it was a text
+    /// delta, is returned for the reply's streaming sink.
+    fn push_delta<'a>(&mut self, delta: &'a Value) -> Option<&'a str> {
         match delta
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default()
         {
             "text_delta" => {
-                if let Some(text) = delta.get("text").and_then(Value::as_str) {
-                    self.text.push_str(text);
-                }
+                let text = delta.get("text").and_then(Value::as_str)?;
+                self.text.push_str(text);
+                Some(text)
             }
             "thinking_delta" => {
                 if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
                     self.thinking.push_str(thinking);
                 }
+                None
             }
             "signature_delta" => {
                 if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
                     self.signature.push_str(signature);
                 }
+                None
             }
             "input_json_delta" => {
                 if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
                     self.partial_json.push_str(partial);
                 }
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
@@ -873,7 +878,9 @@ async fn read_anthropic_stream(
                         reported_cost_micro_usd,
                     });
                 };
-                blocks.entry(index).or_default().push_delta(delta);
+                if let Some(text) = blocks.entry(index).or_default().push_delta(delta) {
+                    request.emit_text_delta(text);
+                }
             }
             "content_block_stop" => {
                 let index =

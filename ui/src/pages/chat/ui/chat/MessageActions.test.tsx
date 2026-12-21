@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commands } from "@/shared/api";
-import { currentSpeakId, type SpeakState, speakText, stopSpeak } from "@/shared/audio";
+import {
+  currentSpeakId,
+  type SpeakState,
+  speakText,
+  stopSpeak,
+  stopVoiceSession,
+} from "@/shared/audio";
 import { setLocale } from "@/shared/i18n";
 import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import { MessageActions } from "./MessageTimeline";
@@ -13,6 +19,7 @@ vi.mock("@/shared/audio", async (importOriginal) => {
     ...actual,
     speakText: vi.fn(),
     stopSpeak: vi.fn(),
+    stopVoiceSession: vi.fn(),
     currentSpeakId: vi.fn(() => null),
   };
 });
@@ -58,6 +65,7 @@ function wirePlayer() {
   activeListener = undefined;
   vi.mocked(speakText).mockReset();
   vi.mocked(stopSpeak).mockReset();
+  vi.mocked(stopVoiceSession).mockReset();
   vi.mocked(currentSpeakId).mockReset();
   vi.mocked(currentSpeakId).mockImplementation(() => activeId);
   vi.mocked(speakText).mockImplementation((options) => {
@@ -223,6 +231,10 @@ describe("MessageActions read aloud", () => {
     ));
     flush(() => fireEvent.click(speakButton(view)!));
 
+    expect(vi.mocked(stopVoiceSession)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(stopVoiceSession).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(speakText).mock.invocationCallOrder[0] ?? 0,
+    );
     expect(vi.mocked(speakText)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(speakText).mock.calls[0]?.[0]).toMatchObject({
       id: "m1",
@@ -239,6 +251,8 @@ describe("MessageActions read aloud", () => {
 
     flush(() => fireEvent.click(speakButton(view)!));
     expect(vi.mocked(stopSpeak)).toHaveBeenCalledTimes(1);
+    // Stopping a reading is not starting one, so no voice session is disturbed.
+    expect(vi.mocked(stopVoiceSession)).toHaveBeenCalledTimes(1);
     expect(view.getByRole("button", { name: "Read aloud" })).toBeTruthy();
   });
 

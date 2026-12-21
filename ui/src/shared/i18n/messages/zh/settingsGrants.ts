@@ -19,8 +19,11 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settings.voice.title": "语音模型（可选）",
   "settings.voice.note":
     "语音输入会把录音转成文字，朗读会把 Bot 回复读出来；默认自动选用可用模型，也可以在这里指定偏好模型。",
-  "settings.voice.group": "语音输入",
+  "settings.voice.group": "语音",
   "settings.voice.group.note": "仅保存在当前设备。",
+  "settings.voice.sessionMode": "语音对话默认方式",
+  "settings.voice.sessionMode.handsFree": "免提",
+  "settings.voice.sessionMode.pushToTalk": "按住说话",
   "settings.voice.selectLabel": "语音识别模型",
   "settings.voice.auto": "自动",
   "settings.voice.autoOption": "自动（推荐）",

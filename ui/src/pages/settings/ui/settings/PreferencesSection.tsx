@@ -1,6 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { InFlightMode, LabFlagView } from "@/shared/api";
-import { dictationPolishEnabled, setDictationPolishEnabled } from "@/shared/audio";
+import {
+  dictationPolishEnabled,
+  setDictationPolishEnabled,
+  setVoiceSessionMode,
+  type VoiceSessionMode,
+  voiceSessionMode,
+} from "@/shared/audio";
 import {
   type Locale,
   type LocalePreference,
@@ -75,9 +81,14 @@ export default function PreferencesSection(props: {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
+  const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
   function changePolish(enabled: boolean) {
     setDictationPolishEnabled(enabled);
     setPolish(enabled);
+  }
+  function changeVoiceMode(mode: VoiceSessionMode) {
+    setVoiceSessionMode(mode);
+    setVoiceMode(mode);
   }
   createEffect(
     () => props.shown,
@@ -223,6 +234,23 @@ export default function PreferencesSection(props: {
         <h3 class="settings-group__title">{t("settings.voice.group")}</h3>
         <p class="settings-group__note">{t("settings.voice.group.note")}</p>
         <div class="rows">
+          <DetailRow label={t("settings.voice.sessionMode")} class="detail-row--inline">
+            <SegmentedControl<VoiceSessionMode>
+              label={t("settings.voice.sessionMode")}
+              value={voiceMode()}
+              items={[
+                {
+                  value: "hands_free",
+                  label: t("settings.voice.sessionMode.handsFree"),
+                },
+                {
+                  value: "push_to_talk",
+                  label: t("settings.voice.sessionMode.pushToTalk"),
+                },
+              ]}
+              onChange={changeVoiceMode}
+            />
+          </DetailRow>
           <CheckRow
             label={t("settings.voice.polish")}
             note={t("settings.voice.polishHint")}

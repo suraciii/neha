@@ -1233,6 +1233,7 @@ impl SpaceServer {
                 deployment_plugins,
                 deployment_flags,
                 quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
+                voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
                 browser_host,
                 public_url,
                 external_origin: external_origin.clone(),
@@ -1263,6 +1264,7 @@ impl SpaceServer {
             uploads: Mutex::new(std::collections::HashMap::new()),
             voice_locks: Mutex::new(std::collections::HashMap::new()),
             speech_locks: Mutex::new(std::collections::HashMap::new()),
+            voice_session_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
             external_origin,
@@ -1335,19 +1337,28 @@ impl SpaceServer {
         Self::account_lock(&self.speech_locks, account)
     }
 
-    /// Returns the per-Account lock one voice route serializes on, dropping
-    /// entries whose last holder has gone.
-    fn account_lock(
-        locks: &Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-        account: Id,
+    /// Returns the lock that admits one voice conversation per Account per
+    /// Chat.
+    ///
+    /// The socket holds it for as long as it stays open; a second connection
+    /// to the same Chat is refused `429` instead of joining it.
+    pub(super) fn voice_session_lock(&self, account: Id, chat: Id) -> Arc<tokio::sync::Mutex<()>> {
+        Self::account_lock(&self.voice_session_locks, (account, chat))
+    }
+
+    /// Returns the lock one voice route serializes on for `key` — an Account,
+    /// or an Account and a Chat — dropping entries whose last holder has gone.
+    fn account_lock<K: std::hash::Hash + PartialEq + Eq + Copy>(
+        locks: &Mutex<super::WeakLocks<K>>,
+        key: K,
     ) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = locks.lock().expect("voice lock");
-        if let Some(lock) = locks.get(&account).and_then(std::sync::Weak::upgrade) {
+        if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
             return lock;
         }
         locks.retain(|_, lock| lock.strong_count() > 0);
         let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(account, Arc::downgrade(&lock));
+        locks.insert(key, Arc::downgrade(&lock));
         lock
     }
 
@@ -1799,6 +1810,10 @@ impl SpaceServer {
             )
             .route("/api/files/{id}", get(file_download))
             .route("/api/voice/config", get(crate::server::voice::config))
+            .route(
+                "/api/voice/session",
+                get(crate::server::voice_session::session),
+            )
             .route(
                 "/api/voice/speech",
                 post(crate::server::voice::speech).layer(DefaultBodyLimit::max(

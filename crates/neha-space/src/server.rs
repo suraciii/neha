@@ -151,6 +151,7 @@ mod socket;
 mod startup;
 mod viewer;
 mod voice;
+mod voice_session;
 
 /// How long a browser session cookie lasts: 400 days.
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
@@ -163,6 +164,9 @@ pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 17;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
+/// Per-key locks that disappear once their last holder is gone.
+type WeakLocks<K> = std::collections::HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>;
+
 /// A Space ready to answer clients.
 pub struct SpaceServer {
     /// The exclusive lock on this home. Run pumps share it so a dropped server
@@ -231,12 +235,15 @@ pub struct SpaceServer {
     live_sockets: AtomicU64,
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
-    uploads: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    uploads: Mutex<WeakLocks<Id>>,
     /// One in-flight speech-to-text request per Account.
-    voice_locks: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    voice_locks: Mutex<WeakLocks<Id>>,
     /// One in-flight read-aloud request per Account, independent of the
     /// transcription lock so dictating and reading aloud never block each other.
-    speech_locks: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    speech_locks: Mutex<WeakLocks<Id>>,
+    /// One open voice conversation per Account per Chat, held for the life of
+    /// the socket so a second connection to the same Chat is refused.
+    voice_session_locks: Mutex<WeakLocks<(Id, Id)>>,
     ui: Option<PathBuf>,
     session_cookie: String,
     /// The one external HTTPS origin a Local Space also serves, when its
@@ -2365,6 +2372,12 @@ pub mod test_support {
     /// before its caller re-checks the Run; returns (reached, release).
     pub fn pause_after_bind_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::computer_link::pause_after_bind_for_test(computer)
+    }
+
+    /// Shortens how long a voice conversation's tool must run before the
+    /// listener hears the Bot is working; `Duration::ZERO` restores it.
+    pub fn set_voice_working_delay_for_test(delay: std::time::Duration) {
+        super::voice_session::set_working_delay_for_test(delay)
     }
 
     /// Installs a pause after a process frame's last awaited preparation and

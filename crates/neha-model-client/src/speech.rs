@@ -4,7 +4,8 @@
 //! form data and normalizes the reply into the shared usage vocabulary. One
 //! synthesis request posts the text and hands the Provider's audio back as a
 //! stream. Neither has a retry loop: the caller decides whether a failed call
-//! is attempted again.
+//! is attempted again. [`realtime`] speaks the same two roles over a live
+//! WebSocket instead.
 
 use futures_util::StreamExt;
 use neha::surface::ProviderProtocol;
@@ -13,6 +14,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{ModelClient, ModelError};
+
+mod realtime;
+pub use realtime::{
+    CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SttDialect,
+    SttEvent, TtsEvent,
+};
 
 /// The largest transcription reply body accepted from a Provider.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;

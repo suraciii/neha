@@ -1,0 +1,1550 @@
+//! Realtime voice conversations through the real server, with scripted
+//! transcription, chat, and speech Providers on one fake upstream.
+//!
+//! Every test drives the real `/api/voice/session` socket: speech goes up as
+//! PCM frames, the listener's words land as an ordinary Message, the Bot's
+//! reply comes back as sentences of audio, and the ledger records each call.
+//! The fake upstream answers HTTP and WebSocket on one address, so a Model
+//! may be told to stream, to fail, and to fall back without a second Provider.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State as AxumState;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use neha::surface::{
+    GroupCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderProtocol,
+    SpaceQuotaDefaultSet,
+};
+use neha::usage::{ModelPricing, UsageCallKind};
+use neha_record::billing::UsageRecordRow;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::Response as HttpResponse;
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// The fake upstream
+// ---------------------------------------------------------------------------
+
+/// One recording the speech-to-text endpoint received.
+#[derive(Clone, Debug)]
+struct RecordedStt {
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+/// One sentence the speech endpoint was asked to speak.
+#[derive(Clone, Debug)]
+struct RecordedTts {
+    input: String,
+}
+
+/// A reply the chat Model streams, one `data:` frame per chunk; the chunk at
+/// `hold_at` waits for the test.
+#[derive(Clone, Default)]
+struct ChatScript {
+    chunks: Vec<String>,
+    hold_at: Option<usize>,
+    hold: Option<(Arc<Notify>, Arc<Notify>)>,
+}
+
+/// What the realtime transcription endpoint says for an utterance.
+#[derive(Clone, Default)]
+struct RealtimeScript {
+    partial: String,
+    final_text: String,
+    /// Refuse the handshake, so the Space falls back to a recording.
+    refuse: bool,
+    sessions: Arc<AtomicUsize>,
+    appends: Arc<AtomicUsize>,
+    commits: Arc<AtomicUsize>,
+}
+
+/// What the CosyVoice endpoint does with a task.
+#[derive(Clone, Default)]
+struct CosyScript {
+    /// Fail every task after its text arrives, so the Space falls back to
+    /// the speech endpoint for the same sentence.
+    fail: bool,
+    tasks: Arc<AtomicUsize>,
+}
+
+/// Everything the fake upstream remembers and may hold.
+#[derive(Clone, Default)]
+struct Upstream {
+    stt_requests: Arc<Mutex<Vec<RecordedStt>>>,
+    stt_text: Arc<Mutex<String>>,
+    tts_requests: Arc<Mutex<Vec<RecordedTts>>>,
+    /// Holds the next speech request for one sentence until released.
+    tts_hold: Arc<Mutex<Option<TtsHold>>>,
+    /// Sends a speech request's first chunk, then holds the rest.
+    tts_hold_after_first_chunk: Arc<Mutex<bool>>,
+    chat_requests: Arc<Mutex<Vec<Value>>>,
+    chat: Arc<Mutex<ChatScript>>,
+    realtime: Arc<Mutex<RealtimeScript>>,
+    cosyvoice: Arc<Mutex<CosyScript>>,
+}
+
+/// A speech request to hold: which sentence, and the test's two signals.
+struct TtsHold {
+    input: String,
+    arrived: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+struct FakeUpstream {
+    base_url: String,
+    state: Arc<Upstream>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The two chunks one synthesized sentence arrives as.
+const SPEECH_CHUNKS: [[u8; 2]; 2] = [[0x11, 0x00], [0x22, 0x00]];
+
+impl FakeUpstream {
+    /// Starts one fake upstream that answers every speech and chat route.
+    async fn start() -> Self {
+        let state = Arc::new(Upstream::default());
+        let app = Router::new()
+            .route("/v1/audio/transcriptions", post(stt_handler))
+            .route("/v1/audio/speech", post(tts_handler))
+            .route("/v1/chat/completions", post(chat_handler))
+            .route("/v1/realtime", get(realtime_handler))
+            .route("/api-ws/v1/inference", get(cosyvoice_handler))
+            .with_state(Arc::clone(&state));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            base_url: format!("http://{addr}/v1"),
+            state,
+            task,
+        }
+    }
+
+    fn set_transcript(&self, text: &str) {
+        *self.state.stt_text.lock().unwrap() = text.to_owned();
+    }
+
+    fn set_reply(&self, chunks: &[&str]) {
+        let mut script = self.state.chat.lock().unwrap();
+        script.chunks = chunks.iter().map(|chunk| (*chunk).to_owned()).collect();
+        script.hold_at = None;
+        script.hold = None;
+    }
+
+    /// Holds the chat reply after the chunk at `index` until released.
+    fn hold_reply_after(&self, index: usize) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut script = self.state.chat.lock().unwrap();
+        script.hold_at = Some(index);
+        script.hold = Some((arrived, release));
+    }
+
+    /// Holds the speech request for `input` until released.
+    fn hold_speech_for(&self, input: &str) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.state.tts_hold.lock().unwrap() = Some(TtsHold {
+            input: input.to_owned(),
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+        (arrived, release)
+    }
+
+    fn hold_speech_after_first_chunk(&self, held: bool) {
+        *self.state.tts_hold_after_first_chunk.lock().unwrap() = held;
+    }
+
+    fn fail_cosyvoice(&self) {
+        self.state.cosyvoice.lock().unwrap().fail = true;
+    }
+
+    fn refuse_realtime(&self) {
+        self.state.realtime.lock().unwrap().refuse = true;
+    }
+
+    fn speech_inputs(&self) -> Vec<String> {
+        self.state
+            .tts_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.input.clone())
+            .collect()
+    }
+
+    fn stt_requests(&self) -> usize {
+        self.state.stt_requests.lock().unwrap().len()
+    }
+
+    fn recordings(&self) -> Vec<RecordedStt> {
+        self.state.stt_requests.lock().unwrap().clone()
+    }
+
+    fn chat_requests(&self) -> Vec<Value> {
+        self.state.chat_requests.lock().unwrap().clone()
+    }
+
+    fn realtime_commits(&self) -> usize {
+        self.state
+            .realtime
+            .lock()
+            .unwrap()
+            .commits
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_tasks(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .tasks
+            .load(Ordering::SeqCst)
+    }
+}
+
+async fn stt_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    state.stt_requests.lock().unwrap().push(RecordedStt {
+        content_type: headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+        body: body.to_vec(),
+    });
+    let text = state.stt_text.lock().unwrap().clone();
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "text": text, "usage": {"input_tokens": 12, "output_tokens": 3} })),
+    )
+        .into_response()
+}
+
+async fn tts_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    assert_eq!(
+        headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
+        Some("Bearer sk-voice-test")
+    );
+    assert_eq!(body["response_format"], json!("pcm"));
+    let input = body["input"].as_str().unwrap_or_default().to_owned();
+    state.tts_requests.lock().unwrap().push(RecordedTts {
+        input: input.clone(),
+    });
+    let hold = {
+        let mut held = state.tts_hold.lock().unwrap();
+        if held.as_ref().is_some_and(|hold| hold.input == input) {
+            held.take()
+        } else {
+            None
+        }
+    };
+    if let Some(hold) = hold {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
+    let hold_after_first = std::mem::take(&mut *state.tts_hold_after_first_chunk.lock().unwrap());
+    let stream = futures_util::stream::unfold(
+        (SPEECH_CHUNKS.iter(), 0usize, hold_after_first),
+        |(mut chunks, index, hold_after_first)| async move {
+            let chunk = chunks.next()?.to_vec();
+            if index == 1 && hold_after_first {
+                SPEECH_SECOND_CHUNK_ARRIVED.notify_one();
+                SPEECH_RELEASE.notified().await;
+            }
+            Some((
+                Ok::<Vec<u8>, std::io::Error>(chunk),
+                (chunks, index + 1, hold_after_first),
+            ))
+        },
+    );
+    Response::builder()
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+/// The signals of a speech request held after its first chunk.
+static SPEECH_SECOND_CHUNK_ARRIVED: Notify = Notify::const_new();
+static SPEECH_RELEASE: Notify = Notify::const_new();
+
+async fn chat_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    state.chat_requests.lock().unwrap().push(body);
+    let script = state.chat.lock().unwrap().clone();
+    let stream = futures_util::stream::unfold((script, 0usize), |(script, index)| async move {
+        if index >= script.chunks.len() {
+            return None;
+        }
+        if Some(index) == script.hold_at
+            && let Some((arrived, release)) = &script.hold
+        {
+            arrived.notify_one();
+            release.notified().await;
+        }
+        let chunk = json!({"choices": [{"delta": {"content": script.chunks[index]}}]});
+        let mut frame = format!("data: {chunk}\n\n");
+        if index + 1 == script.chunks.len() {
+            frame.push_str(
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n\
+                     data: [DONE]\n\n",
+                );
+        }
+        Some((Ok::<String, std::io::Error>(frame), (script, index + 1)))
+    });
+    Response::builder()
+        .header(CONTENT_TYPE, "text/event-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn realtime_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if state.realtime.lock().unwrap().refuse {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| realtime_session(socket, state))
+}
+
+/// One OpenAI Realtime Transcription session: the first append earns a
+/// partial, every commit a final transcript.
+async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
+    let mut appended = false;
+    while let Some(Ok(WsMessage::Text(text))) = socket.recv().await {
+        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        let script = state.realtime.lock().unwrap().clone();
+        let reply = match frame["type"].as_str().unwrap_or_default() {
+            "transcription_session.update" => {
+                assert_eq!(
+                    frame["session"]["input_audio_transcription"]["model"],
+                    json!("gpt-4o-transcribe")
+                );
+                script.sessions.fetch_add(1, Ordering::SeqCst);
+                json!({ "type": "session.updated" })
+            }
+            "input_audio_buffer.append" if !appended => {
+                appended = true;
+                script.appends.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "type": "conversation.item.input_audio_transcription.delta",
+                    "delta": script.partial,
+                })
+            }
+            "input_audio_buffer.append" => {
+                script.appends.fetch_add(1, Ordering::SeqCst);
+                continue;
+            }
+            "input_audio_buffer.commit" => {
+                script.commits.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "transcript": script.final_text,
+                })
+            }
+            _ => continue,
+        };
+        let _ = socket.send(WsMessage::Text(reply.to_string().into())).await;
+    }
+}
+
+async fn cosyvoice_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| cosyvoice_session(socket, state))
+}
+
+/// One CosyVoice task: it takes the text, then either fails or speaks.
+async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
+    while let Some(Ok(WsMessage::Text(text))) = socket.recv().await {
+        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        let task_id = frame["header"]["task_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let reply = |event: &str| {
+            WsMessage::Text(
+                json!({ "header": { "event": event, "task_id": task_id } })
+                    .to_string()
+                    .into(),
+            )
+        };
+        match frame["header"]["action"].as_str().unwrap_or_default() {
+            "run-task" => {
+                assert_eq!(frame["payload"]["parameters"]["format"], json!("pcm"));
+                assert_eq!(frame["payload"]["parameters"]["sample_rate"], json!(24_000));
+                state
+                    .cosyvoice
+                    .lock()
+                    .unwrap()
+                    .tasks
+                    .fetch_add(1, Ordering::SeqCst);
+                let _ = socket.send(reply("task-started")).await;
+            }
+            "continue-task" => {
+                if state.cosyvoice.lock().unwrap().fail {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "header": {
+                                    "event": "task-failed",
+                                    "task_id": task_id,
+                                    "error_message": "scripted failure",
+                                }
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    break;
+                }
+                for chunk in SPEECH_CHUNKS {
+                    let _ = socket.send(WsMessage::Binary(chunk.to_vec().into())).await;
+                }
+            }
+            "finish-task" => {
+                let _ = socket.send(reply("task-finished")).await;
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Provider, socket, and ledger helpers
+// ---------------------------------------------------------------------------
+
+fn speech_pricing() -> ModelPricing {
+    ModelPricing {
+        input: 0,
+        output: 0,
+        audio_input_per_minute: Some(6_000),
+        tts_per_million_chars: Some(15_000_000),
+        ..ModelPricing::free()
+    }
+}
+
+/// Adds one Space Provider at the fake upstream declaring the speech Models
+/// named, priced, and enabled.
+async fn add_speech_models(socket: &mut Socket, base_url: &str, models: &[&str]) {
+    let declarations: Vec<ModelDeclaration> = models
+        .iter()
+        .map(|model| ModelDeclaration {
+            name: (*model).to_owned(),
+            overrides: ModelOverrides {
+                context_limit: Some(16_000),
+                max_output: Some(2_000),
+                reads_images: Some(false),
+                tools: Some(true),
+                thinking: None,
+                pricing: Some(speech_pricing()),
+                enabled: None,
+            },
+        })
+        .collect();
+    command(
+        socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Voice".to_owned()),
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            declarations,
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: base_url.to_owned(),
+            api_key: "sk-voice-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+}
+
+async fn ledger_rows(running: &Running, account: Id) -> Vec<UsageRecordRow> {
+    running
+        .test_fields()
+        .store
+        .usage_records(Some(account), None, false)
+        .await
+        .unwrap()
+}
+
+async fn chat_messages(socket: &mut Socket, chat: Id) -> Vec<Value> {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await
+    .as_array()
+    .cloned()
+    .unwrap()
+}
+
+/// The texts of a Chat's Messages, oldest first.
+fn texts_of(messages: &[Value]) -> Vec<&str> {
+    messages
+        .iter()
+        .map(|message| message["text"].as_str().unwrap_or_default())
+        .collect()
+}
+
+/// The Messages a person wrote.
+fn user_messages(messages: &[Value]) -> Vec<&Value> {
+    messages
+        .iter()
+        .filter(|message| message["author"]["kind"] == json!("user"))
+        .collect()
+}
+
+/// The Run that started the Chat's first Message.
+async fn run_of_message(socket: &mut Socket, chat: Id) -> Id {
+    let messages = chat_messages(socket, chat).await;
+    serde_json::from_value(messages[0]["run"].clone()).expect("the Message names its Run")
+}
+
+/// One voice conversation socket, read frame by frame.
+struct Voice {
+    socket: Socket,
+}
+
+/// One frame the voice socket carried.
+#[derive(Debug)]
+enum Frame {
+    Text(Value),
+    Audio(u32, Vec<u8>),
+    Closed(Option<(u16, String)>),
+}
+
+impl Frame {
+    fn kind(&self) -> &str {
+        match self {
+            Self::Text(value) => value["type"].as_str().unwrap_or_default(),
+            Self::Audio(_, _) => "audio",
+            Self::Closed(_) => "closed",
+        }
+    }
+
+    fn text(&self) -> &Value {
+        match self {
+            Self::Text(value) => value,
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+}
+
+type Refusal = HttpResponse<Option<Vec<u8>>>;
+
+fn voice_request(running: &Running, token: &str, chat: Id) -> Request {
+    let mut request = format!("ws://{}/api/voice/session?chat={chat}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+async fn connect_voice(running: &Running, token: &str, chat: Id) -> Result<Voice, Refusal> {
+    match tokio_tungstenite::connect_async(voice_request(running, token, chat)).await {
+        Ok((socket, _)) => Ok(Voice { socket }),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(*response),
+        Err(error) => panic!("the voice handshake failed unexpectedly: {error}"),
+    }
+}
+
+/// Opens a voice conversation and reads its `ready` frame.
+async fn open_voice(running: &Running, token: &str, chat: Id) -> (Voice, Value) {
+    let mut voice = connect_voice(running, token, chat).await.unwrap();
+    let ready = voice.next().await;
+    assert_eq!(ready.kind(), "ready", "{ready:?}");
+    let value = ready.text().clone();
+    (voice, value)
+}
+
+/// Waits until the Chat's conversation slot is free and closes the socket
+/// that proved it with a clean handshake, so the sink the slot guarded is
+/// gone before the caller goes on.
+async fn wait_for_slot(running: &Running, token: &str, chat: Id) {
+    let deadline = wait_deadline();
+    let voice = loop {
+        match connect_voice(running, token, chat).await {
+            Ok(voice) => break voice,
+            Err(refusal) if refusal.status() == StatusCode::TOO_MANY_REQUESTS => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the conversation slot never came free"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(refusal) => panic!("unexpected refusal: {}", refusal.status()),
+        }
+    };
+    voice.close().await;
+}
+
+impl Voice {
+    async fn send(&mut self, frame: Value) {
+        self.socket
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    /// Reads the next frame, failing the test when none arrives in time.
+    async fn next(&mut self) -> Frame {
+        let deadline = wait_deadline();
+        loop {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
+                Err(_) => panic!("the voice socket went quiet"),
+                Ok(None) => panic!("the voice socket ended without a close"),
+                Ok(Some(Err(error))) => panic!("the voice socket failed: {error}"),
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    return Frame::Text(serde_json::from_str(text.as_str()).unwrap());
+                }
+                Ok(Some(Ok(Message::Binary(bytes)))) => {
+                    assert!(
+                        bytes.len() >= 4,
+                        "an audio frame starts with its sequence number"
+                    );
+                    let seq = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    return Frame::Audio(seq, bytes[4..].to_vec());
+                }
+                Ok(Some(Ok(Message::Close(frame)))) => {
+                    return Frame::Closed(
+                        frame.map(|frame| (u16::from(frame.code), frame.reason.to_string())),
+                    );
+                }
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+
+    /// Reads until the next JSON frame of `kind`; the frames read on the way
+    /// are returned in order.
+    async fn until(&mut self, kind: &str) -> (Value, Vec<Frame>) {
+        let mut seen = Vec::new();
+        loop {
+            let frame = self.next().await;
+            let reached = frame.kind() == kind;
+            seen.push(frame);
+            if reached {
+                let frame = seen.pop().expect("the reached frame");
+                return (frame.text().clone(), seen);
+            }
+            assert!(
+                !matches!(seen.last(), Some(Frame::Closed(_))),
+                "the socket closed before {kind}: {seen:?}"
+            );
+        }
+    }
+
+    /// Says `milliseconds` of audio: `start`, the PCM frames, and `stop`.
+    async fn say(&mut self, milliseconds: usize) {
+        self.send(json!({ "type": "start", "mode": "hands_free" }))
+            .await;
+        self.send_pcm(pcm(milliseconds)).await;
+        self.send(json!({ "type": "stop" })).await;
+    }
+
+    /// Sends `milliseconds` of audio in 20 ms frames.
+    async fn send_pcm(&mut self, tone: Vec<u8>) {
+        for frame in tone.chunks(640) {
+            self.socket
+                .send(Message::Binary(frame.to_vec().into()))
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn close(mut self) {
+        self.socket.close(None).await.ok();
+    }
+}
+
+/// A tone of 16 kHz 16-bit mono PCM, `milliseconds` long.
+fn pcm(milliseconds: usize) -> Vec<u8> {
+    (0..milliseconds * 32)
+        .map(|index| (index % 251) as u8)
+        .collect()
+}
+
+/// The sequence numbers and byte counts of the audio frames read.
+fn audio_log(frames: &[Frame]) -> Vec<(u32, usize)> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Audio(seq, bytes) => Some((*seq, bytes.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the frames include a state frame of `state`.
+fn has_state(frames: &[Frame], state: &str) -> bool {
+    frames
+        .iter()
+        .any(|frame| frame.kind() == "state" && frame.text()["state"] == state)
+}
+
+/// Waits for a condition a background task settles, bounded by the test
+/// deadline.
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = wait_deadline();
+    tokio::time::timeout_at(deadline, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the condition never held");
+}
+
+/// One Space with a chat default Model, a Bot, and its 1:1 Chat.
+struct Fixture {
+    _directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    token: String,
+    owner: Id,
+    upstream: FakeUpstream,
+    bot: Id,
+    chat: Id,
+}
+
+/// Starts a Space whose speech Models are the ones named, with a Bot and a
+/// 1:1 Chat, every Provider at one fake upstream.
+async fn fixture(stt_models: &[&str], tts_models: &[&str]) -> Fixture {
+    let (directory, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let owner = neha_space::test_support::server::authenticated(&running, &token)
+        .await
+        .account
+        .id;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("hello from the recording");
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add(upstream.base_url.clone()),
+    )
+    .await;
+    if !stt_models.is_empty() {
+        add_speech_models(&mut socket, &upstream.base_url, stt_models).await;
+    }
+    if !tts_models.is_empty() {
+        add_speech_models(&mut socket, &upstream.base_url, tts_models).await;
+    }
+    let (bot, chat, _computer) = hosted_bot(&mut socket).await;
+    Fixture {
+        _directory: directory,
+        running,
+        socket,
+        token,
+        owner,
+        upstream,
+        bot,
+        chat,
+    }
+}
+
+async fn shutdown(fixture: Fixture) {
+    let Fixture {
+        _directory,
+        running,
+        mut socket,
+        ..
+    } = fixture;
+    socket.close(None).await.ok();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+/// One Bot on a paired Local Computer, with speech Models at a fake upstream.
+async fn local_fixture(running: &Running, script: Vec<ScriptedReply>) -> (LocalBot, FakeUpstream) {
+    let (mut local, _recorded, _gates) = local_bot_recording_gated(running, "", script).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("hello from the recording");
+    add_speech_models(&mut local.socket, &upstream.base_url, &["whisper-1"]).await;
+    add_speech_models(&mut local.socket, &upstream.base_url, &["tts-1"]).await;
+    (local, upstream)
+}
+
+async fn shutdown_local(running: Running, local: LocalBot) {
+    let LocalBot {
+        mut device,
+        mut socket,
+        provider_task,
+        ..
+    } = local;
+    device.close(None).await.ok();
+    socket.close(None).await.ok();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_conversation_needs_the_chat_owner_and_one_slot_per_chat() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+
+    // No sign-in: the handshake itself is refused.
+    let anonymous = tokio_tungstenite::connect_async(voice_request(running, "", chat)).await;
+    assert!(
+        matches!(&anonymous, Err(tokio_tungstenite::tungstenite::Error::Http(refusal))
+            if refusal.status() == StatusCode::UNAUTHORIZED),
+        "{anonymous:?}"
+    );
+
+    // A Group, an unknown identifier, and another Member's Chat are no
+    // conversation of the caller's.
+    let group = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            name: "Team".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: true,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(group["group"].clone()).unwrap();
+    for not_a_chat in [Id::new(), group] {
+        let refused = connect_voice(running, &fixture.token, not_a_chat).await;
+        assert_eq!(
+            refused.as_ref().err().map(|refusal| refusal.status()),
+            Some(StatusCode::NOT_FOUND),
+            "a non-chat is refused"
+        );
+    }
+    let (_member, member_token) = add_joined_member(running, "Member").await;
+    let mut member_socket = open_socket(running, &member_token).await;
+    let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
+    member_socket.close(None).await.ok();
+    let foreign = connect_voice(running, &fixture.token, member_chat).await;
+    assert_eq!(
+        foreign.as_ref().err().map(|refusal| refusal.status()),
+        Some(StatusCode::NOT_FOUND),
+        "another User's Chat is not readable"
+    );
+    // The Member may not use the owner's Bot either.
+    let stranger = connect_voice(running, &member_token, chat).await;
+    assert_eq!(
+        stranger.as_ref().err().map(|refusal| refusal.status()),
+        Some(StatusCode::NOT_FOUND),
+        "a Member cannot use the owner's Bot"
+    );
+
+    // The owner opens the Chat's one conversation; a second connection is
+    // refused until the first closes, then the slot is free again.
+    let (voice, ready) = open_voice(running, &fixture.token, chat).await;
+    assert_eq!(ready["stt"], json!("whisper-1"));
+    assert_eq!(ready["tts"], json!("tts-1"));
+    assert_eq!(ready["streaming_stt"], json!(false));
+    assert_eq!(ready["tts_wire"], json!("http"));
+    assert_eq!(ready["mode"], json!("hands_free"));
+    let second = connect_voice(running, &fixture.token, chat).await;
+    assert_eq!(
+        second.as_ref().err().map(|refusal| refusal.status()),
+        Some(StatusCode::TOO_MANY_REQUESTS),
+        "one voice slot per Chat"
+    );
+    drop(second);
+    voice.close().await;
+    wait_for_slot(running, &fixture.token, chat).await;
+
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_a_streaming_model_transcribes_the_recording_and_speaks_the_reply() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let reply = "This is the first sentence, and it is long enough. Here comes the \
+                 second sentence and it is long enough!";
+    fixture.upstream.set_reply(&[reply]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    let (transcript, seen) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    assert!(
+        has_state(&seen, "listening"),
+        "the utterance opens in the listening state: {seen:?}"
+    );
+
+    // Three sentences from one reply: each is announced, then its audio,
+    // then its end; the turn ends with `done` and the state returns to
+    // listening.
+    let (first, _) = voice.until("speaking").await;
+    assert_eq!(first["seq"], json!(1));
+    assert_eq!(first["text"], json!("This is the first sentence,"));
+    let (end, audio) = voice.until("audio_end").await;
+    assert_eq!(end["seq"], json!(1));
+    assert_eq!(audio_log(&audio), vec![(1, 2), (1, 2)]);
+    let (second, _) = voice.until("speaking").await;
+    assert_eq!(second["seq"], json!(2));
+    assert_eq!(second["text"], json!("and it is long enough."));
+    voice.until("audio_end").await;
+    let (third, _) = voice.until("speaking").await;
+    assert_eq!(third["seq"], json!(3));
+    assert_eq!(
+        third["text"],
+        json!("Here comes the second sentence and it is long enough!")
+    );
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&audio), vec![(3, 2), (3, 2)]);
+    let (done, _) = voice.until("done").await;
+    assert_eq!(done["type"], json!("done"));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    // The recording reached the Provider as a WAV; the reply's sentences
+    // reached the speech endpoint in order; no realtime session opened.
+    let recordings = fixture.upstream.recordings();
+    assert_eq!(recordings.len(), 1);
+    assert!(
+        recordings[0]
+            .content_type
+            .as_deref()
+            .is_some_and(|value| value.starts_with("multipart/form-data")),
+        "{recordings:?}"
+    );
+    assert!(
+        recordings[0]
+            .body
+            .windows(4)
+            .any(|window| window == b"RIFF")
+    );
+    assert!(
+        recordings[0]
+            .body
+            .windows(9)
+            .any(|window| window == b"audio/wav")
+    );
+    let mut spoken = fixture.upstream.speech_inputs();
+    spoken.sort();
+    assert_eq!(
+        spoken,
+        vec![
+            "Here comes the second sentence and it is long enough!",
+            "This is the first sentence,",
+            "and it is long enough.",
+        ]
+    );
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+
+    // The listener's words and the Bot's reply are ordinary Messages.
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["hello from the recording", reply],
+        "the conversation is one Message each way"
+    );
+    assert_eq!(messages[0]["author"]["kind"], json!("user"));
+    assert_eq!(messages[1]["author"]["kind"], json!("bot"));
+
+    // The Run's Model request carries the spoken-reply style; the reply
+    // itself is the ordinary one.
+    let requests = fixture.upstream.chat_requests();
+    assert_eq!(requests.len(), 1);
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Voice conversation:"), "{system}");
+
+    // The ledger records the transcription once and every sentence once,
+    // attributed to the Bot whose reply was spoken.
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+    assert_eq!(transcribe[0].model_name, "whisper-1");
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 3, "{rows:?}");
+    assert!(
+        speech
+            .iter()
+            .all(|row| row.model_name == "tts-1" && row.bot_id == Some(fixture.bot))
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streaming_transcription_session_delivers_partials_and_a_final() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A short reply that is spoken."]);
+    {
+        let mut realtime = fixture.upstream.state.realtime.lock().unwrap();
+        realtime.partial = "stream".to_owned();
+        realtime.final_text = "streamed words".to_owned();
+    }
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["streaming_stt"], json!(true));
+
+    voice.send(json!({ "type": "start" })).await;
+    // The first audio frame is answered with a partial transcript while the
+    // utterance is still open.
+    voice.send_pcm(pcm(20)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("stream"));
+    voice.send_pcm(pcm(600)).await;
+    voice.send(json!({ "type": "stop" })).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("streamed words"));
+    voice.until("done").await;
+
+    // The realtime session committed once, and no recording was posted.
+    assert_eq!(fixture.upstream.realtime_commits(), 1);
+    assert_eq!(fixture.upstream.stt_requests(), 0);
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+    assert_eq!(
+        texts_of(&chat_messages(&mut fixture.socket, fixture.chat).await),
+        vec!["streamed words", "A short reply that is spoken."]
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_realtime_handshake_falls_back_to_a_recording_for_the_rest_of_the_conversation() {
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A short reply that is spoken."]);
+    fixture.upstream.refuse_realtime();
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["streaming_stt"], json!(true));
+
+    for _ in 0..2 {
+        voice.say(600).await;
+        let (transcript, _) = voice.until("final_transcript").await;
+        assert_eq!(transcript["text"], json!("hello from the recording"));
+        voice.until("done").await;
+    }
+    // A second utterance does not retry the refused handshake.
+    assert_eq!(fixture.upstream.stt_requests(), 2);
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sentences_are_synthesized_together_but_spoken_in_order() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let reply = "The first sentence is held back for the reader. The second sentence is ready \
+                 at once for the reader. The third sentence is also ready for the reader.";
+    let first_sentence = "The first sentence is held back for the reader.";
+    fixture.upstream.set_reply(&[reply]);
+    let (arrived, release) = fixture.upstream.hold_speech_for(first_sentence);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    if tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .is_err()
+    {
+        panic!(
+            "the first sentence reaches the speech endpoint: inputs={:?} chat={}",
+            fixture.upstream.speech_inputs(),
+            fixture.upstream.chat_requests().len()
+        );
+    }
+    // Every sentence is already being synthesized while the first is held.
+    wait_until(|| fixture.upstream.speech_inputs().len() == 3).await;
+    let (thinking, before) = voice.until("state").await;
+    assert_eq!(thinking["state"], json!("thinking"), "{thinking}");
+    assert!(
+        before
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio precedes the first sentence: {before:?}"
+    );
+
+    release.notify_one();
+    let (speaking, before) = voice.until("speaking").await;
+    assert!(has_state(&before, "speaking"), "{before:?}");
+    assert_eq!(speaking["seq"], json!(1));
+    assert_eq!(speaking["text"], json!(first_sentence));
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&audio), vec![(1, 2), (1, 2)]);
+    let (speaking, between) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(2), "{between:?}");
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&audio), vec![(2, 2), (2, 2)]);
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(3));
+    let (done, audio) = voice.until("done").await;
+    assert_eq!(done["type"], json!("done"));
+    assert_eq!(audio_log(&audio), vec![(3, 2), (3, 2)]);
+    let mut spoken = fixture.upstream.speech_inputs();
+    spoken.sort();
+    let mut expected = vec![
+        first_sentence.to_owned(),
+        "The second sentence is ready at once for the reader.".to_owned(),
+        "The third sentence is also ready for the reader.".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(spoken, expected);
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_barge_in_stops_the_speech_and_the_run_without_a_new_message() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture.upstream.set_reply(&[
+        "This is the first sentence, and it is long enough.",
+        " The rest of the reply never plays.",
+    ]);
+    fixture.upstream.hold_reply_after(1);
+    fixture.upstream.hold_speech_after_first_chunk(true);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    // The first sentence starts playing while the Model still streams.
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+
+    voice.send(json!({ "type": "barge_in" })).await;
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"), "{seen:?}");
+    // The rest of the held sentence must not reach the listener once the
+    // Provider sends it; a ping answered after it proves the queue is empty.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        SPEECH_SECOND_CHUNK_ARRIVED.notified(),
+    )
+    .await
+    .expect("the Provider holds the sentence's second chunk");
+    SPEECH_RELEASE.notify_waiters();
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio follows a barge-in: {after:?}"
+    );
+    fixture.upstream.hold_speech_after_first_chunk(false);
+
+    // The Run that was streaming is stopped, and no second Message was sent.
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    assert_eq!(texts_of(&messages)[0], "hello from the recording");
+    let run: Id = serde_json::from_value(messages[0]["run"].clone()).unwrap();
+    let shown = wait_status(&mut fixture.socket, run, "cancelled").await;
+    assert_eq!(shown["status"], json!("cancelled"), "{shown}");
+
+    // The conversation stays usable: the next utterance runs a new turn.
+    fixture
+        .upstream
+        .set_reply(&["A fresh reply after the interruption."]);
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(
+        speaking["seq"],
+        json!(1),
+        "sequence numbers restart with the reply"
+    );
+    voice.until("done").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_briefed_but_never_answered_by_voice() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("All done now."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    // The words become a Message; the Bot's tool asks for an Approval, which
+    // reaches the listener as a brief and a wait.
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    let run = run_of_message(&mut local.socket, local.chat).await;
+    let shown = show_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("waiting"), "{shown}");
+
+    // Speaking "allow" decides nothing and sends nothing: the Approval still
+    // waits, and the Chat holds one Message from the person.
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"), "{seen:?}");
+    assert_eq!(approvals_in(&mut local.socket, None).await.len(), 1);
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    let shown = show_run(&mut local.socket, run).await;
+    assert_eq!(
+        shown["status"],
+        json!("waiting"),
+        "no decision reached the Run"
+    );
+
+    // A barge-in while the Approval waits stops nothing and decides nothing.
+    voice.send(json!({ "type": "barge_in" })).await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    let shown = show_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("waiting"), "the Run is not stopped");
+    assert_eq!(approvals_in(&mut local.socket, None).await.len(), 1);
+
+    // The User allows it on screen; the Computer runs the action, and the
+    // Run resumes and its reply is spoken.
+    allow_first_use(&mut local.socket, local.chat).await;
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (_, seen) = voice.until("speaking").await;
+    assert!(has_state(&seen, "thinking"), "{seen:?}");
+    voice.until("done").await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    assert!(approvals_in(&mut local.socket, None).await.is_empty());
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_answered_by_voice() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = local_fixture(
+        &running,
+        vec![
+            tool(
+                "ask_user",
+                json!({"text": "Which one?", "options": ["Alpha", "Beta"]}),
+            ),
+            text("Beta it is done."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("question"), "{waiting}");
+    assert_eq!(waiting["summary"], json!("Which one?"));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    let run = run_of_message(&mut local.socket, local.chat).await;
+
+    // The answer picks the matching option; the Run resumes and speaks.
+    upstream.set_transcript("beta");
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("beta"));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("thinking"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Beta it is done."));
+    voice.until("done").await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    let questions = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::QuestionList {
+            conversation: local.chat,
+        },
+    )
+    .await;
+    let decided = questions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|question| question["run"] == json!(run))
+        .expect("the question");
+    assert_eq!(decided["decision"]["kind"], json!("answered"));
+    assert_eq!(decided["decision"]["option"], json!(1), "{decided}");
+    // The request and the answer are the only Messages from the person.
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    let texts = texts_of(&messages);
+    assert!(
+        texts.contains(&"beta") && texts.contains(&"Beta it is done."),
+        "the answer and the reply are ordinary Messages: {texts:?}"
+    );
+    assert_eq!(user_messages(&messages).len(), 2, "{texts:?}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_runs_long_is_announced_as_working() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("Finished the shell work."),
+        ],
+    )
+    .await;
+    neha_space::test_support::server::set_voice_working_delay_for_test(Duration::from_millis(50));
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"));
+    let (waiting_state, _) = voice.until("state").await;
+    assert_eq!(waiting_state["state"], json!("waiting"));
+    // The action is held before it reaches the Computer, so it runs longer
+    // than the announce delay.
+    let (reached, release) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    allow_first_use(&mut local.socket, local.chat).await;
+    let state = loop {
+        let (state, seen) = voice.until("state").await;
+        if state["state"] == json!("working") {
+            break (state, seen);
+        }
+    };
+    assert_eq!(state.0["detail"], json!("shell"), "{:?}", state.1);
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer holds the action");
+    release.notify_one();
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Finished the shell work."));
+    voice.until("done").await;
+    neha_space::test_support::server::set_voice_working_delay_for_test(Duration::ZERO);
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_cosyvoice_session_falls_back_to_the_speech_endpoint_once_per_sentence() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    fixture
+        .upstream
+        .set_reply(&["One sentence that is long enough. Two sentences are long enough too."]);
+    fixture.upstream.fail_cosyvoice();
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+    assert_eq!(ready["tts"], json!("cosyvoice-v2"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (_, seen) = voice.until("done").await;
+    assert_eq!(
+        audio_log(&seen),
+        vec![(1, 2), (1, 2), (2, 2), (2, 2)],
+        "{seen:?}"
+    );
+    // Both sentences tried the realtime session, then the speech endpoint,
+    // and only the endpoint's audio was billed.
+    assert_eq!(fixture.upstream.cosyvoice_tasks(), 2);
+    assert_eq!(fixture.upstream.speech_inputs().len(), 2);
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "a failed session bills nothing: {rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_model_closes_the_conversation_with_an_error() {
+    let no_stt = fixture(&[], &["tts-1"]).await;
+    let mut voice = connect_voice(&no_stt.running, &no_stt.token, no_stt.chat)
+        .await
+        .unwrap();
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("no_model"), "{error}");
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Closed(Some((1000, _)))), "{frame:?}");
+    drop(voice);
+    shutdown(no_stt).await;
+
+    let no_tts = fixture(&["whisper-1"], &[]).await;
+    let mut voice = connect_voice(&no_tts.running, &no_tts.token, no_tts.chat)
+        .await
+        .unwrap();
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("no_tts"), "{error}");
+    drop(voice);
+    shutdown(no_tts).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quota_refusal_is_told_before_any_audio_is_transcribed() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (member, member_token) = add_joined_member(&fixture.running, "Member").await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+    let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
+    let (mut voice, _) = open_voice(&fixture.running, &member_token, member_chat).await;
+
+    voice.send(json!({ "type": "start" })).await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("quota"), "{error}");
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        0,
+        "a refused utterance reaches no Provider"
+    );
+    assert!(ledger_rows(&fixture.running, member).await.is_empty());
+
+    voice.close().await;
+    member_socket.close(None).await.ok();
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_conversation_releases_the_chat_and_its_runs_stop_streaming() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A reply that is long enough to speak."]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice.say(600).await;
+    voice.until("done").await;
+    voice.close().await;
+    wait_for_slot(&fixture.running, &fixture.token, fixture.chat).await;
+
+    // A message typed after the conversation ended runs an ordinary Run:
+    // no spoken-reply style in its prompt, and the reply is the plain one.
+    fixture
+        .upstream
+        .set_reply(&["A typed reply that is long enough to speak."]);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "typed words", None).await);
+    wait_run(&mut fixture.socket, run).await;
+    let requests = fixture.upstream.chat_requests();
+    let typed = requests.last().unwrap();
+    let system = typed["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        !system.contains("Voice conversation:"),
+        "an ordinary Run keeps its prompt: {system}"
+    );
+    assert!(
+        requests[0]["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|system| system.contains("Voice conversation:")),
+        "the voice Run had the style: {requests:?}"
+    );
+    let (voice_again, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice_again.close().await;
+    wait_for_slot(&fixture.running, &fixture.token, fixture.chat).await;
+    shutdown(fixture).await;
+}

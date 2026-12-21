@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dictationPolishEnabled } from "@/shared/audio";
+import { dictationPolishEnabled, voiceSessionMode } from "@/shared/audio";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
 import { setTheme } from "@/shared/lib/interaction";
@@ -246,5 +246,29 @@ describe("PreferencesSection", () => {
     flush(() => fireEvent.click(again));
     expect(again.checked).toBe(true);
     expect(dictationPolishEnabled()).toBe(true);
+  });
+
+  it("remembers the default voice conversation mode on this device", () => {
+    const first = renderSection();
+    const group = first.getByRole("group", { name: "Default voice conversation mode" });
+    const handsFree = within(group).getByRole<HTMLButtonElement>("button", { name: "Hands-free" });
+    const hold = within(group).getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
+    expect(handsFree.getAttribute("aria-pressed")).toBe("true");
+    expect(voiceSessionMode()).toBe("hands_free");
+
+    flush(() => fireEvent.click(hold));
+    expect(hold.getAttribute("aria-pressed")).toBe("true");
+    expect(voiceSessionMode()).toBe("push_to_talk");
+    expect(localStorage.getItem("neha.voice.session.mode")).toBe("push_to_talk");
+    first.unmount();
+
+    const second = renderSection();
+    const again = second.getByRole("group", { name: "Default voice conversation mode" });
+    const stillHold = within(again).getByRole<HTMLButtonElement>("button", {
+      name: "Hold to talk",
+    });
+    expect(stillHold.getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(within(again).getByRole("button", { name: "Hands-free" })));
+    expect(voiceSessionMode()).toBe("hands_free");
   });
 });

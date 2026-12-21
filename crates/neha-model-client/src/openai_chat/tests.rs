@@ -1111,3 +1111,39 @@ async fn an_unstated_max_output_is_omitted_from_chat_completions() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn a_sink_hears_the_text_deltas_and_nothing_else() {
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "Hel"}}]}),
+        serde_json::json!({"choices": [{"delta": {"content": ""}}]}),
+        serde_json::json!({"choices": [{"delta": {"reasoning_content": "quiet", "content": "lo"}}]}),
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}}]}),
+        serde_json::json!({"choices": [{"delta": {"content": "!"}, "finish_reason": "tool_calls"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    let mut req = request(&base, "sk-test");
+    req.on_text_delta = Some(Arc::new(move |delta| {
+        sink.lock().unwrap().push(delta.to_owned())
+    }));
+
+    let reply = client.chat(req).await.unwrap();
+
+    assert_eq!(reply.text, "Hello!");
+    assert_eq!(
+        *heard.lock().unwrap(),
+        ["Hel", "lo", "!"],
+        "empty, reasoning, and tool deltas are not text"
+    );
+    task.abort();
+}
