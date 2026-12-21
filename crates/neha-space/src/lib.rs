@@ -86,8 +86,9 @@ pub use config::{
     AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,
     DeploymentPolicy, ExternalProvider, ExternalProviderKind, S3Storage, SecurityPolicy,
     SpaceConfig, Storage, UxMode, WorkerPlan, default_space_quota_from_env, deployment_auth,
-    outbound_allowlist_from_env, outbound_proxy_from_env, private_endpoints_override_from_env,
-    validate_startup_config, validate_startup_config_with_resources,
+    deployment_feature_seed, outbound_allowlist_from_env, outbound_proxy_from_env,
+    private_endpoints_override_from_env, validate_startup_config,
+    validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
 pub use home::{

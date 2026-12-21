@@ -1,0 +1,33 @@
+// Pure client-side helpers for reading evaluated feature flags and filtering
+// Labs entries to those with localized UI copy.
+
+import type { LabFlagView } from "@/shared/api";
+
+/**
+ * Returns whether a feature flag is explicitly enabled in the resolved map.
+ * Missing or disabled keys always evaluate to `false` (fail-closed).
+ */
+export function isFeatureEnabled(flags: Readonly<Record<string, boolean>>, key: string): boolean {
+  return flags[key] === true;
+}
+
+/**
+ * Pairs server-reported experimental features with localized client copy,
+ * hiding any key that this client build does not know how to describe so raw
+ * snake_case identifiers never surface in the Web UI.
+ */
+export function knownLabs<T>(
+  labs: readonly LabFlagView[],
+  copyMap: Readonly<Record<string, T>>,
+): Array<{ lab: LabFlagView; copy: T }> {
+  const result: Array<{ lab: LabFlagView; copy: T }> = [];
+  for (const lab of labs) {
+    if (Object.hasOwn(copyMap, lab.key)) {
+      const copy = copyMap[lab.key];
+      if (copy !== undefined) {
+        result.push({ lab, copy });
+      }
+    }
+  }
+  return result;
+}

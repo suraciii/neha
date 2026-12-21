@@ -11,8 +11,15 @@
 // events and the HTTP push bodies.
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
-import type { BoardFileDeleteResult, BoardLibraryResult } from "@/generated/commands";
+import type {
+  BoardFileDeleteResult,
+  BoardLibraryResult,
+  FeatureFlagDetailView,
+  FeatureFlagsResult,
+  LabFlagView,
+} from "@/generated/commands";
 import type { ErrorCode } from "@/generated/error";
+import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
 import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig } from "@/generated/host";
 import type { Account as GeneratedAccount, Role } from "@/generated/identity";
@@ -248,7 +255,11 @@ export type {
   DirectorySearchView,
   ErrorCode,
   EventKind,
+  FeatureFlagDetailView,
+  FeatureFlagsResult,
   FileSummary,
+  FlagReason,
+  FlagStage,
   GrokbotGaze,
   GrokbotShape,
   GroupMemberView,
@@ -259,6 +270,8 @@ export type {
   Handoff,
   IndexEntryView,
   InFlightMode,
+  LabFlagView,
+  LabsScope,
   LastMessagePreview,
   LibraryPinKey,
   LibraryPinKind,

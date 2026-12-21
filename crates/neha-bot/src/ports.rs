@@ -14,6 +14,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use neha::billing::UsageMeter;
 use neha::computer::Picture;
+use neha::flags::{FeatureFlag, RunFlags};
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{Event, SshComputerConfig};
@@ -509,6 +510,31 @@ pub trait BotRunExecutor: Send + Sync {
     ) -> BoxFuture<'a, Result<Finished, crate::error::BotError>>;
 }
 
+/// Feature flag port exposed to the Bot domain.
+///
+/// The Bot runtime captures a frozen [`RunFlags`] snapshot at Run start so
+/// behavioral flags stay consistent across Steps without coupling `neha-bot`
+/// to Space configuration or Deployment seams.
+pub trait BotFlagsPort: Send + Sync {
+    /// Captures a frozen flag snapshot for a Run acting on behalf of `acting`.
+    fn snapshot_run_flags(&self, acting: Id) -> RunFlags;
+
+    /// Checks one flag live for `acting`.
+    fn is_enabled(&self, flag: FeatureFlag, acting: Id) -> bool {
+        self.snapshot_run_flags(acting).is_enabled(flag)
+    }
+}
+
+/// Default flag port returning compiled defaults, for domain unit tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopBotFlagsPort;
+
+impl BotFlagsPort for NoopBotFlagsPort {
+    fn snapshot_run_flags(&self, _acting: Id) -> RunFlags {
+        RunFlags::compiled_defaults()
+    }
+}
+
 /// The domain handles and ports one Run pump and its Run logs share.
 ///
 /// `commands` builds this from its `CommandPlane`; the Bot code never names
@@ -548,6 +574,8 @@ pub struct PlaneHolder {
     pub host: Arc<dyn BotHost>,
     /// The quota and Hosted Compute port.
     pub quota: Arc<dyn BotQuotaPort>,
+    /// The feature flag port for Run-scoped flag snapshots.
+    pub flags: Arc<dyn BotFlagsPort>,
     /// The Run execution entry points.
     pub executor: Arc<dyn BotRunExecutor>,
 }

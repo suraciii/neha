@@ -47,6 +47,8 @@ pub(crate) struct TestSpace {
     config: SpaceConfig,
     /// The Deployment plugin seam a command sees, when a test installs one.
     deployment_plugins: Option<Arc<dyn crate::seam::DeploymentPlugins>>,
+    /// The Deployment feature flag seam a command sees, when a test installs one.
+    deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     // Dropped last: it holds the directories the rest of the Space uses.
     pub(crate) _directory: tempfile::TempDir,
 }
@@ -145,6 +147,9 @@ impl TestSpace {
         let store = ProjectedStore::open(Arc::new(Store::open(&home).await.unwrap()))
             .await
             .unwrap();
+        crate::commands::approvals::repair_legacy_serverless_rules(&store)
+            .await
+            .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();
@@ -239,6 +244,7 @@ impl TestSpace {
             space_id: Id::new().to_string(),
             models: delegated_models,
             deployment_plugins: None,
+            deployment_flags: None,
             hosted_compute: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
@@ -261,6 +267,7 @@ impl TestSpace {
             deps: Some(deps),
             config: SpaceConfig::default(),
             deployment_plugins: None,
+            deployment_flags: None,
             _directory: directory,
         }
     }
@@ -293,6 +300,7 @@ impl TestSpace {
         CommandContext {
             config: &self.config,
             deployment_plugins: self.deployment_plugins.as_ref(),
+            deployment_flags: self.deployment_flags.as_ref(),
             ..self.plane.context(Id::new())
         }
     }
@@ -344,6 +352,11 @@ impl TestSpace {
         plugins: Arc<dyn crate::seam::DeploymentPlugins>,
     ) {
         self.deployment_plugins = Some(plugins);
+    }
+
+    /// Installs the Deployment feature flag seam a command reads.
+    pub(crate) fn set_deployment_flags(&mut self, flags: Arc<dyn crate::seam::DeploymentFlags>) {
+        self.deployment_flags = Some(flags);
     }
 
     /// Replaces part of the Space configuration before a handler reads it.

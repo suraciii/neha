@@ -27,6 +27,7 @@
   let update = null;
   let updateBusy = false;
   let scanning = false;
+  let connectHandedOff = false;
   const chinese = navigator.languages?.[0] || navigator.language || "en";
   const isChinese = chinese.toLowerCase().startsWith("zh");
   const copy = isChinese
@@ -178,6 +179,10 @@
       checkUpdate: () => bridge.checkUpdate(),
       startUpdate: () => bridge.startUpdate(),
       setReceiveBeta: (options) => bridge.setReceiveBeta(options),
+      pushState: () =>
+        typeof bridge.pushState === "function" ? bridge.pushState() : Promise.resolve(null),
+      setPushEnabled: (options) => bridge.setPushEnabled(options),
+      setPushDistributor: (options) => bridge.setPushDistributor(options),
     };
   }
 
@@ -350,6 +355,7 @@
   function hideForm() {
     form.hidden = true;
     input.value = "";
+    connectHandedOff = false;
     setFormBusy(false);
     clearError();
     hideNote();
@@ -375,6 +381,7 @@
     const bridge = plugin();
     if (!bridge) throw new Error(copy.loginFallback);
     applyState(await bridge.state());
+    void refreshPush();
   }
 
   function formattedSize(bytes) {
@@ -575,6 +582,7 @@
     } catch {
       savedSpaces = savedSpaces.filter((saved) => saved.origin !== space.origin);
       renderSpaces();
+      void refreshPush();
     }
     if (refreshed) clearError();
     add.focus();
@@ -606,6 +614,8 @@
       return;
     }
     listenForUpdates();
+    listenForPush();
+    listenForAuth();
     try {
       await refresh();
       if (notice === "logout-unconfirmed") {
@@ -642,6 +652,7 @@
         try {
           await bridge.connect({ address: result.value });
           connected = true;
+          connectHandedOff = true;
         } catch (reason) {
           setFormBusy(false);
           showError(message(reason, copy.scanFailed), true);
@@ -689,6 +700,7 @@
     setFormBusy(true);
     try {
       await bridge.connect({ address });
+      connectHandedOff = true;
     } catch (reason) {
       setFormBusy(false);
       showError(message(reason, copy.connectFailed), true);
@@ -739,11 +751,197 @@
     if (window.nehaChooserBack()) event.preventDefault();
   });
 
+  function releaseHandedOffConnect() {
+    if (!connectHandedOff || scanning) return;
+    connectHandedOff = false;
+    setFormBusy(false);
+    void refresh().catch(() => {});
+  }
+
+  function listenForAuth() {
+    const bridge = nativePlugin();
+    if (!bridge || typeof bridge.addListener !== "function") return;
+    try {
+      Promise.resolve(
+        bridge.addListener("authEnded", () => {
+          releaseHandedOffConnect();
+        }),
+      ).catch(() => {
+        // Older shells without Custom Tabs OIDC stay silent.
+      });
+    } catch {
+      // Ignore bridge startup races.
+    }
+  }
+
   // The native updater pushes every state change. This fallback covers a page
-  // that missed an event while its bridge was reconnecting.
+  // that missed an event while its bridge was reconnecting, and also unlocks
+  // the form if the user returned from a cancelled/declined Custom Tabs flow.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) void refreshUpdate();
+    if (!document.hidden) {
+      releaseHandedOffConnect();
+      void refreshUpdate();
+      void refreshPush();
+    }
   });
+
+  // --- UnifiedPush notifications section (physically separated at bottom) ---
+  const pushSection = document.getElementById("push-section");
+  const pushDistributorRow = document.getElementById("push-distributor-row");
+  const pushDistributorSelect = document.getElementById("push-distributor");
+  const pushSpacesList = document.getElementById("push-spaces");
+  let pushInfo = null;
+  let pushBusy = false;
+
+  const pushCopy = isChinese
+    ? {
+        title: "通知（UnifiedPush）",
+        distributor: "UnifiedPush 分发器",
+        on: "已开启",
+        registering: "连接中…",
+        failed: "未连接",
+        off: "已关闭",
+        error: "无法更改通知设置。",
+      }
+    : {
+        title: "Notifications (UnifiedPush)",
+        distributor: "UnifiedPush distributor",
+        on: "On",
+        registering: "Connecting…",
+        failed: "Failed",
+        off: "Off",
+        error: "The notification setting could not be changed.",
+      };
+
+  writeText("push-title", pushCopy.title);
+  writeText("push-distributor-label", pushCopy.distributor);
+
+  function pushStatusLabel(space) {
+    if (!space.enabled) return pushCopy.off;
+    if (space.status === "active") return pushCopy.on;
+    if (space.status === "failed") return pushCopy.failed;
+    return pushCopy.registering;
+  }
+
+  function renderPush() {
+    if (!pushSection || !pushSpacesList || !pushDistributorRow || !pushDistributorSelect) return;
+    const distributors = Array.isArray(pushInfo?.distributors) ? pushInfo.distributors : [];
+    const list = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
+    // Stay completely silent and hidden when no UnifiedPush distributor is installed.
+    if (distributors.length === 0 || list.length === 0) {
+      pushSection.hidden = true;
+      return;
+    }
+    pushSection.hidden = false;
+    pushDistributorRow.hidden = false;
+    pushDistributorSelect.replaceChildren();
+    for (const dist of distributors) {
+      const option = document.createElement("option");
+      option.value = dist.pkg;
+      option.textContent = dist.label || dist.pkg;
+      pushDistributorSelect.append(option);
+    }
+    if (pushInfo.defaultDistributor) {
+      pushDistributorSelect.value = pushInfo.defaultDistributor;
+    }
+    pushDistributorSelect.disabled = pushBusy;
+
+    pushSpacesList.replaceChildren();
+    for (const space of list) {
+      const row = document.createElement("li");
+      row.className = "push-space-row";
+      const labelEl = document.createElement("label");
+      labelEl.className = "push-space-toggle";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = space.enabled === true;
+      checkbox.disabled = pushBusy;
+      checkbox.addEventListener("change", () => {
+        void toggleSpacePush(space.origin, checkbox.checked === true, checkbox);
+      });
+      const name = document.createElement("span");
+      name.className = "push-space-name";
+      name.textContent = space.label || labelFor(space.origin);
+      labelEl.append(checkbox, name);
+
+      const status = document.createElement("span");
+      status.className = "push-space-status";
+      status.textContent = pushStatusLabel(space);
+      row.append(labelEl, status);
+      pushSpacesList.append(row);
+    }
+  }
+
+  async function refreshPush() {
+    const bridge = plugin();
+    if (!bridge || pushBusy) return;
+    try {
+      pushInfo = await bridge.pushState();
+      renderPush();
+    } catch {
+      pushInfo = null;
+      renderPush();
+    }
+  }
+
+  function listenForPush() {
+    const bridge = nativePlugin();
+    if (!bridge || typeof bridge.addListener !== "function") return;
+    try {
+      Promise.resolve(
+        bridge.addListener("pushChanged", () => {
+          void refreshPush();
+        }),
+      ).catch(() => {
+        // Older shells without UnifiedPush stay silent.
+      });
+    } catch {
+      // Ignore bridge startup races.
+    }
+  }
+
+  async function toggleSpacePush(origin, enabled, checkbox) {
+    if (pushBusy) return;
+    const bridge = plugin();
+    if (!bridge) return;
+    clearError();
+    hideNote();
+    pushBusy = true;
+    checkbox.disabled = true;
+    try {
+      const distributor = pushDistributorSelect?.value || pushInfo?.defaultDistributor || undefined;
+      pushInfo = await bridge.setPushEnabled({ origin, enabled, distributor });
+    } catch (reason) {
+      checkbox.checked = !enabled;
+      const text = message(reason, pushCopy.error);
+      if (reason && reason.code === "NOTIFICATION_PERMISSION_DENIED") {
+        showNote(text);
+      } else {
+        showError(text);
+      }
+    } finally {
+      pushBusy = false;
+      renderPush();
+    }
+  }
+
+  if (pushDistributorSelect) {
+    pushDistributorSelect.addEventListener("change", async () => {
+      if (pushBusy) return;
+      const bridge = plugin();
+      if (!bridge) return;
+      pushBusy = true;
+      pushDistributorSelect.disabled = true;
+      try {
+        pushInfo = await bridge.setPushDistributor({ distributor: pushDistributorSelect.value });
+      } catch (reason) {
+        showError(message(reason, pushCopy.error));
+      } finally {
+        pushBusy = false;
+        renderPush();
+      }
+    });
+  }
 
   void start();
 })();

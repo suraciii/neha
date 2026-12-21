@@ -94,6 +94,8 @@ export const space = {
   outdatedRelease: null as string | null,
   // Whether the Space advertises the multi-File Message capability.
   messageFilesSupported: true,
+  // Whether the Space advertises `feature_flags` in its hello capabilities.
+  featureFlagsSupported: true,
   // Whether the Space accepts edited outgoing draft values (protocol 43).
   outgoingDraftEditsSupported: true,
   // The seq of the last event the client read.
@@ -103,6 +105,7 @@ export const space = {
     space.helloRelease = null;
     space.outdatedRelease = null;
     space.messageFilesSupported = true;
+    space.featureFlagsSupported = true;
     space.outgoingDraftEditsSupported = true;
     space.releaseSends();
     space.releaseCreates();

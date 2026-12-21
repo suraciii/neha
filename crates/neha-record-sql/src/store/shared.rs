@@ -4,7 +4,9 @@
 //! operations over [`DbExec`]. [`StoreTx`] names the few transaction
 //! boundaries that genuinely differ between SQLite and PostgreSQL: read
 //! snapshots, repeatable-read snapshots, plain writer reads, lease-fenced
-//! writes, unfenced Space writes, and writer-serialized unfenced writes.
+//! auxiliary writes (Tier A: `begin_fenced` only on PostgreSQL), and
+//! writer-serialized lease-fenced writes (Tier B: `write_lock` + `begin_fenced`
+//! on PostgreSQL without `space_cursors FOR UPDATE`).
 //! Every operation whose query logic and transaction semantics are identical
 //! is generated once by [`common_record_backend_methods!`]; backend-specific
 //! gates, wakeup refreshes, lease handling, and connection ownership stay in
@@ -80,30 +82,29 @@ pub(crate) trait StoreTx: Send + Sync {
         self.read_op(op)
     }
 
-    /// Runs `op` in a lease-fenced write transaction.
-    fn write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    /// Tier A: runs `op` in a lease-fenced auxiliary write transaction.
+    ///
+    /// On PostgreSQL this runs `begin_fenced` (`space_leases FOR SHARE`) with
+    /// no `write_lock` and no `space_cursors FOR UPDATE`, so disjoint auxiliary
+    /// writes proceed concurrently with Record appends while staying fenced by
+    /// the Space lease. On SQLite this delegates to the single-writer
+    /// transaction.
+    fn fenced_aux_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
     where
         T: Send + 'static,
         F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static;
 
-    /// Runs `op` in an unfenced Space write transaction.
-    fn space_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    /// Tier B: runs `op` in a writer-serialized, lease-fenced write transaction.
+    ///
+    /// On PostgreSQL this acquires `write_lock` and runs `begin_fenced`
+    /// (`space_leases FOR SHARE`) without locking `space_cursors FOR UPDATE`,
+    /// preserving serialization for check-then-insert writes and multi-table
+    /// lifecycle mutators while decoupling them from the cursor row lock. On
+    /// SQLite this delegates to the single-writer transaction.
+    fn serialized_fenced_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
     where
         T: Send + 'static,
-        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
-    {
-        self.write_op(op)
-    }
-
-    /// Runs `op` in an unfenced Space write transaction serialized with the
-    /// backend's writers.
-    fn locked_space_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
-    where
-        T: Send + 'static,
-        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
-    {
-        self.space_write_op(op)
-    }
+        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static;
 }
 
 /// Common `RecordBackend` methods whose SQL operation and transaction
@@ -160,7 +161,7 @@ macro_rules! common_record_backend_methods {
 
     fn begin_channel_inbound( &self, connection: Id, message_id: String, created_at: i64, ) -> BoxFuture<'_, Result<neha_record::store::InboundClaim, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::begin_channel_inbound(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::begin_channel_inbound(
                                 &mut exec,
                                 connection,
                                 &message_id,
@@ -182,7 +183,7 @@ macro_rules! common_record_backend_methods {
 
     fn bump_background_process_auto_wakes( &self, computer: Id, session: String, ) -> BoxFuture<'_, Result<u32, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::bump_background_process_auto_wakes(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::bump_background_process_auto_wakes(
                                 &mut exec, computer, &session,
                             )
                             .await }))
@@ -241,7 +242,7 @@ macro_rules! common_record_backend_methods {
 
     fn claim_command( &self, command: Id, fingerprint: String, ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::claim_command(&mut exec, command, &fingerprint).await }))
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::claim_command(&mut exec, command, &fingerprint).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -249,7 +250,7 @@ macro_rules! common_record_backend_methods {
 
     fn clear_background_process_watch( &self, computer: Id, session: String, watch_id: u64, ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::clear_background_process_watch(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::clear_background_process_watch(
                                 &mut exec, computer, &session, watch_id,
                             )
                             .await }))
@@ -292,7 +293,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_background_process( &self, computer: Id, session: String, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::delete_background_process(&mut exec, computer, &session)
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::delete_background_process(&mut exec, computer, &session)
                                 .await }))
                 .await
                 .map_err(StoreError::from)
@@ -301,7 +302,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connection(&mut exec, id).await }))
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connection(&mut exec, id).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -309,7 +310,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_connection_with_secret( &self, id: Id, secret_name: String, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connection_with_secret(
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connection_with_secret(
                                 &mut exec,
                                 id,
                                 &secret_name,
@@ -322,7 +323,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_connections_for_user( &self, user: Id, ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connections_for_user(&mut exec, user).await }))
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_connections_for_user(&mut exec, user).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -330,7 +331,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_inbound(&mut exec, connection).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_inbound(&mut exec, connection).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -338,7 +339,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::delete_channel_run_origin(&mut exec, run).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_run_origin(&mut exec, run).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -346,7 +347,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::delete_channel_run_origins(&mut exec, connection).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_run_origins(&mut exec, connection).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -355,7 +356,7 @@ macro_rules! common_record_backend_methods {
     #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::delete_member_quota(&mut exec, user).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::delete_member_quota(&mut exec, user).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -363,7 +364,7 @@ macro_rules! common_record_backend_methods {
 
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::delete_secret(&mut exec, &name).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::delete_secret(&mut exec, &name).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -372,7 +373,7 @@ macro_rules! common_record_backend_methods {
     #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::delete_secrets(&mut exec, &prefix).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::delete_secrets(&mut exec, &prefix).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -380,7 +381,7 @@ macro_rules! common_record_backend_methods {
 
     fn get_or_create_secret( &self, name: String, ciphertext: Vec<u8>, ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::get_or_create_secret(&mut exec, &name, &ciphertext).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::get_or_create_secret(&mut exec, &name, &ciphertext).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -396,7 +397,7 @@ macro_rules! common_record_backend_methods {
 
     fn import_legacy_state( &self, secrets: Vec<StoredSecret>, subscriptions: Vec<StoredPushSubscription>, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions)
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions)
                                 .await }))
                 .await
                 .map_err(StoreError::from)
@@ -405,7 +406,7 @@ macro_rules! common_record_backend_methods {
 
     fn insert_background_process( &self, row: background::BackgroundProcessRow, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::insert_background_process(&mut exec, &row).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::insert_background_process(&mut exec, &row).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -421,7 +422,7 @@ macro_rules! common_record_backend_methods {
 
     fn mark_background_process_exited( &self, computer: Id, session: String, exit_code: Option<i32>, exited_at: i64, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::mark_background_process_exited(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::mark_background_process_exited(
                                 &mut exec, computer, &session, exit_code, exited_at,
                             )
                             .await }))
@@ -432,7 +433,7 @@ macro_rules! common_record_backend_methods {
 
     fn mark_channel_inbound( &self, connection: Id, message_id: String, action: String, created_at: i64, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::mark_channel_inbound(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::mark_channel_inbound(
                                 &mut exec,
                                 connection,
                                 &message_id,
@@ -447,7 +448,7 @@ macro_rules! common_record_backend_methods {
 
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::mark_compute_usage_synced(&mut exec, id).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::mark_compute_usage_synced(&mut exec, id).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -455,7 +456,7 @@ macro_rules! common_record_backend_methods {
 
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::mark_deployment_usage_synced(&mut exec, id).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::mark_deployment_usage_synced(&mut exec, id).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -521,7 +522,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_channel_approval_tag( &self, connection: Id, approval: Id, tag: String, created_at: i64, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::record_channel_approval_tag(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::record_channel_approval_tag(
                                 &mut exec, connection, approval, &tag, created_at,
                             )
                             .await }))
@@ -532,7 +533,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_channel_inbound( &self, id: Id, context_token: String, last_inbound_at: i64, updated_at: i64, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::record_channel_inbound(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::record_channel_inbound(
                                 &mut exec,
                                 id,
                                 &context_token,
@@ -547,7 +548,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_channel_run_origin( &self, run: Id, connection: Id, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::record_channel_run_origin(&mut exec, run, connection).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::record_channel_run_origin(&mut exec, run, connection).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -555,7 +556,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_command_result( &self, command: Id, fingerprint: String, result: serde_json::Value, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::record_command_result(
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::record_command_result(
                                 &mut exec,
                                 command,
                                 &fingerprint,
@@ -569,7 +570,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_compute_usage( &self, row: ComputeUsageRecordRow, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::record_compute_usage(&mut exec, &row).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::record_compute_usage(&mut exec, &row).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -577,7 +578,7 @@ macro_rules! common_record_backend_methods {
 
     fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::record_usage(&mut exec, &row).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::record_usage(&mut exec, &row).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -585,7 +586,7 @@ macro_rules! common_record_backend_methods {
 
     fn reset_background_process_auto_wakes( &self, owner_key: String, ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::reset_background_process_auto_wakes(&mut exec, &owner_key)
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::reset_background_process_auto_wakes(&mut exec, &owner_key)
                                 .await }))
                 .await
                 .map_err(StoreError::from)
@@ -594,7 +595,7 @@ macro_rules! common_record_backend_methods {
 
     fn resume_channel_inbound( &self, id: Id, generation: i64, now: i64, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::resume_channel_inbound(&mut exec, id, generation, now).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::resume_channel_inbound(&mut exec, id, generation, now).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -619,9 +620,32 @@ macro_rules! common_record_backend_methods {
 
     fn save_channel_connection( &self, connection: StoredChannelConnection, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { channel::save_channel_connection(&mut exec, &connection).await }))
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { channel::save_channel_connection(&mut exec, &connection).await }))
                 .await
                 .map_err(StoreError::from)
+        })
+    }
+
+    fn save_channel_connection_with_secret(
+        &self,
+        row: StoredChannelConnection,
+        secret_name: String,
+        sealed: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::save_channel_connection_with_secret(
+                        &mut exec,
+                        &row,
+                        &secret_name,
+                        &sealed,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -636,7 +660,7 @@ macro_rules! common_record_backend_methods {
 
     fn set_legacy_computer_mcp_rules_repaired_seq( &self, seq: Seq, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { crate::projection::writer::write_legacy_computer_mcp_rules_repaired_seq(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { crate::projection::writer::write_legacy_computer_mcp_rules_repaired_seq(
                                 &mut exec, seq,
                             )
                             .await }))
@@ -647,7 +671,7 @@ macro_rules! common_record_backend_methods {
 
     fn set_library_pin( &self, user: Id, scope: Id, item_kind: neha::surface::LibraryPinKind, item_id: Id, pinned: bool, pinned_at: neha::time::Timestamp, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::set_library_pin(
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::set_library_pin(
                                 &mut exec, user, scope, item_kind, item_id, pinned, pinned_at,
                             )
                             .await }))
@@ -659,7 +683,7 @@ macro_rules! common_record_backend_methods {
     #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::set_member_quota(&mut exec, &quota).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::set_member_quota(&mut exec, &quota).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -668,7 +692,7 @@ macro_rules! common_record_backend_methods {
     #[cfg(any(test, feature = "test-support"))]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::set_min_reader_version(&mut exec, version).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::set_min_reader_version(&mut exec, version).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -677,7 +701,7 @@ macro_rules! common_record_backend_methods {
     #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(&self, policy: StoredQuotaPolicy) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { billing::set_quota_policy(&mut exec, &policy).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { billing::set_quota_policy(&mut exec, &policy).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -685,7 +709,7 @@ macro_rules! common_record_backend_methods {
 
     fn settle_command( &self, command: Id, result: serde_json::Value, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { auxiliary::settle_command(&mut exec, command, &result).await }))
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::settle_command(&mut exec, command, &result).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -693,7 +717,7 @@ macro_rules! common_record_backend_methods {
 
     fn unmark_channel_inbound( &self, connection: Id, message_id: String, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::unmark_channel_inbound(&mut exec, connection, &message_id)
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::unmark_channel_inbound(&mut exec, connection, &message_id)
                                 .await }))
                 .await
                 .map_err(StoreError::from)
@@ -734,7 +758,7 @@ macro_rules! common_record_backend_methods {
 
     fn update_background_process_watch( &self, computer: Id, session: String, watch_id: Option<u64>, watch_idle_secs: Option<u32>, watch_max_secs: Option<u32>, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| Box::pin(async move { background::update_background_process_watch(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::update_background_process_watch(
                                 &mut exec,
                                 computer,
                                 &session,
@@ -750,7 +774,7 @@ macro_rules! common_record_backend_methods {
 
     fn update_channel_cursor( &self, id: Id, generation: i64, pod_id: String, cursor: String, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::update_channel_cursor(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::update_channel_cursor(
                                 &mut exec, id, generation, &pod_id, &cursor,
                             )
                             .await }))
@@ -761,7 +785,7 @@ macro_rules! common_record_backend_methods {
 
     fn update_channel_settings( &self, id: Id, target: Option<Option<Id>>, sync_mode: Option<String>, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::update_channel_settings(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::update_channel_settings(
                                 &mut exec,
                                 id,
                                 target,
@@ -775,7 +799,7 @@ macro_rules! common_record_backend_methods {
 
     fn update_channel_status( &self, id: Id, generation: i64, status: String, last_error: Option<String>, paused_until: Option<i64>, ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.space_write_op(move |mut exec| Box::pin(async move { channel::update_channel_status(
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::update_channel_status(
                                 &mut exec,
                                 id,
                                 generation,
@@ -889,7 +913,7 @@ macro_rules! common_record_backend_methods {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::put_secret_at(
                         &mut exec,
@@ -914,7 +938,7 @@ macro_rules! common_record_backend_methods {
         let name = name.to_owned();
         let expected = expected.to_vec();
         Box::pin(async move {
-            self.write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::replace_secret(&mut exec, &name, &expected, &ciphertext).await
                 })
@@ -954,7 +978,7 @@ macro_rules! common_record_backend_methods {
                     "the master-key scope does not belong to this Space".to_owned(),
                 ));
             }
-            self.write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::get_or_create_master_key(&mut exec, &space_scope, &ciphertext).await
                 })
@@ -990,7 +1014,7 @@ macro_rules! common_record_backend_methods {
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         let pod_id = pod_id.to_owned();
         Box::pin(async move {
-            self.locked_space_write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     channel::claim_channel_connection(&mut exec, id, generation, &pod_id, lease_us)
                         .await
@@ -1009,7 +1033,7 @@ macro_rules! common_record_backend_methods {
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         let pod_id = pod_id.to_owned();
         Box::pin(async move {
-            self.write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     channel::release_channel_poll(&mut exec, id, &pod_id, generation).await
                 })
@@ -1040,7 +1064,7 @@ macro_rules! common_record_backend_methods {
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
             let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
-            self.write_op(move |mut exec| {
+            self.serialized_fenced_write_op(move |mut exec| {
                 Box::pin(async move {
                     if let Some(record) = billing::set_quota_policy_with_command(
                         &mut exec,
@@ -1075,7 +1099,7 @@ macro_rules! common_record_backend_methods {
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
             let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
-            self.write_op(move |mut exec| {
+            self.serialized_fenced_write_op(move |mut exec| {
                 Box::pin(async move {
                     if let Some(record) = billing::set_member_quota_with_command(
                         &mut exec,

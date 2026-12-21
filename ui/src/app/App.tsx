@@ -518,6 +518,7 @@ export default function App() {
         setAutomationEvents((count) => count + 1);
       }
     },
+    updateFlags: updateShell,
     openBoard: (boardId, thread, message) => {
       openBoard(boardId, {
         focus: thread

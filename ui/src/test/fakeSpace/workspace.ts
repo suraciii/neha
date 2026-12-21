@@ -66,6 +66,21 @@ export function workspaceState() {
     // The name the hosting directory gives this Space, like `space_settings`
     // answers; null on a Local Space and while the directory has no record.
     spaceName: null as string | null,
+    // Resolved feature-flag snapshot returned by `feature_flags`.
+    featureFlags: {
+      revision: 0,
+      flags: { channel_weixin: true },
+      labs: [],
+      details: [
+        {
+          key: "channel_weixin",
+          stage: { kind: "ops" },
+          enabled: true,
+          locked_off: false,
+          reason: "default",
+        },
+      ],
+    } as CommandResultMap["feature_flags"],
   };
 }
 
@@ -100,6 +115,20 @@ export function resetWorkspace(space: FakeSpace): void {
   space.roleChanges = [];
   space.transfers = [];
   space.invitationRevokes = [];
+  space.featureFlags = {
+    revision: 0,
+    flags: { channel_weixin: true },
+    labs: [],
+    details: [
+      {
+        key: "channel_weixin",
+        stage: { kind: "ops" },
+        enabled: true,
+        locked_off: false,
+        reason: "default",
+      },
+    ],
+  };
 }
 
 export function workspaceCommand(ctx: FakeContext, name: string, args: unknown): unknown {
@@ -108,6 +137,13 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
     case "user_list":
       // Like the Space's answer, each row is its own copy, in join order.
       return space.users.map((known) => ({ ...known })) satisfies CommandResultMap["user_list"];
+    case "feature_flags":
+      return {
+        revision: space.featureFlags.revision,
+        flags: { ...space.featureFlags.flags },
+        labs: space.featureFlags.labs.map((lab) => ({ ...lab })),
+        details: space.featureFlags.details.map((detail) => ({ ...detail })),
+      } satisfies CommandResultMap["feature_flags"];
     case "space_settings":
       return {
         your_spaces_url: space.yourSpacesUrl,

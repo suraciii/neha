@@ -83,8 +83,9 @@ pub use guard::add_space_security_headers;
 pub use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
 pub use models::{
-    ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit, HostedComputePricing,
+    ComputeUsageDebit, DelegatedModels, DeploymentFlags, DeploymentModelCatalog,
+    DeploymentModelRuntime, DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit,
+    HostedComputePricing, StaticDeploymentFlags,
 };
 use neha_record::state::State as SpaceState;
 use neha_record_sql::store::StoreError;

@@ -1254,6 +1254,7 @@ mod tests {
             space_id: Id::new().to_string(),
             models: Some(delegated),
             deployment_plugins: None,
+            deployment_flags: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),

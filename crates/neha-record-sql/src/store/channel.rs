@@ -542,12 +542,16 @@ pub async fn delete_channel_inbound(
 }
 
 /// Stores one connection and its sealed token in the caller's open transaction.
+///
+/// Mutates `channel_connections` before `space_secrets` to match the lock order
+/// of [`delete_channel_connection_with_secret`].
 pub async fn save_channel_connection_with_secret(
     exec: &mut DbExec<'_>,
     row: &StoredChannelConnection,
     secret_name: &str,
     sealed: &[u8],
 ) -> Result<(), StoreError> {
+    save_channel_connection(exec, row).await?;
     let mut q = exec.sql();
     q.insert("space_secrets")
         .col("name", secret_name)
@@ -561,7 +565,7 @@ pub async fn save_channel_connection_with_secret(
              updated_at = EXCLUDED.updated_at",
         );
     exec.execute(q).await?;
-    save_channel_connection(exec, row).await
+    Ok(())
 }
 
 /// Removes one connection, its origins, markers, approval tags, and sealed

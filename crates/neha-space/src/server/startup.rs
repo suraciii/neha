@@ -581,6 +581,8 @@ pub struct DelegatedSpaceOptions {
     /// The Deployment's plugin settings seam, when this Space runs under a
     /// Hosting process.
     pub deployment_plugins: Option<Arc<dyn super::DeploymentPlugins>>,
+    /// The Deployment's feature flag seam, when this Space runs under Hosting.
+    pub deployment_flags: Option<Arc<dyn super::DeploymentFlags>>,
     /// The Control Plane Hosted Compute pricing seam, when this deployment
     /// bills worker run time. Absent for a Local deployment, which is free.
     pub hosted_compute: Option<Arc<dyn super::HostedComputePricing>>,
@@ -745,6 +747,7 @@ impl SpaceServer {
             shared,
             models,
             deployment_plugins,
+            deployment_flags,
             hosted_compute,
         ) = match delegated {
             Some(delegated) => (
@@ -759,6 +762,7 @@ impl SpaceServer {
                 delegated.shared,
                 delegated.models,
                 delegated.deployment_plugins,
+                delegated.deployment_flags,
                 delegated.hosted_compute,
             ),
             None => {
@@ -784,7 +788,7 @@ impl SpaceServer {
                     Arc::new(super::directory::UnavailableSpaceDirectory);
                 (
                     authority, directory, None, policy, None, None, None, None, None, None, None,
-                    None,
+                    None, None,
                 )
             }
         };
@@ -964,6 +968,7 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
+        crate::commands::approvals::repair_legacy_serverless_rules(&store).await?;
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();
         let local_process_managers =
@@ -1056,9 +1061,19 @@ impl SpaceServer {
             kek,
         )
         .await?;
-        let channels =
-            crate::channel::Channels::open(store.record(), Arc::clone(&secrets), &policy.security)
-                .await;
+        let channel_weixin_enabled =
+            crate::seam::effective_flag_ruleset(deployment_flags.as_ref(), &space_config)
+                .is_enabled(
+                    neha::flags::FeatureFlag::ChannelWeixin,
+                    neha::flags::LabsOverride::default(),
+                );
+        let channels = crate::channel::Channels::open_with_enabled(
+            store.record(),
+            Arc::clone(&secrets),
+            &policy.security,
+            channel_weixin_enabled,
+        )
+        .await;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
         let initial_seq = store.last_seq().await?;
@@ -1215,6 +1230,7 @@ impl SpaceServer {
                 space_id: space_id.clone(),
                 models,
                 deployment_plugins,
+                deployment_flags,
                 quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
@@ -1557,6 +1573,7 @@ impl SpaceServer {
                 shared: None,
                 models: None,
                 deployment_plugins: None,
+                deployment_flags: None,
                 hosted_compute: None,
             }),
         })
@@ -1624,6 +1641,7 @@ impl SpaceServer {
                 shared: None,
                 models: None,
                 deployment_plugins: None,
+                deployment_flags: None,
                 hosted_compute: None,
             }),
         })

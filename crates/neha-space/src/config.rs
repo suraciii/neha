@@ -57,6 +57,8 @@ pub struct Config {
     pub mcp: McpConfig,
     /// Whether public Page snapshots are served, and from which origin.
     pub public_pages: PublicPagesConfig,
+    /// Feature flag startup overrides resolved from `[features]` and env.
+    pub features: neha::flags::FlagRuleSet,
 }
 
 /// The configuration values a running Space uses after startup.
@@ -81,6 +83,8 @@ pub struct SpaceConfig {
     pub mcp: McpConfig,
     /// Whether public Page snapshots are served, and from which origin.
     pub public_pages: PublicPagesConfig,
+    /// Feature flag startup overrides resolved from `[features]` and env.
+    pub features: neha::flags::FlagRuleSet,
 }
 
 impl SpaceConfig {
@@ -841,9 +845,17 @@ impl Config {
         root: &Path,
         storage: Option<Storage>,
     ) -> Result<Self, ConfigError> {
-        Self::load_with_storage_at_lookup(root, storage, storage_from_env, |name: &str| {
-            std::env::var_os(name)
-        })
+        let env_pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            std::env::vars_os().collect();
+        let strict_unknown = strict_unknown_flags_from_env(|name| std::env::var_os(name));
+        Self::load_with_storage_at_env(
+            root,
+            storage,
+            storage_from_env,
+            |name: &str| std::env::var_os(name),
+            env_pairs,
+            strict_unknown,
+        )
     }
 
     #[cfg(test)]
@@ -856,11 +868,31 @@ impl Config {
         Self::load_with_storage_at_lookup(home.root(), storage, from_env, env)
     }
 
+    #[cfg(test)]
     fn load_with_storage_at_lookup(
         root: &Path,
         storage: Option<Storage>,
         from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
         mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        // Keep test lookups isolated from the developer's process environment:
+        // collect only the known flag env keys from the injected closure.
+        let mut env_pairs = Vec::new();
+        for name in ["NEHA_FEATURES", "NEHA_CHANNEL_WEIXIN_ENABLED"] {
+            if let Some(value) = env(name) {
+                env_pairs.push((std::ffi::OsString::from(name), value));
+            }
+        }
+        Self::load_with_storage_at_env(root, storage, from_env, env, env_pairs, true)
+    }
+
+    fn load_with_storage_at_env(
+        root: &Path,
+        storage: Option<Storage>,
+        from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+        mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+        env_pairs: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+        strict_unknown: bool,
     ) -> Result<Self, ConfigError> {
         let path = root.join(CONFIG_FILE);
         let document: Document = match std::fs::read_to_string(&path) {
@@ -871,6 +903,9 @@ impl Config {
             Err(source) => return Err(ConfigError::Read { path, source }),
         };
         let public_pages_env = PublicPagesSettings::from_env_lookup(&mut env)?;
+        let file_features = document.features.into_ruleset(strict_unknown)?;
+        let env_features = features_from_env_entries(env_pairs, strict_unknown)?;
+        let features = file_features.merge_over(&env_features);
 
         let storage = match storage {
             Some(storage) => storage,
@@ -891,6 +926,7 @@ impl Config {
             limits: document.limits.into_limits()?,
             mcp: document.mcp.into_mcp()?,
             public_pages: document.public_pages.resolve(public_pages_env)?,
+            features,
         })
     }
 
@@ -905,6 +941,7 @@ impl Config {
             limits: self.limits,
             mcp: self.mcp.clone(),
             public_pages: self.public_pages.clone(),
+            features: self.features.clone(),
         }
     }
 }
@@ -1071,6 +1108,256 @@ pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, Confi
     })
 }
 
+/// Reads the deployment-wide feature flag seed for one deployment root.
+///
+/// Precedence from lowest to highest:
+/// `<root>/config.toml` `[features]` < `<root>/host/config.toml` `[features]`
+/// < legacy env aliases (`NEHA_CHANNEL_WEIXIN_ENABLED`) < `NEHA_FEATURES`
+/// < `NEHA_FEATURE_<KEY>`.
+///
+/// # Errors
+///
+/// Returns a configuration error when a flag value is malformed, conflicting,
+/// non-UTF-8, or (in `development` / `test` mode) names an unknown flag key.
+pub fn deployment_feature_seed(root: &Path) -> Result<neha::flags::FlagRuleSet, ConfigError> {
+    let env_pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+    let strict_unknown = strict_unknown_flags_from_env(|name| std::env::var_os(name));
+    deployment_feature_seed_with_env(root, env_pairs, strict_unknown)
+}
+
+pub(crate) fn deployment_feature_seed_with_env(
+    root: &Path,
+    env_pairs: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    strict_unknown: bool,
+) -> Result<neha::flags::FlagRuleSet, ConfigError> {
+    let legacy = root_config_document(root)?;
+    let host = host_config_document(root)?;
+    let legacy_rules = match legacy.and_then(|document| document.features) {
+        Some(settings) => settings.into_ruleset(strict_unknown)?,
+        None => neha::flags::FlagRuleSet::new(),
+    };
+    let host_rules = match host.and_then(|document| document.features) {
+        Some(settings) => settings.into_ruleset(strict_unknown)?,
+        None => neha::flags::FlagRuleSet::new(),
+    };
+    let env_rules = features_from_env_entries(env_pairs, strict_unknown)?;
+    Ok(legacy_rules.merge_over(&host_rules).merge_over(&env_rules))
+}
+
+/// Returns whether unknown feature flag keys should fail startup rather than
+/// logging a warning and continuing.
+///
+/// Production and staging tolerate retired keys so upgrading a Deployment does
+/// not fail when an older `config.toml` still names a graduated flag.
+fn strict_unknown_flags_from_env(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    match lookup("NEHA_ENV")
+        .and_then(|value| value.into_string().ok())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("development" | "test") => true,
+        Some("production" | "staging") => false,
+        _ => false,
+    }
+}
+
+/// Parses feature flag overrides from an injected list of environment entries.
+pub(crate) fn features_from_env_entries(
+    entries: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    strict_unknown: bool,
+) -> Result<neha::flags::FlagRuleSet, ConfigError> {
+    use neha::flags::{FeatureFlag, FlagRule, FlagRuleSet, is_valid_flag_key};
+
+    let mut legacy_rules = FlagRuleSet::new();
+    let mut list_value: Option<String> = None;
+    let mut single_entries: Vec<(String, String)> = Vec::new();
+
+    for (raw_key, raw_value) in entries {
+        let Some(key_str) = raw_key.to_str() else {
+            if raw_key.as_encoded_bytes().starts_with(b"NEHA_FEATURE_") {
+                return Err(ConfigError::Invalid(
+                    "NEHA_FEATURE_* variable name must be valid UTF-8".to_owned(),
+                ));
+            }
+            continue;
+        };
+        if key_str == "NEHA_FEATURES" {
+            let value = raw_value.into_string().map_err(|_| {
+                ConfigError::Invalid("NEHA_FEATURES must be valid UTF-8".to_owned())
+            })?;
+            list_value = Some(value);
+            continue;
+        }
+        if let Some(suffix) = key_str.strip_prefix("NEHA_FEATURE_") {
+            if suffix.is_empty() {
+                return Err(ConfigError::Invalid(
+                    "NEHA_FEATURE_ must name a feature flag key".to_owned(),
+                ));
+            }
+            let value = raw_value
+                .into_string()
+                .map_err(|_| ConfigError::Invalid(format!("{key_str} must be valid UTF-8")))?;
+            single_entries.push((suffix.to_ascii_lowercase(), value));
+            continue;
+        }
+        for &flag in FeatureFlag::ALL {
+            if flag.meta().legacy_env == Some(key_str) {
+                let value = raw_value.to_str().ok_or_else(|| {
+                    ConfigError::Invalid(format!("{key_str} must be valid UTF-8"))
+                })?;
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                let rule = if matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                ) {
+                    FlagRule::DefaultOff
+                } else {
+                    FlagRule::DefaultOn
+                };
+                legacy_rules.set(flag, rule);
+                break;
+            }
+        }
+    }
+
+    let mut list_rules = FlagRuleSet::new();
+    if let Some(raw_list) = list_value {
+        let trimmed = raw_list.trim();
+        if !trimmed.is_empty() {
+            let mut seen = std::collections::BTreeMap::<String, FlagRule>::new();
+            for token in trimmed.split(',') {
+                let item = token.trim();
+                if item.is_empty() {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_FEATURES must not contain empty entries".to_owned(),
+                    ));
+                }
+                let (key, rule) = if let Some(rest) = item.strip_prefix('!') {
+                    (rest, FlagRule::ForceOff)
+                } else {
+                    (item, FlagRule::DefaultOn)
+                };
+                if !is_valid_flag_key(key) {
+                    return Err(ConfigError::Invalid(format!(
+                        "NEHA_FEATURES entry `{item}` is not a valid snake_case flag key"
+                    )));
+                }
+                if let Some(&prev) = seen.get(key)
+                    && prev != rule
+                {
+                    return Err(ConfigError::Invalid(format!(
+                        "NEHA_FEATURES sets conflicting rules for `{key}`"
+                    )));
+                }
+                seen.insert(key.to_owned(), rule);
+                match FeatureFlag::parse_key(key) {
+                    Some(flag) => list_rules.set(flag, rule),
+                    None => handle_unknown_flag(key, "env", strict_unknown)?,
+                }
+            }
+        }
+    }
+
+    let mut single_rules = FlagRuleSet::new();
+    let mut seen_single = std::collections::BTreeMap::<String, FlagRule>::new();
+    for (key, value) in single_entries {
+        if !is_valid_flag_key(&key) {
+            return Err(ConfigError::Invalid(format!(
+                "NEHA_FEATURE_{} is not a valid snake_case flag key",
+                key.to_ascii_uppercase()
+            )));
+        }
+        let rule = FlagRule::parse_str(&value).map_err(|reason| {
+            ConfigError::Invalid(format!(
+                "NEHA_FEATURE_{} {reason}",
+                key.to_ascii_uppercase()
+            ))
+        })?;
+        if let Some(&prev) = seen_single.get(&key)
+            && prev != rule
+        {
+            return Err(ConfigError::Invalid(format!(
+                "NEHA_FEATURE_{} sets conflicting rules for `{key}`",
+                key.to_ascii_uppercase()
+            )));
+        }
+        seen_single.insert(key.clone(), rule);
+        match FeatureFlag::parse_key(&key) {
+            Some(flag) => single_rules.set(flag, rule),
+            None => handle_unknown_flag(&key, "env", strict_unknown)?,
+        }
+    }
+
+    Ok(legacy_rules
+        .merge_over(&list_rules)
+        .merge_over(&single_rules))
+}
+
+fn handle_unknown_flag(
+    key: &str,
+    source: &'static str,
+    strict_unknown: bool,
+) -> Result<(), ConfigError> {
+    if strict_unknown {
+        return Err(ConfigError::Invalid(format!(
+            "unknown feature flag `{key}` in {source}"
+        )));
+    }
+    tracing::warn!(
+        target: "neha::space",
+        event = "config.flag.unknown",
+        flag_key = %neha_telemetry::diagnostics::sanitize_value(key),
+        source = source,
+        "ignoring unknown or retired feature flag"
+    );
+    Ok(())
+}
+
+/// One value under `[features]` in `config.toml`: either a boolean or a rule
+/// string (`"on"`, `"off"`, `"force_off"`, `"inherit"`).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum FeatureSettingValue {
+    Bool(bool),
+    Text(String),
+}
+
+/// The `[features]` section of `config.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+struct FeaturesSettings(std::collections::BTreeMap<String, FeatureSettingValue>);
+
+impl FeaturesSettings {
+    fn into_ruleset(self, strict_unknown: bool) -> Result<neha::flags::FlagRuleSet, ConfigError> {
+        use neha::flags::{FeatureFlag, FlagRule, FlagRuleSet, is_valid_flag_key};
+
+        let mut rules = FlagRuleSet::new();
+        for (key, value) in self.0 {
+            if !is_valid_flag_key(&key) {
+                return Err(ConfigError::Invalid(format!(
+                    "features.{key} is not a valid snake_case flag key"
+                )));
+            }
+            let rule = match value {
+                FeatureSettingValue::Bool(true) => FlagRule::DefaultOn,
+                FeatureSettingValue::Bool(false) => FlagRule::DefaultOff,
+                FeatureSettingValue::Text(text) => FlagRule::parse_str(&text)
+                    .map_err(|reason| ConfigError::Invalid(format!("features.{key} {reason}")))?,
+            };
+            match FeatureFlag::parse_key(&key) {
+                Some(flag) => rules.set(flag, rule),
+                None => handle_unknown_flag(&key, "toml", strict_unknown)?,
+            }
+        }
+        Ok(rules)
+    }
+}
+
 /// The parsed `config.toml`; an absent section is that section's default.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1091,6 +1378,8 @@ struct Document {
     mcp: McpSettings,
     #[serde(default)]
     public_pages: PublicPagesSettings,
+    #[serde(default)]
+    features: FeaturesSettings,
     /// Parsed so a Cluster deployment can keep its deployment-wide `[auth]`
     /// section in the root `config.toml` it copies into every Space home; a
     /// Space itself never reads sign-in configuration.
@@ -1582,6 +1871,8 @@ struct HostConfigDocument {
     plugins: Option<PluginsSettings>,
     #[serde(default)]
     mcp: Option<McpSettings>,
+    #[serde(default)]
+    features: Option<FeaturesSettings>,
 }
 
 /// The legacy root configuration; its storage section selects the store.
@@ -1595,6 +1886,8 @@ struct RootConfigDocument {
     plugins: Option<PluginsSettings>,
     #[serde(default)]
     mcp: Option<McpSettings>,
+    #[serde(default)]
+    features: Option<FeaturesSettings>,
 }
 
 /// The `[plugins]` section.

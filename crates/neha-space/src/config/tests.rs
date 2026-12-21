@@ -2970,3 +2970,245 @@ fn the_public_pages_section_reads_the_file_and_the_environment_wins() {
         "{error}"
     );
 }
+
+#[test]
+fn features_section_and_env_precedence_resolve_deterministically() {
+    use neha::flags::{FeatureFlag, FlagReason, FlagRule, LabsOverride};
+
+    let os_entries = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+            .collect::<Vec<_>>()
+    };
+
+    // TOML supports both bool and string rule forms.
+    let (_dir, home) = home_with(
+        "[features]\n\
+         channel_weixin = false\n\
+         test_wip = \"on\"\n\
+         test_user_lab = \"force_off\"\n",
+    );
+    let config = load_without_env(&home).unwrap();
+    assert_eq!(
+        config.features.rules.get(&FeatureFlag::ChannelWeixin),
+        Some(&FlagRule::DefaultOff)
+    );
+    assert_eq!(
+        config.features.rules.get(&FeatureFlag::TestWip),
+        Some(&FlagRule::DefaultOn)
+    );
+    assert_eq!(
+        config.features.rules.get(&FeatureFlag::TestUserLab),
+        Some(&FlagRule::ForceOff)
+    );
+
+    // Deployment precedence: root config.toml < host/config.toml < legacy alias
+    // < NEHA_FEATURES < NEHA_FEATURE_<KEY>.
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[features]\nchannel_weixin = false\ntest_wip = false\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.path().join("host")).unwrap();
+    std::fs::write(
+        root.path().join("host").join("config.toml"),
+        "[features]\nchannel_weixin = true\ntest_wip = true\n",
+    )
+    .unwrap();
+
+    // host/config.toml beats root config.toml.
+    let seed = super::deployment_feature_seed_with_env(root.path(), Vec::new(), true).unwrap();
+    assert!(seed.is_enabled(FeatureFlag::ChannelWeixin, LabsOverride::default()));
+    assert!(seed.is_enabled(FeatureFlag::TestWip, LabsOverride::default()));
+
+    // Legacy NEHA_CHANNEL_WEIXIN_ENABLED=0 beats host/config.toml.
+    let seed = super::deployment_feature_seed_with_env(
+        root.path(),
+        os_entries(&[("NEHA_CHANNEL_WEIXIN_ENABLED", "0")]),
+        true,
+    )
+    .unwrap();
+    let eval = seed.evaluate(FeatureFlag::ChannelWeixin, LabsOverride::default());
+    assert!(!eval.enabled);
+    assert_eq!(eval.reason, FlagReason::ConfigSeed);
+
+    // NEHA_FEATURES beats legacy alias, and `!key` sets ForceOff (KillSwitch).
+    let seed = super::deployment_feature_seed_with_env(
+        root.path(),
+        os_entries(&[
+            ("NEHA_CHANNEL_WEIXIN_ENABLED", "0"),
+            ("NEHA_FEATURES", "channel_weixin,!test_user_lab"),
+        ]),
+        true,
+    )
+    .unwrap();
+    assert!(seed.is_enabled(FeatureFlag::ChannelWeixin, LabsOverride::default()));
+    let locked = seed.evaluate(
+        FeatureFlag::TestUserLab,
+        LabsOverride {
+            user_enabled: Some(true),
+            space_enabled: None,
+        },
+    );
+    assert!(!locked.enabled);
+    assert!(locked.locked_off);
+    assert_eq!(locked.reason, FlagReason::KillSwitch);
+
+    // NEHA_FEATURE_<KEY> beats NEHA_FEATURES.
+    let seed = super::deployment_feature_seed_with_env(
+        root.path(),
+        os_entries(&[
+            ("NEHA_FEATURES", "channel_weixin"),
+            ("NEHA_FEATURE_CHANNEL_WEIXIN", "force_off"),
+        ]),
+        true,
+    )
+    .unwrap();
+    let eval = seed.evaluate(FeatureFlag::ChannelWeixin, LabsOverride::default());
+    assert!(!eval.enabled);
+    assert!(eval.locked_off);
+    assert_eq!(eval.reason, FlagReason::KillSwitch);
+}
+
+#[test]
+fn features_reject_malformed_conflicting_and_strict_unknown_keys() {
+    let os_entries = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+            .collect::<Vec<_>>()
+    };
+
+    // Malformed / conflicting env entries fail fast even when unknown keys are lenient.
+    for (pairs, expected) in [
+        (&[("NEHA_FEATURE_", "on")][..], "NEHA_FEATURE_"),
+        (&[("NEHA_FEATURES", "channel_weixin,")][..], "empty"),
+        (
+            &[("NEHA_FEATURES", "channel_weixin,!channel_weixin")][..],
+            "conflicting",
+        ),
+        (
+            &[("NEHA_FEATURE_CHANNEL_WEIXIN", "maybe")][..],
+            "NEHA_FEATURE_CHANNEL_WEIXIN",
+        ),
+    ] {
+        let error = super::features_from_env_entries(os_entries(pairs), false).unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Invalid(msg) if msg.contains(expected)),
+            "pairs={pairs:?} error={error}"
+        );
+    }
+
+    // Strict mode (development/test) rejects unknown flag keys; lenient mode
+    // (staging/production) ignores retired/unknown keys instead of failing boot.
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[features]\nretired_old_flag = true\n",
+    )
+    .unwrap();
+    let strict_err =
+        super::deployment_feature_seed_with_env(root.path(), Vec::new(), true).unwrap_err();
+    assert!(
+        matches!(&strict_err, ConfigError::Invalid(msg) if msg.contains("retired_old_flag")),
+        "{strict_err}"
+    );
+    let lenient = super::deployment_feature_seed_with_env(
+        root.path(),
+        os_entries(&[("NEHA_FEATURES", "another_retired_flag")]),
+        false,
+    )
+    .unwrap();
+    assert!(lenient.rules.is_empty());
+
+    // Non-UTF-8 env value and key are rejected cleanly on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+        let error = super::features_from_env_entries(
+            vec![(std::ffi::OsString::from("NEHA_FEATURES"), bad.clone())],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Invalid(msg) if msg.contains("UTF-8")),
+            "{error}"
+        );
+
+        let mut bad_key = b"NEHA_FEATURE_".to_vec();
+        bad_key.extend_from_slice(&[0xff, 0xfe]);
+        let key_error = super::features_from_env_entries(
+            vec![(
+                std::ffi::OsString::from_vec(bad_key),
+                std::ffi::OsString::from("on"),
+            )],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&key_error, ConfigError::Invalid(msg) if msg.contains("UTF-8")),
+            "{key_error}"
+        );
+
+        // Unrelated non-UTF-8 OS env vars still skip cleanly.
+        let unrelated = super::features_from_env_entries(
+            vec![(std::ffi::OsString::from_vec(vec![0xff]), bad)],
+            false,
+        )
+        .unwrap();
+        assert!(unrelated.rules.is_empty());
+    }
+
+    // Empty/whitespace legacy env var is treated as unset so it never overrides
+    // an explicit TOML `channel_weixin = false`.
+    let root_off = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root_off.path().join("config.toml"),
+        "[features]\nchannel_weixin = false\n",
+    )
+    .unwrap();
+    let empty_legacy = super::deployment_feature_seed_with_env(
+        root_off.path(),
+        os_entries(&[("NEHA_CHANNEL_WEIXIN_ENABLED", "   ")]),
+        true,
+    )
+    .unwrap();
+    assert!(!empty_legacy.is_enabled(
+        neha::flags::FeatureFlag::ChannelWeixin,
+        neha::flags::LabsOverride::default()
+    ));
+
+    // Conflicting mixed-case NEHA_FEATURE_<KEY> entries fail closed instead of
+    // depending on OS environment iteration order.
+    let conflict = super::features_from_env_entries(
+        os_entries(&[
+            ("NEHA_FEATURE_CHANNEL_WEIXIN", "off"),
+            ("NEHA_FEATURE_channel_weixin", "on"),
+        ]),
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&conflict, ConfigError::Invalid(msg) if msg.contains("conflicting")),
+        "{conflict}"
+    );
+
+    // Unknown-flag strictness follows NEHA_ENV: development/test fail fast,
+    // staging/production/unset tolerate retired keys.
+    assert!(super::strict_unknown_flags_from_env(|_| {
+        Some(std::ffi::OsString::from("development"))
+    }));
+    assert!(super::strict_unknown_flags_from_env(|_| {
+        Some(std::ffi::OsString::from("test"))
+    }));
+    assert!(!super::strict_unknown_flags_from_env(|_| {
+        Some(std::ffi::OsString::from("staging"))
+    }));
+    assert!(!super::strict_unknown_flags_from_env(|_| {
+        Some(std::ffi::OsString::from("production"))
+    }));
+    assert!(!super::strict_unknown_flags_from_env(|_| None));
+}

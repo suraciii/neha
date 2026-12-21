@@ -22,9 +22,12 @@ JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha"
 JAVA_TEST_DIR = ANDROID / "android" / "app" / "src" / "test" / "java" / "ai" / "neha" / "android"
 JAVA_SOURCES = (
     "DataImageDownload.java",
+    "DeepLink.java",
     "DownloadName.java",
     "InstallSessionRecord.java",
     "MediaPermissionPolicy.java",
+    "OidcHandoff.java",
+    "PushPayload.java",
     "SpaceAddress.java",
     "SpaceBootstrap.java",
     "SpaceList.java",
@@ -35,12 +38,16 @@ JAVA_SOURCES = (
     "UpdateState.java",
     "UpdateCheckCallbacks.java",
     "UpdateDialogLifecycle.java",
+    "WebPushCrypto.java",
 )
 JAVA_TESTS = (
     "DataImageDownloadTest.java",
+    "DeepLinkTest.java",
     "DownloadNameTest.java",
     "InstallSessionRecordTest.java",
     "MediaPermissionPolicyTest.java",
+    "OidcHandoffTest.java",
+    "PushPayloadTest.java",
     "SpaceAddressTest.java",
     "SpaceBootstrapTest.java",
     "SpaceListTest.java",
@@ -49,6 +56,7 @@ JAVA_TESTS = (
     "UpdateDialogSpecTest.java",
     "UpdateManifestTest.java",
     "UpdatePolicyTest.java",
+    "WebPushCryptoTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
 CHOOSER_TEST = ANDROID / "test" / "chooser.test.mjs"

@@ -230,6 +230,10 @@ fn main() {
         neha::deployment::AddressMode,
         neha::deployment::DeploymentMode,
         neha::deployment::UxMode,
+        // The feature flag vocabulary.
+        neha::flags::FlagReason,
+        neha::flags::FlagStage,
+        neha::flags::LabsScope,
         // The identity vocabulary.
         neha::role::Role,
         // The memory vocabulary.
@@ -526,6 +530,8 @@ fn main() {
         neha_space_api::responses::ApprovalScopeDisplay,
         neha_space_api::responses::CatalogModelMatch,
         neha_space_api::responses::CatalogVendor,
+        neha_space_api::responses::FeatureFlagDetailView,
+        neha_space_api::responses::LabFlagView,
         neha_space_api::responses::InstalledPackage,
         neha_space_api::responses::InstalledPackageServer,
         neha_space_api::responses::InstalledPackageSkill,

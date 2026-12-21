@@ -4,6 +4,7 @@
 mod authority;
 pub(crate) mod control;
 mod delegated_models;
+mod deployment_flags;
 mod deployment_plugins;
 mod directory;
 mod directory_sync;
@@ -91,6 +92,9 @@ pub struct RunningHosting {
 pub struct DeploymentRuntime {
     /// The Control Plane this runtime serves.
     pub(crate) cp: Arc<ControlPlane>,
+    /// The deployment-wide feature flag ruleset loaded from `[features]` TOML
+    /// and environment variables at startup.
+    pub(crate) feature_flags: Arc<neha::flags::FlagRuleSet>,
     /// Whether Neha Desktop manages this Local Space and enabled its
     /// passwordless Owner setup, session restore, and browser handoff routes
     /// (`NEHA_DESKTOP_LOCAL_AUTH=1`).
@@ -1834,6 +1838,7 @@ impl DeploymentRuntime {
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
+            feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
@@ -2161,6 +2166,10 @@ impl DeploymentRuntime {
         // once at start; a Space sees the effective values through the seam.
         let plugin_seed = neha_space::config::deployment_plugin_seed(&config.root)
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        let feature_flags = Arc::new(
+            neha_space::config::deployment_feature_seed(&config.root)
+                .map_err(|error| HostingError::Message(error.to_string()))?,
+        );
         let external_sign_in = if role == Role::Space {
             None
         } else {
@@ -2301,6 +2310,7 @@ impl DeploymentRuntime {
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
+            feature_flags,
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
@@ -2743,6 +2753,7 @@ impl DeploymentRuntime {
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
+            feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),

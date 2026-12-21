@@ -73,12 +73,16 @@ function element(tag = "div") {
 
 function openChooser(initialUpdate, options = {}) {
   let update = initialUpdate;
+  let pushState = options.pushState || { distributors: [], defaultDistributor: null, spaces: [] };
   let scan = options.scan || (async () => ({ cancelled: true }));
-  const state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
+  let state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
   const betaCalls = [];
   const connectCalls = [];
+  const pushCalls = [];
+  const forgetCalls = [];
   const elements = new Map();
   const listeners = new Map();
+  const docListeners = new Map();
   const intervals = [];
   const document = {
     hidden: false,
@@ -91,13 +95,29 @@ function openChooser(initialUpdate, options = {}) {
     createElement(tag) {
       return element(tag);
     },
-    addEventListener() {},
+    addEventListener(type, listener) {
+      const entries = docListeners.get(type) || [];
+      entries.push(listener);
+      docListeners.set(type, entries);
+    },
   };
   const plugin = {
     state: async () => state,
     connect: async ({ address }) => {
       connectCalls.push(address);
       if (options.connectError) throw options.connectError;
+    },
+    forget: async ({ origin }) => {
+      forgetCalls.push(origin);
+      state = {
+        ...state,
+        spaces: state.spaces.filter((s) => s.origin !== origin),
+      };
+      pushState = {
+        ...pushState,
+        spaces: pushState.spaces.filter((s) => s.origin !== origin),
+      };
+      return { logoutConfirmed: true };
     },
     scanQr: () => scan(),
     updateState: async () => update,
@@ -111,6 +131,33 @@ function openChooser(initialUpdate, options = {}) {
       betaCalls.push(enabled);
       update = { ...update, receiveBeta: enabled };
       return update;
+    },
+    pushState: async () => pushState,
+    setPushEnabled: async (args) => {
+      pushCalls.push({
+        origin: args.origin,
+        enabled: args.enabled,
+        distributor: args.distributor,
+      });
+      if (options.pushError) throw options.pushError;
+      pushState = {
+        ...pushState,
+        spaces: pushState.spaces.map((s) =>
+          s.origin === args.origin
+            ? {
+                ...s,
+                enabled: args.enabled,
+                status: args.enabled ? "registering" : "off",
+                distributor: args.enabled ? args.distributor : null,
+              }
+            : s,
+        ),
+      };
+      return pushState;
+    },
+    setPushDistributor: async ({ distributor }) => {
+      pushState = { ...pushState, defaultDistributor: distributor };
+      return pushState;
     },
   };
   const sandbox = {
@@ -139,14 +186,25 @@ function openChooser(initialUpdate, options = {}) {
     update(next) {
       update = next;
     },
+    setPushState(next) {
+      pushState = next;
+    },
     emit(event) {
       const listener = listeners.get(event);
       assert.ok(listener, `${event} listener is registered`);
       listener();
     },
+    fireDocument(type) {
+      for (const listener of docListeners.get(type) || []) listener();
+    },
+    setHidden(hidden) {
+      document.hidden = hidden;
+    },
     intervals,
     betaCalls,
     connectCalls,
+    pushCalls,
+    forgetCalls,
     scan(handler) {
       scan = handler;
     },
@@ -518,6 +576,8 @@ test("the bundled pages carry the ids their localized scripts rewrite", () => {
     "scan",
     "submit",
     "cancel",
+    "push-title",
+    "push-distributor-label",
     "update-action",
     "update-beta-label",
     "update-beta-hint",
@@ -577,4 +637,211 @@ test("the error page restores its localized retry action after a failed retry", 
   assert.equal(chinese.element("retry").disabled, false);
   assert.equal(chinese.element("retry").textContent, "重试");
   assert.equal(chinese.element("error").textContent, "仍然无法连接这个 Space。");
+});
+
+test("UnifiedPush stays completely hidden when zero distributors are installed", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-section").hidden, true);
+});
+
+test("UnifiedPush renders distributor picker and per-Space toggle when a distributor exists", async () => {
+  const initialPush = {
+    distributors: [
+      { pkg: "io.heckel.ntfy", label: "ntfy" },
+      { pkg: "org.unifiedpush.distributor.nextpush", label: "NextPush" },
+    ],
+    defaultDistributor: "io.heckel.ntfy",
+    spaces: [
+      {
+        origin: "https://a.example.com",
+        label: "a.example.com",
+        enabled: false,
+        status: "off",
+        distributor: null,
+      },
+    ],
+  };
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: initialPush,
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-section").hidden, false);
+  assert.equal(chooser.hasListener("pushChanged"), true);
+  const select = chooser.element("push-distributor");
+  assert.equal(select.children.length, 2);
+  assert.equal(select.value, "io.heckel.ntfy");
+
+  const [row] = chooser.element("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  assert.equal(toggle.checked, false);
+  assert.equal(row.children[1].textContent, "Off");
+
+  toggle.checked = true;
+  toggle.fire("change");
+  await settle();
+
+  assert.deepEqual(chooser.pushCalls, [
+    { origin: "https://a.example.com", enabled: true, distributor: "io.heckel.ntfy" },
+  ]);
+  const [updatedRow] = chooser.element("push-spaces").children;
+  assert.equal(updatedRow.children[1].textContent, "Connecting…");
+
+  // Distributor NEW_ENDPOINT pushes active state via pushChanged.
+  chooser.setPushState({
+    ...initialPush,
+    spaces: [
+      {
+        origin: "https://a.example.com",
+        label: "a.example.com",
+        enabled: true,
+        status: "active",
+        distributor: "io.heckel.ntfy",
+      },
+    ],
+  });
+  chooser.emit("pushChanged");
+  await settle();
+  const [activeRow] = chooser.element("push-spaces").children;
+  assert.equal(activeRow.children[1].textContent, "On");
+});
+
+test("UnifiedPush permission denial shows a note and restores the toggle", async () => {
+  const denied = new Error("Allow notifications to enable UnifiedPush.");
+  denied.code = "NOTIFICATION_PERMISSION_DENIED";
+  const chooser = openChooser(undefined, {
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    pushError: denied,
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-title").textContent, "通知（UnifiedPush）");
+  const [row] = chooser.element("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  toggle.checked = true;
+  toggle.fire("change");
+  await settle();
+
+  const restoredRow = chooser.element("push-spaces").children[0];
+  assert.equal(restoredRow.children[0].children[0].checked, false);
+  assert.equal(chooser.element("error").hidden, true);
+  assert.match(chooser.element("note").textContent, /Allow notifications/);
+});
+
+test("chooser unlocks the connect form on visibilitychange and authEnded after Custom Tabs handoff", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+
+  const address = chooser.element("address");
+  const submit = chooser.element("submit");
+  const scan = chooser.element("scan");
+  const form = chooser.element("form");
+
+  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
+  form.fire("submit", { preventDefault() {} });
+  await settle();
+
+  // Immediately after handoff, the form stays busy while Custom Tabs is opening.
+  assert.equal(submit.disabled, true);
+  assert.equal(address.disabled, true);
+  assert.equal(scan.disabled, true);
+  assert.equal(submit.textContent, "Connecting…");
+
+  // Returning from a cancelled/declined Custom Tab fires visibilitychange and unlocks the form.
+  chooser.setHidden(false);
+  chooser.fireDocument("visibilitychange");
+  await settle();
+
+  assert.equal(submit.disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(scan.disabled, false);
+  assert.equal(submit.textContent, "Continue");
+
+  // Also test authEnded (e.g. no browser installed, chooser stayed visible the whole time).
+  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
+  form.fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(submit.disabled, true);
+
+  assert.equal(chooser.hasListener("authEnded"), true);
+  chooser.emit("authEnded");
+  await settle();
+
+  assert.equal(submit.disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(scan.disabled, false);
+  assert.equal(submit.textContent, "Continue");
+});
+
+test("forgetting a non-active Space refreshes UnifiedPush rows and removes the forgotten Space", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", active: true },
+        { origin: "https://b.example.com", label: "b.example.com", active: false },
+      ],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+        { origin: "https://b.example.com", label: "b.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-spaces").children.length, 2);
+
+  // Trigger Remove -> confirm Remove on the non-active Space b.example.com.
+  const idleRow = chooser.element("spaces").children[1];
+  const actions = idleRow.children[1];
+  idleRow.querySelector = (sel) => (sel === ".space-actions" ? actions : null);
+  const removeBtn = actions.children[1];
+  removeBtn.fire("click");
+  // Confirmation panel is appended as the 3rd child of idleRow.
+  const confirmPanel = idleRow.children[2];
+  const confirmRemoveBtn = confirmPanel.children[1].children[1];
+  confirmRemoveBtn.fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.forgetCalls, ["https://b.example.com"]);
+  assert.equal(chooser.element("push-spaces").children.length, 1);
+  assert.equal(
+    chooser.element("push-spaces").children[0].children[0].children[1].textContent,
+    "a.example.com",
+  );
 });

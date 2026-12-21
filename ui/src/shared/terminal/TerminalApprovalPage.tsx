@@ -4,6 +4,7 @@ import { ApiError, api, type DevicePreview } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
@@ -93,6 +94,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   );
 
   const isDesktop = () => preview()?.client_kind === "desktop";
+  const isAndroid = () => preview()?.client_kind === "android";
   const invitedSpace = () => preview()?.space ?? null;
   const previewPending = () => previewState() === "checking";
   const previewFailed = () => previewState() === "failed";
@@ -106,10 +108,10 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   const previewClient = () => {
     const answer = preview();
     if (answer === null) return null;
-    // The desktop app reuses the browser client, so its user agent says
-    // "Mac Chrome". The reader launched Neha's desktop app, and the copy
-    // they met names it that way.
+    // The native shells reuse a browser or Custom Tab, so their user agent says
+    // "Mac Chrome" or "Android Chrome". Name the app the reader actually opened.
     if (answer.client_kind === "desktop") return t("device.approval.desktopClient");
+    if (answer.client_kind === "android") return t("device.approval.androidClient");
     return answer.client === "" ? null : answer.client;
   };
 
@@ -136,6 +138,11 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
         ? t("device.approval.titleDesktop", identity)
         : t("device.approval.titleDesktopNoRole", { name: identity.name });
     }
+    if (isAndroid()) {
+      return props.account.role
+        ? t("device.approval.titleAndroid", identity)
+        : t("device.approval.titleAndroidNoRole", { name: identity.name });
+    }
     return props.account.role
       ? t("device.approval.titleNamed", { ...identity, client })
       : t("device.approval.titleNamedNoRole", { name: identity.name, client });
@@ -143,14 +150,38 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
 
   const approveLabel = () => {
     if (invitedSpace() === null) return t("device.approval.allow");
-    return isDesktop() ? t("device.approval.joinDesktop") : t("device.approval.joinOther");
+    if (isDesktop()) return t("device.approval.joinDesktop");
+    if (isAndroid()) return t("device.approval.joinAndroid");
+    return t("device.approval.joinOther");
+  };
+
+  const approvedTitle = () => {
+    if (isDesktop()) return t("device.approved.titleDesktop");
+    if (isAndroid()) return t("device.approved.titleAndroid");
+    return t("device.approved.title");
+  };
+
+  const approvedSub = () => {
+    if (isDesktop()) return t("device.approved.subDesktop");
+    if (isAndroid()) return t("device.approved.subAndroid");
+    return t("device.approved.sub");
+  };
+
+  const approvalSub = () => {
+    if (isDesktop()) return t("device.approval.subDesktop");
+    if (isAndroid()) return t("device.approval.subAndroid");
+    return t("device.approval.sub");
+  };
+
+  const approvalNote = () => {
+    if (isDesktop()) return t("device.approval.noteDesktop");
+    if (isAndroid()) return t("device.approval.noteAndroid");
+    return t("device.approval.note");
   };
 
   const headingText = () => {
     if (state() === "entry") return t("device.entry.title");
-    if (state() === "approved") {
-      return isDesktop() ? t("device.approved.titleDesktop") : t("device.approved.title");
-    }
+    if (state() === "approved") return approvedTitle();
     if (state() === "declined") return t("device.declined.title");
     if (state() === "invalid") return t("device.invalid.title");
     if (previewPending()) return t("device.approval.titlePending");
@@ -206,6 +237,11 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     }
     replaceDeviceAddress("/device");
     setState("approved");
+    if (isAndroid()) {
+      // Zero-secret signal back to MainActivity from this foreground user
+      // gesture; the native poller delivers the Host Session cookie separately.
+      browserLocation.assign("neha://auth-done");
+    }
   }
 
   async function decline(): Promise<void> {
@@ -303,9 +339,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               )}
             </Show>
             <Show when={!previewPending()}>
-              <p class="terminal-approval__sub">
-                {isDesktop() ? t("device.approval.subDesktop") : t("device.approval.sub")}
-              </p>
+              <p class="terminal-approval__sub">{approvalSub()}</p>
             </Show>
             <VerificationCode
               class="terminal-approval__code"
@@ -332,9 +366,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               </Banner>
             </Show>
             <Show when={!previewPending() && !previewFailed()}>
-              <p class="terminal-approval__note">
-                {isDesktop() ? t("device.approval.noteDesktop") : t("device.approval.note")}
-              </p>
+              <p class="terminal-approval__note">{approvalNote()}</p>
             </Show>
             <Show when={error()}>
               {(message) => (
@@ -372,12 +404,13 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             <div class="terminal-approval__check" aria-hidden="true">
               <Icon name="check" size="lg" />
             </div>
-            <h1 class="terminal-approval__title">
-              {isDesktop() ? t("device.approved.titleDesktop") : t("device.approved.title")}
-            </h1>
-            <p class="terminal-approval__sub">
-              {isDesktop() ? t("device.approved.subDesktop") : t("device.approved.sub")}
-            </p>
+            <h1 class="terminal-approval__title">{approvedTitle()}</h1>
+            <p class="terminal-approval__sub">{approvedSub()}</p>
+            <Show when={isAndroid()}>
+              <Button variant="primary" href="neha://auth-done">
+                {t("device.approved.returnAndroid")}
+              </Button>
+            </Show>
             <Button variant="link" class="terminal-approval__link" onClick={props.onOpenSessions}>
               {t("device.approved.sessions")}
             </Button>

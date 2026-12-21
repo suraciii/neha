@@ -12,12 +12,14 @@ import type {
   Commands,
   Conversation,
   Group,
+  LabFlagView,
   Model,
   Provider,
   RecordEvent,
 } from "@/shared/api";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/browser";
 import type { Screen as ChatRouteScreen } from "./route";
+import type { FlagsStatus } from "./store";
 
 /** The app-facing surface: the subscription, calibration sequencing, and the
  * workspace lifecycle. */
@@ -31,6 +33,8 @@ export interface RecordFeed {
   queueCalibrate(): void;
   /** Reads the six workspace lists, coalescing overlapping reads. */
   loadWorkspace(selectTarget?: boolean): Promise<void>;
+  /** Reads the caller's feature-flag snapshot when the Space supports it. */
+  loadFeatureFlags(): Promise<void>;
   /** Registers the session's first-success work. */
   setWorkspaceReadyHandler(handler: () => Promise<void>): void;
   /** Whether the restored screen should replace the one the page opens on. */
@@ -53,6 +57,11 @@ export interface RecordFeedDeps {
     providers?: Provider[];
     readFailed?: boolean;
     workspace?: "opening" | "ready" | "failed";
+  }) => void;
+  updateFlags?: (patch: {
+    featureFlags?: Record<string, boolean>;
+    labs?: LabFlagView[];
+    flagsStatus?: FlagsStatus;
   }) => void;
   updateChat: (patch: Partial<ChatState>) => void;
   /** Applies one record event to the page. */
@@ -92,6 +101,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   const {
     commands,
     updateShell,
+    updateFlags,
     updateChat,
     applyRecordEvent,
     applyMutedEvent,
@@ -129,6 +139,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   // Space was never read.
   let workspaceLoad = 0;
   let workspaceRead = false;
+  let flagsVersion = 0;
   // A workspace read reads six lists together; overlapping reads would publish
   // orders they did not see together. A call while one is in flight queues one
   // reread and remembers whether it must open the first Chat.
@@ -157,6 +168,28 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     applyRecordEvent(event);
   }
 
+  async function loadFeatureFlags(): Promise<void> {
+    const version = ++flagsVersion;
+    if (!commands.supportsFeatureFlags?.()) {
+      updateFlags?.({ featureFlags: {}, labs: [], flagsStatus: "ready" });
+      return;
+    }
+    try {
+      const snapshot = await commands.command("feature_flags");
+      if (version !== flagsVersion) return;
+      updateFlags?.({
+        featureFlags: snapshot.flags,
+        labs: snapshot.labs,
+        flagsStatus: "ready",
+      });
+    } catch {
+      if (version !== flagsVersion) return;
+      // Preserve previously loaded flags so transient failures do not hide
+      // active capabilities or block workspace opening.
+      updateFlags?.({ flagsStatus: "error" });
+    }
+  }
+
   async function startFollowing(): Promise<void> {
     if (following) return;
     following = true;
@@ -182,6 +215,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             if (resumed) {
               void refreshAfterResume();
               void loadMutes();
+              void loadFeatureFlags();
             }
           },
           onEvent: (event) => {
@@ -198,6 +232,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       await loadMutes();
       markMutesLoaded();
       setStandingSupported(commands.supportsStandingWork());
+      void loadFeatureFlags();
     } catch (reason) {
       following = false;
       updateShell({ error: reason });
@@ -253,6 +288,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       ]);
       if (generation !== workspaceLoad) return;
       updateShell({ providers, models });
+      void loadFeatureFlags();
       const orderedBots = orderBots(bots);
       const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
       // The workspace snapshot names every Subagent working in each
@@ -417,6 +453,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   function resetSession(): void {
     workspaceLoad += 1;
     workspaceRead = false;
+    flagsVersion += 1;
     workspaceReadyHandler = null;
     skipRestore = false;
     workspaceLoading = false;
@@ -435,6 +472,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     handleRecordEvent,
     queueCalibrate,
     loadWorkspace,
+    loadFeatureFlags,
     setWorkspaceReadyHandler,
     shouldRestoreScreen,
     resetSession,

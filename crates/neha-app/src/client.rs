@@ -1437,8 +1437,27 @@ pub async fn command_typed<T: DeserializeOwned>(
     credential: &Credential,
     command: CommandCall,
 ) -> Result<T> {
-    let mut socket = connect(credential).await?;
+    let (mut socket, capabilities) = connect_with_capabilities(credential).await?;
+    check_feature_flags_capability(&command, &capabilities)?;
     command_on_typed(&mut socket, command).await
+}
+
+/// Refuses feature-flag commands against an older Space that does not advertise
+/// `feature_flags` in its Hello frame.
+pub(crate) fn check_feature_flags_capability(
+    command: &CommandCall,
+    capabilities: &[String],
+) -> Result<()> {
+    if !matches!(command, CommandCall::FeatureFlags) {
+        return Ok(());
+    }
+    if capabilities
+        .iter()
+        .any(|capability| capability == neha::surface::FEATURE_FLAGS_CAPABILITY)
+    {
+        return Ok(());
+    }
+    bail!("this Space does not support feature flags yet; upgrade the Space and try again")
 }
 
 /// Runs one command on an open connection and returns its declared result type.
@@ -1860,6 +1879,23 @@ mod tests {
         )
         .unwrap();
         super::check_message_files_capability(&send(vec![first]), &[]).unwrap();
+    }
+
+    #[test]
+    fn feature_flags_command_requires_the_feature_flags_capability() {
+        let missing =
+            super::check_feature_flags_capability(&neha::surface::CommandCall::FeatureFlags, &[])
+                .unwrap_err()
+                .to_string();
+        assert!(
+            missing.contains("does not support feature flags"),
+            "{missing}"
+        );
+        super::check_feature_flags_capability(
+            &neha::surface::CommandCall::FeatureFlags,
+            &[neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned()],
+        )
+        .unwrap();
     }
 
     #[test]

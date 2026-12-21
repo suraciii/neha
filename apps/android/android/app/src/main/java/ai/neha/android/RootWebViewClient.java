@@ -48,7 +48,14 @@ final class RootWebViewClient extends WebViewClient {
                 activity.openRootHandoff(rootOrigin, handoff);
                 return true;
             }
-            if (SpaceBootstrap.isRootOriginUrl(rootOrigin, target)) return false;
+            if (SpaceBootstrap.isRootOriginUrl(rootOrigin, target)) {
+                String provider = OidcHandoff.extractOAuthStartProvider(rootOrigin, target);
+                if (provider != null) {
+                    activity.startCustomTabsOAuth(rootOrigin, provider, null, true);
+                    return true;
+                }
+                return false;
+            }
             activity.openExternal(url);
             return true;
         }

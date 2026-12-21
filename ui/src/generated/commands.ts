@@ -4,6 +4,7 @@ import type { BoardView, ChatListEntry, ConversationView, GroupView, ModelView, 
 import type { DirectorySearchView, MessageSendResult, PackageBrowseView, PackageView, PageLibraryView, PageView, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStopResult, RunItemDetailResult, RunListResult, RunTraceResult, SearchResults, UrlPreviewView } from "./surface";
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { DeploymentMode } from "./deployment";
+import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerMcpServerConfig, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
@@ -1497,6 +1498,54 @@ name: string,
 source: ReviewModelSource, };
 
 /**
+ * One visible feature flag evaluation entry for CLI diagnostics (`--all`).
+ */
+export type FeatureFlagDetailView = {
+/**
+ * Canonical flag key.
+ */
+key: string,
+/**
+ * Lifecycle stage (`ops`, `wip`, or `labs`).
+ */
+stage: FlagStage,
+/**
+ * Effective boolean state.
+ */
+enabled: boolean,
+/**
+ * Whether deployment `ForceOff` locked this feature off.
+ */
+locked_off: boolean,
+/**
+ * Why the feature evaluated to `enabled`.
+ */
+reason: FlagReason, };
+
+/**
+ * The caller's evaluated feature flags and visible experimental features.
+ */
+export type FeatureFlagsResult = {
+/**
+ * Monotonic revision of the deployment flag ruleset (`0` for static seeds).
+ */
+revision: number,
+/**
+ * Resolved boolean values for active `Wip` flags plus all `Ops` and `Labs`
+ * flags. Disabled `Wip` keys are intentionally omitted.
+ */
+flags: { [key in string]: boolean },
+/**
+ * Experimental (`Labs`) features exposed to Settings and CLI.
+ */
+labs: Array<LabFlagView>,
+/**
+ * Detailed evaluation rows for every key present in `flags`, used by CLI
+ * inspection (`neha feature list --all`). Disabled `Wip` flags are omitted.
+ */
+details: Array<FeatureFlagDetailView>, };
+
+/**
  * The subscription a `group_bot_subscribe` changed.
  */
 export type GroupBotSubscribeResult = {
@@ -1744,6 +1793,43 @@ skill: string,
  * Its name.
  */
 name: string, };
+
+/**
+ * One experimental (`Labs`) feature as Settings and CLI display it.
+ */
+export type LabFlagView = {
+/**
+ * Canonical flag key.
+ */
+key: string,
+/**
+ * Whether the toggle is per-User or Space-wide.
+ */
+scope: LabsScope,
+/**
+ * Effective boolean state for this caller.
+ */
+enabled: boolean,
+/**
+ * Deployment-layer base state before any persisted Labs override.
+ */
+base_enabled: boolean,
+/**
+ * Persisted override in the Space Record, when explicitly set.
+ */
+override_enabled?: boolean,
+/**
+ * Whether this caller holds authority to modify this toggle.
+ */
+can_edit: boolean,
+/**
+ * Whether deployment `ForceOff` locked this feature off.
+ */
+locked_off: boolean,
+/**
+ * Why the feature evaluated to `enabled`.
+ */
+reason: FlagReason, };
 
 /**
  * The caller's pin choice for one Library item.
@@ -4696,6 +4782,7 @@ export type CommandResultMap = {
   user_list: Array<UserView>;
   space_settings: SpaceSettings;
   space_info: SpaceInfoResult;
+  feature_flags: FeatureFlagsResult;
   space_update: SpaceUpdateResult;
   space_quotas_update: SpaceQuotasUpdateResult;
   user_set_role: UserRoleResult;

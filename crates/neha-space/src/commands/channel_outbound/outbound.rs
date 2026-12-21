@@ -13,7 +13,10 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     // A deployment that disabled the channel follows nothing. The task still
     // exists so its owner can track and stop it, but it ends at once: no
     // catch-up, no delivery, and no typing heartbeat.
-    if !crate::channel::enabled_from_env() {
+    if !server
+        .plane
+        .flag_enabled(neha::flags::FeatureFlag::ChannelWeixin)
+    {
         return tokio::spawn(async {});
     }
     server.begin_outbound_flush();

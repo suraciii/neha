@@ -1149,23 +1149,11 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
     let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, scout_run, "running").await;
-    let scout_token = run_token(&fixture, scout).expect("the Scout run has a token");
+    let scout_token = wait_run_token(&fixture, scout).await;
 
     let first = bot_handoff(&fixture, &scout_token, helper, "one").await;
     assert_eq!(first.status(), reqwest::StatusCode::OK, "{first:?}");
-    let helper_token = {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if let Some(token) = run_token(&fixture, helper) {
-                break token;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "Helper never started"
-            );
-            tokio::task::yield_now().await;
-        }
-    };
+    let helper_token = wait_run_token(&fixture, helper).await;
     let second = bot_handoff(&fixture, &helper_token, scout, "two").await;
     assert_eq!(second.status(), reqwest::StatusCode::OK, "{second:?}");
 
