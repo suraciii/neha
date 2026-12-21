@@ -451,8 +451,7 @@ impl PostgresStore {
     /// Stores one sealed auxiliary secret, replacing its previous value.
     #[doc(hidden)]
     pub async fn put_secret(&self, name: String, ciphertext: Vec<u8>) -> Result<(), SqlError> {
-        let _write = self.write_lock.lock().await;
-        let (mut tx, _) = self.begin_fenced_write().await?;
+        let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         auxiliary::put_secret_at(
             &mut tx.exec(),
             &name,
@@ -578,6 +577,11 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// Tier C write transaction: `begin_fenced` (`space_leases FOR SHARE`) plus
+    /// `space_cursors FOR UPDATE` (called under `self.write_lock`).
+    ///
+    /// Strictly reserved for `append_inner` (via `append::append_in_tx`),
+    /// `catch_up_projections_inner`'s initial check, and `close_projected_with`.
     async fn begin_fenced_write(&self) -> Result<(ScopedPgTx, Seq), SqlError> {
         let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         let last = auxiliary::read_last_seq_for_update(&mut tx.exec()).await?;
@@ -683,7 +687,7 @@ impl PostgresStore {
             }
             let committed = {
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let floor = auxiliary::commit_event_prune_floor(&mut tx.exec(), safe_floor).await?;
                 tx.commit().await?;
                 floor
@@ -694,8 +698,7 @@ impl PostgresStore {
             floor_seq = committed;
             let target = floor_seq.as_i64();
             let deleted: i64 = {
-                let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let deleted: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
                     .bind(space_uuid)
                     .bind(target)
@@ -716,8 +719,7 @@ impl PostgresStore {
             let target = floor_seq.as_i64();
             loop {
                 let deleted: i64 = {
-                    let _write = self.write_lock.lock().await;
-                    let (mut tx, _) = self.begin_fenced_write().await?;
+                    let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                     let deleted: i64 =
                         sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
                             .bind(space_uuid)
@@ -755,8 +757,7 @@ impl PostgresStore {
         let mut deleted_total = 0_u64;
         loop {
             let batch_deleted = {
-                let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
                 let deleted = auxiliary::prune_expired_commands_batch(
                     &mut tx.exec(),
@@ -1097,7 +1098,7 @@ impl PostgresStore {
                 Some(cold_read),
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
-            let (mut tx, _) = self.begin_fenced_write().await?;
+            let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
             tx.commit().await.map_err(|error| {
@@ -1114,7 +1115,7 @@ impl PostgresStore {
             )));
         }
 
-        let (mut tx, _) = self.begin_fenced_write().await?;
+        let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         if marked_seq < last {
             crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
             crate::projection::writer::write_used_bot_workspace_dirs(
@@ -1247,41 +1248,27 @@ impl StoreTx for PostgresStore {
         })
     }
 
-    fn write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    fn fenced_aux_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
     where
         T: Send + 'static,
         F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
     {
         Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
+            let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
             let value = op(tx.exec()).await?;
             tx.commit().await?;
             Ok(value)
         })
     }
 
-    fn space_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
-    where
-        T: Send + 'static,
-        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
-    {
-        Box::pin(async move {
-            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
-            let value = op(tx.exec()).await?;
-            tx.commit().await?;
-            Ok(value)
-        })
-    }
-
-    fn locked_space_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    fn serialized_fenced_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
     where
         T: Send + 'static,
         F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
     {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
-            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
+            let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
             let value = op(tx.exec()).await?;
             tx.commit().await?;
             Ok(value)
@@ -1333,31 +1320,6 @@ impl RecordBackend for PostgresStore {
                 let value = auxiliary::legacy_import_done(&mut tx.exec()).await?;
                 tx.commit().await?;
                 Ok(value)
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    fn save_channel_connection_with_secret(
-        &self,
-        row: StoredChannelConnection,
-        secret_name: String,
-        sealed: Vec<u8>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            (async move {
-                let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
-                channel::save_channel_connection_with_secret(
-                    &mut tx.exec(),
-                    &row,
-                    &secret_name,
-                    &sealed,
-                )
-                .await?;
-                tx.commit().await?;
-                Ok(())
             })
             .await
             .map_err(|error: SqlError| StoreError::from(error))
@@ -1427,7 +1389,7 @@ impl RecordBackend for PostgresStore {
                     return Ok(());
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
                 let persisted = {
                     let mut exec = tx.exec();
@@ -1459,7 +1421,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::upsert_workspace_archive(&mut tx.exec(), &row).await?;
                 let wrote = self
                     .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
@@ -1528,7 +1490,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::record_workspace_awake(&mut tx.exec(), computer, now).await?;
                 let wrote = self
                     .refresh_archive_wakeup_in_tx(
@@ -1564,7 +1526,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::record_computer_unassigned(&mut tx.exec(), computer, now).await?;
                 let wrote = self
                     .refresh_archive_wakeup_in_tx(
@@ -1600,7 +1562,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::clear_computer_unassigned(&mut tx.exec(), computer, now).await?;
                 let wrote = self
                     .refresh_archive_wakeup_in_tx(
@@ -1633,7 +1595,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let updated =
                     archive::record_workspace_activity(&mut tx.exec(), computer, now).await?;
                 let wrote = if updated {
@@ -1672,7 +1634,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let generation =
                     archive::begin_workspace_archive(&mut tx.exec(), computer, now, &object_key)
                         .await?;
@@ -1707,7 +1669,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let updated =
                     archive::defer_workspace_archive(&mut tx.exec(), computer, now).await?;
                 let wrote = if updated {
@@ -1748,7 +1710,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed = archive::complete_workspace_archive(
                     &mut tx.exec(),
                     computer,
@@ -1791,7 +1753,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::fail_workspace_archive(&mut tx.exec(), computer, generation, now)
                         .await?;
@@ -1826,7 +1788,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::begin_workspace_restore(&mut tx.exec(), computer, now).await?;
                 let wrote = self
@@ -1860,7 +1822,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::complete_workspace_restore(&mut tx.exec(), computer, now).await?;
                 let wrote = self
@@ -1895,7 +1857,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::fail_workspace_restore(&mut tx.exec(), computer, bump_generation, now)
                         .await?;
@@ -1929,7 +1891,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?;
                 let wrote = self
@@ -1958,7 +1920,7 @@ impl RecordBackend for PostgresStore {
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let deleted = if gate {
                     archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?
                 } else {
@@ -2011,7 +1973,7 @@ impl RecordBackend for PostgresStore {
                 let refuse_before_commit = self.refused_push_saves.swap(0, Ordering::SeqCst) != 0;
                 #[cfg(not(any(test, feature = "test-support")))]
                 let refuse_before_commit = false;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 auxiliary::save_push_subscriptions(&mut tx.exec(), &subscriptions).await?;
                 if refuse_before_commit {
                     return Err(SqlError::Corrupt(
@@ -2080,8 +2042,7 @@ impl RecordBackend for PostgresStore {
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 auxiliary::invalidate_restored_credentials_in(&mut tx.exec()).await?;
                 tx.commit().await?;
                 Ok(())
@@ -2149,7 +2110,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             (async move {
                 let _write = self.write_lock.lock().await;
-                let (mut tx, _) = self.begin_fenced_write().await?;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 cluster::write_next_wakeup(tx.conn_mut(), self.space_id, at).await?;
                 if let Err(error) = tx.commit().await {
                     *self
@@ -6165,6 +6126,278 @@ mod tests {
         assert_eq!(row.archive_generation, 1);
         assert_eq!(row.object_key.as_deref(), Some(key));
         record.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fenced_aux_writes_decouple_from_cursor_lock_fence_on_takeover_and_avoid_close_deadlock()
+     {
+        use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
+        use neha_record::store::RecordBackend as _;
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL Tier-A fencing test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let user = Id::new();
+        let provider = Id::new();
+        let sample_usage = |key: &str| UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: key.to_owned(),
+            created_at: 1_700_000_000_000_000,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-21".to_owned(),
+            acting_user_id: user,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: provider,
+            provider_name: "test-provider".to_owned(),
+            model_name: "test-model".to_owned(),
+            usage: Usage {
+                uncached_input: 10,
+                cache_read: 0,
+                cache_write: 0,
+                output: 5,
+                reasoning: 0,
+            },
+            cost_micro_usd: 100,
+            cache_savings_micro_usd: 0,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: false,
+        };
+        let sample_connection = || StoredChannelConnection {
+            id: Id::new(),
+            user_id: user,
+            channel_kind: "weixin".to_owned(),
+            target_bot_id: None,
+            external_bot_id: "ext-bot".to_owned(),
+            external_user_id: "ext-user".to_owned(),
+            base_url: "https://channel.example".to_owned(),
+            sync_cursor: String::new(),
+            last_context_token: String::new(),
+            last_inbound_at: None,
+            sync_mode: "smart".to_owned(),
+            status: "active".to_owned(),
+            token_generation: 1,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: None,
+            poller_lease_until: None,
+            created_at: 1_700_000_000_000_000,
+            updated_at: 1_700_000_000_000_000,
+        };
+
+        // (a) Tier-A `fenced_aux_write_op` (`record_usage` & `update_channel_status`)
+        // completes concurrently while another transaction holds `space_cursors FOR UPDATE`
+        // AND while `store.write_lock` is held.
+        {
+            let space = Id::new();
+            let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+            let conn = sample_connection();
+            store.save_channel_connection(conn.clone()).await.unwrap();
+
+            let held_write_lock = store.write_lock.lock().await;
+            let mut cursor_tx = ScopedPgTx::begin_control(&pool, space).await.unwrap();
+            let _locked_seq = auxiliary::read_last_seq_for_update(&mut cursor_tx.exec())
+                .await
+                .unwrap();
+
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                store.record_usage(sample_usage("concurrent-usage")),
+            )
+            .await
+            .expect("record_usage must not block on write_lock or space_cursors FOR UPDATE")
+            .unwrap();
+            let updated = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.update_channel_status(
+                    conn.id,
+                    conn.token_generation,
+                    "paused".to_owned(),
+                    Some("rate-limited".to_owned()),
+                    None,
+                ),
+            )
+            .await
+            .expect(
+                "update_channel_status must not block on write_lock or space_cursors FOR UPDATE",
+            )
+            .unwrap();
+            assert!(updated);
+
+            drop(held_write_lock);
+            cursor_tx.rollback().await.unwrap();
+
+            let usage = store.usage_records(Some(user), None, false).await.unwrap();
+            assert_eq!(usage.len(), 1);
+            assert_eq!(usage[0].idempotency_key, "concurrent-usage");
+            let loaded_conn = store
+                .channel_connection(conn.id)
+                .await
+                .unwrap()
+                .expect("channel connection persists");
+            assert_eq!(loaded_conn.status, "paused");
+            assert_eq!(loaded_conn.last_error.as_deref(), Some("rate-limited"));
+            store.close().await.unwrap();
+        }
+
+        // (b) Both `update_channel_status` and `record_usage` fail closed with
+        // `AlreadyOwned` when the SpaceLease is stolen/fenced.
+        {
+            let space_ch = Id::new();
+            let stale_ch = PostgresStore::open((*pool).clone(), space_ch)
+                .await
+                .unwrap();
+            let conn = sample_connection();
+            stale_ch
+                .save_channel_connection(conn.clone())
+                .await
+                .unwrap();
+            stop_heartbeat_for_test(&stale_ch.lease).await;
+            expire_lease_for_test(&pool, space_ch).await.unwrap();
+            let owner_ch = PostgresStore::open((*pool).clone(), space_ch)
+                .await
+                .unwrap();
+
+            let err = stale_ch
+                .update_channel_status(
+                    conn.id,
+                    conn.token_generation,
+                    "paused".to_owned(),
+                    Some("stale".to_owned()),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, StoreError::AlreadyOwned),
+                "fenced update_channel_status must fail closed with AlreadyOwned: {err:?}"
+            );
+            let current = owner_ch
+                .channel_connection(conn.id)
+                .await
+                .unwrap()
+                .expect("channel connection survives");
+            assert_eq!(current.status, "active");
+            owner_ch.close().await.unwrap();
+
+            let space_usage = Id::new();
+            let stale_usage = PostgresStore::open((*pool).clone(), space_usage)
+                .await
+                .unwrap();
+            stop_heartbeat_for_test(&stale_usage.lease).await;
+            expire_lease_for_test(&pool, space_usage).await.unwrap();
+            let owner_usage = PostgresStore::open((*pool).clone(), space_usage)
+                .await
+                .unwrap();
+
+            let err = stale_usage
+                .record_usage(sample_usage("stale-usage"))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, StoreError::AlreadyOwned),
+                "fenced record_usage must fail closed with AlreadyOwned: {err:?}"
+            );
+            assert!(
+                owner_usage
+                    .usage_records(Some(user), None, false)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "fenced record_usage must not persist any row"
+            );
+            owner_usage.close().await.unwrap();
+        }
+
+        // (c) Concurrent `record_usage` & `update_channel_status` alongside
+        // `close_projected_with(..., release_lease=true)` complete without
+        // deadlock (`40P01`) or timeout.
+        {
+            let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+            let compute_pool = neha::compute_pool::compute_pool_from_env().unwrap();
+            let node = ClusterNode::start(control_pool.clone(), String::new(), &compute_pool)
+                .await
+                .unwrap();
+            let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+
+            for i in 0..5 {
+                let space = Id::new();
+                let store = Arc::new(
+                    PostgresStore::open_postgres_with_control(
+                        (*pool).clone(),
+                        control_pool.clone(),
+                        space,
+                        Some(node.clone()),
+                    )
+                    .await
+                    .unwrap(),
+                );
+                let conn = sample_connection();
+                store.save_channel_connection(conn.clone()).await.unwrap();
+
+                let barrier = Arc::new(tokio::sync::Barrier::new(3));
+                let usage_fut = {
+                    let store = Arc::clone(&store);
+                    let barrier = Arc::clone(&barrier);
+                    let row = sample_usage(&format!("close-race-{i}"));
+                    async move {
+                        barrier.wait().await;
+                        store.record_usage(row).await
+                    }
+                };
+                let status_fut = {
+                    let store = Arc::clone(&store);
+                    let barrier = Arc::clone(&barrier);
+                    let conn_id = conn.id;
+                    let generation = conn.token_generation;
+                    async move {
+                        barrier.wait().await;
+                        store
+                            .update_channel_status(
+                                conn_id,
+                                generation,
+                                "paused".to_owned(),
+                                Some("closing".to_owned()),
+                                None,
+                            )
+                            .await
+                    }
+                };
+                let close_fut = {
+                    let store = Arc::clone(&store);
+                    let barrier = Arc::clone(&barrier);
+                    async move {
+                        barrier.wait().await;
+                        store.close_projected_with(Seq::ZERO, Some(due), true).await
+                    }
+                };
+
+                let (usage_res, status_res, close_res) =
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        tokio::join!(usage_fut, status_fut, close_fut)
+                    })
+                    .await
+                    .expect("concurrent Tier-A writes and close_projected_with must not deadlock");
+
+                close_res.expect("close_projected_with must commit cleanly");
+                assert!(
+                    matches!(usage_res, Ok(()) | Err(StoreError::AlreadyOwned)),
+                    "record_usage must either commit or fence cleanly, got {usage_res:?}"
+                );
+                assert!(
+                    matches!(status_res, Ok(true) | Err(StoreError::AlreadyOwned)),
+                    "update_channel_status must either commit or fence cleanly, got {status_res:?}"
+                );
+                assert_eq!(persisted_wakeup(&pool, space).await, Some(due));
+            }
+            drop(node);
+            control_pool.close().await;
+        }
     }
 }
 

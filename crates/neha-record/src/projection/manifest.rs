@@ -221,8 +221,10 @@ pub struct ProjectionMetadata {
     /// Highest rule sequence covered by a completed legacy Computer MCP rule
     /// repair pass (`meta.legacy_computer_mcp_rules_repaired_seq`).
     ///
-    /// Once present, `ProjectedStore::open` trusts that completed pass and
-    /// skips the legacy-rule scan (and its approvals query) entirely.
+    /// [`crate::store::ProjectedStore::open`] captures this watermark from its
+    /// single `projection_metadata()` read; once present, Space startup's
+    /// legacy-rule repair trusts that completed pass and skips the scan (and
+    /// its approvals query) entirely.
     pub legacy_computer_mcp_rules_repaired_seq: Option<Seq>,
 }
 

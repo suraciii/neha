@@ -1382,6 +1382,9 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
     /// Persists the one-time watermark of a completed legacy Computer MCP
     /// serverless-rule repair pass in the existing `meta` table.
+    ///
+    /// Space startup runs that pass after [`ProjectedStore::open`] using the
+    /// watermark captured during open from `projection_metadata()`.
     fn set_legacy_computer_mcp_rules_repaired_seq(
         &self,
         seq: Seq,
