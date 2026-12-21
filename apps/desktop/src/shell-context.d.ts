@@ -226,7 +226,7 @@ export interface ShellContext {
     url?: string,
     returnKey?: string | null,
     options?: { rememberRoot?: boolean },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   openRootHandoff: (
     handoff: { key: string; url: string },
     rootOrigin?: string | null,
@@ -262,7 +262,7 @@ export interface ShellContext {
       fromRestart?: boolean;
       fragment?: string | null;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   spaceEntries: () => { spaces: SpaceListEntry[]; last: string | null };
   watchTitle: (entry: SpaceEntry) => void;
 

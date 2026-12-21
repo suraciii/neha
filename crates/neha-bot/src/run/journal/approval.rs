@@ -787,7 +787,7 @@ fn plan_approval_bound_with_taint(
         // Run asks the human once before words from an untrusted terminal are
         // typed into the machine. The human's own decision outranks the
         // reviewer model's.
-        if writes && cross_run_background && first_use && !never_ask {
+        if writes && cross_run_background && first_use && !never_ask && !scheduled {
             return Ok(process_card(
                 ApprovalReason::FirstUseLocal,
                 None,

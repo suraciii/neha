@@ -102,9 +102,11 @@ where
                 },
                 // An ordinary delivery names no parent Run; its anchor Message
                 // is the one its parent Run started from, so a User-authored
-                // Message still proves the watched conversation.
+                // Message still proves the watched conversation unless this
+                // delivery carries a Schedule Standing Work lineage.
                 None => {
                     data.origin == neha::record::RunOrigin::SubagentDelivery
+                        && data.origin_standing_work.is_none()
                         && source_message
                             .is_some_and(|message| matches!(message.author, Author::User(_)))
                 }
@@ -115,36 +117,35 @@ where
     // Only a Schedule Standing Work grants scheduled trust: a Watcher, a quiet
     // check, or a derived child of one never carries it. The value is fixed at
     // enqueue and inherited by the Subagent chain.
+    let is_matching_schedule = |id: &Id| {
+        state.standing_work_item(id).is_some_and(|work| {
+            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+                && work.bot == data.bot
+                && work.conversation == data.chat
+        })
+    };
     let origin_standing_work = match data.origin {
-        neha::record::RunOrigin::StandingWork => data.standing_work.filter(|id| {
-            state.standing_work_item(id).is_some_and(|work| {
-                matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
-                    && !data.quiet
-                    && work.bot == data.bot
-                    && work.conversation == data.chat
-            })
-        }),
-        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
-            data.origin_standing_work.or_else(|| {
+        neha::record::RunOrigin::StandingWork => (!data.quiet)
+            .then_some(data.standing_work)
+            .flatten()
+            .filter(is_matching_schedule),
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => data
+            .origin_standing_work
+            .filter(is_matching_schedule)
+            .or_else(|| {
                 parent_run.as_ref().and_then(|parent| {
-                    parent.origin_standing_work.or_else(|| {
-                        (parent.origin == neha::record::RunOrigin::StandingWork)
-                            .then_some(parent.standing_work)
-                            .flatten()
-                            .filter(|id| {
-                                state.standing_work_item(id).is_some_and(|work| {
-                                    matches!(
-                                        work.trigger,
-                                        neha::record::StandingTrigger::Schedule(_)
-                                    ) && !data.quiet
-                                        && work.bot == data.bot
-                                        && work.conversation == data.chat
-                                })
-                            })
-                    })
+                    parent
+                        .origin_standing_work
+                        .filter(is_matching_schedule)
+                        .or_else(|| {
+                            (parent.origin == neha::record::RunOrigin::StandingWork
+                                && !parent.quiet)
+                                .then_some(parent.standing_work)
+                                .flatten()
+                                .filter(is_matching_schedule)
+                        })
                 })
-            })
-        }
+            }),
         _ => None,
     };
     // A Board Task created in a Run that read outside the Space's own machines

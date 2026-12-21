@@ -7,6 +7,25 @@ import { isComputerTool } from "@/shared/lib/tools";
 
 export type RuleTargetIssue = "gone" | "unpaired" | "revoked" | "ssh-unbound";
 
+// The Computers a new deterministic rule may target: a paired Local/SSH Home,
+// and every paired Local/SSH Computer Grant. A Hosted Home runs Computer tools
+// only on its granted Computers, so it is not offered.
+export function ruleTargets(bot: Bot, computers: readonly Computer[]): Computer[] {
+  const known = new Map(computers.map((computer) => [computer.id, computer]));
+  const targets: Computer[] = [];
+  const home = known.get(bot.computer);
+  if (home !== undefined && home.kind !== "hosted" && isCurrentComputer(home)) {
+    targets.push(home);
+  }
+  for (const id of bot.granted_computers ?? []) {
+    const granted = known.get(id);
+    if (granted === undefined || granted.id === home?.id) continue;
+    if (granted.kind === "hosted" || !isCurrentComputer(granted)) continue;
+    targets.push(granted);
+  }
+  return targets;
+}
+
 export function ruleTargetIssue(
   bot: Bot | undefined,
   computer: string | null | undefined,

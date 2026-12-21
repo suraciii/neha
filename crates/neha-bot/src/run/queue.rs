@@ -3788,7 +3788,10 @@ fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) 
         .collect()
 }
 
-async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
+async fn load_delivery_child_raw(
+    deps: &RunDeps,
+    run_id: Id,
+) -> Result<Option<(RunView, bool)>, BotError> {
     if let Some(hot) = deps
         .plane
         .state
@@ -3798,18 +3801,23 @@ async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<Ru
         .get(&run_id)
         .cloned()
     {
-        return Ok(Some(hot));
+        return Ok(Some((hot, true)));
     }
-    deps.plane
+    Ok(deps
+        .plane
         .store
         .reader()
         .run_by_id(run_id)
         .await
-        .map_err(BotError::from_store_error)
+        .map_err(BotError::from_store_error)?
+        .map(|cold| (cold, false)))
 }
 
-async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
-    let Some(run) = load_delivery_child_raw(deps, run_id).await? else {
+async fn load_delivery_child(
+    deps: &RunDeps,
+    run_id: Id,
+) -> Result<Option<(RunView, bool)>, BotError> {
+    let Some((run, from_hot)) = load_delivery_child_raw(deps, run_id).await? else {
         return Ok(None);
     };
     let state = deps
@@ -3824,7 +3832,7 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
     {
         return Ok(None);
     }
-    Ok(Some(run))
+    Ok(Some((run, from_hot)))
 }
 
 /// Enqueues a delivery Run for one finished Subagent through the real
@@ -3838,12 +3846,83 @@ pub async fn enqueue_delivery_for_test(
     enqueue_delivery(deps, bot, child).await
 }
 
+async fn read_queued_origin_standing_work(
+    deps: &RunDeps,
+    run_id: Id,
+    queued_seq: neha::seq::Seq,
+) -> Result<Option<Id>, BotError> {
+    let Some(cursor) = queued_seq
+        .as_i64()
+        .checked_sub(1)
+        .and_then(neha::seq::Seq::from_i64)
+    else {
+        return Ok(None);
+    };
+    let page = match deps.plane.store.events_from(cursor, 1).await {
+        Ok(page) => page,
+        Err(neha_record::store::StoreError::CursorExpired { .. }) => return Ok(None),
+        Err(error) => return Err(BotError::from_store_error(error)),
+    };
+    let Some(event) = page.events.into_iter().next() else {
+        return Ok(None);
+    };
+    if event.seq != queued_seq || event.kind != EventKind::RunQueued {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<RunQueued>(event.data)
+        .ok()
+        .filter(|queued| queued.run == run_id)
+        .and_then(|queued| queued.origin_standing_work))
+}
+
+async fn resolve_delivery_origin_standing_work(
+    deps: &RunDeps,
+    carried: Option<Id>,
+    current: &RunView,
+    current_from_hot: bool,
+    parent_run: Option<(&RunView, bool)>,
+) -> Result<Option<Id>, BotError> {
+    let mut work = carried.or(current.origin_standing_work);
+    if work.is_none() && !current_from_hot {
+        work = read_queued_origin_standing_work(deps, current.id, current.seq).await?;
+    }
+    if work.is_none()
+        && let Some((parent_run, parent_from_hot)) = parent_run
+    {
+        work = parent_run.origin_standing_work.or_else(|| {
+            (parent_run.origin == RunOrigin::StandingWork && !parent_run.quiet)
+                .then_some(parent_run.standing_work)
+                .flatten()
+        });
+        if work.is_none()
+            && !parent_from_hot
+            && matches!(
+                parent_run.origin,
+                RunOrigin::Subagent | RunOrigin::SubagentDelivery
+            )
+        {
+            work = read_queued_origin_standing_work(deps, parent_run.id, parent_run.seq).await?;
+        }
+    }
+    Ok(work.filter(|work| {
+        deps.plane.state.read().ok().is_some_and(|state| {
+            state.standing_work.get(work).is_some_and(|view| {
+                matches!(view.trigger, neha::record::StandingTrigger::Schedule(_))
+                    && view.bot == current.bot
+                    && view.conversation == current.chat
+            })
+        })
+    }))
+}
+
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
+    let carried_origin_standing_work = child.origin_standing_work;
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
-    let Some(child) = load_delivery_child_raw(deps, child.id).await? else {
+    let Some((child, _)) = load_delivery_child_raw(deps, child.id).await? else {
         return Ok(());
     };
+    let carried_origin_standing_work = carried_origin_standing_work.or(child.origin_standing_work);
     let child = &child;
     if child.subagent.is_none() || !child.status.is_terminal() {
         return Ok(());
@@ -3857,7 +3936,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         .wake_queued_subagents(deps, bot, child.subagent);
     let _admit = deps.plane.runs.admit(bot).await;
     let _gate = deps.plane.runs.gate(bot).await;
-    let Some(current) = load_delivery_child(deps, child.id).await? else {
+    let Some((current, current_from_hot)) = load_delivery_child(deps, child.id).await? else {
         return Ok(());
     };
     // The Board owns the decision for a Task's claim; an ordinary Chat or
@@ -3929,56 +4008,43 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             None
         }
     };
+    let origin_parent_run = match current.subagent_parent {
+        Some(origin_parent) => load_delivery_child_raw(deps, origin_parent).await?,
+        None => None,
+    };
+    // A background process wake must never spawn a Subagent, and any legacy
+    // in-flight Subagent started by one before upgrade must never wake an
+    // ordinary delivery anchored on the conversation's User message.
+    if parent.is_none()
+        && origin_parent_run
+            .as_ref()
+            .is_some_and(|(origin_parent, _)| origin_parent.origin == RunOrigin::ProcessEvent)
+    {
+        return Ok(());
+    }
     let run = Id::new();
     // A delivery answers for the Run that spawned the finished Subagent, so
     // it keeps the locale that Run read; the child inherited the same one.
-    let locale = {
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| BotError::internal("state lock"))?;
-        current
-            .subagent_parent
-            .and_then(|parent| state.runs.get(&parent))
-            .and_then(|parent| parent.locale.clone())
-            .or_else(|| current.locale.clone())
-    };
+    let locale = origin_parent_run
+        .as_ref()
+        .and_then(|(parent, _)| parent.locale.clone())
+        .or_else(|| current.locale.clone());
     // An ordinary delivery inherits the Schedule its finished child came
-    // from, so the owner's own schedule keeps its trust after the starting
-    // Run left Hot state. The child's parent row keeps the Standing Work id.
+    // from across single or chained Subagent hops, even after both the child
+    // and its parent left Hot state.
     let origin_standing_work = if parent.is_some() {
         None
-    } else if let Some(origin_parent) = current.subagent_parent {
-        let hot = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| BotError::internal("state lock"))?
-            .runs
-            .get(&origin_parent)
-            .cloned();
-        let run = match hot {
-            Some(run) => Some(run),
-            None => deps
-                .plane
-                .store
-                .reader()
-                .run_by_id(origin_parent)
-                .await
-                .map_err(BotError::from_store_error)?,
-        };
-        run.filter(|run| run.origin == RunOrigin::StandingWork && !run.quiet)
-            .and_then(|run| run.standing_work)
-            .filter(|work| {
-                deps.plane.state.read().ok().is_some_and(|state| {
-                    state.standing_work.get(work).is_some_and(|view| {
-                        matches!(view.trigger, neha::record::StandingTrigger::Schedule(_))
-                    })
-                })
-            })
     } else {
-        None
+        resolve_delivery_origin_standing_work(
+            deps,
+            carried_origin_standing_work,
+            &current,
+            current_from_hot,
+            origin_parent_run
+                .as_ref()
+                .map(|(parent, from_hot)| (parent, *from_hot)),
+        )
+        .await?
     };
     let data = RunQueued {
         run,

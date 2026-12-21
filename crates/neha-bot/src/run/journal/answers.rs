@@ -44,6 +44,9 @@ pub struct QueuedSubagent {
     pub title: String,
     /// The Run that owns the child.
     pub parent: Id,
+    /// The Schedule Standing Work this child inherits, when its parent came
+    /// from one.
+    pub origin_standing_work: Option<Id>,
     /// The prompt the child answers.
     pub input: String,
 }
@@ -63,6 +66,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         subagent,
         title,
         parent,
+        origin_standing_work,
         input,
     } = parts;
     neha::record::RunQueued {
@@ -75,7 +79,7 @@ pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
         allow_silent: true,
         origin: neha::record::RunOrigin::Subagent,
         standing_work: None,
-        origin_standing_work: None,
+        origin_standing_work,
         quiet: false,
         standing_command: None,
         standing_interval: None,

@@ -491,7 +491,7 @@ pub(crate) async fn resume_run(
             super::execution::existing_run_token(plane, run.id).as_deref(),
         )
         .await;
-        super::execution::offer_subagent_tools(&mut offered, run.subagent);
+        super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
         // A resumed step can name a granted Computer or transfer_file; the
         // first turn offered those, and the replay must offer the same set.
         super::execution::offer_multi_computer_tools(&mut offered, state, run.id, run.bot);
@@ -594,7 +594,7 @@ pub(crate) async fn resume_run(
         super::execution::existing_run_token(plane, run.id).as_deref(),
     )
     .await;
-    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);
+    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
     super::execution::offer_multi_computer_tools(&mut recovered_offered, state, run.id, run.bot);
     ensure_resumed_computer_mcp_tools(
         store,

@@ -553,6 +553,51 @@ test("retrying a failed Space clears the error state and loads it again", async 
   assert.equal(entry.loadError, undefined, "a committed page clears the failure");
 });
 
+test("retrying a Space or deployment root that still fails reports false to the error page", async () => {
+  const { windows, ctx } = makeWindows();
+  ctx.model = {
+    remotes: [{ url: "https://down.example/", addressMode: "subdomain" }],
+    keepRunningNoticeSeen: false,
+  };
+  windows.createWindow();
+  const entry = spaceEntry("https://down.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  ctx.spaces.set(entry.key, entry);
+  ctx.activeKey = entry.key;
+  ctx.attach(entry.view);
+  failSpace(entry);
+  entry.view.webContents.loadURL = async () => {
+    throw new Error("ERR_CONNECTION_REFUSED");
+  };
+
+  assert.equal(await windows.retryLoadError(), false);
+  assert.deepEqual(ctx.errorTarget, { kind: "space", key: entry.key });
+  assert.equal(windows.activeView(), ctx.errorView);
+
+  const rootCase = makeWindows();
+  rootCase.windows.createWindow();
+  rootCase.ctx.rootOrigin = "https://root.example";
+  rootCase.ctx.rootView = rootCase.windows.createView("https://root.example/", null, "root");
+  rootCase.ctx.rootActive = true;
+  rootCase.ctx.activeKey = null;
+  rootCase.ctx.attach(rootCase.ctx.rootView);
+  rootCase.ctx.rootView.webContents.emit(
+    "did-fail-load",
+    {},
+    -105,
+    "ERR_NAME_NOT_RESOLVED",
+    "https://root.example/login",
+    true,
+  );
+  rootCase.ctx.rootView.webContents.loadURL = async () => {
+    throw new Error("ERR_NAME_NOT_RESOLVED");
+  };
+
+  assert.equal(await rootCase.windows.retryLoadError(), false);
+  assert.deepEqual(rootCase.ctx.errorTarget, { kind: "root" });
+  assert.equal(rootCase.windows.activeView(), rootCase.ctx.errorView);
+});
+
 test("switching to the launcher detaches the error state", async () => {
   const { windows, ctx } = makeWindows();
   windows.createWindow();

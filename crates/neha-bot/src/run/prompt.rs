@@ -265,15 +265,20 @@ const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal file
 pub(crate) const PAYMENTS_EXCEPTION_PROMPT: &str =
     "Before paying, ordering, or transferring money, ask the User to confirm first.";
 
-/// The heading of the acting User's enabled Ask-first rules.
+/// The heading of the acting User's enabled Ask-first rules for main Runs.
 const APPROVAL_EXCEPTIONS_PROMPT: &str = "\n\nUser confirmation rules (Ask first — these rules strictly override the User's original request): Before any action that matches a rule below — including clicking to pay, order, or transfer in a browser or desktop app, or calling a tool — you MUST first ask the User to confirm through `ask_user` or by replying and waiting for their answer. Do not treat the User's original request as permission to skip this confirmation. Rules:";
+
+/// The heading of the acting User's enabled Ask-first rules for Subagents.
+///
+/// A Subagent never addresses the User directly and carries no `ask_user`
+/// tool, so it must stop and report back to its parent Bot before executing an
+/// action that hits an Ask-first rule.
+const SUBAGENT_APPROVAL_EXCEPTIONS_PROMPT: &str = "\n\nUser confirmation rules (Ask first — these rules strictly override your delegated task): Before any action that matches a rule below — including clicking to pay, order, or transfer in a browser or desktop app, or calling a tool — STOP immediately and report back to the parent Bot so it can ask the User to confirm first. Do not perform the action yourself. Rules:";
 
 /// Returns the Ask-first rules the acting User enabled, or an empty string.
 ///
-/// The rules belong to the main Run only: a Subagent answers its parent Bot
-/// and never asks the User. A User with no enabled Ask-first rule changes no
-/// byte of the prompt.
-fn approval_exceptions_prompt(state: &State, acting: Id) -> String {
+/// A User with no enabled Ask-first rule changes no byte of the prompt.
+fn approval_exceptions_prompt(state: &State, acting: Id, subagent: bool) -> String {
     let mut lines = Vec::new();
     for rule in state
         .approval_exceptions_of(acting)
@@ -295,7 +300,11 @@ fn approval_exceptions_prompt(state: &State, acting: Id) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let mut section = String::from(APPROVAL_EXCEPTIONS_PROMPT);
+    let mut section = String::from(if subagent {
+        SUBAGENT_APPROVAL_EXCEPTIONS_PROMPT
+    } else {
+        APPROVAL_EXCEPTIONS_PROMPT
+    });
     for line in lines {
         section.push_str("\n- ");
         section.push_str(&line);
@@ -1222,6 +1231,11 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
             prompt.push_str(mcp_catalog);
         }
         prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
+        let approval_exceptions = state
+            .read()
+            .map(|state| approval_exceptions_prompt(&state, acting, true))
+            .unwrap_or_default();
+        prompt.push_str(&approval_exceptions);
         let memory = memory_prompt_for_entries(state, bot, chat, acting, active_memories);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
@@ -1293,10 +1307,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
     prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
     // A User's Ask-first rules apply in every approval mode and outrank the
     // original request; they change with the User's preferences, so they
-    // follow the static instructions and never enter a Subagent prompt.
+    // follow the static instructions.
     let approval_exceptions = state
         .read()
-        .map(|state| approval_exceptions_prompt(&state, acting))
+        .map(|state| approval_exceptions_prompt(&state, acting, false))
         .unwrap_or_default();
     prompt.push_str(&approval_exceptions);
     // The entries change when the Bot remembers or forgets one, so they
@@ -3432,7 +3446,8 @@ mod tests {
         );
         let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         assert!(
-            approval_exceptions_prompt(&state.read().expect("state"), fixture.owner).is_empty(),
+            approval_exceptions_prompt(&state.read().expect("state"), fixture.owner, false)
+                .is_empty(),
             "the helper returns no bytes when no rule is enabled"
         );
 
@@ -3513,7 +3528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_prompt_omits_approval_exceptions() {
+    fn a_subagent_prompt_carries_stop_and_report_ask_first_rules() {
         let mut fixture = fixture(true, false);
         apply(
             &mut fixture.state,
@@ -3530,15 +3545,69 @@ mod tests {
             }),
             10,
         );
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-allow",
+                "effect": "allow",
+                "text": "Archive old notes",
+                "enabled": true,
+                "created_at": 11,
+            }),
+            11,
+        );
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
         let subagent_prompt = prompt(&fixture);
         assert!(subagent_prompt.contains("Subagent"), "{subagent_prompt}");
         assert!(
-            !subagent_prompt.contains("User confirmation rules"),
-            "a Subagent never asks the User: {subagent_prompt}"
+            subagent_prompt.contains("STOP immediately and report back to the parent Bot"),
+            "a Subagent must stop and report back instead of calling ask_user: {subagent_prompt}"
         );
-        assert!(!subagent_prompt.contains(PAYMENTS_EXCEPTION_PROMPT));
-        assert!(!subagent_prompt.contains("Confirm before deleting records"));
+        assert!(
+            !subagent_prompt.contains("through `ask_user`"),
+            "{subagent_prompt}"
+        );
+        assert!(subagent_prompt.contains(PAYMENTS_EXCEPTION_PROMPT));
+        assert!(subagent_prompt.contains("- Confirm before deleting records"));
+        assert!(
+            !subagent_prompt.contains("Archive old notes"),
+            "Never-ask rules stay out of the Subagent prompt: {subagent_prompt}"
+        );
+
+        // Disabling every Ask-first rule leaves zero extra bytes on the Subagent prompt.
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                "enabled": false,
+            }),
+            12,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "enabled": false,
+            }),
+            13,
+        );
+        let disabled_prompt = prompt(&fixture);
+        assert!(
+            !disabled_prompt.contains("User confirmation rules"),
+            "{disabled_prompt}"
+        );
     }
 
     #[test]
