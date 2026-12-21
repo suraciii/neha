@@ -7,8 +7,8 @@ import java.util.Locale;
  *
  * <p>Plain Java so the MIME whitelist, encoded and decoded size ceilings,
  * base64 decoding, and file-signature checks are unit-tested without Android.
- * It deliberately does not use {@code java.util.Base64}, which Android only
- * provides from API 26 while the shell supports API 24 and later.
+ * Its self-contained base64 decoder enforces strict padding and rejects
+ * oversized payloads before allocating, avoiding Android-only APIs.
  */
 final class DataImageDownload {
 

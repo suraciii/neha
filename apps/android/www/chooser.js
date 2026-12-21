@@ -167,7 +167,7 @@
       connect: (options) => bridge.connect(options),
       scanQr: () => bridge.scanQr(),
       switch: (options) => {
-        // Capacitor 8's PluginMethod annotation cannot alias a method name, and
+        // Capacitor's PluginMethod annotation cannot alias a method name, and
         // Java cannot declare a method named `switch`. The Capacitor proxy
         // fabricates a function for every property, so call the real name
         // directly rather than probing for an alias.

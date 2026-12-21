@@ -1,5 +1,14 @@
 apply plugin: 'com.android.application'
 
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCameraVersion = rootProject.ext.androidxCameraVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+def zxingCoreVersion = rootProject.ext.zxingCoreVersion
+
 def releaseKeystore = System.getenv("NEHA_ANDROID_KEYSTORE")
 def releaseStorePassword = System.getenv("NEHA_ANDROID_KEYSTORE_PASSWORD")
 def releaseKeyAlias = System.getenv("NEHA_ANDROID_KEY_ALIAS")
@@ -25,31 +34,31 @@ android {
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = "36.0.0"
     buildFeatures {
-        buildConfig true
+        buildConfig = true
+    }
+    androidResources {
+        // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+        // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
     defaultConfig {
-        applicationId "ai.neha.android"
-        minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode releaseVersionCode == null ? 1 : releaseVersionCode.toInteger()
+        applicationId = "ai.neha.android"
+        minSdk = rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
+        versionCode = releaseVersionCode == null ? 1 : releaseVersionCode.toInteger()
         // A local build is a development build. The release workflow passes the
         // CalVer version name and its formula-derived code; this file only
         // forwards those values and never computes the code itself.
-        versionName releaseVersionName == null ? "0.0.0-dev" : releaseVersionName
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        aaptOptions {
-             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
-             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
-        }
+        versionName = releaseVersionName == null ? "0.0.0-dev" : releaseVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
         release {
             if (releaseKeystore != null) {
-                storeFile file(releaseKeystore)
-                storePassword releaseStorePassword
-                keyAlias releaseKeyAlias
-                keyPassword releaseKeyPassword
+                storeFile = file(releaseKeystore)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
                 enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
@@ -62,18 +71,12 @@ android {
         }
         release {
             buildConfigField "String", "UPDATE_CHANNEL", "\"${updateChannelFor('stable')}\""
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (releaseKeystore != null) {
-                signingConfig signingConfigs.release
+                signingConfig = signingConfigs.release
             }
         }
-    }
-}
-
-repositories {
-    flatDir{
-        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
 
@@ -91,7 +94,6 @@ dependencies {
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
-    implementation project(':capacitor-cordova-android-plugins')
 }
 
 apply from: 'capacitor.build.gradle'
