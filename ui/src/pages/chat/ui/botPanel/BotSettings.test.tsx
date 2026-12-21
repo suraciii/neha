@@ -1277,10 +1277,12 @@ describe("the Bot's reading voice", () => {
     expect(Array.from(select.options).map((option) => option.value)).toEqual([
       "",
       ...SPEECH_VOICES,
+      "__custom__",
     ]);
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
       "Default voice",
       ...SPEECH_VOICES,
+      "Custom voice…",
     ]);
 
     flush(() => fireEvent.change(select, { target: { value: "nova" } }));
@@ -1294,7 +1296,7 @@ describe("the Bot's reading voice", () => {
     expect(localStorage.getItem("neha.voice.speech.botVoice")).toBeNull();
   });
 
-  it("shows a saved voice and falls back to the default for one the list no longer offers", () => {
+  it("keeps a saved Provider voice and lets the owner enter a custom id", () => {
     setBotVoiceChoice(space.bot.id, "sage");
     const saved = renderPanel();
     expect(voiceSelect(saved).value).toBe("sage");
@@ -1302,7 +1304,22 @@ describe("the Bot's reading voice", () => {
 
     setBotVoiceChoice(space.bot.id, "legacy-voice");
     const stale = renderPanel();
-    expect(voiceSelect(stale).value).toBe("");
+    expect(voiceSelect(stale).value).toBe("legacy-voice");
+    expect(Array.from(voiceSelect(stale).options).map((option) => option.value)).toContain(
+      "legacy-voice",
+    );
+    flush(() => fireEvent.change(voiceSelect(stale), { target: { value: "__custom__" } }));
+    const input = stale.container.querySelector<HTMLInputElement>('input[name="bot_voice_custom"]');
+    expect(input).not.toBeNull();
+    expect(input?.value).toBe("legacy-voice");
+    flush(() => fireEvent.input(input as HTMLInputElement, { target: { value: "longxiaochun" } }));
+    expect(botVoiceChoice(space.bot.id)).toBe("longxiaochun");
+    expect(voiceSelect(stale).value).toBe("__custom__");
+    stale.unmount();
+
+    const reopened = renderPanel();
+    expect(voiceSelect(reopened).value).toBe("longxiaochun");
+    reopened.unmount();
   });
 
   it("shows the voice read-only to another User", () => {

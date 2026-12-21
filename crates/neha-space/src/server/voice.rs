@@ -53,10 +53,8 @@ pub(crate) const MAX_VOICE_SPEECH_BYTES: usize = 1024 * 1024;
 /// The most characters of text one read-aloud request may carry.
 pub(crate) const MAX_SPEECH_CHARS: usize = 4096;
 
-/// The voice used when a client asks for no particular voice.
-///
-/// OpenAI-compatible speech endpoints require a voice, so "Default" resolves
-/// to one soft voice every ordinary chat reader can rely on.
+/// The voice OpenAI's speech endpoints require when a client asks for no
+/// particular voice.
 const DEFAULT_SPEECH_VOICE: &str = "alloy";
 
 /// The longest reply read aloud as written; a longer one is first rewritten
@@ -97,7 +95,8 @@ only the tidied text.";
 const SPEECH_SUMMARY_SYSTEM: &str = "You rewrite a chat reply as a script to be read aloud by \
 text-to-speech. Keep the reply's language. Keep every conclusion and key point in order, but \
 drop code blocks, tables, links, and addresses. Use natural short sentences a listener can \
-follow, with no Markdown. Reply with only the spoken script.";
+follow, with no Markdown. The Names list holds people, Bots, and Boards you may use to spell \
+proper nouns; never read the list itself. Reply with only the spoken script.";
 
 /// One speech Model a client may select, for transcription or synthesis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -208,7 +207,8 @@ struct SpeechBody {
     provider: Option<Id>,
     /// The Model of an explicit Model override.
     model: Option<Id>,
-    /// The voice to speak in; absent uses the Provider's default.
+    /// The voice to speak in; absent uses OpenAI's default voice for its TTS
+    /// family, and stays off the wire for other Providers.
     voice: Option<String>,
     /// The audio format, `pcm` (the default) or `mp3`.
     format: Option<String>,
@@ -497,19 +497,17 @@ pub(super) async fn speech(
     )?;
     let target = resolve_target(&server, &candidate, SpeechRole::Synthesize).await?;
 
-    // A long or code-bearing reply becomes a spoken script first. This only
-    // changes the text sent to the Provider; the Message and the record stay.
-    let spoken = speech_text(&server, account.id, &request.text).await;
-    let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
-
     let meter = usage_meter(&server, account.id, &target, SpeechRole::Synthesize);
     let meter = match bot {
         Some((bot, name)) => meter.with_bot(bot, name),
         None => meter,
     };
+    // Admit the call before asking the assist Model for a spoken script: a
+    // refused synthesis must not spend an assist call first. The raw reply is
+    // a safe upper bound; the accepted script is what the ledger charges.
     let reservation = meter
         .begin_attempt(CallEstimate {
-            tts_characters: chars,
+            tts_characters: u64::try_from(request.text.chars().count()).unwrap_or(u64::MAX),
             ..CallEstimate::default()
         })
         .await
@@ -525,6 +523,11 @@ pub(super) async fn speech(
             );
             ApiError::quota(detail)
         })?;
+
+    // A long or code-bearing reply becomes a spoken script. This only changes
+    // the text sent to the Provider; the Message and the record stay.
+    let spoken = speech_text(&server, account.id, &request.text).await;
+    let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
 
     let provider = target.provider_id.to_string();
     let (stream, format) =
@@ -1105,6 +1108,20 @@ async fn synthesize(
     }
 }
 
+/// Returns the voice a Model requires when the client asks for none.
+///
+/// OpenAI's `/audio/speech` rejects a request without a voice, so its TTS
+/// family resolves "Default" to `alloy`. Other synthesis Providers own their
+/// voice identifiers and their defaults, so no foreign id is forced on them.
+fn default_voice_for(model: &str) -> Option<&'static str> {
+    let name = model.to_ascii_lowercase();
+    let openai_tts = matches!(
+        name.as_str(),
+        "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts" | "gpt-4o-tts"
+    ) || (name.contains("gpt-4o") && name.contains("tts"));
+    openai_tts.then_some(DEFAULT_SPEECH_VOICE)
+}
+
 /// Builds one synthesis request for `format`.
 fn synthesize_request<'a>(
     target: &'a Target,
@@ -1121,7 +1138,10 @@ fn synthesize_request<'a>(
         provider_scope: target.scope,
         protocol: target.protocol,
         input,
-        voice: Some(request.voice.as_deref().unwrap_or(DEFAULT_SPEECH_VOICE)),
+        voice: request
+            .voice
+            .as_deref()
+            .or_else(|| default_voice_for(&target.model_name)),
         format,
     }
 }
@@ -1230,10 +1250,11 @@ async fn summarize_for_speech(server: &SpaceServer, account: Id, text: &str) -> 
 /// Returns whether one spoken script is a usable rewrite of the reply rather
 /// than an empty, NUL-bearing, or runaway answer.
 fn acceptable_script(raw_chars: usize, script: &str) -> bool {
-    if script.is_empty() || script.contains('\0') {
+    let chars = script.chars().count();
+    if script.is_empty() || script.contains('\0') || chars > MAX_SPEECH_CHARS {
         return false;
     }
-    script.chars().count() <= raw_chars.saturating_mul(2).saturating_add(200)
+    chars <= raw_chars.saturating_mul(2).saturating_add(200)
 }
 
 /// Strips the Markdown a listener cannot hear.
@@ -1856,6 +1877,36 @@ mod tests {
             assert!(!acceptable_voice(voice), "{voice:?}");
         }
         assert!(acceptable_voice(&"v".repeat(64)));
+    }
+
+    #[test]
+    fn only_openai_tts_models_get_the_default_voice() {
+        for model in [
+            "tts-1",
+            "tts-1-hd",
+            "gpt-4o-mini-tts",
+            "gpt-4o-tts",
+            "openai/gpt-4o-mini-tts",
+        ] {
+            assert_eq!(default_voice_for(model), Some("alloy"), "{model}");
+        }
+        for model in [
+            "cosyvoice-v2",
+            "cosyvoice-v1",
+            "kokoro",
+            "fish-speech-1.5",
+            "speech-02-hd",
+            "whisper-1",
+        ] {
+            assert_eq!(default_voice_for(model), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_spoken_script_must_fit_the_synthesis_limit() {
+        assert!(acceptable_script(4096, &"s".repeat(4096)));
+        assert!(!acceptable_script(4096, &"s".repeat(4097)));
+        assert!(!acceptable_script(4096, &"s".repeat(8392)));
     }
 
     #[test]

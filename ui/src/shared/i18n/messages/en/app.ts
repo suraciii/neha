@@ -604,6 +604,8 @@ const app = {
   "bot.settings.voice": "Reading voice",
   "bot.settings.voice.default": "Default voice",
   "bot.settings.voice.note": "Used when this Bot's replies are read aloud on this device.",
+  "bot.settings.voice.custom": "Custom voice…",
+  "bot.settings.voice.customPlaceholder": "Voice ID (letters, digits, . _ -)",
   "bot.settings.memory.one": "1 entry",
   "bot.settings.memory.count": "{count} entries",
   "bot.settings.memory.empty": "None yet",

@@ -150,6 +150,22 @@ impl ModelClient {
             let detail = super::response_detail(status, &body, request.protocol, request.base_url);
             return Err(map_status(status, retry_after, detail, body));
         }
+        // Some gateways answer a successful status with a JSON error body.
+        // Handing those bytes to an audio decoder would play noise, so treat
+        // a declared JSON success as a protocol mismatch before streaming.
+        let json_content = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")
+            });
+        if json_content {
+            return Err(protocol_error());
+        }
         Ok(SynthesizeStream {
             format: request.format,
             response,
@@ -1070,6 +1086,22 @@ mod tests {
                 .unwrap_err(),
             ModelError::Request { status: 400, ref detail, .. }
                 if detail.contains("pcm is not supported")
+        ));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_json_success_reply_is_a_protocol_mismatch_not_audio() {
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            json_response(r#"{"error":{"message":"that voice is not available"}}"#)
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_stream(speech_request(&base, "sk-test"))
+                .await
+                .unwrap_err(),
+            ModelError::Protocol { .. }
         ));
         task.abort();
     }

@@ -15,10 +15,10 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.revoke.hint": "{name} 将无法再使用 {computer}。",
   "settingsGrants.revoke.confirm": "撤销访问",
   "settingsGrants.revoke.done": "已撤销访问",
-  // 语音听写：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
+  // 语音听写与朗读：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
   "settings.voice.title": "语音模型（可选）",
   "settings.voice.note":
-    "语音听写会把录音转成文字；默认自动选用可用的语音识别模型，也可以在这里指定一个偏好的模型。",
+    "语音输入会把录音转成文字，朗读会把 Bot 回复读出来；默认自动选用可用模型，也可以在这里指定偏好模型。",
   "settings.voice.group": "语音输入",
   "settings.voice.group.note": "仅保存在当前设备。",
   "settings.voice.selectLabel": "语音识别模型",

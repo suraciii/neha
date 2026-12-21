@@ -586,6 +586,8 @@ const app: Record<AppKey, string> = {
   "bot.settings.voice": "朗读音色",
   "bot.settings.voice.default": "默认音色",
   "bot.settings.voice.note": "仅在本设备朗读此 Bot 回复时使用。",
+  "bot.settings.voice.custom": "自定义音色…",
+  "bot.settings.voice.customPlaceholder": "输入音色标识",
   "bot.settings.memory.one": "1 条",
   "bot.settings.memory.count": "{count} 条",
   "bot.settings.memory.empty": "暂无",

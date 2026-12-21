@@ -14,11 +14,11 @@ const settingsGrants = {
   "settingsGrants.revoke.hint": "{name} will no longer be able to use {computer}.",
   "settingsGrants.revoke.confirm": "Revoke access",
   "settingsGrants.revoke.done": "Access revoked",
-  // Voice dictation: an optional Model override kept on this device, and the
-  // on-by-default tidy-up switch for spoken input.
+  // Voice input and read-aloud: optional Model overrides kept on this device,
+  // and the on-by-default tidy-up switch for spoken input.
   "settings.voice.title": "Voice models (optional)",
   "settings.voice.note":
-    "Voice dictation turns a recording into text. It uses an available speech-to-text Model automatically, and you can choose a preferred one here.",
+    "Voice input turns a recording into text, and read-aloud speaks Bot replies. Each uses an available Model automatically, and you can choose preferred Models here.",
   "settings.voice.group": "Voice input",
   "settings.voice.group.note": "Kept on this device only.",
   "settings.voice.selectLabel": "Speech-to-text Model",

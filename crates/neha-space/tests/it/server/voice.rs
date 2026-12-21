@@ -2149,6 +2149,51 @@ async fn speech_streams_pcm_chunks_and_attributes_the_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn non_openai_tts_models_use_the_provider_default_voice() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"\x01\x00".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "cosyvoice-v2",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+
+    let (status, _, bytes) = speech(&running, &token, json!({"text": "Hello there."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(bytes.as_ref(), [1, 0]);
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].body.get("voice").is_none(),
+        "a non-OpenAI TTS Model keeps its Provider's default voice"
+    );
+
+    let (status, _, _) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "voice": "longxiaochun"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].body["voice"],
+        json!("longxiaochun"),
+        "an explicit voice identifier passes through unchanged"
+    );
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn speech_requests_mp3_and_falls_back_from_pcm_once() {
     let (_directory, running, mut socket, token, owner) = owner_setup().await;
     let mp3 = b"ID3\x00\x00\x00\x00fake-mp3-frame".to_vec();

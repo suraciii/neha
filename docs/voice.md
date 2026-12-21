@@ -171,10 +171,12 @@ through the same player.
 ### Reading voice for a Bot
 
 Open a Bot's settings in a Chat and choose **Reading voice** beside its Model.
-The default follows the speech synthesis Model's default voice; you can pick
-one of the common OpenAI-compatible voices. This choice is stored on this
-device only, so another browser or a shared Bot member can choose a different
-voice. It does not change the Bot's Record or its Model.
+The default follows the speech synthesis Model's own default; OpenAI's TTS
+family uses `alloy` because that endpoint requires a voice. You can pick one
+of the common OpenAI-compatible voices or choose **Custom voice…** and enter a
+Provider-specific voice identifier. This choice is stored on this device only,
+so another browser or a shared Bot member can choose a different voice. It
+does not change the Bot's Record or its Model.
 
 ## What is stored, and what is billed
 
@@ -191,9 +193,10 @@ voice. It does not change the Bot's Record or its Model.
   `audio/wav`, `audio/mpeg`, and `audio/aac`.
 - One Account may have one transcription request in flight at a time. A second
   concurrent request is refused with HTTP 429.
-- One Account may have one speech synthesis request in flight at a time,
-  independently of dictation. A second concurrent synthesis request is refused
-  with HTTP 429.
+- One Account may have only one speech synthesis request preparing at a time,
+  independently of dictation. A second request while the first still waits for
+  its Provider's answer is refused with HTTP 429; once audio is streaming, the
+  lock is released and another reply can start.
 - Each successful transcription writes one usage ledger row with call kind `transcribe`,
   attributed to the acting User. Token-based Providers record the tokens and
   the configured token rates. When a Provider reports audio duration in its

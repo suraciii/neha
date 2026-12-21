@@ -64,7 +64,7 @@ const chatActions = {
     "No words were recognized. Your recording is kept, so you can Retry or record again.",
 
   // Reading a Bot Message aloud on demand. One shared player speaks one Reply
-  // at a time, so Halt and failure rows name the same states everywhere.
+  // at a time, so Stop and failure rows name the same states everywhere.
   "chatActions.speech.play": "Read aloud",
   "chatActions.speech.stop": "Stop reading",
   "chatActions.speech.loading": "Loading audio…",

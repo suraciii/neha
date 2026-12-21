@@ -54,7 +54,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Select } from "@/shared/ui/Field";
+import { Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
@@ -72,6 +72,7 @@ import {
   nearestLevel,
   ruleDefaultTarget,
   ruleTargetState,
+  SPEECH_VOICE_ID_PATTERN,
 } from "../model/botPanel";
 import { computerIsOwnMachine } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
@@ -366,21 +367,46 @@ export default function BotPanel(props: BotPanelProps) {
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   // The reading voice is a device preference, not a Bot field: the owner's
   // choice stays in this browser and never travels through bot_update.
+  const CUSTOM_VOICE = "__custom__";
   const [voice, setVoice] = createSignal(
     untrack(() => (props.bot === null ? "" : botVoiceValue(botVoiceChoice(props.bot.id)))),
   );
+  const [voiceCustom, setVoiceCustom] = createSignal(false);
+  const [voiceDraft, setVoiceDraft] = createSignal("");
   createEffect(
     () => props.bot?.id ?? "",
     (botId) => {
       setVoice(botId === "" ? "" : botVoiceValue(botVoiceChoice(botId)));
+      setVoiceCustom(false);
+      setVoiceDraft("");
     },
   );
   function chooseVoice(value: string) {
     const botId = props.bot?.id;
     if (botId === undefined) return;
+    if (value === CUSTOM_VOICE) {
+      setVoiceCustom(true);
+      setVoiceDraft(voice());
+      return;
+    }
     const next = botVoiceValue(value === "" ? null : value);
     setBotVoiceChoice(botId, next === "" ? null : next);
     setVoice(next);
+    setVoiceCustom(false);
+    setVoiceDraft("");
+  }
+  function editCustomVoice(value: string) {
+    setVoiceDraft(value);
+    const botId = props.bot?.id;
+    if (botId === undefined) return;
+    const next = botVoiceValue(value);
+    if (next !== "") {
+      setBotVoiceChoice(botId, next);
+      setVoice(next);
+    } else if (value.trim() === "") {
+      setBotVoiceChoice(botId, null);
+      setVoice("");
+    }
   }
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
@@ -1685,14 +1711,32 @@ export default function BotPanel(props: BotPanelProps) {
                             size="sm"
                             inline
                             ariaLabel={t("bot.settings.voice")}
-                            value={voice()}
+                            value={voiceCustom() ? CUSTOM_VOICE : voice()}
                             onChange={(event) => chooseVoice(event.currentTarget.value)}
                           >
                             <option value="">{t("bot.settings.voice.default")}</option>
                             <For each={SPEECH_VOICES}>
                               {(option) => <option value={option}>{option}</option>}
                             </For>
+                            <Show when={voice() !== "" && !SPEECH_VOICES.includes(voice())}>
+                              <option value={voice()}>{voice()}</option>
+                            </Show>
+                            <option value={CUSTOM_VOICE}>{t("bot.settings.voice.custom")}</option>
                           </Select>
+                          <Show when={voiceCustom()}>
+                            <Input
+                              id="bot-voice-custom"
+                              name="bot_voice_custom"
+                              size="sm"
+                              value={voiceDraft()}
+                              maxlength={64}
+                              pattern={SPEECH_VOICE_ID_PATTERN}
+                              placeholder={t("bot.settings.voice.customPlaceholder")}
+                              ariaLabel={t("bot.settings.voice.custom")}
+                              onInput={(event) => editCustomVoice(event.currentTarget.value)}
+                              onChange={(event) => editCustomVoice(event.currentTarget.value)}
+                            />
+                          </Show>
                         </Show>
                       </div>
                     </div>
