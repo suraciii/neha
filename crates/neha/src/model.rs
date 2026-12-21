@@ -270,6 +270,8 @@ pub struct ModelFailure {
     pub context_too_large: bool,
     /// Whether the Run budget stopped the call before a Provider attempt.
     pub budget_exceeded: bool,
+    /// Whether a truncated reply had already begun streaming a tool call.
+    pub truncated_tool_call: bool,
 }
 
 /// The Model seam the loop calls.

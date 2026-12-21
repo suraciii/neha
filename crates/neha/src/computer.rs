@@ -139,6 +139,13 @@ pub enum Action {
         /// The content.
         content: String,
     },
+    /// Appends content to a file in the workspace, creating it if needed.
+    AppendFile {
+        /// The path, relative to the workspace or absolute inside it.
+        path: String,
+        /// The content to append.
+        content: String,
+    },
     /// Lists a directory in the workspace.
     ListFiles {
         /// The path, relative to the workspace or absolute inside it.
@@ -1558,20 +1565,31 @@ pub struct ProcessInfo {
 /// frame field it does not know; it refuses a workspace change while a
 /// version 24 or older Computer is paired or offline. A v24 daemon already
 /// ignores the optional fields, so the frames stay forward-compatible, but
-/// the Space still omits them for a peer that cannot honor them. A Space
-/// accepts versions 18 through 25 during a rolling upgrade.
-/// Version 26 adds the owner-editable Computer MCP configuration:
+/// the Space still omits them for a peer that cannot honor them.
+///
+/// Version 26 adds `WireAction::AppendFile` so `write_file(..., append: true)`
+/// appends atomically without overwriting existing bytes. A Space refuses
+/// `AppendFile` on a version 25 or older Computer instead of sending an
+/// unknown variant that would close the channel.
+///
+/// Version 27 adds the owner-editable Computer MCP configuration:
 /// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` read and replace the
 /// owner's local server table, answered by `DeviceFrame::McpConfig`, and
 /// `DeviceFrame::McpInventoryUpdated` pushes the refreshed inventory (names,
 /// state, and tool counts only) after the daemon hot-reloads it. The same
 /// version pre-reserves `HostFrame::RemoveEmptyBotDir`, a one-way notice that
 /// removes one empty Bot folder under the Computer's Workspace without
-/// recursion. A Space sends none of these frames to a version 25 or older
+/// recursion. A Space sends none of these frames to a version 26 or older
 /// Computer: that daemon closes its whole channel on an unknown frame, so the
 /// request is refused with an upgrade message instead. A Space accepts
-/// versions 18 through 26 during a rolling upgrade.
-pub const CHANNEL_VERSION: u32 = 26;
+/// versions 18 through 27 during a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 27;
+
+/// The channel version that first carries `WireAction::AppendFile`.
+///
+/// A Space sends none to a Computer that speaks an older version: that daemon
+/// would close its channel on the unknown action variant.
+pub const APPEND_FILE_VERSION: u32 = 26;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1691,18 +1709,18 @@ pub const COMPUTER_MCP_VERSION: u32 = 23;
 /// configuration.
 ///
 /// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` arrive in version
-/// 26, answered by `DeviceFrame::McpConfig`, and a successful save pushes
+/// 27, answered by `DeviceFrame::McpConfig`, and a successful save pushes
 /// `DeviceFrame::McpInventoryUpdated`. An older daemon would reject the
 /// unknown frames and close the channel, so the Space refuses the request with
 /// an upgrade message instead.
-pub const COMPUTER_MCP_CONFIG_VERSION: u32 = 26;
+pub const COMPUTER_MCP_CONFIG_VERSION: u32 = 27;
 /// The channel version that first carries `HostFrame::RemoveEmptyBotDir`.
 ///
 /// The notice asks a Computer to remove one empty Bot folder with a
 /// non-recursive `remove_dir` after the daemon's path fence accepts the folder
 /// name. An older daemon closes the channel on an unknown frame, so a Space
 /// sends it only to a Computer that speaks this version or newer.
-pub const REMOVE_EMPTY_BOT_DIR_VERSION: u32 = 26;
+pub const REMOVE_EMPTY_BOT_DIR_VERSION: u32 = 27;
 /// The most Computer MCP servers one machine may configure.
 pub const COMPUTER_MCP_MAX_SERVERS: usize = 32;
 /// The longest configured Computer MCP server name a machine can store.
@@ -1947,6 +1965,21 @@ pub fn horizontal_scroll_version_refusal(version: u32) -> Option<String> {
     }
     Some(format!(
         "this Computer speaks channel version {version}, which cannot scroll horizontally; update the Computer to channel version {HORIZONTAL_SCROLL_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot append to a file.
+///
+/// A daemon older than [`APPEND_FILE_VERSION`] cannot decode
+/// `WireAction::AppendFile` and would close its channel on receipt, so the
+/// Space refuses the action cleanly instead of serializing it.
+#[must_use]
+pub fn append_file_version_refusal(version: u32) -> Option<String> {
+    if version >= APPEND_FILE_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot append to files; update the Computer to channel version {APPEND_FILE_VERSION} and reconnect it, then try again"
     ))
 }
 

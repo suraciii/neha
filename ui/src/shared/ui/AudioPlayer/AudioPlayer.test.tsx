@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import { fileOf } from "@/test/fakeSpace";
 import AudioPlayer from "./AudioPlayer";
 
@@ -187,5 +188,79 @@ describe("AudioPlayer", () => {
     releaseNext?.({ ok: true });
     await waitFor(() => expect(next().disabled).toBe(false));
     expect(view.container.querySelector('[role="status"]')).toBeNull();
+  });
+});
+
+describe("AudioPlayer playback registration", () => {
+  it("registers each mounted player under its own token and pauses the matching instance", async () => {
+    const playback = createAudioPlaybackController();
+    const first = audioFile({ id: "f1", name: "same.mp3" });
+    const second = audioFile({ id: "f2", name: "same.mp3" });
+    const view = render(() => (
+      <>
+        <AudioPlayer id={first.id} file={first} chatId="h1" playback={playback} />
+        <AudioPlayer id={second.id} file={second} chatId="h1" playback={playback} />
+      </>
+    ));
+    await waitFor(() => expect(playback.instances()).toHaveLength(2));
+    const [left, right] = playback.instances();
+    expect(left!.token).not.toBe(right!.token);
+    expect(left!.conversation()).toBe("h1");
+    expect(left!.name()).toBe("same.mp3");
+    expect(left!.playing()).toBe(false);
+
+    const audios = Array.from(view.container.querySelectorAll<HTMLAudioElement>("audio"));
+    fireEvent.play(audios[0]!);
+    await waitFor(() => expect(left!.playing()).toBe(true));
+    expect(right!.playing()).toBe(false);
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    pause.mockClear();
+    left!.pause();
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(pause.mock.contexts[0]).toBe(audios[0]);
+    fireEvent.pause(audios[0]!);
+    await waitFor(() => expect(left!.playing()).toBe(false));
+  });
+
+  it("stops reporting playing on ended and error, and unregisters on unmount", async () => {
+    const playback = createAudioPlaybackController();
+    const [shown, setShown] = createSignal(audioFile());
+    const view = render(() => (
+      <AudioPlayer id={shown().id} file={shown()} chatId="h1" playback={playback} />
+    ));
+    await waitFor(() => expect(playback.instances()).toHaveLength(1));
+    const audio = element<HTMLAudioElement>(view.container, "audio");
+    fireEvent.play(audio);
+    await waitFor(() => expect(playback.instances()[0]!.playing()).toBe(true));
+    fireEvent.ended(audio);
+    await waitFor(() => expect(playback.instances()[0]!.playing()).toBe(false));
+    fireEvent.play(audio);
+    await waitFor(() => expect(playback.instances()[0]!.playing()).toBe(true));
+    fireEvent.error(audio);
+    await waitFor(() => expect(playback.instances()[0]!.playing()).toBe(false));
+    expect(view.container.querySelector(".audio-player")).toBeNull();
+
+    // Changing the File keeps the mounted player's token.
+    const token = playback.instances()[0]!.token;
+    const next = audioFile({ id: "f2", name: "next.mp3" });
+    flush(() => setShown(next));
+    await waitFor(() => expect(playback.instances()[0]!.name()).toBe("next.mp3"));
+    expect(playback.instances()[0]!.token).toBe(token);
+
+    view.unmount();
+    expect(playback.instances()).toHaveLength(0);
+  });
+
+  it("registers nothing without the single Chat registry", async () => {
+    const playback = createAudioPlaybackController();
+    const view = render(() => (
+      <>
+        <AudioPlayer id="f1" file={audioFile()} />
+        <AudioPlayer id="f2" file={audioFile({ id: "f2" })} />
+      </>
+    ));
+    await Promise.resolve();
+    expect(playback.instances()).toHaveLength(0);
+    view.unmount();
   });
 });

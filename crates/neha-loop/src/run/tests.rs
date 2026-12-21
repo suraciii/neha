@@ -2330,6 +2330,7 @@ async fn a_model_failure_becomes_a_failure_message() {
         },
         context_too_large: false,
         budget_exceeded: false,
+        truncated_tool_call: false,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -2360,6 +2361,7 @@ async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
         usage: Usage::default(),
         context_too_large: false,
         budget_exceeded: false,
+        truncated_tool_call: false,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -2391,6 +2393,155 @@ async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_truncated_tool_call_retries_in_run_with_chunking_guidance_and_recovers() {
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Usage {
+                uncached_input: 100,
+                output: 80,
+                ..Usage::default()
+            },
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+        }),
+        Ok(ModelReply {
+            content: Some("split and finished".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage {
+                uncached_input: 120,
+                output: 20,
+                ..Usage::default()
+            },
+            continuation: None,
+        }),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build slides")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded, "in-run recovery succeeded after truncation");
+    assert_eq!(text, "split and finished");
+    assert_eq!(usage.uncached_input, 220);
+    assert_eq!(usage.output, 100);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let retry_hint = requests[1]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .unwrap_or_default();
+    assert!(
+        retry_hint.contains("write_file(..., append: true)"),
+        "the recovery prompt guides chunked writing: {retry_hint}"
+    );
+}
+
+#[tokio::test]
+async fn two_consecutive_truncated_tool_calls_replace_the_hint_without_stacking_user_turns() {
+    let truncated = || {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Usage::default(),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+        })
+    };
+    let model = FakeModel::with(vec![
+        truncated(),
+        truncated(),
+        Ok(ModelReply {
+            content: Some("done on third try".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+            continuation: None,
+        }),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build slides")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "done on third try");
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, request) in requests.iter().enumerate() {
+            for pair in request.messages.windows(2) {
+                assert!(
+                    !(pair[0].role == Role::User && pair[1].role == Role::User),
+                    "request {index} must not contain consecutive User turns: {:?}",
+                    request.messages
+                );
+            }
+        }
+        let third_hint = requests[2]
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref())
+            .unwrap_or_default();
+        assert_eq!(
+            third_hint.matches("single-response output limit").count(),
+            1,
+            "a second retry replaces its recovery hint instead of duplicating it: {third_hint}"
+        );
+    }
+
+    // Without write_file in the tool table, the hint does not advertise it.
+    let toolless_model = FakeModel::with(vec![truncated(), reply("short answer")]);
+    let mut toolless_recorder = TestRecorder::default();
+    let (toolless_text, _, toolless_ok) = reply_outcome(
+        run(
+            &runtime,
+            &toolless_model,
+            &mut toolless_recorder,
+            RunRequest::new("system", vec![Message::user("summarize")], 100).with_tools(Vec::new()),
+        )
+        .await,
+    );
+    assert!(toolless_ok);
+    assert_eq!(toolless_text, "short answer");
+    let toolless_requests = toolless_model.requests.lock().unwrap();
+    let toolless_hint = toolless_requests[1]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .unwrap_or_default();
+    assert!(
+        !toolless_hint.contains("write_file"),
+        "a tool-less request should not suggest write_file: {toolless_hint}"
+    );
 }
 
 #[tokio::test]
@@ -2924,6 +3075,7 @@ fn too_large() -> Result<ModelReply, ModelFailure> {
         usage: Usage::default(),
         context_too_large: true,
         budget_exceeded: false,
+        truncated_tool_call: false,
     })
 }
 
@@ -3118,6 +3270,7 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
         usage: Usage::default(),
         context_too_large: false,
         budget_exceeded: false,
+        truncated_tool_call: false,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -3612,6 +3765,7 @@ async fn a_provider_error_that_is_not_context_length_does_not_compact() {
         usage: Usage::default(),
         context_too_large: false,
         budget_exceeded: false,
+        truncated_tool_call: false,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();

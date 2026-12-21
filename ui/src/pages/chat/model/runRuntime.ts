@@ -595,8 +595,11 @@ export function createRunRuntime(deps: RunDeps) {
     outcome: RunOutcome,
     usage: Usage | null = null,
   ) {
-    if (!chat) return;
     if (deps.isSubagentRun(run)) return;
+    if (!chat) {
+      forgetRunAttention(deps.setChatState, run);
+      return;
+    }
     const previous = deps.groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
     forgetRunAttention(deps.setChatState, run);

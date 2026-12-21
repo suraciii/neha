@@ -735,7 +735,7 @@ describe("Computer MCP section", () => {
         new ApiError(
           400,
           "invalid_argument",
-          "this Computer speaks channel version 25, which cannot read or change its Computer MCP servers; update the Computer to channel version 26 and reconnect it, then try again",
+          "this Computer speaks channel version 26, which cannot read or change its Computer MCP servers; update the Computer to channel version 27 and reconnect it, then try again",
         ),
       )
       .mockRejectedValueOnce(
@@ -752,7 +752,7 @@ describe("Computer MCP section", () => {
     fireEvent.click(view.getByRole("button", { name: "Add server" }));
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toContain(
-        "update the Computer to channel version 26",
+        "update the Computer to channel version 27",
       ),
     );
     expect(view.container.querySelector("form.computer-mcp__form")).toBeNull();

@@ -19,13 +19,13 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION,
-    CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION,
-    ComputerMcpServerConfig, HORIZONTAL_SCROLL_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION,
-    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult,
-    PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
-    REMOVE_EMPTY_BOT_DIR_VERSION, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
+    APP_OBSERVE_VERSION, APPEND_FILE_VERSION, AccessFrame, AppControlDriver, BROWSER_CDP_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
+    CONTROL_INPUT_VERSION, ComputerMcpServerConfig, HORIZONTAL_SCROLL_VERSION,
+    LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState,
+    McpToolInfo, McpToolResult, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
+    PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView,
+    ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
     SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
     WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
 };
@@ -1218,6 +1218,13 @@ pub enum WireAction {
         /// The content.
         content: String,
     },
+    /// Appends to a file, creating it if needed.
+    AppendFile {
+        /// The path, relative to the Bot's folder or absolute.
+        path: String,
+        /// The content to append.
+        content: String,
+    },
     /// Lists a directory.
     ListFiles {
         /// The path, relative to the Bot's folder or absolute.
@@ -1248,6 +1255,7 @@ impl From<Action> for WireAction {
             Action::Shell { command } => Self::Shell { command },
             Action::ReadFile { path } => Self::ReadFile { path },
             Action::WriteFile { path, content } => Self::WriteFile { path, content },
+            Action::AppendFile { path, content } => Self::AppendFile { path, content },
             Action::ListFiles { path } => Self::ListFiles { path },
             Action::Screen { command } => Self::Screen { command },
             Action::RunScript {
@@ -1269,6 +1277,7 @@ impl From<WireAction> for Action {
             WireAction::Shell { command } => Self::Shell { command },
             WireAction::ReadFile { path } => Self::ReadFile { path },
             WireAction::WriteFile { path, content } => Self::WriteFile { path, content },
+            WireAction::AppendFile { path, content } => Self::AppendFile { path, content },
             WireAction::ListFiles { path } => Self::ListFiles { path },
             WireAction::Screen { command } => Self::Screen { command },
             WireAction::RunScript {
@@ -1289,15 +1298,16 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        APP_OBSERVE_VERSION, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION,
-        CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION,
-        ControlEvent, DeviceFrame, HORIZONTAL_SCROLL_VERSION, HostFrame, LOCAL_NATIVE_VERSION,
-        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-        MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
-        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
-        ProcessReadView, ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION, SCREEN_GEOMETRY_VERSION,
-        SECRET_SCREEN_VERSION, SyncedProcessSession, WORKSPACE_MANAGEMENT_VERSION,
-        WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
+        APP_OBSERVE_VERSION, APPEND_FILE_VERSION, AppControlDriver, BROWSER_CDP_VERSION,
+        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
+        CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HORIZONTAL_SCROLL_VERSION, HostFrame,
+        LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
+        PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
+        PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION,
+        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
+        WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction,
+        WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1307,11 +1317,12 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_six_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 26);
+    fn the_channel_is_pinned_to_version_twenty_seven_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 27);
+        assert_eq!(APPEND_FILE_VERSION, 26);
         assert_eq!(WORKSPACE_MANAGEMENT_VERSION, 25);
-        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 26);
-        assert_eq!(REMOVE_EMPTY_BOT_DIR_VERSION, 26);
+        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 27);
+        assert_eq!(REMOVE_EMPTY_BOT_DIR_VERSION, 27);
         assert_eq!(COMPUTER_MCP_VERSION, 23);
         assert_eq!(BROWSER_CDP_VERSION, 24);
         assert_eq!(HORIZONTAL_SCROLL_VERSION, 24);
@@ -1347,6 +1358,7 @@ mod tests {
         const { assert!(BROWSER_CDP_VERSION <= CHANNEL_VERSION) };
         const { assert!(HORIZONTAL_SCROLL_VERSION <= CHANNEL_VERSION) };
         const { assert!(WORKSPACE_MANAGEMENT_VERSION <= CHANNEL_VERSION) };
+        const { assert!(APPEND_FILE_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -3006,6 +3018,10 @@ mod tests {
             Action::WriteFile {
                 path: "notes.txt".to_owned(),
                 content: "hello".to_owned(),
+            },
+            Action::AppendFile {
+                path: "notes.txt".to_owned(),
+                content: " world".to_owned(),
             },
             Action::ListFiles {
                 path: ".".to_owned(),

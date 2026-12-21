@@ -481,17 +481,22 @@ export function forgetRunAttention(
     }
     // A Group's bounded projection names no Run, so it cannot match here; a
     // full Card in a Group map can, and an answered one keeps its result.
+    // Cards hydrated from `approval_list` carry `decided: null` while still
+    // waiting, so `!= null` distinguishes real answers from waiting cards.
     for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
       const kept = cards.filter(
-        (card) => isAudienceApproval(card) || !ended.has(card.run) || card.decided !== undefined,
+        (card) => isAudienceApproval(card) || !ended.has(card.run) || card.decided != null,
       );
       if (kept.length === cards.length) continue;
       for (const card of cards) {
-        if (!isAudienceApproval(card) && ended.has(card.run) && card.decided === undefined) {
+        if (!isAudienceApproval(card) && ended.has(card.run) && card.decided == null) {
           approvals.add(card.approval);
         }
       }
       draft.groupApprovals[conversation] = kept;
+    }
+    for (const card of draft.approvals) {
+      if (ended.has(card.run) && card.decided == null) approvals.add(card.approval);
     }
     for (const id of approvals) delete draft.attention.approvals[id];
     for (const [id, question] of Object.entries(draft.questions)) {
@@ -504,7 +509,7 @@ export function forgetRunAttention(
     }
     for (const endedRun of ended) delete draft.attention.takeovers[endedRun];
     draft.approvals = draft.approvals.filter(
-      (card) => !ended.has(card.run) || card.decided !== undefined,
+      (card) => !ended.has(card.run) || card.decided != null,
     );
     draft.credentials = draft.credentials.filter(
       (card) => !ended.has(card.run) || isRequestAnswered(card),

@@ -6,6 +6,7 @@ import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
+import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
 import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setQuestionDraft, setThreadDraft } from "../model/store";
@@ -184,6 +185,11 @@ export default function ChatPage(props: ChatPageProps) {
   // unwind it on phones.
   const [collapsed, setCollapsed] = createSignal(!storedOverviewOpen());
   const [libraryBot, setLibraryBot] = createSignal<string | null>(null);
+  // The one Library locate request this page is waiting to hand the mounted
+  // Chat. It names its Chat; a switch clears it, so a late request can never
+  // act on the Conversation now on screen.
+  const [locate, setLocate] = createSignal<ChatLocateRequest | null>(null);
+  let locateSerial = 0;
   const wideDetail = () => paneLayout().viewport > 900;
   const detailOpen = () => (wideDetail() ? overview() || !collapsed() : overview());
   const sidebarBot = () => {
@@ -240,9 +246,9 @@ export default function ChatPage(props: ChatPageProps) {
       ?.focus({ preventScroll: true });
   }
 
-  function closeSidebar() {
+  function closeSidebarWith(restoreFocus: boolean) {
     if (wideDetail()) {
-      focusAfterClose = true;
+      focusAfterClose = restoreFocus;
       setCollapsed(true);
       storeOverviewOpen(false);
     }
@@ -250,6 +256,46 @@ export default function ChatPage(props: ChatPageProps) {
     pane.setPanelVisible(false);
     if (overview()) onCloseOverview();
   }
+
+  function closeSidebar() {
+    closeSidebarWith(true);
+  }
+
+  // The phone's overview (or a docked panel) closes through its existing
+  // mechanism: the overlay's own history step pops, or the panel folds, and
+  // no new step is pushed for the locate itself. Focus is not sent back to the
+  // Chat title here; the located row takes it once the Chat is uncovered.
+  function locateFromLibrary(origin: LibraryOrigin) {
+    const active = chat.activeChat;
+    if (!active || chat.activeGroup || active.id !== origin.chatId || active.bot_usable === false)
+      return;
+    locateSerial += 1;
+    const request: ChatLocateRequest =
+      origin.kind === "file"
+        ? {
+            request: locateSerial,
+            chatId: origin.chatId,
+            kind: "file",
+            messageId: origin.messageId,
+            fileId: origin.fileId,
+          }
+        : {
+            request: locateSerial,
+            chatId: origin.chatId,
+            kind: "page",
+            messageId: origin.messageId,
+            pageId: origin.pageId,
+          };
+    setLocate(request);
+    closeSidebarWith(false);
+  }
+
+  createEffect(
+    () => chat.activeChat?.id ?? null,
+    (id, previous) => {
+      if (previous !== undefined && previous !== id) setLocate(null);
+    },
+  );
 
   function toggleSidebar() {
     if (sidebarBot()) return closeSidebar();
@@ -667,6 +713,10 @@ export default function ChatPage(props: ChatPageProps) {
                 stopped={stopped()}
                 focus={paneFocus()}
                 focusMessage={paneMessage()}
+                locate={pane.id === chat.activeChat?.id ? locate() : null}
+                onLocateHandled={(request) => {
+                  setLocate((current) => (current?.request === request ? null : current));
+                }}
                 onFocused={() => {
                   if (retiring()) return;
                   setFocus(null);
@@ -816,6 +866,9 @@ export default function ChatPage(props: ChatPageProps) {
             onBot={(tab) => openBotPanel(bot(), tab)}
             onClose={closeSidebar}
             fullPage={fullDetail()}
+            chatId={chat.activeGroup ? null : (chat.activeChat?.id ?? null)}
+            messages={chat.messages}
+            onLocate={locateFromLibrary}
           >
             <ComputerPanel
               bot={bot()}

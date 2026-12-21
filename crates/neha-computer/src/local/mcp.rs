@@ -10,7 +10,7 @@
 //! `<computer_home>/mcp.json`.
 //!
 //! The configuration file is the owner's local authority. Only the owner can
-//! read or replace it over the owner-only channel (channel version 26): the
+//! read or replace it over the owner-only channel (channel version 27): the
 //! daemon on the machine validates the complete table, saves it atomically
 //! with owner-private permissions, and hot-reloads the servers. The Space
 //! never writes the file itself and never records its contents. Its schema is

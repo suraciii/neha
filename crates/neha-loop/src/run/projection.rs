@@ -334,8 +334,29 @@ const TOOL_RESULT_TAIL_CHARS: usize = 1_024;
 /// The marker an old tool result carries where its clipped middle was.
 const TOOL_RESULT_MIDDLE_PRUNED: &str = "\n\n[... tool result middle pruned ...]\n\n";
 
-/// Returns the indices of the tool results older than the newest kept ones.
+/// Returns the indices of the tool results older than the newest kept ones,
+/// always preserving the most recent `plan` tool result so the Model never
+/// loses sight of its own active checklist during a long Run.
 fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
+    let plan_call_ids: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .flat_map(|message| message.tool_calls.iter())
+        .filter(|call| call.name == neha::tool::PLAN)
+        .map(|call| call.id.as_str())
+        .collect();
+    let latest_plan_result = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            (message.role == Role::Tool
+                && message
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| plan_call_ids.contains(id)))
+            .then_some(index)
+        });
     let results: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -344,7 +365,11 @@ fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
         .collect();
     let removable = results.len().saturating_sub(KEPT_TOOL_RESULTS);
 
-    results[..removable].to_vec()
+    results[..removable]
+        .iter()
+        .copied()
+        .filter(|index| Some(*index) != latest_plan_result)
+        .collect()
 }
 
 /// Replaces one old tool result with the placeholder naming its call and the
@@ -1319,6 +1344,44 @@ mod tests {
             messages[2].content.as_deref(),
             Some("A".repeat(12_000).as_str()),
             "the raw Messages are never mutated"
+        );
+    }
+
+    #[test]
+    fn tool_pruning_keeps_the_most_recent_plan_result_raw() {
+        let tools = probe_tools();
+        let plan_text = "plan recorded: 1/3 done";
+        let messages = vec![
+            Message::system("system"),
+            Message::user("finish three items"),
+            Message::assistant_with_calls(
+                None,
+                vec![call(
+                    "call-plan",
+                    neha::tool::PLAN,
+                    json!({"entries": [{"title": "step 1", "state": "done"}]}),
+                )],
+            ),
+            Message::tool_result("call-plan", plan_text),
+            Message::tool_result("call-1", "A".repeat(12_000)),
+            Message::tool_result("call-2", "B".repeat(100)),
+            Message::tool_result("call-3", "C".repeat(100)),
+            Message::tool_result("call-4", "D".repeat(100)),
+        ];
+        let projection = project_for_request(&messages, &tools, None, 1_200, 100);
+        assert_eq!(
+            projection.messages[3].content.as_deref(),
+            Some(plan_text),
+            "the newest plan tool result stays visible even when older than KEPT_TOOL_RESULTS"
+        );
+        assert!(
+            projection.messages[4]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("tool result removed from context"),
+            "ordinary old tool results are still pruned: {:?}",
+            projection.messages[4].content
         );
     }
 }

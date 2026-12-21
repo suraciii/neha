@@ -340,6 +340,11 @@ pub fn a_write_can_be_verified(action: &neha_record::state::ActionView) -> bool 
         && action.server.is_none()
         && action.skill.is_none()
         && action.computer.is_none()
+        && action
+            .arguments
+            .get("append")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
 }
 
 /// Appends one completed step's assistant Message and tool results to a replay.

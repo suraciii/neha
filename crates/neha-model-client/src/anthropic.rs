@@ -484,19 +484,21 @@ fn anthropic_body<'a>(
         .messages
         .iter()
         .rposition(|message| message.role == ChatRole::Assistant);
+    // A tool round ends with `Tool` results, optionally followed by a trailing
+    // synthetic `User` note (such as a one-shot note or truncation retry hint)
+    // that merges into the same Anthropic `user` message alongside the
+    // `tool_result` blocks. In both shapes, Anthropic requires the assistant
+    // turn's signed thinking blocks (and matching budget) to stay intact or
+    // extended thinking to be omitted.
     let needs_native_turn = native_assistant.is_some_and(|index| {
         index + 1 < request.messages.len()
+            && request.messages[index + 1].role == ChatRole::Tool
             && request.messages[index + 1..]
                 .iter()
-                .all(|message| message.role == ChatRole::Tool)
+                .all(|message| matches!(message.role, ChatRole::Tool | ChatRole::User))
     });
     let mut native_blocks = native_assistant
-        .filter(|index| {
-            *index + 1 < request.messages.len()
-                && request.messages[*index + 1..]
-                    .iter()
-                    .all(|message| message.role == ChatRole::Tool)
-        })
+        .filter(|_| needs_native_turn)
         .and_then(|_| anthropic_continuation(request));
     // Anthropic requires a tool round to keep the thinking configuration it
     // started with. If the native turn is missing, or carries no signed
@@ -547,15 +549,24 @@ fn anthropic_body<'a>(
                     content.push(serde_json::json!({"type": "text", "text": text}));
                 }
                 content.extend(message.images.iter().map(anthropic_image_block));
-                // Anthropic refuses an empty content array; a User turn with
-                // neither text nor pictures keeps its old empty text block.
-                if content.is_empty() {
-                    content.push(serde_json::json!({"type": "text", "text": ""}));
+                // Anthropic refuses an empty content array and forbids
+                // consecutive `user` messages (including a user note right
+                // after flushed `tool_result` blocks). Merge into the prior
+                // `user` turn's content array whenever one already sits at
+                // the tail.
+                if let Some(last) = messages.last_mut().filter(|entry| entry["role"] == "user")
+                    && let Some(existing) = last["content"].as_array_mut()
+                {
+                    existing.extend(content);
+                } else {
+                    if content.is_empty() {
+                        content.push(serde_json::json!({"type": "text", "text": ""}));
+                    }
+                    messages.push(serde_json::json!({
+                        "role": "user",
+                        "content": content,
+                    }));
                 }
-                messages.push(serde_json::json!({
-                    "role": "user",
-                    "content": content,
-                }));
             }
             ChatRole::Assistant => {
                 flush_tool_results(&mut messages, &mut tool_results);
@@ -918,10 +929,12 @@ async fn read_anthropic_stream(
                     .filter(|block| block.kind == "text")
                     .map(|block| block.text.as_str())
                     .collect();
+                let truncated_tool_call = blocks.values().any(|block| block.kind == "tool_use");
                 return Err(ModelError::Truncated {
                     usage,
                     reported_cost_micro_usd,
                     partial_text: super::partial_text(text),
+                    truncated_tool_call,
                 });
             }
             "refusal" => {

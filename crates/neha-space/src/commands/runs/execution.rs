@@ -755,12 +755,15 @@ pub(crate) async fn finish_run(
 
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
-    let (history_snapshot, history) = {
+    let (history_snapshot, mut history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
         let history =
             build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_evidence);
         (snapshot, history)
     };
+    let interrupted_handoff =
+        neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot).await;
+    neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let deployment_oauth_clients =
@@ -833,7 +836,7 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
-    let (history, history_cursors) = compact_history(
+    let (mut history, history_cursors) = compact_history(
         store,
         state,
         &log,
@@ -845,6 +848,7 @@ pub(crate) async fn finish_run(
         &history_snapshot,
     )
     .await;
+    neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
     Box::pin(finish_run_with(

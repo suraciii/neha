@@ -1667,6 +1667,77 @@
     overflow-wrap: anywhere;
   }
 
+  /* The single Chat's one reading entry above the composer: either the way
+     back to the earlier place, or the way to the latest Messages. The two
+     share this one row and never stack as competing actions. */
+
+  .chat__returns {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+    padding-top: var(--sp-1);
+  }
+
+  .chat__return {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--h-ctl-md);
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__return:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__returns-note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* Locating a Library item marks its row briefly: a quiet wash that leaves
+     the layout and text selection untouched. The class leaves after a short
+     moment and the wash fades through the shared motion token. */
+  .chat-located {
+    border-radius: var(--r-sm);
+    background-color: var(--accent-soft);
+    transition: background-color var(--dur-base) var(--ease-soft);
+  }
+
+  /* The top bar's one pause control for audio playing out of the stream's
+     view. It sits in the header's existing tool row and never adds a second
+     floating player. */
+  .chat__audio-pause {
+    flex: none;
+  }
+
+  @media (max-width: 560px) {
+    .chat__audio-pause {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+  }
+
   /* ------------------------------------------------------------ composer --- */
 
   /* The composer is the reference's single-line pill: attach on the left, the
@@ -1900,6 +1971,39 @@
     align-items: baseline;
     gap: var(--gap-cluster);
     margin: 0 var(--gap-detail) var(--gap-cluster);
+  }
+
+  /* Clear monochrome notice when images are attached to a text-only Model. */
+  .composer__image-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__image-warning-text {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__image-warning-text .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-2);
   }
 
   /* A known upload failure stays beside the draft and its Files, with the

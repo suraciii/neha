@@ -41,6 +41,7 @@ import type {
   ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
 import type { GroupMembersRequest } from "../../model/groupView";
+import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { DigestCardView } from "../../model/surface";
 import type { GroupAction } from "../GroupActionDialog";
 
@@ -177,6 +178,11 @@ export interface ChatViewProps {
   mobile?: boolean;
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: string | null;
+  // A Library row's origin to locate in this Chat, with the request identity
+  // the page and view compare against the Conversation on screen.
+  locate?: ChatLocateRequest | null;
+  // The request was received (or refused as stale); the page may forget it.
+  onLocateHandled?: (request: number) => void;
   onFocused: () => void;
   // The Primary Bot's one digest card, when one is showing for this Chat,
   // carrying the shared action projection the roster and sheet also read. A

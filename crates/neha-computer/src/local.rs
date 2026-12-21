@@ -1224,7 +1224,8 @@ impl ComputerRuntime for LocalRuntime {
             match action {
                 Action::Shell { command } => self.shell(&command).await,
                 Action::ReadFile { path } => self.read_file(&path),
-                Action::WriteFile { path, content } => self.write_file(&path, &content),
+                Action::WriteFile { path, content } => self.write_file(&path, &content, false),
+                Action::AppendFile { path, content } => self.write_file(&path, &content, true),
                 Action::ListFiles { path } => self.list_files(&path),
                 // A desktop is the Computer daemon's, not a runtime's: a
                 // runtime that reaches here has no screen to act on.

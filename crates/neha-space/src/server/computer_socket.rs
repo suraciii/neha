@@ -1,6 +1,6 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 26. Every accepted
+//! A Space accepts Worker channel versions 18 through 27. Every accepted
 //! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
@@ -642,6 +642,20 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
 /// is the version 20 Worker's own default and connects normally.
 fn version_accepts_recorded_geometry(version: u32, geometry: Option<ScreenGeometry>) -> bool {
     version >= SCREEN_GEOMETRY_VERSION || geometry != Some(ScreenGeometry::Hd)
+}
+
+/// Refuses `WireAction::AppendFile` to an older Computer that would close its
+/// channel on the unknown variant.
+fn guard_append_file_for_version(frame: &HostFrame, version: u32) -> Option<(u64, String)> {
+    let HostFrame::Action {
+        id,
+        action: neha_computer::channel::WireAction::AppendFile { .. },
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    crate::remote::append_file_version_refusal(version).map(|reason| (*id, reason))
 }
 
 /// Refuses Hosted browser commands and horizontal screen scrolls to an older
@@ -1451,6 +1465,13 @@ async fn handle_computer_socket(
                                 crate::remote::secret_screen_version_refusal(version)
                         {
                             link.deliver(*id, crate::computer_link::Answer::Failed(reason));
+                            continue;
+                        }
+                        // Final wire-boundary guard: never serialize
+                        // `WireAction::AppendFile` onto a `< APPEND_FILE_VERSION`
+                        // channel that cannot decode it.
+                        if let Some((id, reason)) = guard_append_file_for_version(&frame, version) {
+                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
                             continue;
                         }
                         // Final wire-boundary guard: never serialize the Hosted
@@ -2456,12 +2477,12 @@ mod tests {
 mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
-        guard_browser_screen_for_version, guard_control_frame_for_version,
-        guard_process_frame_for_version, guard_write_frame_for_version, mcp_frame_reaches,
-        permission_request_reaches, process_frame_reaches, remove_empty_bot_dir_reaches,
-        screen_declaration, screen_geometry_reaches, serialize_host_frame,
-        strip_unsupported_secret_files, supported_channel_version,
-        version_accepts_recorded_geometry,
+        guard_append_file_for_version, guard_browser_screen_for_version,
+        guard_control_frame_for_version, guard_process_frame_for_version,
+        guard_write_frame_for_version, mcp_frame_reaches, permission_request_reaches,
+        process_frame_reaches, remove_empty_bot_dir_reaches, screen_declaration,
+        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
+        supported_channel_version, version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
@@ -2755,8 +2776,8 @@ mod version_tests {
             arguments: serde_json::json!({}),
         };
         assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 26);
-        assert_eq!(CHANNEL_VERSION, 26);
+        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 27);
+        assert_eq!(CHANNEL_VERSION, 27);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2770,7 +2791,7 @@ mod version_tests {
         assert!(supported_channel_version(COMPUTER_MCP_VERSION));
         assert!(!supported_channel_version(CHANNEL_VERSION + 1));
 
-        // The v26 configuration frames reach no v25 Computer: that daemon
+        // The v27 configuration frames reach no v26 Computer: that daemon
         // would close its channel on the unknown frame.
         let get = HostFrame::McpConfigGet { id: 4 };
         let set = HostFrame::McpConfigSet {
@@ -2785,7 +2806,7 @@ mod version_tests {
     }
 
     #[test]
-    fn a_remove_empty_bot_dir_notice_reaches_only_version_26_and_newer() {
+    fn a_remove_empty_bot_dir_notice_reaches_only_version_27_and_newer() {
         let remove = HostFrame::RemoveEmptyBotDir {
             workspace_dir: "bot-1".to_owned(),
         };
@@ -3008,9 +3029,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v26() {
+    fn the_supported_channel_window_includes_v18_through_v27() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 26);
+        assert_eq!(CHANNEL_VERSION, 27);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
@@ -3204,5 +3225,20 @@ mod version_tests {
             },
         });
         assert!(guard_browser_screen_for_version(&vertical, old).is_none());
+
+        let old_append = neha_computer::channel::APPEND_FILE_VERSION - 1;
+        let append = action(WireAction::AppendFile {
+            path: "notes.txt".to_owned(),
+            content: "more".to_owned(),
+        });
+        let refused = guard_append_file_for_version(&append, old_append)
+            .expect("an old daemon cannot receive AppendFile");
+        assert_eq!(refused.0, 41);
+        assert!(
+            refused.1.contains(&format!("channel version {old_append}")),
+            "{}",
+            refused.1
+        );
+        assert!(guard_append_file_for_version(&append, CHANNEL_VERSION).is_none());
     }
 }

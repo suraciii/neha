@@ -59,6 +59,8 @@ node .agents/skills/verify-neha/control-neha.mjs smoke --state "$STATE" --eviden
 
 `control-neha.mjs` refuses any `--state`, `--home`, or `--evidence-dir` path inside the repository. Record the exact mode, checked URLs/commands, and observed artifact paths in your report.
 
+When a PR meets the PR Artifacts rule in [AGENTS.md](../../../AGENTS.md#verification) and `gh pr-artifact` is available and authorized, publish the verification summary and any captured screenshots from `$EVIDENCE` (using the `gh-pr-artifact` skill when installed).
+
 ## Cleanup
 
 Stop only the PIDs recorded in `--state` and delete the disposable `NEHA_HOME` and state file. `teardown` never deletes `--evidence-dir` and never calls `pkill`/`killall`:

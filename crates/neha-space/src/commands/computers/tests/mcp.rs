@@ -266,7 +266,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() 
         .expect("an offline Computer cannot answer");
     assert!(error.message().contains("offline"), "{}", error.message());
 
-    // A version 25 daemon cannot read the v26 frames; no frame is sent.
+    // A version 26 daemon cannot read the v27 frames; no frame is sent.
     let links = ComputerLinks::new();
     let (_link, mut outgoing) = connect_test_link(
         &links,

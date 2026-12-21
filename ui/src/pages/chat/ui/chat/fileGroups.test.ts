@@ -19,6 +19,8 @@ import {
   groupDocumentMessages,
   isPureDocumentMessage,
   locateDocumentRow,
+  locatePageCard,
+  messagePaperTarget,
   revealDocumentFile,
 } from "./fileGroups";
 
@@ -609,5 +611,54 @@ describe("locating a folded row", () => {
     expect(controller.isAutoExpanded("doc:c1:m1:f1")).toBe(true);
     expect(controller.isOpen("doc:c1:m1:f1", true)).toBe(true);
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("opens a folded image group through its own key with the same controller", async () => {
+    document.body.innerHTML = `
+      <article data-message="m1">
+        <div class="message-images" data-enhanced="true" data-layout="two"
+          data-open="false" data-fold-key="img:c1:m1:i1" data-foldable="true">
+          <button class="message-image" data-file="i1" data-source-message="m1">i1</button>
+          <button class="message-image" data-file="i2" data-source-message="m1">i2</button>
+        </div>
+      </article>
+    `;
+    const controller = createFoldController();
+    const located = revealDocumentFile({
+      root: document,
+      messageId: "m1",
+      fileId: "i2",
+      controller,
+    });
+    expect(located.row?.dataset.file).toBe("i2");
+    expect(located.groupKey).toBe("img:c1:m1:i1");
+    expect(located.foldable).toBe(true);
+    expect(located.autoExpanded).toBe(true);
+    await located.ready;
+    expect(controller.isAutoExpanded("img:c1:m1:i1")).toBe(true);
+    expect(controller.isOpen("img:c1:m1:i1", true)).toBe(true);
+  });
+
+  it("finds the real row of an empty continuation Message and its Page Card", () => {
+    document.body.innerHTML = `
+      <article data-message="m1">
+        <div class="chat__body">
+          <div class="message-docs" data-doc-group="doc:c1:m1:f1" data-foldable="true">
+            <div class="message-docs__row" data-file="f3" data-source-message="m2"><button>f3</button></div>
+          </div>
+        </div>
+      </article>
+      <article data-message="m2"><div class="chat__body"></div></article>
+      <article data-message="m3">
+        <div class="chat__body">
+          <button class="page-card" data-page="pg1">Lesson</button>
+        </div>
+      </article>
+    `;
+    expect(messagePaperTarget(document, "m1")?.matches("article")).toBe(true);
+    const continuation = messagePaperTarget(document, "m2");
+    expect(continuation?.dataset.file).toBe("f3");
+    expect(continuation?.dataset.sourceMessage).toBe("m2");
+    expect(locatePageCard(document, "m3", "pg1")?.dataset.page).toBe("pg1");
   });
 });
