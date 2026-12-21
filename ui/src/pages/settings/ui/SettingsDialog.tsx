@@ -12,6 +12,8 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -340,6 +342,13 @@ export interface SettingsDialogActions {
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   /** From createSettings().setComputerWorkspace. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  /** From createSettings().getComputerMcpConfig. */
+  onGetMcpConfig: (computer: Computer) => Promise<ComputerMcpConfigResult>;
+  /** From createSettings().setComputerMcpConfig. */
+  onSetMcpConfig: (
+    computer: Computer,
+    servers: ComputerMcpServerConfig[],
+  ) => Promise<ComputerMcpConfigResult>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** From createSettings().requestComputerPermission; absent in older fixtures. */
@@ -1241,6 +1250,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onReset={props.actions.onReset}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onSetWorkspace={props.actions.onSetWorkspace}
+              onGetMcpConfig={props.actions.onGetMcpConfig}
+              onSetMcpConfig={props.actions.onSetMcpConfig}
               onSetScreenGeometry={props.actions.onSetScreenGeometry}
               onRequestPermission={props.actions.onRequestPermission}
               onRunningProcesses={props.actions.onRunningProcesses}

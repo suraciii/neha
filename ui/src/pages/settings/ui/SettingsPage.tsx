@@ -197,6 +197,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     onReset: settings.resetComputer,
     onSetExecutionPolicy: settings.setComputerExecutionPolicy,
     onSetWorkspace: settings.setComputerWorkspace,
+    onGetMcpConfig: settings.getComputerMcpConfig,
+    onSetMcpConfig: settings.setComputerMcpConfig,
     onRequestPermission: settings.requestComputerPermission,
     onSetScreenGeometry: settings.setComputerScreenGeometry,
     // The stop and reset confirmations name the background processes that end

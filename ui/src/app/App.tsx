@@ -71,6 +71,7 @@ import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
   clearComputerAddRequest,
+  clearComputerDetailRequest,
   emptySettingsState,
   mergeEntries,
   SettingsPage,
@@ -310,6 +311,7 @@ export default function App() {
       if (previous === true && !open) {
         clearPendingPluginFocus();
         clearComputerAddRequest();
+        clearComputerDetailRequest();
       }
     },
   );
@@ -655,6 +657,7 @@ export default function App() {
       clearBoardFocus();
       clearPendingPluginFocus();
       clearComputerAddRequest();
+      clearComputerDetailRequest();
       taskCard.reset();
       route.reset();
     },
@@ -807,6 +810,7 @@ export default function App() {
     openPersonalModelsSettings,
     openApprovalsSettings,
     openComputerPairing,
+    openComputerSettings,
     openDeviceSessions,
     openDeviceEntry,
     signOutEverywhere,
@@ -1142,6 +1146,7 @@ export default function App() {
   onSettled(() => () => {
     clearPendingPluginFocus();
     clearComputerAddRequest();
+    clearComputerDetailRequest();
   });
 
   onCleanup(() => {
@@ -1678,6 +1683,7 @@ export default function App() {
                                   }}
                                   onOpenModelsSettings={openModelsSettings}
                                   onOpenPersonalModelsSettings={openPersonalModelsSettings}
+                                  onOpenComputerSettings={openComputerSettings}
                                   settingsOpen={settingsOpen()}
                                   onRequestDelete={() => {
                                     const bot = chatState.pageBot;

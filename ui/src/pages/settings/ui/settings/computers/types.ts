@@ -4,6 +4,8 @@ import type {
   Account,
   Bot,
   Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -109,6 +111,13 @@ export interface ComputersSectionProps extends SectionProps {
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   /** Writes a Local Computer's working directory for its Bots. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  /** Reads a Computer's complete owner-only local MCP server table. */
+  onGetMcpConfig: (computer: Computer) => Promise<ComputerMcpConfigResult>;
+  /** Replaces a Computer's local MCP server table and hot-reloads it. */
+  onSetMcpConfig: (
+    computer: Computer,
+    servers: ComputerMcpServerConfig[],
+  ) => Promise<ComputerMcpConfigResult>;
   /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** Requests the native permission guide or settings pane on a Local Computer. */

@@ -222,6 +222,8 @@ function defaults(): Props {
       onReset: async () => true,
       onSetExecutionPolicy: async () => true,
       onSetWorkspace: async () => ({ ok: true }),
+      onGetMcpConfig: async () => ({ servers: [] }),
+      onSetMcpConfig: async () => ({ servers: [] }),
       onSetScreenGeometry: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},

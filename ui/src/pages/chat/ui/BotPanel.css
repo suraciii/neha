@@ -583,6 +583,71 @@
     font-size: var(--text-sm);
   }
 
+  /* The Bot's Computer-local MCP servers sit beside the Space's plugins, one
+     quiet group: names, state, and tool count, with a way into that machine's
+     settings. No row stands here when the machine configured none. */
+
+  .bot-tools-computer {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .bot-tools-computer__list {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bot-tools-computer__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-tools-computer__name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-tools-computer__state {
+    color: var(--ink-3);
+  }
+
+  .bot-tools-computer__state.is-running {
+    color: var(--success);
+  }
+
+  .bot-tools-computer__state.is-failed {
+    color: var(--danger);
+  }
+
+  .bot-tools-computer__tools {
+    margin-inline-start: auto;
+    color: var(--ink-3);
+  }
+
+  .bot-tools-computer__error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-tools-computer__open {
+    justify-self: start;
+  }
+
   .bot-section__foot {
     display: flex;
     justify-content: flex-end;

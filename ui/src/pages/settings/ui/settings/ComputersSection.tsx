@@ -8,7 +8,12 @@ import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
-import { computerAddRequest, consumeComputerAdd } from "../../model/route";
+import {
+  computerAddRequest,
+  computerDetailRequest,
+  consumeComputerAdd,
+  consumeComputerDetail,
+} from "../../model/route";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import ComputerAddView from "./computers/ComputerAddView";
 import ComputerDetailView from "./computers/ComputerDetailView";
@@ -176,13 +181,18 @@ export default function ComputersSection(props: ComputersSectionProps) {
     setArmedSshDelete(null);
   }
 
-  function openDetail(computer: Computer) {
+  function openDetailById(id: string) {
     disarmComputerActions();
-    setSelectedComputer(computer.id);
+    setPendingDetail(null);
+    setSelectedComputer(id);
     setRenaming(null);
     queueMicrotask(() => {
       if (detailName?.isConnected) detailName.focus();
     });
+  }
+
+  function openDetail(computer: Computer) {
+    openDetailById(computer.id);
   }
 
   function closeDetail() {
@@ -347,6 +357,27 @@ export default function ComputersSection(props: ComputersSectionProps) {
     },
   );
 
+  // A navigation target asked for one Computer's detail page. The request is
+  // consumed the moment this section shows it, so closing the page or leaving
+  // Settings never reopens it; a list still landing holds it like a new pairing.
+  createEffect(
+    () => {
+      if (!props.shown) return null;
+      const request = computerDetailRequest();
+      if (request === null) return null;
+      return {
+        request,
+        computer: managed().find((known) => known.id === request.computer)?.id ?? null,
+      };
+    },
+    (pending) => {
+      if (pending === null) return;
+      if (!consumeComputerDetail(pending.request.request)) return;
+      if (pending.computer !== null) showComputer(pending.computer);
+      else setPendingDetail(pending.request.computer);
+    },
+  );
+
   function leaveAdd() {
     editReturnTo = null;
     setPendingDetail(null);
@@ -356,16 +387,19 @@ export default function ComputersSection(props: ComputersSectionProps) {
     focusAddTrigger();
   }
 
-  // A paired Computer opens its detail page rather than dropping back to a
-  // grey row. The add page closes first so the detail page owns the pane.
-  function revealComputer(id: string): boolean {
-    const computer = managed().find((known) => known.id === id);
-    if (!computer) return false;
+  // A paired or requested Computer opens its detail page rather than dropping
+  // back to a grey row. The add page closes first so the detail page owns the pane.
+  function showComputer(id: string) {
     editReturnTo = null;
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
-    openDetail(computer);
+    openDetailById(id);
+  }
+
+  function revealComputer(id: string): boolean {
+    if (!managed().some((known) => known.id === id)) return false;
+    showComputer(id);
     return true;
   }
 
@@ -375,11 +409,12 @@ export default function ComputersSection(props: ComputersSectionProps) {
     () => {
       const id = pendingDetail();
       if (id === null) return null;
-      return managed().some((known) => known.id === id) ? id : null;
+      return managed().find((known) => known.id === id)?.id ?? null;
     },
     (id) => {
       if (id === null) return;
-      if (revealComputer(id)) setPendingDetail(null);
+      showComputer(id);
+      setPendingDetail(null);
     },
   );
 
