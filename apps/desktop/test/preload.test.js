@@ -11,6 +11,7 @@ function load(kind, protocol = "https:", platform = "darwin", options = {}) {
   const calls = [];
   const listeners = new Map();
   const removed = [];
+  const argv = Array.isArray(options.argv) ? options.argv : [`--neha-${kind}`];
   vm.runInNewContext(source, {
     require: () => ({
       contextBridge: {
@@ -29,7 +30,7 @@ function load(kind, protocol = "https:", platform = "darwin", options = {}) {
       },
       webUtils: options.webUtils,
     }),
-    process: { argv: [`--neha-${kind}`], platform },
+    process: { argv, platform },
     window: { location: { protocol } },
   });
   return { exposed, calls, listeners, removed };
@@ -94,6 +95,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "getPreferences",
     "getSpaceLabel",
     "hostedRoot",
+    "isLocalSpace",
     "localComputerId",
     "localComputerStatus",
     "notify",
@@ -117,6 +119,18 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "setTimeZone",
     "spaceOpenRemoteAccess",
   ]);
+  assert.equal(space.nehaDesktop.isLocalSpace, false);
+
+  const localSpace = load("space", "http:", "darwin", {
+    argv: ["--neha-space", "--neha-local-space"],
+  }).exposed;
+  assert.deepEqual(Object.keys(localSpace).sort(), ["nehaDesktop"]);
+  assert.equal(localSpace.nehaDesktop.isLocalSpace, true);
+  assert.equal(trusted.nehaDesktop.isLocalSpace, undefined);
+  assert.deepEqual(
+    load("root", "https:", "darwin", { argv: ["--neha-root", "--neha-local-space"] }).exposed,
+    {},
+  );
 });
 
 test("a Space page can open its root but never receives the Space list", async () => {

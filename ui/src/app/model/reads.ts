@@ -8,7 +8,14 @@ import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consol
 import type { ChatState } from "@/pages/chat";
 import type { SettingsState, SharedSettingsReads } from "@/pages/settings";
 import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/account";
-import type { Commands, Computer, DeploymentConfig, HostMe, User } from "@/shared/api";
+import type {
+  Commands,
+  Computer,
+  DeploymentConfig,
+  HostMe,
+  SpaceSettings,
+  User,
+} from "@/shared/api";
 import { api, consoleUrl, isLocalDeployment, isSoloLocal, resolveDeployment } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { computerDisplayName } from "@/shared/lib/computers";
@@ -95,6 +102,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     try {
       const space = await commands.command("space_settings");
       if (read !== hostedSpaceRead) return;
+      acceptSpaceSettings(space);
       setHostedSpace({
         name: space.space_name ?? null,
         yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
@@ -198,11 +206,22 @@ export function createAppReads(inputs: AppReadsInputs) {
   // keep the full surfaces. The People read refreshes on member events, so the
   // posture moves live; until the first read lands, the workspace roster count
   // keeps the opening frame stable.
+  // The Space's authoritative `solo_local` flag from `space_settings`. While
+  // undefined (cold frame 1 before boot settles, or an N-1 Space that predates
+  // the field), fall back to the local deployment + member count rule.
+  const [serverSoloLocal, setServerSoloLocal] = createSignal<boolean | undefined>(undefined);
+  function acceptSpaceSettings(space: Pick<SpaceSettings, "solo_local">): void {
+    if (typeof space.solo_local === "boolean") setServerSoloLocal(space.solo_local);
+  }
   const memberCount = () =>
     settingsState.usersStatus === "ready"
       ? settingsState.users.length
       : Math.max(chatState.users.length, settingsState.users.length);
-  const soloLocal = () => isSoloLocal(deployment(), memberCount());
+  const soloLocal = () => {
+    const authoritative = serverSoloLocal();
+    if (authoritative !== undefined) return authoritative;
+    return isSoloLocal(deployment(), memberCount());
+  };
   // Signing out a no-password, no-passkey personal Local Space in the Desktop
   // app would leave no way back in; an external browser tab can still sign out
   // because the Desktop app reopens it.
@@ -250,6 +269,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     invalidateSharedSettingsReads();
     setHostedSpace(null);
     setHostIdentity(null);
+    setServerSoloLocal(undefined);
   }
 
   function resetHostedInvitationCount() {
@@ -336,6 +356,7 @@ export function createAppReads(inputs: AppReadsInputs) {
       const space = await commands.command("space_settings");
       const resolved = await resolveDeployment(space);
       if (read !== policiesSyncRead) return false;
+      acceptSpaceSettings(space);
       updateSettings({
         deployment: resolved,
         standingWorkPaused: space.standing_work_paused,
@@ -422,10 +443,15 @@ export function createAppReads(inputs: AppReadsInputs) {
       await Promise.resolve();
       if (read !== peopleSyncRead) return;
     }
-    // Each companion read owns its status; a refused Users list does not
-    // suppress their independent refreshes or Retry states.
+    // Refresh Space policies before invitations so `syncInvitations()` observes
+    // the updated server `solo_local` posture. Each companion read owns its
+    // status; a refused Users list does not suppress their independent
+    // refreshes or Retry states.
+    if (readPolicies && !readDeployment) {
+      await syncSpacePolicies();
+      if (read !== peopleSyncRead) return;
+    }
     await Promise.all([
-      readPolicies && !readDeployment ? syncSpacePolicies() : Promise.resolve(),
       readPolicies ? syncDesktopCapability() : Promise.resolve(),
       untrack(() => shellState.account?.is_admin === true) ? syncInvitations() : Promise.resolve(),
     ]);
@@ -436,6 +462,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     try {
       const space = await commands.command("space_settings");
       if (read !== defaultThinkingSyncRead) return;
+      acceptSpaceSettings(space);
       updateSettings({ defaultThinking: space.default_thinking ?? null });
     } catch {
       if (read === defaultThinkingSyncRead) updateSettings({ defaultThinking: null });
@@ -509,6 +536,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     lockedOutIfSignedOut,
     readHostIdentity,
     acceptHostIdentity,
+    acceptSpaceSettings,
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,

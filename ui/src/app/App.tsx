@@ -173,6 +173,7 @@ export default function App() {
     lockedOutIfSignedOut,
     readHostIdentity,
     acceptHostIdentity,
+    acceptSpaceSettings,
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,
@@ -502,6 +503,7 @@ export default function App() {
   recordFeed = createRecordFeed({
     ...chatRuntime.recordHooks,
     updateFlags: updateShell,
+    onSpaceSettings: acceptSpaceSettings,
     openBoard: (boardId, thread, message) => {
       openBoard(boardId, {
         focus: thread

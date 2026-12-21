@@ -735,6 +735,14 @@ function createWindows({ ctx, electron, lib }) {
     kind = url.startsWith(ctx.UI_SCHEME) ? "trusted" : "space",
     knownRoot = null,
   ) {
+    const additionalArguments =
+      kind === "trusted"
+        ? []
+        : kind === "space" &&
+            typeof selection.LOCAL_KEY === "string" &&
+            entry?.key === selection.LOCAL_KEY
+          ? ["--neha-space", "--neha-local-space"]
+          : [`--neha-${kind}`];
     const view = new WebContentsView({
       webPreferences: {
         session: session.defaultSession,
@@ -742,7 +750,7 @@ function createWindows({ ctx, electron, lib }) {
         sandbox: true,
         nodeIntegration: false,
         preload: path.join(__dirname, "preload.js"),
-        additionalArguments: kind === "trusted" ? [] : [`--neha-${kind}`],
+        additionalArguments,
       },
     });
     const contents = view.webContents;

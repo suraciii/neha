@@ -91,6 +91,9 @@ export function renderApp(
   const fake = new FakeCommands() as unknown as Commands;
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
   const hosted = space.hosted;
+  const deploymentMode =
+    options.deployment?.deployment_mode ?? options.bootstrap?.deployment_mode ?? "standalone";
+  space.deploymentMode = deploymentMode;
   const subdomain = hosted && space.yourSpacesUrl !== location.origin;
   const rootOrigin = subdomain
     ? (space.yourSpacesUrl ?? "https://neha.test")

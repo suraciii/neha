@@ -3947,7 +3947,11 @@ space_name: string | null,
 /**
  * The deployment's Space identifier, when the client already knows it.
  */
-space_id?: string | null, };
+space_id?: string | null,
+/**
+ * Whether this is a Local Space with at most one Member.
+ */
+solo_local?: boolean, };
 
 /**
  * The Space settings an update changed.

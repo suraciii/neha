@@ -172,6 +172,7 @@ function makeWindows({
     path,
     process: { platform, env: {} },
     selection: {
+      LOCAL_KEY: selection.LOCAL_KEY,
       originKey: (value) => {
         try {
           return new URL(String(value)).origin;
@@ -1042,4 +1043,25 @@ test("retrying a failed root keeps the error page until the page commits", async
   assert.equal(windows.activeView(), ctx.rootView);
   assert.equal(ctx.mainWindow.children.includes(ctx.rootView), true);
   assert.equal(ctx.mainWindow.children.includes(ctx.errorView), false);
+});
+
+test("createView passes --neha-local-space only for the bundled Local Space", () => {
+  const { windows } = makeWindows();
+  const localEntry = { key: selection.LOCAL_KEY, url: "http://127.0.0.1:7612/" };
+  const remoteEntry = { key: "https://acme.example", url: "https://acme.example/" };
+
+  const localView = windows.createView(localEntry.url, localEntry);
+  assert.deepEqual(localView.options.webPreferences.additionalArguments, [
+    "--neha-space",
+    "--neha-local-space",
+  ]);
+
+  const remoteView = windows.createView(remoteEntry.url, remoteEntry, "space", null);
+  assert.deepEqual(remoteView.options.webPreferences.additionalArguments, ["--neha-space"]);
+
+  const rootView = windows.createView("https://example.com/", null, "root");
+  assert.deepEqual(rootView.options.webPreferences.additionalArguments, ["--neha-root"]);
+
+  const trustedView = windows.createView("neha://ui/desktop.html");
+  assert.deepEqual(trustedView.options.webPreferences.additionalArguments, []);
 });

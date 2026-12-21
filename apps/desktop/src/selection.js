@@ -572,6 +572,8 @@ function canonicalLocalRedirect(fromOrigin, nextUrl) {
   try {
     const current = new URL(/** @type {string | URL} */ (fromOrigin));
     const next = new URL(/** @type {string | URL} */ (nextUrl));
+    if (current.protocol !== "http:" || next.protocol !== "http:") return false;
+    if (current.username || current.password || next.username || next.password) return false;
     if (current.port !== next.port) return false;
     if (
       current.hostname !== "127.0.0.1" &&

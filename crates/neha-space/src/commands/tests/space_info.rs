@@ -325,3 +325,34 @@ async fn the_management_tool_reads_the_same_summary() {
         "the management read path and the command share one builder"
     );
 }
+
+#[tokio::test]
+async fn space_settings_publishes_authoritative_solo_local() {
+    let space = TestSpace::open().await;
+    seed_members(&space, 1, true).await;
+
+    let solo = super::super::accounts::space_settings(&space.context())
+        .await
+        .unwrap();
+    assert_eq!(solo.result["hosted"], json!(false));
+    assert_eq!(solo.result["solo_local"], json!(true));
+
+    for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+        let context = CommandContext {
+            deployment,
+            ..space.context()
+        };
+        let hosted = super::super::accounts::space_settings(&context)
+            .await
+            .unwrap();
+        assert_eq!(hosted.result["hosted"], json!(true));
+        assert_eq!(hosted.result["solo_local"], json!(false));
+    }
+
+    seed_members(&space, 1, false).await;
+    let shared_local = super::super::accounts::space_settings(&space.context())
+        .await
+        .unwrap();
+    assert_eq!(shared_local.result["hosted"], json!(false));
+    assert_eq!(shared_local.result["solo_local"], json!(false));
+}
