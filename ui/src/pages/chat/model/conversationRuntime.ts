@@ -161,6 +161,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       messages: [],
       hasEarlierMessages: false,
       olderCursor: null,
+      detachedMessageIds: [],
       loadingEarlierMessages: false,
       conversationLoaded: false,
       files: {},
@@ -195,6 +196,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       let messages: Message[];
       let hasMore = false;
       let olderCursor: string | null = null;
+      let detachedMessageIds: string[] = [];
       let approvals: GroupApproval[];
       let answered: Conversation;
       let files: FileSummary[] = [];
@@ -270,6 +272,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
           if (found) {
             linked = found;
             if (!isGroup(answered)) {
+              // The deep-linked Message is prepended ahead of the latest page;
+              // the unloaded Messages between them cannot be proven absent.
+              detachedMessageIds = [...detachedMessageIds, found.id];
               shown = prependEarlierMessages(shown, deps.attachCards([found]));
             }
           }
@@ -295,6 +300,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         messages: shown,
         hasEarlierMessages: hasMore,
         olderCursor,
+        detachedMessageIds,
         loadingEarlierMessages: false,
         approvals: !isGroup(answered)
           ? mergeApprovals(

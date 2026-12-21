@@ -161,7 +161,7 @@ describe("App with Files", () => {
     const download = element<HTMLAnchorElement>(view, ".file-card__download");
     expect(download.getAttribute("href")).toBe("/api/files/f9");
     expect(download.getAttribute("aria-label")).toBe("Download report.pdf");
-    const card = element<HTMLElement>(view, ".file-card");
+    const card = element<HTMLElement>(view, ".file-card-doc");
     expect(card.textContent).toContain("report.pdf");
     expect(card.textContent).toContain("2.0 MiB");
     expect(view.baseElement.querySelector(".chat__text")?.textContent).toBe("Here it is.");
@@ -219,7 +219,7 @@ describe("App with Files", () => {
     );
 
     submit(view);
-    await waitFor(() => expect(view.baseElement.querySelector(".file-card")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".file-card-doc")).toBeTruthy());
     // The Message is accepted at once and its Run waits. The composer stays
     // live: a Message sent now queues behind the active Runs.
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
@@ -235,8 +235,9 @@ describe("App with Files", () => {
     expect(upload).toHaveBeenCalledWith("h1", file, "notes.txt", "text/plain");
     expect(space.sent).toEqual([{ chat: "h1", text: "", file: "f1", files: ["f1"] }]);
     expect(space.asked.indexOf("upload")).toBeLessThan(space.asked.indexOf("message_send"));
-    const card = element<HTMLAnchorElement>(view, ".file-card");
-    expect(card.getAttribute("href")).toBe("/api/files/f1");
+    const card = element<HTMLElement>(view, ".file-card-doc");
+    const download = element<HTMLAnchorElement>(view, ".file-card__download");
+    expect(download.getAttribute("href")).toBe("/api/files/f1");
     expect(card.textContent).toContain("notes.txt");
     expect(card.textContent).toContain("5 B");
     // A File alone is a Message, without an empty text.
@@ -277,7 +278,9 @@ describe("App with Files", () => {
     });
     expect(upload).toHaveBeenCalledTimes(2);
     expect(uploaded.map((file) => file.name)).toEqual(["a.txt", "b.txt"]);
-    await waitFor(() => expect(view.baseElement.querySelectorAll(".file-card")).toHaveLength(2));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".file-card-doc")).toHaveLength(2),
+    );
     expect(view.baseElement.querySelector(".attachment")).toBeNull();
   });
 
@@ -1234,5 +1237,376 @@ describe("App with Computers", () => {
     const sub = element(view, ".bot-panel .page__body .bot-section").textContent ?? "";
     expect(sub).toContain("Hosted Computer");
     expect(sub).not.toContain("Local Computer");
+  });
+});
+
+describe("App with Files in a single Chat", () => {
+  function doc(id: string, name: string, mediaType = "application/pdf", size = 2048): FileSummary {
+    return {
+      ...notes,
+      id,
+      name,
+      media_type: mediaType,
+      size,
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+    };
+  }
+
+  function botDoc(
+    id: string,
+    seq: string,
+    files: string[],
+    overrides: Partial<Message> = {},
+  ): Message {
+    return {
+      id,
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:00.000Z",
+      seq,
+      run: "r1",
+      file: files[0] ?? null,
+      files,
+      ...overrides,
+    };
+  }
+
+  it("folds consecutive pure-document Messages from one Run into one continuous sheet in the first Message", async () => {
+    const files = [
+      doc("f1", "西湖晨读 · 学生版.pdf"),
+      doc("f2", "西湖晨读 · 教师版.pdf"),
+      doc("f3", "西湖晨读 · 听力练习.pdf"),
+      doc("f4", "西湖晨读 · 写作自评表.pdf"),
+    ];
+    space.files.push(...files);
+    space.messages.push(botDoc("m1", "1", ["f1", "f2"]), botDoc("m2", "2", ["f3", "f4"]));
+    const view = await openChat();
+
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    const first = element<HTMLElement>(view, 'article[data-message="m1"]');
+    const second = element<HTMLElement>(view, 'article[data-message="m2"]');
+    const sheets = view.baseElement.querySelectorAll(".message-docs");
+    // One continuous paper sheet for the whole group, owned by the first
+    // Message; the second article stays in order with no duplicate sheet.
+    expect(sheets).toHaveLength(1);
+    expect(first.querySelectorAll(".message-docs")).toHaveLength(1);
+    expect(second.querySelector(".message-docs")).toBeNull();
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const continuationRow = second.closest<HTMLElement>(".chat-row");
+    // No row box of its own around the hidden continuation: the CSS
+    // continuation rule removes the 12px gap (display: contents).
+    expect(continuationRow?.classList.contains("chat-row--doc-continuation")).toBe(true);
+
+    const head = first.querySelector<HTMLButtonElement>(".message-docs__head");
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    expect(head?.textContent).toContain("西湖晨读");
+    expect(head?.textContent).toContain("View all 4 files");
+    // The header sits after the row's date/time line and before the File rows.
+    const row = first.closest<HTMLElement>(".chat-row");
+    const time = row?.querySelector(".chat__day, .chat__time");
+    expect(time).not.toBeNull();
+    expect(time!.compareDocumentPosition(head!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const firstRow = first.querySelector<HTMLElement>('[data-file="f1"]');
+    expect(
+      head!.compareDocumentPosition(firstRow!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4"]);
+    expect(rows.map((entry) => entry.dataset.sourceMessage)).toEqual(["m1", "m1", "m2", "m2"]);
+    expect(rows.every((entry) => entry.closest("article") === first)).toBe(true);
+    expect(rows[2]?.hidden).toBe(true);
+    expect(rows[3]?.hidden).toBe(true);
+
+    flush(() => fireEvent.click(head!, { detail: 1 }));
+    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    expect(rows.every((entry) => entry.hidden === false)).toBe(true);
+    expect(element(view, 'article[data-message="m1"]')).toBe(first);
+    expect(element(view, 'article[data-message="m2"]')).toBe(second);
+  });
+
+  it("never truncates a cross-Message group at ten Files", async () => {
+    const all = Array.from({ length: 12 }, (_, index) =>
+      doc(`f${index + 1}`, `西湖晨读 · 第${index + 1}课.pdf`),
+    );
+    space.files.push(...all);
+    space.messages.push(
+      botDoc(
+        "m1",
+        "1",
+        all.slice(0, 6).map((file) => file.id),
+      ),
+      botDoc(
+        "m2",
+        "2",
+        all.slice(6).map((file) => file.id),
+      ),
+    );
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(12),
+    );
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(1);
+    expect(view.baseElement.querySelector('article[data-message="m2"] .message-docs')).toBeNull();
+    const head = element<HTMLButtonElement>(view, ".message-docs__head");
+    expect(head.textContent).toContain("西湖晨读");
+    expect(head.textContent).toContain("View all 12 files");
+    flush(() => fireEvent.click(head, { detail: 1 }));
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows).toHaveLength(12);
+    expect(rows.every((entry) => entry.hidden === false)).toBe(true);
+    expect(rows.map((entry) => entry.dataset.sourceMessage)).toEqual([
+      ...Array.from({ length: 6 }, () => "m1"),
+      ...Array.from({ length: 6 }, () => "m2"),
+    ]);
+  });
+
+  it("keeps Messages with text, another Run, or a User author out of a cross-Message group", async () => {
+    space.files.push(
+      doc("f1", "a.pdf"),
+      doc("f2", "b.pdf"),
+      doc("f3", "c.pdf"),
+      doc("f4", "d.pdf"),
+    );
+    space.messages.push(
+      botDoc("m1", "1", ["f1", "f2"]),
+      botDoc("m2", "2", ["f3", "f4"], { text: "说明" }),
+    );
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    const first = element<HTMLElement>(view, 'article[data-message="m1"]');
+    const second = element<HTMLElement>(view, 'article[data-message="m2"]');
+    expect(first.querySelectorAll(".message-docs")).toHaveLength(1);
+    expect(second.querySelectorAll(".message-docs")).toHaveLength(1);
+    expect(view.baseElement.textContent).toContain("说明");
+    expect(view.baseElement.querySelectorAll("article[data-message]")).toHaveLength(2);
+  });
+
+  it("breaks a cross-Message group at a history gap a deep link prepends, through partial older loads", async () => {
+    space.files.push(
+      doc("f1", "a.pdf"),
+      doc("f2", "b.pdf"),
+      doc("f3", "c.pdf"),
+      doc("f4", "d.pdf"),
+    );
+    space.messages.push(botDoc("m1", "1", ["f1", "f2"]), botDoc("m2", "2", ["f3", "f4"]));
+    // 49 filler Messages keep the deep-linked target m1 out of the latest
+    // page (last 50 = m2..m51); only chat_read { message: "m1" } can supply it.
+    for (let index = 3; index <= 51; index += 1) {
+      space.messages.push(
+        botDoc(`m${index}`, String(index), [], { text: `filler ${index}`, run: null }),
+      );
+    }
+    history.replaceState(null, "", `/?chat=${space.chat.id}&message=m1`);
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    expect(
+      space.frames.some(
+        (frame) =>
+          frame.name === "chat_read" && (frame.args as { message?: string }).message === "m1",
+      ),
+    ).toBe(true);
+    // m1 was prepended ahead of the latest page; the history between it and
+    // m2 is unloaded, so the two Messages do not share a group.
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(2);
+    const rowsBefore = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(rowsBefore.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4"]);
+    expect(rowsBefore.map((entry) => entry.dataset.sourceMessage)).toEqual([
+      "m1",
+      "m1",
+      "m2",
+      "m2",
+    ]);
+    const focused = rowsBefore[2]?.querySelector<HTMLButtonElement>(".file-card-doc__open");
+    flush(() => focused!.focus());
+    expect(document.activeElement).toBe(focused);
+
+    // Loading the earlier page supplies only the already-present m1 (deduped);
+    // the gap is still not proven continuous, so the group stays broken and
+    // the row keeps its DOM/focus.
+    const loadEarlier = element<HTMLButtonElement>(view, ".chat__load-earlier-btn");
+    flush(() => fireEvent.click(loadEarlier));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__load-earlier-btn")).toBeNull(),
+    );
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(2);
+    const rowsAfter = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(rowsAfter.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4"]);
+    expect(rowsAfter.map((entry) => entry.dataset.sourceMessage)).toEqual(["m1", "m1", "m2", "m2"]);
+    expect(rowsAfter[2]).toBe(rowsBefore[2]);
+    expect(focused!.isConnected).toBe(true);
+    expect(document.activeElement).toBe(focused);
+  });
+
+  it("keeps a cross-Message document group's open state, rows, and focus across a live refresh", async () => {
+    space.files.push(
+      doc("f1", "西湖晨读 · 学生版.pdf"),
+      doc("f2", "西湖晨读 · 教师版.pdf"),
+      doc("f3", "西湖晨读 · 听力练习.pdf"),
+      doc("f4", "西湖晨读 · 写作自评表.pdf"),
+      doc("f5", "西湖晨读 · 课堂流程.pdf"),
+    );
+    space.messages.push(botDoc("m1", "1", ["f1", "f2"]), botDoc("m2", "2", ["f3"]));
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(3),
+    );
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(1);
+
+    const appendDoc = async (id: string, seq: string, fileIds: string[]) => {
+      space.messages.push(botDoc(id, seq, fileIds));
+      space.handlers?.onEvent?.({
+        seq,
+        kind: "neha.message.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "bot", id: "b1" },
+        data: { chat: "h1", message: id, text: "", file: fileIds[0] ?? null, run: "r1" },
+      } as unknown as RecordEvent);
+    };
+
+    await appendDoc("m3", "3", ["f4"]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    const head = element<HTMLButtonElement>(view, ".message-docs__head");
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows[2]?.hidden).toBe(true);
+    expect(rows[3]?.hidden).toBe(true);
+    flush(() => fireEvent.click(head, { detail: 1 }));
+    head.focus();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(head);
+
+    await appendDoc("m4", "4", ["f5"]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(5),
+    );
+    const afterHead = element<HTMLButtonElement>(view, ".message-docs__head");
+    expect(afterHead).toBe(head);
+    expect(afterHead.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(head);
+    const afterRows = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(afterRows.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4", "f5"]);
+    expect(afterRows.map((entry) => entry.dataset.sourceMessage)).toEqual([
+      "m1",
+      "m1",
+      "m2",
+      "m3",
+      "m4",
+    ]);
+    expect(afterRows[0]).toBe(rows[0]);
+    expect(afterRows[1]).toBe(rows[1]);
+    expect(afterRows[2]).toBe(rows[2]);
+    expect(afterRows[3]).toBe(rows[3]);
+    expect(afterRows.every((entry) => entry.hidden === false)).toBe(true);
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(1);
+    for (const id of ["m2", "m3", "m4"]) {
+      const article = element<HTMLElement>(view, `article[data-message="${id}"]`);
+      expect(article.querySelector(".message-docs")).toBeNull();
+      expect(
+        article.closest<HTMLElement>(".chat-row")?.classList.contains("chat-row--doc-continuation"),
+      ).toBe(true);
+    }
+  });
+
+  it("moves a manually expanded group's state when loading an earlier page extends it backward", async () => {
+    const docs = Array.from({ length: 8 }, (_, index) =>
+      doc(`f${index + 1}`, `西湖晨读 · 第${index + 1}课.pdf`),
+    );
+    space.files.push(...docs);
+    space.messages.push(
+      botDoc("m1", "1", ["f1", "f2"]),
+      botDoc("m2", "2", ["f3", "f4"]),
+      botDoc("m3", "3", ["f5", "f6"]),
+      botDoc("m4", "4", ["f7", "f8"]),
+    );
+    // The latest page is m3..m52; m1 and m2 arrive only through Load earlier.
+    for (let index = 5; index <= 52; index += 1) {
+      space.messages.push(
+        botDoc(`m${index}`, String(index), [], { text: `filler ${index}`, run: null }),
+      );
+    }
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    const beforeSheet = element<HTMLElement>(view, ".message-docs");
+    expect(beforeSheet.dataset.docGroup).toBe("doc:h1:m3:f5");
+    const beforeHead = element<HTMLButtonElement>(view, ".message-docs__head");
+    expect(beforeHead.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(beforeHead, { detail: 1 }));
+    expect(beforeHead.getAttribute("aria-expanded")).toBe("true");
+    const beforeRows = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(beforeRows.every((entry) => entry.hidden === false)).toBe(true);
+
+    const loadEarlier = element<HTMLButtonElement>(view, ".chat__load-earlier-btn");
+    flush(() => fireEvent.click(loadEarlier));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(8),
+    );
+    const sheets = view.baseElement.querySelectorAll(".message-docs");
+    expect(sheets).toHaveLength(1);
+    const sheet = element<HTMLElement>(view, ".message-docs");
+    expect(sheet.dataset.docGroup).toBe("doc:h1:m1:f1");
+    expect(sheet.closest("article")?.getAttribute("data-message")).toBe("m1");
+    const afterHead = element<HTMLButtonElement>(view, ".message-docs__head");
+    // The reader's manual open moved with the group; it was not turned into a
+    // temporary automatic open that a return could fold back.
+    expect(afterHead.getAttribute("aria-expanded")).toBe("true");
+    expect(afterHead.textContent).toContain("Collapse");
+    const afterRows = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(afterRows.map((entry) => entry.dataset.file)).toEqual([
+      "f1",
+      "f2",
+      "f3",
+      "f4",
+      "f5",
+      "f6",
+      "f7",
+      "f8",
+    ]);
+    expect(afterRows.map((entry) => entry.dataset.sourceMessage)).toEqual([
+      "m1",
+      "m1",
+      "m2",
+      "m2",
+      "m3",
+      "m3",
+      "m4",
+      "m4",
+    ]);
+    expect(afterRows.every((entry) => entry.hidden === false)).toBe(true);
+    for (const id of ["m2", "m3", "m4"]) {
+      const article = element<HTMLElement>(view, `article[data-message="${id}"]`);
+      expect(article.querySelector(".message-docs")).toBeNull();
+      expect(
+        article.closest<HTMLElement>(".chat-row")?.classList.contains("chat-row--doc-continuation"),
+      ).toBe(true);
+    }
+    expect(view.baseElement.querySelectorAll("article[data-message]")).toHaveLength(52);
   });
 });
