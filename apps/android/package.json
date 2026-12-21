@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@capacitor/cli": "8.6.3"
+    "@capacitor/cli": "9.2.0"
   },
   "engines": {
     "node": ">=22"
