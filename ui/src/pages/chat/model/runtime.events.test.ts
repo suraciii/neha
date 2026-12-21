@@ -20,6 +20,7 @@ const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" }
 const disposers: (() => void)[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const dispose of disposers.splice(0)) dispose();
   vi.restoreAllMocks();
 });
@@ -759,7 +760,7 @@ describe("stopping a Conversation's remaining work", () => {
     expect(fixture.chatState.pending.a2).toBeUndefined();
   });
 
-  it("restarts the active clock when a waiting Run resumes", async () => {
+  it("keeps the active time a Run worked before its wait when it resumes", async () => {
     const live = {
       id: "h1",
       owner: "u1",
@@ -777,6 +778,10 @@ describe("stopping a Conversation's remaining work", () => {
     });
     await fixture.value.selectChat(live);
     flush();
+    // The clock is the test's from here on: the Run starts at the event's
+    // own time, and every later word lands at a known instant.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:45.000Z"));
     fixture
       .record()
       .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
@@ -792,15 +797,23 @@ describe("stopping a Conversation's remaining work", () => {
         ),
       );
     flush();
+    // The Approval Card takes the row's place while the Run waits.
     expect(fixture.value.shownActivity()).toBeNull();
+    // The User reads the Card for five minutes before the Run resumes: the
+    // clock restarts at the resume, the 45s the Run worked before the wait
+    // stays banked, and the wait itself never counts.
+    vi.setSystemTime(new Date("2026-01-01T00:05:45.000Z"));
     fixture
       .record()
       .handleRecordEvent(
         event("neha.run.resumed", { run: "r1", reason: "control", instruction: "continue" }, "7"),
       );
     flush();
-    const resumed = fixture.value.shownActivity()?.startedAt ?? "";
-    expect(Date.parse(resumed)).toBeGreaterThan(Date.parse("2026-01-01T00:00:00.000Z"));
+    expect(fixture.value.shownActivity()).toMatchObject({
+      run: "r1",
+      startedAt: "2026-01-01T00:05:45.000Z",
+      activeMs: 45_000,
+    });
   });
 });
 

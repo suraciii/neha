@@ -817,6 +817,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
                     sha256: format!("{index:064x}"),
                     external_read: true,
                     always_ask: false,
+                    read_only: false,
                     outgoing_draft: None,
                 }],
             );
@@ -918,6 +919,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
                     sha256: format!("{index:064x}"),
                     external_read: true,
                     always_ask: false,
+                    read_only: false,
                     outgoing_draft: None,
                 }],
             );

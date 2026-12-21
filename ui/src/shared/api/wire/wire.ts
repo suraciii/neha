@@ -144,6 +144,7 @@ import type {
   ModelSource,
   PackageBrowseView,
   PackageIndexView,
+  PackageSetup,
   PackageView,
   PageLibraryView,
   PageSummary,
@@ -304,6 +305,7 @@ export type {
   OutgoingDraftValues,
   PackageBrowseView,
   PackageIndexView,
+  PackageSetup,
   PackageView,
   PageAccess,
   PageCardReference,
@@ -881,8 +883,13 @@ export interface RunActivity {
   // where its work showed, so the end is visible and never a silent reset.
   stopped?: boolean;
   // The event or local-observation time the Run started, used for the quiet
-  // elapsed label after 30 seconds.
+  // elapsed label after 10 seconds.
   startedAt?: string | null;
+  // The milliseconds the Run worked before its current segment, banked by the
+  // client each time the Run paused for an Approval or a Question so the wait
+  // never counts and a resumed Run keeps its earlier work. Client-only: the
+  // Space never sends it.
+  activeMs?: number;
   // The Subagent key nodes this Run spawned, newest activity last.
   subagents?: SubagentActivity[];
   // The Run finished normally while its inline panel stayed open: the panel

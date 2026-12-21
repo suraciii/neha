@@ -2350,6 +2350,19 @@ url: string | null,
 command: string | null, };
 
 /**
+ * How a pure-Skill package asks the User's Bot to set up its credential.
+ */
+export type PackageSetup = {
+/**
+ * The Vault entry name the Bot creates or uses.
+ */
+credential: string,
+/**
+ * The sentence the Bot receives in its Chat to start the setup.
+ */
+prompt: string, };
+
+/**
  * One skill a package brings, as a package view states it.
  */
 export type PackageSkillView = {
@@ -2439,6 +2452,10 @@ servers: Array<PackageServerView>,
  * The skills it brings.
  */
 skills: Array<PackageSkillView>,
+/**
+ * How to set up the package's credential, when it declares it.
+ */
+setup?: PackageSetup,
 /**
  * What was reported and ignored while loading, one line each.
  */

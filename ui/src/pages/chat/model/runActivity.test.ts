@@ -1,9 +1,13 @@
 import { flush } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunActivity, ToolAction, Usage } from "@/shared/api";
 import { createRunActivity } from "./runActivity";
 import { failActivity, outcomeFrom, stopActivity } from "./runs";
 import { screenIntentOf } from "./screenIntent";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function runtime() {
   return createRunActivity({
@@ -474,5 +478,109 @@ describe("live action evidence and Run state", () => {
     flush();
     expect(run.subagentsOf("r1")).toEqual([]);
     expect(run.startedAtOf("r1")).toBeNull();
+  });
+});
+
+describe("active time across waits", () => {
+  it("banks the active segment when a Run waits and keeps it through the resume", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:30.000Z"));
+    const run = runtime();
+    run.noteStartedAt("r2", "2026-01-01T00:00:00.000Z");
+    const live = emptyActivity({ run: "r2", startedAt: "2026-01-01T00:00:00.000Z" });
+    run.setActivity(live);
+    run.setGroupActivities({ r2: live });
+    flush();
+    expect(run.activeMsOf("r2")).toBe(0);
+
+    // The Run waits for an Approval half a minute in: the segment it worked is
+    // banked, a repeated word about the same wait banks nothing again, and the
+    // rows carry no bank while the wait's Card takes their place.
+    run.noteWaiting("r2");
+    run.noteWaiting("r2");
+    flush();
+    expect(run.activeMsOf("r2")).toBe(30_000);
+    for (const row of [run.activity(), run.groupActivities().r2]) {
+      expect(row?.activeMs).toBeUndefined();
+    }
+
+    // Five minutes later the Run resumes: its clock restarts from the resume,
+    // the wait itself stays out of the count, and the rows read the bank.
+    vi.setSystemTime(new Date("2026-01-01T00:05:30.000Z"));
+    run.noteStartedAt("r2", "2026-01-01T00:05:30.000Z", true);
+    flush();
+    expect(run.startedAtOf("r2")).toBe("2026-01-01T00:05:30.000Z");
+    expect(run.activeMsOf("r2")).toBe(30_000);
+    for (const row of [run.activity(), run.groupActivities().r2]) {
+      expect(row).toMatchObject({ startedAt: "2026-01-01T00:05:30.000Z", activeMs: 30_000 });
+    }
+
+    // A second wait banks only the segment since the resume; the rows keep
+    // what they had until that wait ends too.
+    vi.setSystemTime(new Date("2026-01-01T00:05:50.000Z"));
+    run.noteWaiting("r2");
+    flush();
+    expect(run.activeMsOf("r2")).toBe(50_000);
+    expect(run.activity()?.activeMs).toBe(30_000);
+  });
+
+  it("stamps the banked time on a resumed card and clears it with the Run", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:12.000Z"));
+    const run = runtime();
+    run.noteStartedAt("r2", "2026-01-01T00:00:00.000Z");
+    run.noteWaiting("r2");
+    expect(run.activeMsOf("r2")).toBe(12_000);
+    // A Run the page never saw start has no segment to bank.
+    run.noteWaiting("r9");
+    expect(run.activeMsOf("r9")).toBe(0);
+    // A card built while the Run waits, such as a restored or re-followed Run,
+    // carries the start but no bank; the resume stamps the bank onto it.
+    expect(run.attachRunState(emptyActivity({ run: "r2" }))).toMatchObject({
+      startedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(run.attachRunState(emptyActivity({ run: "r2" })).activeMs).toBeUndefined();
+    vi.setSystemTime(new Date("2026-01-01T00:00:40.000Z"));
+    run.noteStartedAt("r2", "2026-01-01T00:00:40.000Z", true);
+    expect(run.attachRunState(emptyActivity({ run: "r2" }))).toMatchObject({
+      startedAt: "2026-01-01T00:00:40.000Z",
+      activeMs: 12_000,
+    });
+
+    run.clearGroupActivities(["r2"]);
+    expect(run.activeMsOf("r2")).toBe(0);
+    expect(run.startedAtOf("r2")).toBeNull();
+    // The cleared Run waits again from a fresh start and banks only that.
+    run.noteStartedAt("r2", "2026-01-01T00:00:00.000Z");
+    vi.setSystemTime(new Date("2026-01-01T00:00:08.000Z"));
+    run.noteWaiting("r2");
+    expect(run.activeMsOf("r2")).toBe(8_000);
+
+    run.reset();
+    expect(run.activeMsOf("r2")).toBe(0);
+    expect(run.startedAtOf("r2")).toBeNull();
+  });
+
+  it("restarts the segment when a start word names a Run whose wait ended unseen", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:20.000Z"));
+    const run = runtime();
+    run.noteStartedAt("r2", "2026-01-01T00:00:00.000Z");
+    run.noteWaiting("r2");
+    expect(run.activeMsOf("r2")).toBe(20_000);
+    // A Run that still works keeps the start the page recorded.
+    run.noteStartedAt("r3", "2026-01-01T00:00:05.000Z");
+    vi.setSystemTime(new Date("2026-01-01T00:00:30.000Z"));
+    run.noteStartedAt("r3", new Date().toISOString());
+    expect(run.startedAtOf("r3")).toBe("2026-01-01T00:00:05.000Z");
+
+    // The waited Run is followed while it works again and no resume was seen:
+    // the start word restarts its segment, and the banked time stays.
+    run.noteStartedAt("r2", new Date().toISOString());
+    expect(run.startedAtOf("r2")).toBe("2026-01-01T00:00:30.000Z");
+    expect(run.activeMsOf("r2")).toBe(20_000);
+    vi.setSystemTime(new Date("2026-01-01T00:00:40.000Z"));
+    run.noteWaiting("r2");
+    expect(run.activeMsOf("r2")).toBe(30_000);
   });
 });

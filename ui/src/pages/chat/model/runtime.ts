@@ -614,6 +614,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     cachedActionIntent,
     attachRunState: runActivity.attachRunState,
     noteStartedAt: runActivity.noteStartedAt,
+    noteWaiting: runActivity.noteWaiting,
     startedAtOf: runActivity.startedAtOf,
     setActivity,
     setStoppedActivity,

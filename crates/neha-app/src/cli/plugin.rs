@@ -1108,6 +1108,7 @@ mod tests {
             preview: None,
             servers: Vec::new(),
             skills: Vec::new(),
+            setup: None,
             skipped: Vec::new(),
         }
     }

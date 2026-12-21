@@ -9,6 +9,7 @@ import type {
   PackageView,
   UrlPreviewRequest,
   UrlPreviewView,
+  VaultEntry,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
@@ -49,6 +50,16 @@ export interface LibraryPageProps {
   events: Accessor<number>;
   openings: Accessor<number>;
   onNavigate: (next: "chats" | "plugins") => void;
+  /** The signed-in User's Vault entries, read only by a package's setup. */
+  vaultEntries?: VaultEntry[];
+  /** The Vault listing is still loading or has not been read yet. */
+  vaultLoading?: boolean;
+  /** Read the Vault again for a package that declares setup. */
+  onRefreshVault?: () => void;
+  /** Open the Vault settings pane. */
+  onOpenVaultSettings?: () => void;
+  /** Start a package's setup in a Chat with the Primary Bot. */
+  onStartBotPrompt?: (prompt: string) => void;
 }
 
 type InstallTarget =
@@ -80,6 +91,22 @@ export default function LibraryPage(props: LibraryPageProps) {
     openings,
   });
   const { actions } = library;
+  // A package that declares setup reads the Vault when its installed page
+  // opens, so the page can state whether its credential is ready. The key
+  // keeps rerenders of the same page from reading again.
+  createEffect(
+    () => {
+      const page = library.packageDetail();
+      if (page === null || page.enabled === null) return null;
+      const declared = page.setup;
+      if (declared === undefined || page.servers.length > 0) return null;
+      return `${page.plugin ?? page.name}:${declared.credential}`;
+    },
+    (key, previous) => {
+      if (key === null || key === previous) return;
+      props.onRefreshVault?.();
+    },
+  );
   const session = createDetailSession({
     accountId: () => account().id,
     bots,
@@ -725,6 +752,10 @@ export default function LibraryPage(props: LibraryPageProps) {
         onLoadTools={actions.loadServerTools}
         onLoadSkill={actions.loadSkillDetail}
         onLoadScript={actions.loadSkillScript}
+        vaultEntries={props.vaultEntries ?? []}
+        vaultLoading={props.vaultLoading === true}
+        onOpenVaultSettings={props.onOpenVaultSettings}
+        onStartBotPrompt={props.onStartBotPrompt}
       />
     );
   }

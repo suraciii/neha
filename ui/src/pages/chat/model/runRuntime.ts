@@ -72,6 +72,9 @@ export interface RunDeps {
   attachRunState?: (activity: RunActivity) => RunActivity;
   // Notes a live Run's start time before its activity exists.
   noteStartedAt?: (run: string, at: string, overwrite?: boolean) => void;
+  // Banks the active segment of a Run that starts waiting, so the wait never
+  // counts and the resumed Run keeps what it worked before.
+  noteWaiting?: (run: string) => void;
   // The start time already held for one Run, when the page saw it start.
   startedAtOf?: (run: string) => string | null;
   setActivity: Setter<RunActivity | null>;
@@ -245,6 +248,9 @@ export function createRunRuntime(deps: RunDeps) {
     return run === workingPredecessor();
   }
 
+  // A card's first shape. `attachRunState` adds what the maps hold for the
+  // Run: its start clock, the active time banked before its current segment,
+  // and its Subagent key nodes.
   function initialActivity(run: string, startedAt: string | null = null): RunActivity {
     const base: RunActivity = {
       run,
@@ -264,6 +270,12 @@ export function createRunRuntime(deps: RunDeps) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run)) return;
     if (at) deps.noteStartedAt?.(run, at);
+    else if (step === "running") {
+      // A Run the page follows while it already works, such as a Chat reopened
+      // on it, keeps the start the page recorded; one whose wait ended unseen
+      // starts a new segment from here, so the wait never counts.
+      deps.noteStartedAt?.(run, new Date().toISOString());
+    }
     expectRun(run);
     followed = { run, step };
     deps.setChatState((draft) => {
@@ -302,6 +314,9 @@ export function createRunRuntime(deps: RunDeps) {
       if (step === "queued") deps.updateChat({ queue: { status: "queued", position } });
       return;
     }
+    // A working Run that starts waiting closes its active segment here: the
+    // clock banks it, and the wait itself never counts as thinking time.
+    if (step === "waiting" && current.step === "running") deps.noteWaiting?.(run);
     followRun(run, step, position, at);
   }
 
@@ -313,12 +328,13 @@ export function createRunRuntime(deps: RunDeps) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run) || followed?.run !== run || followed.step !== "waiting") return;
     // The elapsed clock counts active time, not the wait for an Approval or
-    // Question: a Run resumed after a minute of reading its card starts again
-    // from the resume instead of showing the whole wait as thinking.
+    // Question: the segment before the wait was banked when the Run started
+    // waiting, and the clock restarts from the resume instead of showing the
+    // whole wait as thinking.
     const resumedAt = new Date().toISOString();
     deps.noteStartedAt?.(run, resumedAt, true);
     const restamp = (current: RunActivity | null): RunActivity | null =>
-      current && current.run === run ? { ...current, startedAt: resumedAt } : current;
+      current && current.run === run ? attachState({ ...current, startedAt: resumedAt }) : current;
     deps.setActivity(restamp);
     deps.updateGroupActivity(run, restamp);
     followRun(run, "running", undefined, resumedAt);

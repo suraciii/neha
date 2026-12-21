@@ -1085,6 +1085,7 @@ fn a_page_drops_images_that_would_outgrow_its_frame() {
             preview,
             servers: Vec::new(),
             skills: Vec::new(),
+            setup: None,
             skipped: Vec::new(),
         }
     };
@@ -1273,6 +1274,135 @@ async fn the_admin_installs_a_package_from_a_directory() {
         )),
         "the directory path is the package's exact source identity"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only() {
+    let mut space = TestSpace::open().await;
+    let package = space.home.root().join("packages").join("mail-demo");
+    std::fs::create_dir_all(package.join("skills/mail/scripts")).unwrap();
+    std::fs::write(
+        package.join("skills/mail/SKILL.md"),
+        "---\nname: mail\ndescription: Read mail.\n---\nUse mail-read.sh.",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("skills/mail/scripts/mail-read.sh"),
+        "#!/bin/sh\necho inbox\n",
+    )
+    .unwrap();
+    let write_manifest = |version: &str, read_only: bool| {
+        let manifest = json!({
+            "$schema": crate::plugins::PLUGIN_SCHEMA,
+            "name": "mail-demo",
+            "version": version,
+            "extensions": {
+                "ai.neha": {
+                    "engines": {"neha": ">=2026.12.0"},
+                    "setup": {
+                        "credential": "himalaya-password",
+                        "prompt": "Connect my mailbox."
+                    },
+                    "scripts": {
+                        "mail/mail-read.sh": {"externalRead": true, "readOnly": read_only}
+                    }
+                }
+            }
+        });
+        std::fs::write(package.join("plugin.json"), manifest.to_string()).unwrap();
+    };
+    write_manifest("1.0.0", true);
+    space.set_plugins_config(PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let expected_setup = json!({
+        "credential": "himalaya-password",
+        "prompt": "Connect my mailbox."
+    });
+
+    let preview = plugin_preview(&context, &admin, package.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(preview.result["setup"], expected_setup);
+
+    let installed = plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install-mail".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let detail = plugin_detail(&context, &admin, plugin).await.unwrap();
+    assert_eq!(detail.result["setup"], expected_setup);
+    let skill = {
+        let state = space.plane.state.read().unwrap();
+        let view = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        state.skill(view.skills[0]).unwrap().clone()
+    };
+    assert_eq!(skill.scripts[0].name, "mail-read.sh");
+    assert!(skill.scripts[0].read_only);
+    assert!(skill.scripts[0].external_read);
+    let added = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|event| event.kind == EventKind::SkillAdded)
+        .unwrap();
+    assert_eq!(
+        added.version, 3,
+        "readOnly is safety metadata recorded at version 3"
+    );
+
+    // Removing readOnly from the manifest takes effect on unchanged script
+    // bytes, while the external-read gate stays.
+    write_manifest("1.0.1", false);
+    plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "remove-read-only".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let skill_id = skill.id;
+    let skill = {
+        let state = space.plane.state.read().unwrap();
+        state.skill(skill_id).unwrap().clone()
+    };
+    assert!(!skill.scripts[0].read_only);
+    assert!(skill.scripts[0].external_read, "the safety gate stays");
+    let updated = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == EventKind::SkillUpdated)
+        .unwrap();
+    assert_eq!(updated.version, 3);
 }
 
 #[cfg(target_os = "linux")]

@@ -101,6 +101,15 @@ export function createRunActivity(deps: RunActivityDeps) {
   // When each live Run started, from the queued or started event's own time.
   // The quiet elapsed label and a card created later read the same clock.
   const startedAtByRun = new Map<string, string>();
+  // The active milliseconds each Run worked before its current segment. A Run
+  // that starts waiting for an Approval or a Question banks the segment it just
+  // finished here, so the wait never counts and a resumed Run keeps what it
+  // worked before the wait.
+  const activeMsByRun = new Map<string, number>();
+  // The Runs whose segment a wait already closed. The word about a wait can
+  // reach the page more than once, and the same segment must not be banked
+  // twice; a resume opens a new segment.
+  const waitingRuns = new Set<string>();
   // The Subagent key nodes each parent Run spawned, keyed by the child Run so
   // its status changes land on the same node in its parent's stream.
   const subagentNodes = new Map<string, { parent: string; node: SubagentActivity }>();
@@ -115,6 +124,11 @@ export function createRunActivity(deps: RunActivityDeps) {
 
   function startedAtOf(run: string): string | null {
     return startedAtByRun.get(run) ?? null;
+  }
+
+  // The active milliseconds banked for one Run before its current segment.
+  function activeMsOf(run: string): number {
+    return activeMsByRun.get(run) ?? 0;
   }
 
   function sameSubagents(
@@ -135,19 +149,26 @@ export function createRunActivity(deps: RunActivityDeps) {
     });
   }
 
-  // Stamps a Run's activity with the state the map holds: its start clock and
-  // its Subagent key nodes. Returns the same object when nothing changed, so a
-  // no-op update never re-renders a row.
+  // Stamps a Run's activity with the state the maps hold: its start clock, the
+  // active time banked before its current segment, and its Subagent key nodes.
+  // A Run whose segment a wait closed carries no banked time on its rows until
+  // it resumes: the resumed card reads the bank from here, and a Run that
+  // resumed unseen keeps the clock it had instead of counting a segment twice.
+  // Returns the same object when nothing changed, so a no-op update never
+  // re-renders a row.
   function withRunState(run: string, current: RunActivity | null): RunActivity | null {
     if (!current || current.run !== run) return current;
     const nodes = subagentsOf(run);
     const started = startedAtOf(run);
+    const activeMs = activeMsOf(run);
     const needNodes = nodes.length > 0 && !sameSubagents(current.subagents, nodes);
     const needStart = !current.startedAt && started !== null;
-    if (!needNodes && !needStart) return current;
+    const needActive = activeMs > 0 && !waitingRuns.has(run) && current.activeMs !== activeMs;
+    if (!needNodes && !needStart && !needActive) return current;
     return {
       ...current,
       ...(needStart ? { startedAt: started } : {}),
+      ...(needActive ? { activeMs } : {}),
       ...(needNodes ? { subagents: nodes } : {}),
     };
   }
@@ -156,7 +177,9 @@ export function createRunActivity(deps: RunActivityDeps) {
     return withRunState(activity.run, activity) ?? activity;
   }
 
-  function applySubagents(run: string) {
+  // Stamps the maps' state onto every live row that holds the Run, so a row
+  // that exists now shows a new Subagent node at once.
+  function restampRun(run: string) {
     setActivity((current) => withRunState(run, current));
     setStoppedActivity((current) => withRunState(run, current));
     updateGroupActivity(run, (current) => current);
@@ -165,21 +188,44 @@ export function createRunActivity(deps: RunActivityDeps) {
   // Notes the event time one live Run started. The first word wins, so a
   // queued Run keeps its earlier time when its started event follows. A
   // resumed Run overwrites the clock, so a card restored after leaving the
-  // Chat counts from the resume instead of the wait before it.
+  // Chat counts from the resume instead of the wait before it; the overwrite
+  // also opens a new segment, so the next wait banks from there. A start word
+  // for a Run whose segment a wait closed means the wait ended without the
+  // page seeing it, so that word resumes the Run the same way.
   function noteStartedAt(run: string, at: string | null | undefined, overwrite = false) {
     if (typeof at !== "string") return;
     const value = at.trim();
     if (value === "") return;
-    if (overwrite || !startedAtByRun.has(run)) startedAtByRun.set(run, value);
+    const resumed = overwrite || waitingRuns.has(run);
+    if (resumed || !startedAtByRun.has(run)) startedAtByRun.set(run, value);
+    if (resumed) waitingRuns.delete(run);
     const first = startedAtByRun.get(run) ?? value;
     const stamp = (current: RunActivity | null): RunActivity | null => {
       if (!current || current.run !== run) return current;
-      if (!overwrite && current.startedAt) return current;
-      return { ...current, startedAt: first };
+      if (!resumed && current.startedAt) return current;
+      const next: RunActivity = { ...current, startedAt: first };
+      return withRunState(run, next) ?? next;
     };
     setActivity(stamp);
     setStoppedActivity(stamp);
     updateGroupActivity(run, stamp);
+  }
+
+  // The Run started waiting for an Approval or a Question: the segment it was
+  // working ends here and is banked, so the wait never counts as thinking time
+  // and the resumed Run keeps what it worked before. The rows change nothing
+  // yet: the wait's Card takes their place, and the resume stamps the bank. A
+  // second word about the same wait banks nothing again.
+  function noteWaiting(run: string) {
+    if (waitingRuns.has(run)) return;
+    waitingRuns.add(run);
+    const started = startedAtOf(run);
+    if (started !== null) {
+      const start = Date.parse(started);
+      if (Number.isFinite(start)) {
+        activeMsByRun.set(run, activeMsOf(run) + Math.max(0, Date.now() - start));
+      }
+    }
   }
 
   // Registers one Subagent key node on its parent Run. A parent activity that
@@ -197,7 +243,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     const bot = node.bot ?? existing?.node.bot;
     if (bot) next.bot = bot;
     subagentNodes.set(node.run, { parent, node: next });
-    applySubagents(parent);
+    restampRun(parent);
   }
 
   // Moves one child node to its latest state. A finished node stays in its
@@ -206,7 +252,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     const entry = subagentNodes.get(child);
     if (!entry || entry.node.status === status) return;
     entry.node = { ...entry.node, status };
-    applySubagents(entry.parent);
+    restampRun(entry.parent);
   }
 
   function rememberActionIntent(run: string, action: string, screen: ScreenIntent | null) {
@@ -495,6 +541,8 @@ export function createRunActivity(deps: RunActivityDeps) {
     });
     for (const run of cleared) {
       startedAtByRun.delete(run);
+      activeMsByRun.delete(run);
+      waitingRuns.delete(run);
       forgetRunIntents(run);
     }
     for (const [child, entry] of subagentNodes) {
@@ -505,6 +553,8 @@ export function createRunActivity(deps: RunActivityDeps) {
   function reset() {
     actionIntents.clear();
     startedAtByRun.clear();
+    activeMsByRun.clear();
+    waitingRuns.clear();
     subagentNodes.clear();
     setActivity(null);
     setStoppedActivity(null);
@@ -540,7 +590,9 @@ export function createRunActivity(deps: RunActivityDeps) {
     attachRunState,
     subagentsOf,
     startedAtOf,
+    activeMsOf,
     noteStartedAt,
+    noteWaiting,
     registerSubagent,
     noteSubagentStatus,
   };

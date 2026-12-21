@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
-import type { Bot, McpServer, PackageView, UrlToolView } from "@/shared/api";
+import type { Bot, McpServer, PackageView, UrlToolView, VaultEntry } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
@@ -9,7 +9,12 @@ import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import StatePill from "@/shared/ui/StatePill";
-import { botAccessSummary, packageHasEnableable, packageReady } from "../model/botAccess";
+import {
+  botAccessSummary,
+  packageHasEnableable,
+  packageReady,
+  packageSetupReady,
+} from "../model/botAccess";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import {
   type DirectoryMeta,
@@ -75,6 +80,14 @@ export interface PackageDetailViewProps {
   onLoadTools: (server: string, refresh?: boolean) => Promise<void>;
   onLoadSkill: (skill: string, refresh?: boolean) => Promise<void>;
   onLoadScript: (skill: string, script: string) => Promise<string>;
+  /** The User's Vault entries; setup reads only their non-secret metadata. */
+  vaultEntries?: VaultEntry[];
+  /** The Vault listing is still loading or has not been read yet. */
+  vaultLoading?: boolean;
+  /** Open the Vault settings pane. */
+  onOpenVaultSettings?: () => void;
+  /** Start the package's setup in a Chat with the Primary Bot. */
+  onStartBotPrompt?: (prompt: string) => void;
 }
 
 function webAddress(address: string | null | undefined): string | null {
@@ -160,6 +173,21 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const access = () => botAccessSummary(owned(), view());
   const ready = () => packageReady(props.servers, view());
   const hasEnableable = () => packageHasEnableable(view());
+  const setup = () => {
+    if (preview() || view().servers.length > 0) return undefined;
+    return view().setup ?? undefined;
+  };
+  const setupReady = () => {
+    const declared = setup();
+    return (
+      declared !== undefined &&
+      packageSetupReady(props.vaultEntries ?? [], owned(), view(), declared, props.accountId)
+    );
+  };
+  const setupAction = () => {
+    if (setup() === undefined) return "";
+    return view().name === "email" ? t("plugins.setup.connectEmail") : t("plugins.setup.connect");
+  };
   const accessLabel = () => {
     const current = access();
     if (current.kind === "none") return t("plugins.bots.noneOwned");
@@ -482,6 +510,63 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             onOAuthClientClear={props.onOAuthClientClear}
           />
         </section>
+      </Show>
+
+      {/* A pure Skill package that declares setup reuses the connection slot
+          for its credential: the state of the Vault entry and the two ways to
+          bring it in, a Primary Bot Chat or the Vault itself. */}
+      <Show when={setup()}>
+        {(declared) => (
+          <section
+            class="library__group package-detail__setup"
+            data-group="connections"
+            aria-label={t("plugins.connection.title")}
+          >
+            <div class="library-section__head">
+              <h2>{t("plugins.connection.title")}</h2>
+            </div>
+            <Show
+              when={!props.vaultLoading}
+              fallback={
+                <p class="muted package-detail__setup-checking" role="status" data-setup-checking>
+                  {t("plugins.setup.checking")}
+                </p>
+              }
+            >
+              <div class="package-detail__setup-body">
+                <Show
+                  when={setupReady()}
+                  fallback={
+                    <span data-setup-state="pending">
+                      <StatePill state="attention" label={t("plugins.setup.pending")} />
+                    </span>
+                  }
+                >
+                  <span data-setup-state="ready">
+                    <StatePill state="connected" label={t("plugins.setup.ready")} />
+                  </span>
+                </Show>
+                <div class="package-detail__setup-actions">
+                  <Show when={!setupReady()}>
+                    <Button
+                      variant="primary"
+                      onClick={() => props.onStartBotPrompt?.(declared().prompt)}
+                    >
+                      {setupAction()}
+                    </Button>
+                  </Show>
+                  <Button
+                    variant={setupReady() ? "quiet" : "soft"}
+                    size={setupReady() ? "sm" : undefined}
+                    onClick={() => props.onOpenVaultSettings?.()}
+                  >
+                    {t("plugins.setup.openVault")}
+                  </Button>
+                </div>
+              </div>
+            </Show>
+          </section>
+        )}
       </Show>
 
       <Show when={!preview() && ready() && hasEnableable()}>

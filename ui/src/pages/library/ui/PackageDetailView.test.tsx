@@ -4,7 +4,15 @@ import { fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Bot, McpServer, McpToolsResult, PackageView, SkillDetail } from "@/shared/api";
+import type {
+  Bot,
+  McpServer,
+  McpToolsResult,
+  PackageSetup,
+  PackageView,
+  SkillDetail,
+  VaultEntry,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space, stdioServer } from "@/test/fakeSpace";
 import { button, element, maybeButton, useView, type View } from "@/test/view";
@@ -97,6 +105,8 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onLoadTools = vi.fn(async () => {});
   const onLoadSkill = vi.fn(async () => {});
   const onLoadScript = vi.fn(async () => 'print("loaded")');
+  const onOpenVaultSettings = vi.fn();
+  const onStartBotPrompt = vi.fn();
   const props: PackageDetailViewProps = {
     package: page,
     servers: [server, stdioServer],
@@ -131,6 +141,8 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onLoadTools,
     onLoadSkill,
     onLoadScript,
+    onOpenVaultSettings,
+    onStartBotPrompt,
     ...overrides,
   };
   const view = render(() => <PackageDetailView {...props} />);
@@ -145,7 +157,62 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     onLoadTools,
     onLoadSkill,
     onLoadScript,
+    onOpenVaultSettings,
+    onStartBotPrompt,
   };
+}
+
+const emailSetup: PackageSetup = {
+  credential: "himalaya-password",
+  prompt: "Connect my mailbox for the email plugin.",
+};
+
+const setupPackage: PackageView = {
+  ...page,
+  plugin: "g-email",
+  name: "email",
+  version: "1.0.0",
+  author: "Neha",
+  homepage: "https://github.com/pimalaya/himalaya",
+  source: "builtin://official",
+  servers: [],
+  skills: [{ skill: "k1", name: "email", description: "Mail skill." }],
+  setup: emailSetup,
+};
+
+function vaultEntry(overrides: Partial<VaultEntry> = {}): VaultEntry {
+  return {
+    entry: "e1",
+    kind: "secret",
+    name: "himalaya-password",
+    label: "Mailbox password",
+    hint: "For the email plugin.",
+    bots: "all",
+    readable: true,
+    last_used: null,
+    owner: "u1",
+    values: {},
+    variables: [],
+    ...overrides,
+  };
+}
+
+function setupPage(overrides: Partial<PackageDetailViewProps> = {}) {
+  return renderPage({
+    package: setupPackage,
+    servers: [],
+    bots: [ownedBot("b1", [], ["k1"])],
+    vaultEntries: [],
+    vaultLoading: false,
+    ...overrides,
+  });
+}
+
+function setupState(overrides: Partial<PackageDetailViewProps> = {}): string | null {
+  const { view } = setupPage(overrides);
+  return (
+    view.container.querySelector<HTMLElement>("[data-setup-state]")?.dataset.setupState ?? null
+  );
 }
 
 function openTechnical(view: View) {
@@ -500,5 +567,107 @@ describe("PackageDetailView", () => {
       "Writes the weekly report from the record.",
     );
     expect(external.view.container.textContent).not.toContain("整理收件箱");
+  });
+
+  it("shows a pending setup for an installed pure Skill package and starts it or opens the Vault", () => {
+    const { view, onStartBotPrompt, onOpenVaultSettings } = setupPage();
+    const section = element(view, '[data-group="connections"]');
+    expect(section.querySelector("h2")?.textContent).toBe("Connections");
+    expect(element(view, '[data-setup-state="pending"]').textContent).toContain("Setup needed");
+    expect(view.container.querySelector("[data-setup-checking]")).toBeNull();
+    expect(button(view, "Open Vault")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Connect email")));
+    expect(onStartBotPrompt).toHaveBeenCalledWith(emailSetup.prompt);
+    flush(() => fireEvent.click(button(view, "Open Vault")));
+    expect(onOpenVaultSettings).toHaveBeenCalledOnce();
+
+    const other = renderPage({
+      package: {
+        ...setupPackage,
+        name: "notes",
+        setup: { credential: "notes-key", prompt: "Set up notes." },
+      },
+      servers: [],
+      bots: [ownedBot("b1", [], ["k1"])],
+      vaultEntries: [],
+      vaultLoading: false,
+    });
+    expect(button(other.view, "Set up connection")).toBeTruthy();
+    expect(other.view.container.textContent).not.toContain("Connect email");
+  });
+
+  it("marks the setup ready only when a readable credential owned by the User reaches an enabled Bot", () => {
+    expect(setupState({ vaultEntries: [vaultEntry()] })).toBe("ready");
+    expect(setupState({ vaultEntries: [vaultEntry({ bots: { chosen: ["b1"] } })] })).toBe("ready");
+    expect(setupState({ vaultEntries: [vaultEntry({ owner: "u2" })] })).toBe("pending");
+    expect(setupState({ vaultEntries: [vaultEntry({ name: "other-password" })] })).toBe("pending");
+    expect(setupState({ vaultEntries: [vaultEntry({ readable: false })] })).toBe("pending");
+    expect(setupState({ vaultEntries: [vaultEntry({ bots: { chosen: ["b2"] } })] })).toBe(
+      "pending",
+    );
+    expect(setupState({ bots: [ownedBot("b1", [], [])] })).toBe("pending");
+    expect(setupState({ bots: [] })).toBe("pending");
+  });
+
+  it("shows a configured credential quietly once ready and keeps the Vault link", () => {
+    const { view, onOpenVaultSettings, onStartBotPrompt } = setupPage({
+      vaultEntries: [vaultEntry()],
+    });
+    expect(element(view, '[data-setup-state="ready"]').textContent).toContain(
+      "Credential configured",
+    );
+    expect(maybeButton(view, "Connect email")).toBeNull();
+    flush(() => fireEvent.click(button(view, "Open Vault")));
+    expect(onOpenVaultSettings).toHaveBeenCalledOnce();
+    expect(onStartBotPrompt).not.toHaveBeenCalled();
+  });
+
+  it("does not report a pending setup while the Vault read is loading", () => {
+    const { view } = setupPage({ vaultLoading: true });
+    expect(element(view, "[data-setup-checking]").textContent).toContain("Checking credentials…");
+    expect(view.container.querySelector("[data-setup-state]")).toBeNull();
+    expect(maybeButton(view, "Connect email")).toBeNull();
+  });
+
+  it("does not show setup on a preview or while the package declares servers", () => {
+    const preview = renderPage({
+      package: {
+        ...setupPackage,
+        plugin: null,
+        enabled: null,
+        skills: [{ skill: null, name: "email", description: "Mail skill." }],
+      },
+      servers: [],
+      bots: [ownedBot("b1", [], ["k1"])],
+      vaultEntries: [],
+      vaultLoading: false,
+      onInstall: vi.fn(),
+    });
+    expect(preview.view.container.querySelector('[data-group="connections"]')).toBeNull();
+    expect(preview.view.container.querySelector("[data-setup-state]")).toBeNull();
+    expect(preview.view.container.textContent).not.toContain("Setup needed");
+
+    const withServers = renderPage({
+      package: { ...setupPackage, servers: page.servers },
+      servers: [server, stdioServer],
+      bots: [ownedBot("b1", [], ["k1"])],
+      vaultEntries: [],
+      vaultLoading: false,
+    });
+    expect(withServers.view.container.querySelector("[data-setup-state]")).toBeNull();
+    expect(withServers.view.container.querySelector('[data-group="connections"]')).toBeTruthy();
+  });
+
+  it("localizes the setup states and actions", () => {
+    flush(() => setLocale("zh-CN"));
+    const pending = setupPage();
+    expect(element(pending.view, '[data-setup-state="pending"]').textContent).toContain("待配置");
+    expect(button(pending.view, "连接邮箱")).toBeTruthy();
+    expect(button(pending.view, "前往凭证库")).toBeTruthy();
+    const ready = setupPage({ vaultEntries: [vaultEntry()] });
+    expect(element(ready.view, '[data-setup-state="ready"]').textContent).toContain("已配置凭证");
+    const loading = setupPage({ vaultLoading: true });
+    expect(element(loading.view, "[data-setup-checking]").textContent).toContain("正在检查凭证");
   });
 });

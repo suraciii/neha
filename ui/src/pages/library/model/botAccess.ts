@@ -1,4 +1,4 @@
-import type { Bot, McpServer } from "@/shared/api";
+import type { Bot, McpServer, PackageSetup, VaultEntry } from "@/shared/api";
 import {
   botUsesWholePackage,
   type PackageContents,
@@ -22,6 +22,28 @@ export function packageHasEnableable(contents: PackageContents): boolean {
 
 export function enabledBotsForPackage(owned: readonly Bot[], contents: PackageContents): Bot[] {
   return owned.filter((bot) => botUsesWholePackage(bot, contents));
+}
+
+// A package's declared setup credential is ready when the User's Vault holds a
+// readable entry under that name and the entry reaches at least one Bot the
+// package is enabled for. With no enabled Bot, nothing can use the credential.
+export function packageSetupReady(
+  entries: readonly VaultEntry[],
+  owned: readonly Bot[],
+  contents: PackageContents,
+  setup: PackageSetup,
+  accountId: string,
+): boolean {
+  const enabled = enabledBotsForPackage(owned, contents);
+  if (enabled.length === 0) return false;
+  const enabledIds = new Set(enabled.map((bot) => bot.id));
+  return entries.some(
+    (entry) =>
+      entry.name === setup.credential &&
+      entry.owner === accountId &&
+      entry.readable &&
+      (entry.bots === "all" || entry.bots.chosen.some((id) => enabledIds.has(id))),
+  );
 }
 
 export type BotAccessKind = "none" | "choose" | "all" | "names" | "count";

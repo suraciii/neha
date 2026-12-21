@@ -75,6 +75,16 @@ If a provider revoked the password, replace the value in Vault.
 
 ### 3. Generate the account configuration
 
+After the plugin is installed, its page in **Plugins → Installed** shows a
+**Connections** section. Until the Vault holds a readable `himalaya-password`
+entry that you own and that reaches at least one Bot the plugin is enabled for,
+the section says **Setup needed** and offers **Connect email** and **Open
+Vault**. **Connect email** opens a Chat with your Primary Bot and puts a setup
+sentence in the composer without sending it; press Enter to start the mailbox
+setup. **Open Vault** opens **Settings → Personal → Vault**, where you can add
+or grant the entry yourself. Once the credential is in place, the section says
+**Credential configured** and keeps the Vault link.
+
 Tell the Bot to set up the mailbox, for example "Set up my email
 alice@qq.com". The Bot runs `mail-read init --email <address>` in its working
 directory, which writes `himalaya.toml` there:

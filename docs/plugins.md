@@ -377,7 +377,7 @@ object whose fields are optional:
   "extensions": {
     "ai.neha": {
       "scripts": {
-        "email/mail-read.sh": { "externalRead": true },
+        "email/mail-read.sh": { "externalRead": true, "readOnly": true },
         "email/mail-send.sh": {
           "alwaysAsk": true,
           "outgoingDraft": {
@@ -395,6 +395,14 @@ object whose fields are optional:
 - `externalRead: true` marks the Run as exposed to external content after the
   script runs, as if it had read remote mail, so later writes cannot run on
   that taint alone.
+- `readOnly: true` declares that every run of the script only reads and changes
+  nothing, so its Approval card drops the irreversible warning. It is a
+  presentation hint, not a way around approval: the script still follows the
+  same Approval, lasting-rule, and first-use rules, and a forced Approval card
+  still appears. It may be combined with `externalRead: true`. It cannot be
+  combined with `alwaysAsk: true` or `outgoingDraft`: such a declaration is
+  reported in the install's skipped list, forces an ordinary Approval card,
+  and ignores `readOnly`.
 - `alwaysAsk: true` makes every run wait for an Approval card, with no lasting
   allow and no Auto review shortcut, on both Hosted and Local Computers.
 - `outgoingDraft` declares that the script sends an outgoing message and maps
@@ -404,7 +412,9 @@ object whose fields are optional:
   `outgoingDraft` always asks. `kind` is `email`, `message`, or `post`.
 - A declaration that is malformed, names an unknown field, or carries an
   unparseable `outgoingDraft` is reported in the install's skipped list and
-  forces an ordinary Approval card instead of silently allowing the script.
+  forces an ordinary Approval card instead of silently allowing the script. A
+  non-boolean `readOnly`, or `readOnly` beside `alwaysAsk` or `outgoingDraft`,
+  is treated the same way: `readOnly` is ignored and the stronger gate stays.
 - `extensions["ai.neha"].mcpOutgoingDrafts` maps an MCP server's tool name to
   the same draft shape with `keys` naming its JSON argument fields, so an
   editable draft card can cover an MCP tool whose call carries the mapped
@@ -428,7 +438,11 @@ A Plugin can declare what the client shows under `extensions["ai.neha"]` in
     "ai.neha": {
       "icon": "assets/icon.png",
       "preview": "assets/preview.webp",
-      "engines": { "neha": ">=2026.12.0" }
+      "engines": { "neha": ">=2026.12.0" },
+      "setup": {
+        "credential": "himalaya-password",
+        "prompt": "Connect my mailbox for the email plugin: run mail-read init, then ask me for the password in a secure credential card."
+      }
     }
   }
 }
@@ -459,6 +473,21 @@ names a prerelease of the same release compares strictly, so
 
 The built-in official Plugins declare `>=2026.12.0`, so they install on the
 first Stable release and on the Betas of that release.
+
+`setup` lets a pure-Skill Plugin tell the client how to connect its credential.
+It requires both `credential` and `prompt` and accepts no other field:
+
+- `credential` is the Vault entry name the Bot creates or uses: 1 to 64 bytes
+  of lowercase letters, digits, and hyphens, starting and ending with a letter
+  or a digit.
+- `prompt` is the sentence the Bot receives in its Chat to start the setup: at
+  most 1024 bytes after trimming, non-empty, with no control characters.
+
+The client uses the declaration to show whether the credential is configured
+and to offer an action that opens the prompt in the User's main Bot chat. A
+`setup` that is not an object, misses a field, has an unknown field, or carries
+an invalid value is reported as a skipped part and ignored; the Plugin still
+installs.
 
 `neha plugin show <plugin-id>` prints an installed Plugin's page: its name,
 description, version, author, homepage, source, commit, digest, the Neha

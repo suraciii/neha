@@ -173,6 +173,7 @@ async fn store_scripts(
             sha256,
             external_read: false,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         });
     }
@@ -371,9 +372,12 @@ pub(super) async fn skill_update(
             neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
         )));
     }
-    let safety_metadata = scripts
-        .iter()
-        .any(|script| script.external_read || script.always_ask || script.outgoing_draft.is_some());
+    let safety_metadata = scripts.iter().any(|script| {
+        script.external_read
+            || script.always_ask
+            || script.read_only
+            || script.outgoing_draft.is_some()
+    });
     let result = json!({
         "skill": view.id,
         "name": view.name,

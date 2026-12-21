@@ -67,6 +67,7 @@ import {
   emptyChatState,
   RunDetailsView,
   requestPageOpen,
+  setDraft,
 } from "@/pages/chat";
 import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -288,6 +289,7 @@ export default function App() {
     screen,
     screenOf,
     openSettings,
+    openSettingsLink,
     closeSettings,
     requestAccountFocus,
     leaveSettingsTo,
@@ -610,6 +612,24 @@ export default function App() {
     openTakeover,
     selectGroup,
   } = chatRuntime;
+
+  // Starts a package's setup in the Primary Bot's Chat with its setup sentence
+  // waiting in the composer. Nothing is sent until the User presses Enter.
+  async function startBotPrompt(prompt: string): Promise<void> {
+    const accountId = shellState.account?.id;
+    if (accountId === undefined) return;
+    const owned = chatState.bots.filter((bot) => bot.owner === accountId);
+    const bot = owned.find((known) => known.primary === true) ?? owned[0];
+    if (bot === undefined) return;
+    await openBotChat(bot, {
+      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, prompt, true),
+    });
+    queueMicrotask(() =>
+      document
+        .querySelector<HTMLTextAreaElement>(".chat-pane:not(.chat-pane--retiring) .composer__input")
+        ?.focus(),
+    );
+  }
 
   // One projection feeds the roster entry, the waiting sheet, and the Primary
   // Bot's digest card, so all three render the same counts for the same data.
@@ -1808,6 +1828,14 @@ export default function App() {
                                 events={libraryEvents}
                                 openings={libraryOpenings}
                                 onNavigate={selectView}
+                                vaultEntries={settingsState.vault}
+                                vaultLoading={
+                                  settingsState.vaultStatus === "idle" ||
+                                  settingsState.vaultStatus === "loading"
+                                }
+                                onRefreshVault={() => void refreshVault()}
+                                onOpenVaultSettings={() => openSettingsLink("vault")}
+                                onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
                               />
                             </Loading>
                           </Show>

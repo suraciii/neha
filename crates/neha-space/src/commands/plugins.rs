@@ -429,6 +429,7 @@ impl ReadPackage {
             preview: package_asset_data_url(self.package.preview.as_ref(), &self.files),
             servers,
             skills,
+            setup: self.package.setup.clone(),
             skipped,
         }
     }
@@ -2408,6 +2409,7 @@ async fn publish_package(
                 sha256,
                 external_read: script.external_read,
                 always_ask: script.always_ask,
+                read_only: script.read_only,
                 outgoing_draft: script.outgoing_draft.clone(),
             });
         }
@@ -2600,7 +2602,10 @@ fn component_events(
             }
         }
         let safety_metadata = scripts.iter().any(|script| {
-            script.external_read || script.always_ask || script.outgoing_draft.is_some()
+            script.external_read
+                || script.always_ask
+                || script.read_only
+                || script.outgoing_draft.is_some()
         });
         let mut data = skill_event_data(skill, id, *plugin, files);
         data["scripts"] = json!(scripts);
