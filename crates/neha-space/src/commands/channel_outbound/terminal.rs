@@ -111,18 +111,20 @@ pub(super) async fn enqueue_terminal(
         return;
     }
     let now = now_micros();
-    let eligible: Vec<Id> = server
-        .channels
-        .connections_for(owner)
-        .into_iter()
-        .filter(|connection| {
-            connection.status == ChannelStatus::Active
-                && connection.sync_mode == SyncMode::Smart
-                && connection.proactive_window_open(now)
-        })
-        .map(|connection| connection.id)
-        .collect();
-    if eligible.is_empty() {
+    let connections = server.channels.connections_for(owner);
+    let mut eligible: Vec<Id> = Vec::new();
+    let mut missed_weixin = Vec::new();
+    for connection in connections {
+        if connection.status != ChannelStatus::Active || connection.sync_mode != SyncMode::Smart {
+            continue;
+        }
+        if connection.proactive_window_open(now) {
+            eligible.push(connection.id);
+        } else if connection.kind == ChannelKind::Weixin {
+            missed_weixin.push(connection);
+        }
+    }
+    if eligible.is_empty() && missed_weixin.is_empty() {
         return;
     }
     let title = {
@@ -135,8 +137,32 @@ pub(super) async fn enqueue_terminal(
             .flatten()
             .map(|message| message.text);
         text.and_then(|text| short_field(&text, TASK_TITLE_LIMIT))
-            .unwrap_or_else(|| "任务".to_owned())
+            .unwrap_or_else(|| "Task".to_owned())
     };
+    for connection in missed_weixin {
+        let locale = server.channels.resolve_locale(&connection, None).await;
+        let summary = match (locale, outcome) {
+            (ChannelLocale::Zh, TerminalOutcome::Completed) => {
+                format!("[{board_name}] 任务完成：{title}")
+            }
+            (ChannelLocale::Zh, TerminalOutcome::Failed) => {
+                format!("[{board_name}] 任务失败：{title}")
+            }
+            (ChannelLocale::En, TerminalOutcome::Completed) => {
+                format!("[{board_name}] Task completed: {title}")
+            }
+            (ChannelLocale::En, TerminalOutcome::Failed) => {
+                format!("[{board_name}] Task failed: {title}")
+            }
+        };
+        server
+            .channels
+            .record_missed_notice(connection.id, "task", summary)
+            .await;
+    }
+    if eligible.is_empty() {
+        return;
+    }
     let reason = match outcome {
         TerminalOutcome::Failed => data
             .reason
@@ -285,7 +311,7 @@ async fn deliver_terminal_task(
     let Some((current, live)) = recheck_terminal(server, expected, owner, entries).await else {
         return;
     };
-    let locale = server.channels.locale_for(&current, None);
+    let locale = server.channels.resolve_locale(&current, None).await;
     if live.len() == 1 {
         send_terminal_text(
             server,

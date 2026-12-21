@@ -312,6 +312,7 @@ async fn deliver_finished_result(
         if origin.is_none() && target_bot != Some(run.bot) {
             continue;
         }
+        let window_open = connection.proactive_window_open(now_micros());
         let decision = delivery_decision(DeliveryInput {
             origin: origin == Some(connection.id),
             kind: DeliveryKind::Result {
@@ -321,10 +322,42 @@ async fn deliver_finished_result(
             suppressed,
             muted,
             mode: connection.sync_mode,
-            window_open: connection.proactive_window_open(now_micros()),
+            window_open,
             active: connection.status == ChannelStatus::Active,
         });
         if decision == Delivery::Skip {
+            if connection.kind == ChannelKind::Weixin
+                && connection.status == ChannelStatus::Active
+                && connection.sync_mode == SyncMode::Smart
+                && !muted
+                && !suppressed
+                && !window_open
+                && (long_run || run.automation || origin == Some(connection.id))
+            {
+                let locale = server
+                    .channels
+                    .resolve_locale(&connection, run.locale.as_deref())
+                    .await;
+                let bot_label =
+                    bot_display_name(server, run.bot).unwrap_or_else(|| "Bot".to_owned());
+                let (kind, summary) = if data.status == RunStatus::Failed {
+                    let msg = match locale {
+                        ChannelLocale::Zh => format!("[{bot_label}] 任务执行失败"),
+                        ChannelLocale::En => format!("[{bot_label}] Run failed"),
+                    };
+                    ("error", msg)
+                } else {
+                    let msg = match locale {
+                        ChannelLocale::Zh => format!("[{bot_label}] 任务已完成"),
+                        ChannelLocale::En => format!("[{bot_label}] Run finished"),
+                    };
+                    ("result", msg)
+                };
+                server
+                    .channels
+                    .record_missed_notice(connection.id, kind, summary)
+                    .await;
+            }
             tracing::debug!(
                 target: "neha::channel",
                 event = "channel.delivery_skipped",
@@ -349,7 +382,8 @@ async fn deliver_finished_result(
         }
         let locale = server
             .channels
-            .locale_for(&connection, run.locale.as_deref());
+            .resolve_locale(&connection, run.locale.as_deref())
+            .await;
         let text = if data.status == RunStatus::Failed {
             copy::run_failed(
                 locale,

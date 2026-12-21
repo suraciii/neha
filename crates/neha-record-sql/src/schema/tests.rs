@@ -4868,7 +4868,11 @@ async fn upgrades_a_version_fifty_eight_database_to_schema_fifty_nine_and_adds_a
 
     migrate(&mut legacy).await.unwrap();
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut legacy).await,
+        58,
+        "a database older than N-2 upgrades but keeps its existing reader gate"
+    );
     assert_eq!(
         exception_shape(&mut legacy).await,
         (fresh_columns.clone(), fresh_ddl.clone()),
@@ -4905,7 +4909,6 @@ async fn upgrades_a_version_fifty_eight_database_to_schema_fifty_nine_and_adds_a
         (fresh_columns, fresh_ddl)
     );
 }
-
 #[tokio::test]
 async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_overrides() {
     async fn labs_shape(
@@ -5022,4 +5025,67 @@ async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_ov
         .unwrap();
     migrate(&mut legacy).await.unwrap();
     assert_eq!(labs_shape(&mut legacy).await, (fresh_columns, fresh_ddl));
+}
+
+#[tokio::test]
+async fn upgrades_a_version_sixty_database_to_schema_sixty_one_and_adds_channel_aux_and_locale_tables()
+ {
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        assert!(
+            table_exists(&mut fresh, table).await,
+            "a fresh schema 61 database carries {table}"
+        );
+        let ddl: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(&mut fresh)
+                .await
+                .unwrap();
+        assert!(
+            !ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+            "{table} keeps standard rowid for offline migration: {ddl}"
+        );
+    }
+
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut legacy)
+            .await
+            .unwrap();
+        assert!(!table_exists(&mut legacy, table).await);
+    }
+    sqlx::query("PRAGMA user_version = 60")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '60' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        assert!(
+            table_exists(&mut legacy, table).await,
+            "v60 -> v61 upgrade must create {table}"
+        );
+    }
 }

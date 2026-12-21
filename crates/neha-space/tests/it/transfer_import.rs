@@ -833,6 +833,14 @@ async fn fixture() -> Fixture {
         }),
     );
     fixture.push_row(
+        "user_locales",
+        json!({
+            "user_id": ids.owner.to_string(),
+            "locale": "zh-CN",
+            "updated_at": 1_700_000_000_000_002_i64,
+        }),
+    );
+    fixture.push_row(
         "accounts",
         json!({
             "id": ids.owner.to_string(),
@@ -1156,7 +1164,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("60")
+        Some("61")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1270,6 +1278,28 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             ),
         ]
     );
+    let locales: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT user_id, locale, updated_at FROM user_locales")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        locales,
+        vec![(
+            fixture.ids.owner.to_string(),
+            "zh-CN".to_owned(),
+            1_700_000_000_000_002_i64,
+        )]
+    );
+    for stripped in ["channel_delivered_cards", "channel_missed_notices"] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {stripped}"
+        )))
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "{stripped} must stay stripped across transfer");
+    }
 
     let identities: Vec<(String, String, String)> =
         sqlx::query_as("SELECT account_id, issuer, subject FROM account_identities")
@@ -2395,11 +2425,26 @@ mod postgres {
                 ),
             ]
         );
+        let locales: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT user_id, locale, updated_at FROM user_locales")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(
+            locales,
+            vec![(
+                fixture.ids.owner.to_string(),
+                "zh-CN".to_owned(),
+                1_700_000_000_000_002_i64,
+            )]
+        );
         for table in [
             "space_secrets",
             "vault_values",
             "space_master_keys",
             "computer_grants",
+            "channel_delivered_cards",
+            "channel_missed_notices",
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))

@@ -195,7 +195,7 @@ pub(super) async fn keepalive_tick(
                 forget_reminder(&reminded, connection.id, last);
                 return;
             }
-            let locale = server.channels.locale_for(&current, None);
+            let locale = server.channels.resolve_locale(&current, None).await;
             match send_text(&server, &current, copy::keepalive_text(locale)).await {
                 Ok(()) => tracing::debug!(
                     target: "neha::channel",

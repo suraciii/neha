@@ -122,6 +122,7 @@ beforeEach(() => {
   // The signed-in shell reads the Host identity for the account menu's
   // sign-out guard; a Space without that route answers not_found.
   vi.spyOn(api, "hostMe").mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  vi.spyOn(api, "setMyLocale").mockImplementation(async (value) => ({ locale: value }));
 });
 
 describe("App startup", () => {
