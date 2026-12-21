@@ -36,7 +36,7 @@ const app = {
   "approval.scope.grant": "writes under {folder}",
   "approval.scope.localComputer": "every Bot of yours on this Local Computer",
   "approval.scope.readGrant": "reads under {folder}",
-  "approval.scope.root": "files in the Workspace root",
+  "approval.scope.root": "files in the working directory root",
   "approval.scope.screen": "every action on this Bot's screen",
   "approval.scope.script": 'the script "{script}" of the skill "{skill}"',
   "approval.scope.server":
@@ -55,6 +55,13 @@ const app = {
   "attention.takeover.detail": "Screen takeover request",
   "automations.empty": "No Automations yet.",
   "automations.empty.hint": "Ask a Bot in a Chat to run something on a schedule.",
+  "automations.draft.edit": "Change the automation “{name}”: ",
+  "automations.editInChat": "Ask Bot to change",
+  "automations.filterAll": "All Bots",
+  "automations.filterLabel": "Filter by Bot",
+  "automations.new": "New Automation",
+  "automations.new.hint": "Opens the Bot's Chat with a ready prompt.",
+  "automations.newFor": "New Automation for {name}",
   "automations.loadFailed": "Could not read Automations.",
   "automations.openBot": "Open Bot",
   "automations.state.enabled": "Enabled",
@@ -79,6 +86,12 @@ const app = {
   "auth.join.hint":
     "Create your account with a display name and a password. The invitation works once, while the Space runs.",
   "boards.active": "Active",
+  "boards.advanced.claim": "Claims ready Tasks",
+  "boards.advanced.claimants": "Claiming ready Tasks",
+  "boards.advanced.claimantsHint":
+    "Every Bot on this Board can post and take assigned Tasks. Turn claiming off for a Bot that should only take what is assigned to it.",
+  "boards.advanced.claimFor": "{name} claims ready Tasks",
+  "boards.advanced.title": "Advanced",
   "boards.archive": "Archive",
   "boards.archiveConfirm":
     "Archive {name}? Running Tasks stop and the Board leaves the active roster.",
@@ -87,11 +100,7 @@ const app = {
     "This Board is archived and stays read-only. Existing access can still be removed; restore the Board to change settings.",
   "boards.archivedHint": "Archived Boards stay readable in Search.",
   "boards.back": "All Boards",
-  "boards.claimants": "Claimant Bots",
-  "boards.claimantsHint":
-    "Checked Bots can pick up ready Tasks and need permission to post; access is granted when you save.",
   "boards.claimantsGrantHint": "Saving grants {name} permission to post on this Board.",
-  "boards.claimantsGrantedHint": "Can already post.",
   "boards.close": "Close Board form",
   "boards.create": "Create Board",
   "boards.created": "Created {when}",
@@ -137,7 +146,8 @@ const app = {
   "boards.error.threadClosed": "This Board is archived, so it cannot receive Messages.",
   "boards.error.user": "That User is not in this Space.",
   "boards.form.bots": "Bots",
-  "boards.form.botsHint": "Each Bot joins with Post so it can be assigned Tasks.",
+  "boards.form.botsHint":
+    "Each Bot joins with Post and claims ready Tasks. Turn claiming off for a Bot in Board settings.",
   "boards.form.noBots": "No Bots are available to join this Board.",
   "boards.form.public": "Everyone in the Space can read",
   "boards.form.publicHint": "Everyone can read the Board; sending still needs Post.",
@@ -366,7 +376,7 @@ const app = {
   "bot.activity.usage.last7": "Last 7 days",
   "bot.activity.usage.total": "All retained Runs",
   "bot.computer.hostedNote":
-    "A Hosted Bot starts in its own directory inside the Computer's Workspace; its sandbox can reach the rest of that Workspace.",
+    "A Hosted Bot starts in its own directory inside the Computer's working directory; its sandbox can reach the rest of that working directory.",
   "bot.computer.approvals": "Change in Settings → Approvals",
   "bot.computer.folder": "Folder",
   "bot.computer.kind": "Kind",
@@ -381,9 +391,9 @@ const app = {
     "Moving does not carry files: the old Computer keeps them, and the Bot starts in a fresh directory on the new one.",
   "bot.computer.move.none": "No other Computer is available.",
   "bot.computer.name": "Name",
-  "bot.computer.reset": "Reset Workspace",
+  "bot.computer.reset": "Reset working directory",
   "bot.computer.reset.hint":
-    "Clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and its Chats.",
+    "Clears every Bot's directory in this Computer's working directory. Each Bot keeps its memory and its Chats.",
   "bot.computer.sharing": "Sharing",
   "bot.computer.unpaired":
     "This Bot's computer is no longer paired with this Space. Move it to another computer to run computer actions again.",
@@ -399,7 +409,7 @@ const app = {
   "bot.computer.status": "Status",
   "bot.computer.what": "What it may do",
   "bot.computer.remoteDir": "Remote directory",
-  "bot.computer.workspace": "Workspace",
+  "bot.computer.workspace": "Working directory",
   "bot.delete.action": "Delete Bot",
   "bot.delete.confirm":
     "Its private Chats, Pages, memory, and Automations are removed. Group Messages stay with its name marked deleted.",
@@ -429,13 +439,14 @@ const app = {
   "bot.folders.title": "Folders",
   "bot.fullAccess.confirm": "Turn on full access",
   "bot.fullAccess.hosted":
-    "A Hosted Computer works only in its Workspace, so full access does not apply.",
+    "A Hosted Computer works only in its working directory, so full access does not apply.",
   "bot.fullAccess.label": "Allow writes everywhere",
-  "bot.fullAccess.note": "Run commands anywhere on the machine, outside the Bot's Workspace.",
+  "bot.fullAccess.note":
+    "Run commands anywhere on the machine, outside the Bot's working directory.",
   "bot.fullAccess.off": "Full access is off.",
   "bot.fullAccess.on": "Full access is on.",
   "bot.fullAccess.risk":
-    "With full access on, the Bot may read and change any file this Computer's user can reach, including files outside its Workspace. It can also read Neha's configuration directory, ~/.config/neha by default, which holds the saved pairing, the machine's token, and CLI sessions. Turn it on only for a Computer you trust.",
+    "With full access on, the Bot may read and change any file this Computer's user can reach, including files outside its working directory. It can also read Neha's configuration directory, ~/.config/neha by default, which holds the saved pairing, the machine's token, and CLI sessions. Turn it on only for a Computer you trust.",
   "bot.info.channel": "Channel",
   "bot.info.channel.connected": "Connected to WeChat",
   "bot.info.channel.open": "Open channel settings",
@@ -651,6 +662,11 @@ const app = {
   "bot.standing.history.loading": "Loading history…",
   "bot.standing.history.title": "Recent firings",
   "bot.standing.loading": "Loading Automations…",
+  "bot.standing.manage": "Manage in Automations",
+  "bot.standing.preview.active": "{count} active",
+  "bot.standing.preview.done": "{count} completed",
+  "bot.standing.preview.failed": "{count} failing",
+  "bot.standing.preview.paused": "{count} paused",
   "bot.standing.next": "Next run",
   "bot.standing.next.none": "Not scheduled",
   "bot.standing.next.value": "{relative} · {absolute}",
@@ -1100,7 +1116,7 @@ const app = {
     "Space Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPaused": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.computeOwnerLimit":
-    "This Hosted Computer is draining and will stop soon. Workspace files are kept.",
+    "This Hosted Computer is draining and will stop soon. Files in its working directory are kept.",
   "chat.quotaBanner.computePaused":
     "Hosted Compute is paused by the deployment Operator. This Computer cannot wake until it resumes.",
   "chat.quotaBanner.dismiss": "Dismiss",
@@ -1210,13 +1226,14 @@ const app = {
   "computer.panel.stop.confirm": "Stop {name}?",
   "computer.panel.stop.confirmProcesses.one": "Stop {name} and 1 background process?",
   "computer.panel.stop.confirmProcesses.other": "Stop {name} and {count} background processes?",
-  "computer.panel.stop.hint": "The Hosted Computer sleeps and its files and Workspace stay saved.",
+  "computer.panel.stop.hint":
+    "The Hosted Computer sleeps and its files and working directory stay saved.",
   "computer.panel.stop.hintUnknown":
-    "The Hosted Computer sleeps and its files and Workspace stay saved. Background processes it is running may end too.",
+    "The Hosted Computer sleeps and its files and working directory stay saved. Background processes it is running may end too.",
   "computer.panel.stop.hintProcesses.one":
-    "The Hosted Computer sleeps, 1 background process ends, and its files and Workspace stay saved.",
+    "The Hosted Computer sleeps, 1 background process ends, and its files and working directory stay saved.",
   "computer.panel.stop.hintProcesses.other":
-    "The Hosted Computer sleeps, {count} background processes end, and its files and Workspace stay saved.",
+    "The Hosted Computer sleeps, {count} background processes end, and its files and working directory stay saved.",
   "computer.panel.stopFailed": "The Computer could not be stopped.",
   "computer.panel.stopping": "Stopping…",
   "computer.panel.title": "Computer",
@@ -1226,8 +1243,8 @@ const app = {
   "computer.panel.wakeFailed": "The Computer could not be woken.",
   "computer.panel.waking": "Waking…",
   "computer.panel.watch": "Watch",
-  "computer.panel.workspace.copied": "Workspace path copied",
-  "computer.panel.workspace.copy": "Copy Workspace path",
+  "computer.panel.workspace.copied": "Working directory path copied",
+  "computer.panel.workspace.copy": "Copy working directory path",
   "computer.permission.accessibility": "Accessibility",
   "computer.permission.atspi": "AT-SPI",
   "computer.permission.denied": "Denied",
@@ -1241,7 +1258,7 @@ const app = {
   "computer.space": "Default Computer",
   "computer.state.asleep": "Asleep",
   "computer.state.awake": "Awake",
-  "computer.state.restoring": "Restoring workspace",
+  "computer.state.restoring": "Restoring working directory",
   "computer.state.sshConnected": "Connected",
   "computer.state.sshReady": "Ready",
   "computer.state.sshUnknown": "State unknown",
@@ -1795,6 +1812,8 @@ const app = {
   "roster.new": "New",
   "roster.new.blocked.admin": "Set a Space default Model first",
   "roster.new.blocked.member": "No Model available; ask a Space Admin",
+  "roster.new.boardHint": "Parallel Tasks, documents, and deliverables",
+  "roster.new.groupHint": "Discussion, handoffs, and shared notes",
   "roster.noLongerAvailable": "No longer available",
   "roster.openChat": "Open Chat",
   "roster.expand": "Expand Bot list",
@@ -1935,7 +1954,7 @@ const app = {
   "screen.note.failed": "The screen could not be shown.",
   "screen.note.live": "",
   "screen.note.pullingImage": "Downloading the computer runtime image for the first time…",
-  "screen.note.restoring": "Restoring workspace…",
+  "screen.note.restoring": "Restoring working directory…",
   "screen.note.starting": "The screen is starting…",
   "screen.note.startingDesktop": "Starting the Hosted Computer and browser…",
   "screen.note.startingReadOnly": "Starting read-only viewing…",
@@ -2194,7 +2213,7 @@ const app = {
   "settings.computers.access.noPaths": "none",
   "settings.computers.access.readOnlyList": "Read-only: {paths}",
   "settings.computers.access.readWriteList": "Read & write: {paths}",
-  "settings.computers.access.none": "Only its Workspace",
+  "settings.computers.access.none": "Only its working directory",
   "settings.computers.access.unknown": "Not yet confirmed",
   "settings.computers.add.action": "Add computer",
   "settings.computers.add.code": "Pairing code",
@@ -2219,7 +2238,7 @@ const app = {
   "settings.computers.admin.stop": "Stop",
   "settings.computers.admin.stop.done": "Hosted Computer stopped",
   "settings.computers.admin.stop.hint":
-    "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
+    "This stops the Hosted Computer and its running work. Its files and working directory stay saved.",
   "settings.computers.admin.stopArmed": "Stop this Hosted Computer?",
   "settings.computers.admin.title": "Hosted Computers",
   "settings.computers.backToComputers": "Back to Computers",
@@ -2261,13 +2280,13 @@ const app = {
   "settings.computers.desktop.stop.confirmProcesses.other":
     "Stop {name} and {count} background processes?",
   "settings.computers.desktop.stop.hint":
-    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved.",
   "settings.computers.desktop.stop.hintUnknown":
-    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved. Background processes running there may end too.",
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved. Background processes running there may end too.",
   "settings.computers.desktop.stop.hintProcesses.one":
-    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved; 1 background process running there ends too.",
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved; 1 background process running there ends too.",
   "settings.computers.desktop.stop.hintProcesses.other":
-    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved; {count} background processes running there end too.",
+    "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved; {count} background processes running there end too.",
   "settings.computers.desktop.unavailable":
     "This Space does not run managed Hosted Computers. Bots run on the Default Computer or a paired Computer.",
   "settings.computers.desktop.userFull": "You have reached your Hosted Computer limit.",
@@ -2356,15 +2375,15 @@ const app = {
   "settings.computers.reset.confirmProcesses.one": "Reset {name} and 1 background process?",
   "settings.computers.reset.confirmProcesses.other":
     "Reset {name} and {count} background processes?",
-  "settings.computers.reset.done": "Workspace cleared",
+  "settings.computers.reset.done": "Working directory cleared",
   "settings.computers.reset.hint":
-    "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
+    "This clears every Bot's directory in this Computer's working directory. Each Bot keeps its memory and Chats.",
   "settings.computers.reset.hintUnknown":
-    "This clears every Bot's directory in this Computer's Workspace. Background processes running there may end too. Each Bot keeps its memory and Chats.",
+    "This clears every Bot's directory in this Computer's working directory. Background processes running there may end too. Each Bot keeps its memory and Chats.",
   "settings.computers.reset.hintProcesses.one":
-    "This clears every Bot's directory in this Computer's Workspace and ends 1 background process running there. Each Bot keeps its memory and Chats.",
+    "This clears every Bot's directory in this Computer's working directory and ends 1 background process running there. Each Bot keeps its memory and Chats.",
   "settings.computers.reset.hintProcesses.other":
-    "This clears every Bot's directory in this Computer's Workspace and ends {count} background processes running there. Each Bot keeps its memory and Chats.",
+    "This clears every Bot's directory in this Computer's working directory and ends {count} background processes running there. Each Bot keeps its memory and Chats.",
   "settings.computers.row.open": "Open {name}, {state}",
   "settings.computers.screen.hd": "HD · 1920×1080",
   "settings.computers.screen.hint":

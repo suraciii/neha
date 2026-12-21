@@ -550,9 +550,14 @@
     }
   }
 
+  /* A phone keeps the Task labels readable: they wrap under the meta row
+     instead of hiding, so the title above stays on its own line. */
   @media (max-width: 560px) {
-    .board-lanes__labels {
-      display: none;
+    .board-lanes__card-meta .board-lanes__labels {
+      max-width: 100%;
+      overflow: visible;
+      white-space: normal;
+      text-overflow: clip;
     }
   }
 
@@ -569,10 +574,6 @@
 
     .board-lanes__card-head .board-lanes__card-name {
       font-size: 15px;
-    }
-
-    .board-lanes__card-meta .board-lanes__labels {
-      max-width: 24%;
     }
 
     .board-lanes__card-meta .board-lanes__source {

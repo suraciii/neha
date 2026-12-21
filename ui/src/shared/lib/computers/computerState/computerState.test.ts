@@ -23,11 +23,11 @@ describe("hostedWorkerState", () => {
     const restoring = { ...hosted, starting: true, restoring: true };
     expect(hostedWorkerState(restoring, true)).toBe("restoring");
     expect(hostedWorkerState(restoring)).toBe("restoring");
-    expect(hostedWorkerStateLabel("restoring")).toBe("Restoring workspace");
+    expect(hostedWorkerStateLabel("restoring")).toBe("Restoring working directory");
     expect(hostedWorkerStateLabel("starting")).toBe("Setting up");
 
     flush(() => setLocale("zh-CN"));
-    expect(hostedWorkerStateLabel("restoring")).toBe("正在恢复工作区");
+    expect(hostedWorkerStateLabel("restoring")).toBe("正在恢复工作目录");
     expect(hostedWorkerStateLabel("starting")).toBe("启动中");
   });
 

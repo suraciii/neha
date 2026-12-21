@@ -297,39 +297,54 @@ describe("BoardSettingsSheet", () => {
     await waitFor(() => expect(document.body.textContent).toContain(t("settings.people.copied")));
   });
 
-  it("grants the Bot whose ID the User chose, not one sharing its name", async () => {
-    const { command } = renderSheet(boardOf());
+  it("turns claiming off per Bot in Advanced and names same-named Bots apart", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        members: [
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+          { member: { kind: "bot", id: "bot-2" }, role: "post" },
+        ],
+        claimants: ["bot-1", "bot-2"],
+      }),
+    );
 
-    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
+    // Every Bot on the Board can claim by default, and the two same-named
+    // Bots stay distinguishable by their row text.
+    const choices = [...document.querySelectorAll<HTMLElement>(".board-settings__choice")];
     const labels = choices.map((choice) => choice.textContent?.trim() ?? "");
     expect(labels).toHaveLength(2);
     expect(labels.every((label) => label.includes("Scout"))).toBe(true);
     expect(new Set(labels).size).toBe(2);
 
-    const claimant = choices[1]?.querySelector<HTMLInputElement>("input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
-    // Checking a Bot only changes the draft. No Grant exists until save.
+    // The claiming switches live under Advanced.
+    const summary = document.querySelector<HTMLElement>(".board-settings__advanced summary");
+    if (!summary) throw new Error("no Advanced disclosure");
+    expect(summary.textContent?.trim()).toBe(t("boards.advanced.title"));
+    flush(() => fireEvent.click(summary));
+    const switches = choices.map(
+      (choice) => choice.querySelector<HTMLInputElement>('input[role="switch"]')!,
+    );
+    expect(switches.every((input) => input.checked)).toBe(true);
+    // The same-named Bots get distinct accessible names, each naming its claim
+    // switch.
+    const names = switches.map((input) => input.getAttribute("aria-label") ?? "");
+    expect(
+      names.every((name) => name.includes("Scout") && name.includes("claims ready Tasks")),
+    ).toBe(true);
+    expect(new Set(names).size).toBe(2);
+    flush(() => fireEvent.click(switches[1]!));
+    // Flipping a switch only changes the draft. No Grant is written.
     expect(command).not.toHaveBeenCalled();
-    const form = document.querySelector("form");
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
     await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("board_grant_set", {
-        board: "board1",
-        principal: { kind: "bot", id: "bot-2" },
-        role: "post",
-      }),
-    );
-
-    await waitFor(() => expect(claimant.disabled).toBe(false));
-    await waitFor(() =>
       expect(command).toHaveBeenCalledWith(
         "board_update",
-        expect.objectContaining({ claimants: ["bot-2"] }),
+        expect.objectContaining({ claimants: ["bot-1"] }),
       ),
     );
-    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_update"]);
   });
 
   it("names same-named Bot grants apart, including their remove controls", async () => {
@@ -544,8 +559,8 @@ describe("BoardSettingsSheet", () => {
     // The Board's own controls and its Bots stay.
     expect(document.querySelector('input[name="settings_name"]')).toBeTruthy();
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
-    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
-    expect(choices).toHaveLength(2);
+    const choices = [...document.querySelectorAll<HTMLElement>(".board-settings__choice")];
+    expect(choices).toHaveLength(1);
     expect(
       within(document.body).getByRole<HTMLSelectElement>("combobox", {
         name: t("boards.grants.addBot"),
@@ -564,15 +579,14 @@ describe("BoardSettingsSheet", () => {
     ).toBeTruthy();
   });
 
-  it("keeps a newly granted permission visible when saving the Board fails and can revoke it", async () => {
-    const { command } = renderSheet(boardOf());
+  it("keeps a legacy claimant grant visible when saving the Board fails and can revoke it", async () => {
+    const { command } = renderSheet(boardOf({ claimants: ["bot-1"] }));
     command.mockImplementation(async (name: string) => {
       if (name === "board_update") throw new Error("save failed");
       return {};
     });
     const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
+    if (!claimant) throw new Error("no claimant switch");
     const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
@@ -606,7 +620,7 @@ describe("BoardSettingsSheet", () => {
   });
 
   it("retries only the Board update after a permission was already granted", async () => {
-    const { command } = renderSheet(boardOf());
+    const { command } = renderSheet(boardOf({ claimants: ["bot-1"] }));
     let failed = true;
     command.mockImplementation(async (name: string) => {
       if (name === "board_update" && failed) {
@@ -615,9 +629,6 @@ describe("BoardSettingsSheet", () => {
       }
       return {};
     });
-    const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
     const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
@@ -634,53 +645,6 @@ describe("BoardSettingsSheet", () => {
     expect(command.mock.calls.map(([name]) => name)).toEqual([
       "board_grant_set",
       "board_update",
-      "board_update",
-    ]);
-  });
-
-  it("asks for an explicit grant when another Bot is checked after a partial failure", async () => {
-    const { command } = renderSheet(boardOf(), {
-      bots: [botOf("bot-1", "Scout"), botOf("bot-2", "Quill")],
-    });
-    let failed = true;
-    command.mockImplementation(async (name: string) => {
-      if (name === "board_update" && failed) {
-        failed = false;
-        throw new Error("save failed");
-      }
-      return {};
-    });
-    const boxes = [...document.querySelectorAll<HTMLInputElement>(".board-settings__choice input")];
-    if (boxes.length !== 2) throw new Error("no two Bot choices");
-    flush(() => fireEvent.click(boxes[0]!));
-    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
-    if (!form) throw new Error("no Board settings form");
-    flush(() => fireEvent.submit(form));
-    await waitFor(() =>
-      expect(document.body.textContent).toContain(t("boards.settings.partialTitle")),
-    );
-
-    expect(boxes[1]!.disabled).toBe(false);
-    flush(() => fireEvent.click(boxes[1]!));
-    expect(
-      within(document.body).queryByRole("button", { name: t("boards.settings.retrySave") }),
-    ).toBeNull();
-    expect(document.querySelector(".board-settings__grant-warning")?.textContent).toContain(
-      "Quill",
-    );
-    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
-
-    const grant = within(document.body).getByRole<HTMLButtonElement>("button", {
-      name: t("boards.settings.saveGrant"),
-    });
-    flush(() => fireEvent.click(grant));
-    await waitFor(() =>
-      expect(document.body.textContent).not.toContain(t("boards.settings.partialTitle")),
-    );
-    expect(command.mock.calls.map(([name]) => name)).toEqual([
-      "board_grant_set",
-      "board_update",
-      "board_grant_set",
       "board_update",
     ]);
   });

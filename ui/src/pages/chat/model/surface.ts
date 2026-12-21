@@ -111,13 +111,15 @@ export interface ChatShellPorts {
   navigate: {
     openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
     onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
-    onCreateBoard: () => void;
+    onCreateBoard: (onFinished: (created: string | null) => void) => void;
     onOpenBoardTask: (board: string, task: string) => void;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     onOpenPlugins: () => void;
     onOpenModelsSettings: () => void;
     onOpenPersonalModelsSettings: () => void;
     onOpenApprovalsSettings: () => void;
+    // Opens the Workspace's Automations management page.
+    onAutomations: () => void;
     // Opens Settings → Computers and asks it for the pairing-add flow.
     onOpenComputers: () => void;
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
@@ -127,6 +129,8 @@ export interface ChatShellPorts {
     peopleEvents: Accessor<number>;
     // Opens one action Card's navigation target.
     onOpenAction: (target: ActionTarget) => Promise<string | null> | string | null;
+    // Opens a Group's settings sheet from the Group header.
+    onGroupSettings: (group: Group) => void;
     // A Group's Members sheet opened from outside the Chat.
     groupMembersRequest: Accessor<GroupMembersRequest | null>;
     clearGroupMembersRequest: () => void;

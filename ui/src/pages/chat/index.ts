@@ -12,7 +12,7 @@ export { ended } from "./model/runs";
 export type { ChatRuntime } from "./model/runtime";
 export { createChatRuntime } from "./model/runtime";
 export type { ChatState } from "./model/store";
-export { emptyChatState } from "./model/store";
+export { emptyChatState, setDraft } from "./model/store";
 export type {
   ChatPageDeps,
   ChatPageSurface,

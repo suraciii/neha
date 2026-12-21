@@ -1,12 +1,31 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, StandingWorkView } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import type { Bot, StandingWorkView } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import type { StandingWorkState } from "../model/standing";
 import BotStandingWork from "./BotStandingWork";
 
-const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 const bot = { id: "b1", owner: "u1", name: "Scout" } as Bot;
+
+function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
+  return {
+    work: "w1",
+    bot: "b1",
+    conversation: "h1",
+    creator: "u1",
+    name: "Morning report",
+    trigger: { kind: "schedule", every_seconds: 300 },
+    prompt: "Write it.",
+    time_zone: "UTC",
+    paused: false,
+    done: false,
+    next_due: "2026-01-03T07:30:00.000Z",
+    failures: 0,
+    seq: "1",
+    can_manage: true,
+    ...overrides,
+  };
+}
 
 function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState {
   return {
@@ -25,22 +44,32 @@ function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState
   };
 }
 
-function renderStanding(soloLocal?: boolean, rows: StandingWorkView[] = [], spacePaused = true) {
-  return render(() => (
+function renderStanding(
+  options: {
+    soloLocal?: boolean;
+    rows?: StandingWorkView[];
+    spacePaused?: boolean;
+    onLoad?: () => void;
+    onManage?: () => void;
+    overrides?: Partial<StandingWorkState>;
+  } = {},
+) {
+  const onLoad = options.onLoad ?? vi.fn();
+  const onManage = options.onManage ?? vi.fn();
+  const view = render(() => (
     <BotStandingWork
       bot={bot}
-      account={account}
-      soloLocal={soloLocal}
-      users={[]}
-      standing={standing({ spacePaused, rows })}
-      onLoad={vi.fn()}
-      onHistory={vi.fn()}
-      onPause={vi.fn()}
-      onRun={vi.fn()}
-      onRemove={vi.fn(async () => {})}
-      onEdit={vi.fn()}
+      soloLocal={options.soloLocal}
+      standing={standing({
+        spacePaused: options.spacePaused ?? false,
+        rows: options.rows ?? [],
+        ...options.overrides,
+      })}
+      onLoad={onLoad}
+      onManage={onManage}
     />
   ));
+  return { ...view, onLoad, onManage };
 }
 
 afterEach(() => {
@@ -48,94 +77,66 @@ afterEach(() => {
   setLocale("en-US");
 });
 
-describe("BotStandingWork pause banner", () => {
+describe("BotStandingWork preview", () => {
+  it("reads the Bot's Automations when it opens", () => {
+    const view = renderStanding();
+    expect(view.onLoad).toHaveBeenCalledTimes(1);
+  });
+
   it("speaks in the personal voice in a personal Local Deployment", () => {
-    const solo = renderStanding(true);
+    const solo = renderStanding({ soloLocal: true, spacePaused: true });
     expect(solo.container.textContent).toContain("All Automations are paused.");
     expect(solo.container.textContent).not.toContain("An admin has paused all Automations");
     solo.unmount();
 
     // A Hosted or multi-member Local Space keeps naming the admin who paused.
-    const shared = renderStanding();
+    const shared = renderStanding({ spacePaused: true });
     expect(shared.container.textContent).toContain("An admin has paused all Automations");
-    shared.unmount();
   });
 
-  it("disables Run now and says why while the Space pauses Automations", () => {
-    const row: StandingWorkView = {
-      work: "w1",
-      bot: "b1",
-      conversation: "h1",
-      creator: "u1",
-      name: "Morning report",
-      trigger: { kind: "schedule", every_seconds: 300 },
-      prompt: "Write it.",
-      time_zone: "UTC",
-      paused: false,
-      done: false,
-      next_due: "2026-01-03T07:30:00.000Z",
-      failures: 0,
-      seq: "1",
-      can_manage: true,
-    };
-    const onRun = vi.fn();
-    const view = render(() => (
-      <BotStandingWork
-        bot={bot}
-        account={account}
-        users={[]}
-        standing={standing({ spacePaused: true, rows: [row] })}
-        onLoad={vi.fn()}
-        onHistory={vi.fn()}
-        onPause={vi.fn()}
-        onRun={onRun}
-        onRemove={vi.fn(async () => {})}
-        onEdit={vi.fn()}
-      />
-    ));
-
-    const run = view.getByRole("button", { name: "Run now" }) as HTMLButtonElement;
-    expect(run.disabled).toBe(true);
-    expect(run.title).toContain("Run now is off while all Automations are paused.");
-    expect(view.container.textContent).toContain(
-      "Run now is off while all Automations are paused.",
+  it("previews each Automation's status and hands management to Automations", () => {
+    const rows = [
+      work(),
+      work({ work: "w2", name: "Weekly review", paused: true, next_due: null }),
+      work({ work: "w3", name: "Old check", done: true, next_due: null }),
+    ];
+    const view = renderStanding({ rows });
+    expect(view.container.querySelector(".standing-work__summary")?.textContent).toBe(
+      "1 active · 1 paused · 1 completed",
     );
-    fireEvent.click(run);
-    expect(onRun).not.toHaveBeenCalled();
-    view.unmount();
+    const preview = [
+      ...view.container.querySelectorAll<HTMLElement>(".standing-work__preview-row"),
+    ];
+    expect(preview.map((row) => row.textContent?.trim())).toEqual([
+      "Morning reportActive",
+      "Weekly reviewPaused",
+      "Old checkCompleted",
+    ]);
+    // A preview carries no per-row management controls.
+    expect(view.container.querySelector("input[role='switch']")).toBeNull();
+    expect(
+      [...view.container.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+    ).toEqual([t("bot.standing.manage")]);
 
-    const running = renderStanding(false, [row], false);
-    expect((running.getByRole("button", { name: "Run now" }) as HTMLButtonElement).disabled).toBe(
-      false,
-    );
-    running.unmount();
+    fireEvent.click(view.getByRole("button", { name: t("bot.standing.manage") }));
+    expect(view.onManage).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the Space's workday calendar knowledge for a schedule hint", () => {
-    const row = (workday_calendar_known?: boolean): StandingWorkView => ({
-      work: "w1",
-      bot: "b1",
-      conversation: "h1",
-      creator: "u1",
-      name: "Morning report",
-      trigger: { kind: "schedule", workdays: { calendar: "CN", time: "07:30" } },
-      prompt: "Write it.",
-      time_zone: "Asia/Shanghai",
-      paused: false,
-      done: false,
-      next_due: "2028-01-03T07:30:00.000Z",
-      failures: 0,
-      seq: "1",
-      ...(workday_calendar_known === undefined ? {} : { workday_calendar_known }),
+  it("shows the empty explanation and still leads to Automations", () => {
+    const view = renderStanding();
+    expect(view.container.textContent).toContain(t("bot.standing.empty.title"));
+    expect(view.container.textContent).toContain(t("bot.standing.empty.text"));
+    expect(view.getByRole("button", { name: t("bot.standing.manage") })).toBeTruthy();
+  });
+
+  it("retries a failed read without printing its error", async () => {
+    const onLoad = vi.fn();
+    const view = renderStanding({
+      onLoad,
+      overrides: { loaded: false, loading: false, error: "standing_work_list failed" },
     });
-    const known = renderStanding(false, [row(true)]);
-    expect(known.container.querySelector(".standing-work__hint")).toBeNull();
-    known.unmount();
-
-    const unknown = renderStanding(false, [row(false)]);
-    expect(unknown.container.querySelector(".standing-work__hint")?.textContent).toContain(
-      "public-holiday table",
-    );
-    unknown.unmount();
+    expect(view.container.textContent).toContain("standing_work_list failed");
+    fireEvent.click(view.getByRole("button", { name: t("bot.standing.retry") }));
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2));
   });
 });

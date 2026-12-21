@@ -241,7 +241,7 @@ describe("App computer management", () => {
 
     expect(detailText(view)).toContain("Not yet confirmed");
     expect(detailText(view)).not.toContain("Shell runs as the machine user");
-    expect(detailText(view)).not.toContain("Only its Workspace");
+    expect(detailText(view)).not.toContain("Only its working directory");
     await drain();
   });
 
@@ -996,7 +996,7 @@ describe("App computer management", () => {
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
     await openComputer(view, "p1");
     await openComputerMenu(view);
-    expect(() => menuButton("Reset Workspace")).toThrow();
+    expect(() => menuButton("Reset working directory")).toThrow();
     fireEvent.keyDown(menuButton("Rename"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
     flush(() => fireEvent.click(sheetBack(view)));
@@ -1004,7 +1004,7 @@ describe("App computer management", () => {
 
     await openComputer(view, "p5");
     await openComputerMenu(view);
-    flush(() => fireEvent.click(menuButton("Reset Workspace")));
+    flush(() => fireEvent.click(menuButton("Reset working directory")));
     // The first press only arms it, and says what it clears.
     expect(space.resets).toHaveLength(0);
     await waitFor(() => expect(button(view, "Reset Space Computer?")).toBeTruthy());
@@ -1012,7 +1012,7 @@ describe("App computer management", () => {
     press(view, "Reset Space Computer?");
     await waitFor(() => expect(space.resets).toEqual(["p5"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Workspace cleared"),
+      expect(element(view, ".dialog__note").textContent).toBe("Working directory cleared"),
     );
   });
 

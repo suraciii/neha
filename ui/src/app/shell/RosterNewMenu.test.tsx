@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { t as copy } from "@/shared/i18n";
 import RosterNewMenu from "./RosterNewMenu";
 
 afterEach(() => {
@@ -111,5 +112,41 @@ describe("RosterNewMenu", () => {
       />
     ));
     expect(view.container.querySelector(".roster__new")).toBeNull();
+  });
+
+  it("names what a Group and a Board are for while creation is available", async () => {
+    const onNewBot = vi.fn();
+    const onCreateGroup = vi.fn();
+    const onCreateBoard = vi.fn();
+    const view = render(() => (
+      <RosterNewMenu
+        canCreateBot
+        modelsLoaded
+        onCreateGroup={onCreateGroup}
+        onCreateBoard={onCreateBoard}
+        naming={false}
+        onNewBot={onNewBot}
+      />
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__new");
+    if (!trigger) throw new Error("no New trigger");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBe(3));
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const group = items.find((known) => known.textContent?.includes("New Group"));
+    const board = items.find((known) => known.textContent?.includes("New Board"));
+    if (!group || !board) throw new Error("no Group or Board item");
+    expect(group.textContent).toContain(copy("roster.new.groupHint"));
+    expect(board.textContent).toContain(copy("roster.new.boardHint"));
+    flush(() => fireEvent.click(group));
+    expect(onCreateGroup).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBe(3));
+    const boardAgain = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (known) => known.textContent?.includes("New Board"),
+    );
+    if (!boardAgain) throw new Error("no Board item after reopening");
+    flush(() => fireEvent.click(boardAgain));
+    expect(onCreateBoard).toHaveBeenCalledTimes(1);
   });
 });

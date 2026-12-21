@@ -196,6 +196,8 @@ interface BotPanelProps {
   onOpenModelsSettings?: () => void;
   // Opens Settings → Personal Models from an empty Model chooser.
   onOpenPersonalModelsSettings?: () => void;
+  // Opens the Automations page, the one place an Automation is managed.
+  onOpenAutomations?: () => void;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   // Read-only grants: the folder is readable by the Bot's shell but never
@@ -1763,16 +1765,10 @@ export default function BotPanel(props: BotPanelProps) {
                   <Match when={section() === "standing"}>
                     <BotStandingWork
                       bot={bot()}
-                      account={props.account}
                       soloLocal={props.soloLocal}
-                      users={props.users}
                       standing={props.standing}
                       onLoad={props.onStandingLoad}
-                      onHistory={props.onStandingHistory}
-                      onPause={props.onStandingPause}
-                      onRun={props.onStandingRun}
-                      onRemove={props.onStandingRemove}
-                      onEdit={props.onStandingEdit}
+                      onManage={props.onOpenAutomations}
                     />
                   </Match>
                 </Switch>

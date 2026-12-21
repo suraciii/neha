@@ -11,6 +11,7 @@ import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList } from "@/shared/lib/computers";
+import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
@@ -62,6 +63,7 @@ type ChatHeaderProps = Pick<
   | "onScreenToggle"
   | "onBack"
   | "onBot"
+  | "onGroupSettings"
 > & {
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
@@ -604,6 +606,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 disabled={groupNotifications.busy()}
                 onSelect={() => void groupNotifications.toggle()}
               />
+              <Show when={canManageGroup(group(), props.account) && props.onGroupSettings}>
+                <MenuItem
+                  icon="gear"
+                  label={t("group.settings.open")}
+                  data-group-action="settings"
+                  onSelect={() => props.onGroupSettings?.(group())}
+                />
+              </Show>
               <Show when={group().owner === props.account.id || group().everyone === undefined}>
                 <MenuItem
                   icon={group().owner === props.account.id ? "trash" : "arrow-right"}

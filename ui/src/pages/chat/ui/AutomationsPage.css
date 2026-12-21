@@ -67,10 +67,30 @@
     gap: 8px;
   }
 
+  .automations-page__filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .automations-page__bot-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
   .automations-page__bot {
     display: flex;
+    flex: 1;
     align-items: center;
     gap: 10px;
+    min-width: 0;
     margin: 0;
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -90,6 +110,7 @@
 
   .automations-page__row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 16px;
     padding: 12px 14px;
@@ -147,6 +168,112 @@
 
   .automations-page__switch {
     flex: none;
+  }
+
+  .automations-page__history {
+    display: flex;
+    flex-basis: 100%;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .automations-page__history-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .automations-page__history-head h3 {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .automations-page__history-count {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .automations-page__firings {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .automations-page__firing {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2) 0;
+  }
+
+  .automations-page__firing + .automations-page__firing {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .automations-page__firing-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+  }
+
+  .automations-page__firing-head time {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .automations-page__outcome {
+    width: fit-content;
+    line-height: 1.35;
+  }
+
+  .automations-page__outcome--checked {
+    border-color: var(--line-strong);
+    color: var(--success);
+  }
+
+  .automations-page__outcome--started {
+    border-color: var(--line-strong);
+    color: var(--ink-2);
+  }
+
+  .automations-page__run-result {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .automations-page__history-error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .automations-page__history-note {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .automations-page__history-failed {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .automations-page__history-failed p {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
   }
 
   @media (max-width: 900px) {
