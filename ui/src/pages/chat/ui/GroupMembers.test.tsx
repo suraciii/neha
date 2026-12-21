@@ -1,9 +1,9 @@
 // The Group members sheet takes the keyboard when it opens, holds a stray
 // focus, and gives the keyboard back to the control that opened it.
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Computer, Group, User } from "@/shared/api";
+import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
@@ -98,6 +98,56 @@ function renderMembers(viewer: Account = account, soloLocal = false) {
       onClose={() => {}}
     />
   ));
+}
+
+const grace: User = { id: "u2", display_name: "Grace" } as User;
+const linus: User = { id: "u3", display_name: "Linus" } as User;
+
+function renderLiveMembers(
+  initial: Group,
+  options: {
+    viewer?: Account;
+    users?: User[];
+    bots?: Bot[];
+    soloLocal?: boolean;
+    onChange?: (member: Group["members"][number]["member"], add: boolean) => Promise<string | null>;
+    onChangeGrant?: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  } = {},
+) {
+  const [group, setGroup] = createSignal(initial);
+  const onChange = vi.fn(
+    async (_member: Group["members"][number]["member"], _add: boolean) => null as string | null,
+  );
+  if (options.onChange) onChange.mockImplementation(options.onChange);
+  const onChangeGrant = vi.fn(
+    async (_principal: GroupPrincipal, _role: GroupRole | null) => null as string | null,
+  );
+  if (options.onChangeGrant) onChangeGrant.mockImplementation(options.onChangeGrant);
+  const onChangeSubscription = vi.fn(async () => null as string | null);
+  const view = render(() => (
+    <GroupMembers
+      account={options.viewer ?? account}
+      group={group()}
+      users={options.users ?? users}
+      bots={options.bots ?? bots}
+      computers={[]}
+      soloLocal={options.soloLocal}
+      onChange={onChange}
+      onChangeGrant={onChangeGrant}
+      onChangeSubscription={onChangeSubscription}
+      onOpenThreads={() => undefined}
+      onClose={() => {}}
+    />
+  ));
+  return { group, setGroup, onChange, onChangeGrant, onChangeSubscription, view };
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe("GroupMembers", () => {
@@ -352,7 +402,14 @@ describe("GroupMembers", () => {
       `button[aria-label="${t("group.members.revokeBot", { name: second })}"]`,
     );
     if (!revoke) throw new Error("no Revoke control for the second unlisted Bot");
+    const row = revoke.closest(".group-members__row");
     flush(() => fireEvent.click(revoke));
+    const confirm = await waitFor(() => {
+      const button = row?.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger");
+      if (!button) throw new Error("no revoke confirmation");
+      return button;
+    });
+    flush(() => fireEvent.click(confirm));
     await waitFor(() =>
       expect(onChangeGrant).toHaveBeenCalledWith({ kind: "bot", id: "bot-b2" }, null),
     );
@@ -637,5 +694,545 @@ describe("GroupMembers", () => {
     expect(sharedSection?.textContent).toContain(t("group.members.revoke"));
     expect(sharedSection?.textContent).not.toContain(t("common.remove"));
     shared.unmount();
+  });
+
+  it("shows the Group name, Owner, and Threads once and explains the invite", () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    renderLiveMembers(group, { users: [users[0]!, grace] });
+    expect(
+      within(document.body).getByRole("heading", { name: t("group.members.heading") }),
+    ).toBeTruthy();
+    const text = document.querySelector(".group-sheet")?.textContent ?? "";
+    expect(text.split("Design")).toHaveLength(2);
+    expect(text.split("Ada").length - 1).toBe(1);
+    expect(
+      within(document.body).getByRole("button", { name: t("group.threads.label") }),
+    ).toBeTruthy();
+    expect(text).toContain(t("group.members.inviteNote"));
+    expect(
+      within(document.body).getByRole("button", { name: t("settings.invite.copy") }),
+    ).toBeTruthy();
+  });
+
+  it("shows the effective role while the menu marks the personal grant", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      everyone: "post",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChangeGrant } = renderLiveMembers(group, { users: [users[0]!, grace] });
+    const row = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+      known.textContent?.includes("Grace"),
+    );
+    if (!row) throw new Error("no Grace row");
+    expect(row.textContent).toContain(
+      t("grants.source.everyone", {
+        personal: t("group.role.read"),
+        everyone: t("group.role.post"),
+      }),
+    );
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Grace" }),
+    });
+    expect(trigger.textContent).toContain(t("group.role.post"));
+    flush(() => fireEvent.click(trigger));
+    const menu = await waitFor(() => document.querySelector<HTMLElement>("[role='menu']"));
+    expect(menu?.textContent).toContain(
+      t("grants.roleMenu.everyoneNote", { role: t("group.role.post") }),
+    );
+    const read = within(menu!).getByRole("menuitem", {
+      name: new RegExp(`^${t("group.role.read")}`),
+    });
+    expect(read.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
+    const manage = within(menu!).getByRole("menuitem", {
+      name: new RegExp(`^${t("group.role.manage")}`),
+    });
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, "manage"),
+    );
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+
+    // Removing the personal Grant while Everyone grants Post keeps access.
+    flush(() => fireEvent.click(trigger));
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() =>
+      expect(row.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.stillEveryone", { name: "Grace", role: t("group.role.post") }),
+      ),
+    );
+  });
+
+  it("warns when removing the last source and limits Owner and self removal", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "post" },
+        { member: { kind: "user", id: "u3" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const viewer: Account = { id: "u3", display_name: "Linus", is_admin: true, role: "member" };
+    const { onChangeGrant } = renderLiveMembers(group, {
+      viewer,
+      users: [users[0]!, grace, linus],
+    });
+    // The Owner is named once in the summary, not listed as an individual Grant.
+    expect(
+      [...document.querySelectorAll<HTMLElement>(".group-members__row")].filter((known) =>
+        known.textContent?.includes("Ada"),
+      ),
+    ).toHaveLength(1);
+    const roleNames = [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .map((button) => button.getAttribute("aria-label"))
+      .filter(
+        (label): label is string =>
+          label?.startsWith(t("group.members.roleFor", { name: "" }).trim()) ?? false,
+      );
+    expect(roleNames).not.toContain(t("group.members.roleFor", { name: "Ada" }));
+
+    const graceRow = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    flush(() =>
+      fireEvent.click(
+        within(graceRow).getByRole("button", {
+          name: t("group.members.roleFor", { name: "Grace" }),
+        }),
+      ),
+    );
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() =>
+      expect(graceRow.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.loses", { name: "Grace", container: t("grants.container.group") }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(graceRow.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, null),
+    );
+
+    // The current manager may remove themselves only while Everyone still
+    // keeps them in the Group.
+    const linusRow = () =>
+      [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+        known.textContent?.includes("Linus"),
+      )!;
+    const linusTrigger = within(linusRow()).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Linus" }),
+    });
+    await waitFor(() => expect(linusTrigger.disabled).toBe(false));
+    flush(() => fireEvent.click(linusTrigger));
+    expect(
+      await waitFor(() =>
+        within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+      ),
+    ).toBeTruthy();
+    fireEvent.click(document.body);
+    cleanup();
+    document.body.replaceChildren();
+
+    const publicGroup: Group = { ...group, everyone: "read" } as Group;
+    renderLiveMembers(publicGroup, {
+      viewer,
+      users: [users[0]!, grace, linus],
+    });
+    const selfTrigger = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) =>
+        button.getAttribute("aria-label") === t("group.members.roleFor", { name: "Linus" }),
+    );
+    if (!selfTrigger) throw new Error("no self role trigger");
+    flush(() => fireEvent.click(selfTrigger));
+    await waitFor(() => expect(document.querySelector("[role='menu']")).toBeTruthy());
+    expect(
+      within(document.querySelector<HTMLElement>("[role='menu']")!).queryByRole("menuitem", {
+        name: t("grants.roleMenu.remove"),
+      }),
+    ).toBeNull();
+  });
+
+  it("previews the target and Post before adding, then lets a new human change role", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const scout = botOf("bot-1", "Scout");
+    const { onChange, onChangeGrant } = renderLiveMembers(group, {
+      users: [users[0]!, grace, linus],
+      bots: [scout],
+      onChange: async (member, add) => {
+        if (member.kind === "user" && add) {
+          // The parent records the new member with the server's default Post.
+          const next = document.querySelector<HTMLElement>(".group-sheet");
+          expect(next).toBeTruthy();
+        }
+        return null;
+      },
+    });
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+        (button) =>
+          button.getAttribute("aria-label") === t("group.members.roleFor", { name: "Grace" }),
+      ),
+    ).toBe(false);
+    const userSelect = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.chooseUser"),
+    });
+    flush(() => fireEvent.change(userSelect, { target: { value: "u2" } }));
+    expect(document.body.textContent).toContain(
+      t("grants.add.userPreview", { name: "Grace", container: t("grants.container.group") }),
+    );
+    expect(onChange).not.toHaveBeenCalled();
+    const addUser = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("common.add"),
+    );
+    if (!addUser) throw new Error("no Add User button");
+    flush(() => fireEvent.click(addUser));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: "user", id: "u2" }, true));
+
+    const botSelect = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.chooseBot"),
+    });
+    await waitFor(() => expect(botSelect.disabled).toBe(false));
+    flush(() => fireEvent.change(botSelect, { target: { value: "bot-1" } }));
+    expect(document.body.textContent).toContain(
+      t("grants.add.botPreview", { name: "Scout", container: t("grants.container.group") }),
+    );
+    const botSection = document.getElementById("group-members-bots")?.closest("section");
+    const addBot = [...(botSection?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent?.trim() === t("common.add"),
+    )!;
+    flush(() => fireEvent.click(addBot));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: "bot", id: "bot-1" }, true));
+  });
+
+  it("keeps a newly added human role editable only after the add lands", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { setGroup, onChangeGrant } = renderLiveMembers(group, {
+      users: [users[0]!, grace],
+      onChange: async (member, add) => {
+        if (add) {
+          setGroup((known) => ({
+            ...known,
+            members: [...known.members, { member, role: "post" }],
+          }));
+        }
+        return null;
+      },
+    });
+    const userSelect = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.chooseUser"),
+    });
+    flush(() => fireEvent.change(userSelect, { target: { value: "u2" } }));
+    const add = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("common.add"),
+    )!;
+    flush(() => fireEvent.click(add));
+    const trigger = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("group.members.roleFor", { name: "Grace" }),
+      }),
+    );
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, "manage"),
+    );
+  });
+
+  it("fixes Bots on Post and lets ordinary members remove only their own or added Bots", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      everyone: "post",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u4" }, role: "read" },
+        { member: { kind: "bot", id: "b-own" }, role: "manage", added_by: "u1" },
+        { member: { kind: "bot", id: "b-added" }, role: "read", added_by: "u4" },
+        { member: { kind: "bot", id: "b-other" }, role: "post", added_by: "u1" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const viewer: Account = { id: "u4", display_name: "Guest", is_admin: true, role: "member" };
+    const bots = [
+      { ...botOf("b-own", "Mine"), owner: "u4" },
+      { ...botOf("b-added", "Second"), owner: "u1" },
+      { ...botOf("b-other", "Other"), owner: "u1" },
+    ];
+    const { onChange } = renderLiveMembers(group, {
+      viewer,
+      users: [users[0]!, { id: "u4", display_name: "Guest" } as User],
+      bots,
+    });
+    const row = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+        known.textContent?.includes(name),
+      )!;
+    expect(row("Mine").textContent).toContain(t("group.role.post"));
+    expect(row("Mine").textContent).not.toContain(t("group.role.manage"));
+    expect(row("Other").textContent).toContain(t("group.role.post"));
+    expect(row("Mine").querySelector("select")).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].some((button) =>
+        button.getAttribute("aria-label")?.startsWith("Role for"),
+      ),
+    ).toBe(false);
+    // An ordinary member sees the Everyone role read-only.
+    expect(row("Everyone").querySelector("select")).toBeNull();
+    expect(row("Everyone").textContent).toContain(t("group.role.post"));
+
+    const mine = row("Mine").querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("group.members.removeBot", { name: "Mine" })}"]`,
+    );
+    const added = row("Second").querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("group.members.removeBot", { name: "Second" })}"]`,
+    );
+    const other = row("Other").querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("group.members.removeBot", { name: "Other" })}"]`,
+    );
+    expect(mine).toBeTruthy();
+    expect(added).toBeTruthy();
+    expect(other).toBeNull();
+
+    flush(() => fireEvent.click(mine!));
+    await waitFor(() =>
+      expect(row("Mine").querySelector(".inline-confirm")?.textContent).toContain(
+        t("group.members.removeBotHint", { name: "Mine" }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        row("Mine").querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!,
+      ),
+    );
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: "bot", id: "b-own" }, false));
+  });
+
+  it("asks before revoking a Bot and writes once for a repeated confirm", async () => {
+    const pending = deferred<null>();
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post", added_by: "u1" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChangeGrant } = renderLiveMembers(group, {
+      users: [users[0]!],
+      bots: [botOf("bot-1", "Scout")],
+      onChangeGrant: async () => pending.promise,
+    });
+    const trigger = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.revokeBot", { name: "Scout" }),
+    });
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm")?.textContent).toContain(
+        t("group.members.revokeBotHint", { name: "Scout" }),
+      ),
+    );
+    expect(onChangeGrant).not.toHaveBeenCalled();
+    const confirm = document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!;
+    flush(() => fireEvent.click(confirm));
+    expect(onChangeGrant).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.click(confirm));
+    expect(onChangeGrant).toHaveBeenCalledTimes(1);
+    pending.resolve(null);
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "bot", id: "bot-1" }, null),
+    );
+  });
+
+  it("asks before removing Everyone and keeps individual grants", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      everyone: "post",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChangeGrant } = renderLiveMembers(group, { users: [users[0]!, grace] });
+    flush(() =>
+      fireEvent.click(
+        within(document.body).getByRole("button", { name: t("group.members.revokeEveryone") }),
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.removeEveryone.hint", { container: t("grants.container.group") }),
+      ),
+    );
+    expect(onChangeGrant).not.toHaveBeenCalled();
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() => expect(onChangeGrant).toHaveBeenCalledWith({ kind: "everyone" }, null));
+    expect(onChangeGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Everyone as Read first and confirms removing a member row restores focus", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "user", id: "u3" }, role: "post" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { setGroup, onChangeGrant } = renderLiveMembers(group, {
+      users: [users[0]!, grace, linus],
+      onChangeGrant: async (_principal, role) => {
+        if (role === null) {
+          setGroup((known) => ({
+            ...known,
+            members: known.members.filter(
+              (member) => !(member.member.kind === "user" && member.member.id === "u2"),
+            ),
+          }));
+        }
+        return null;
+      },
+    });
+    flush(() =>
+      fireEvent.click(
+        within(document.body).getByRole("button", { name: t("group.members.makePublic") }),
+      ),
+    );
+    await waitFor(() => expect(onChangeGrant).toHaveBeenCalledWith({ kind: "everyone" }, "read"));
+    const graceTrigger = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("group.members.roleFor", { name: "Grace" }),
+      }),
+    );
+    await waitFor(() => expect(graceTrigger.disabled).toBe(false));
+    const graceRow = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    flush(() => fireEvent.click(graceTrigger));
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    flush(() =>
+      fireEvent.click(graceRow.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(
+        within(document.body).queryByRole("button", {
+          name: t("group.members.roleFor", { name: "Grace" }),
+        }),
+      ).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        t("group.members.roleFor", { name: "Linus" }),
+      ),
+    );
+  });
+
+  it("keeps a late Add answer from clearing a newer target and writes once", async () => {
+    const pending = deferred<null>();
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChange } = renderLiveMembers(group, {
+      users: [users[0]!, grace, linus],
+      onChange: async () => pending.promise,
+    });
+    const select = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.chooseUser"),
+    });
+    flush(() => fireEvent.change(select, { target: { value: "u2" } }));
+    const add = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === t("common.add"),
+    )!;
+    flush(() => fireEvent.click(add));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.click(add));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.change(select, { target: { value: "u3" } }));
+    pending.resolve(null);
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(select.value).toBe("u3");
+    expect(document.body.textContent).toContain(
+      t("grants.add.userPreview", { name: "Linus", container: t("grants.container.group") }),
+    );
   });
 });

@@ -16,16 +16,21 @@ import { canManageBoard, taskTags } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback } from "@/shared/lib/interaction";
 import { freshRequestId } from "@/shared/lib/primitives";
+import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select } from "@/shared/ui/Field";
+import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import Switch from "@/shared/ui/Switch";
 import TabBar from "@/shared/ui/TabBar";
 import { boardCommandError } from "../model/errors";
+import "./BoardSettingsSheet.css";
 
 interface BoardSettingsSheetProps {
   board: () => BoardView;
@@ -50,9 +55,130 @@ interface BoardSettingsSheetProps {
 type BoardSettingsTab = "settings" | "share";
 
 const ROLES: GroupRole[] = ["read", "post", "manage"];
+const ROLE_RANK: Record<GroupRole, number> = { read: 1, post: 2, manage: 3 };
 
 function sameSet(left: readonly string[], right: readonly string[]): boolean {
   return [...left].sort().join("\u0000") === [...right].sort().join("\u0000");
+}
+
+function roleLabel(role: GroupRole | null | undefined): string {
+  return role ? t(`group.role.${role}`) : "";
+}
+
+// What a User can actually do is the higher of their individual Grant and
+// Everyone; a Board row shows that result, while its role menu marks the
+// individual Grant it would change.
+function effectiveRole(
+  personal: GroupRole | null | undefined,
+  everyone: GroupRole | null | undefined,
+): GroupRole | null {
+  if (!personal) return everyone ?? null;
+  if (!everyone) return personal;
+  return ROLE_RANK[personal] >= ROLE_RANK[everyone] ? personal : everyone;
+}
+
+function followsEveryone(
+  personal: GroupRole | null | undefined,
+  everyone: GroupRole | null | undefined,
+): boolean {
+  return personal !== null && personal !== undefined && everyone !== null && everyone !== undefined
+    ? ROLE_RANK[personal] < ROLE_RANK[everyone]
+    : false;
+}
+
+// One User row's role trigger. The label is the effective role; the menu
+// checks the individual Grant and explains that Everyone already grants more.
+function BoardRoleMenu(props: {
+  name: string;
+  container: string;
+  personal: GroupRole | null;
+  effective: GroupRole | null;
+  everyone?: GroupRole;
+  busy: boolean;
+  archived: boolean;
+  canRemove: boolean;
+  onPick: (role: GroupRole) => void;
+  onRemove: () => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  let trigger: HTMLButtonElement | undefined;
+  const title = () => t("grants.roleMenu.title", { name: props.container });
+  const menuLabel = () => t("boards.grants.roleFor", { name: props.name });
+  const options = () =>
+    ROLES.map((role) => ({
+      role,
+      checked: props.personal === role,
+      locked: props.archived || props.busy,
+    }));
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        class="board-settings__role-trigger"
+        data-board-role=""
+        aria-haspopup="menu"
+        aria-expanded={open() ? "true" : "false"}
+        aria-label={menuLabel()}
+        disabled={props.busy}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span>{roleLabel(props.effective)}</span>
+        <Icon name="chevron-down" size="sm" />
+      </button>
+      <MenuPanel
+        anchor={trigger}
+        open={open()}
+        label={menuLabel()}
+        onClose={() => setOpen(false)}
+        align="end"
+        minWidth={240}
+        maxWidth={320}
+        class="board-settings__role-menu"
+        header={
+          <>
+            <span class="action-menu__name">{props.name}</span>
+            <span class="action-menu__role">{title()}</span>
+            <Show when={props.everyone}>
+              {(everyone) => (
+                <span class="action-menu__role">
+                  {t("grants.roleMenu.everyoneNote", { role: roleLabel(everyone()) })}
+                </span>
+              )}
+            </Show>
+          </>
+        }
+      >
+        <For each={options()}>
+          {(option) => (
+            <MenuItem
+              label={roleLabel(option.role)}
+              hint={t(`boards.grants.roleHint.${option.role}`)}
+              iconEnd={option.checked ? "check" : undefined}
+              ariaDisabled={option.locked}
+              data-board-role-option={option.role}
+              onSelect={() => {
+                if (!option.locked) props.onPick(option.role);
+              }}
+            />
+          )}
+        </For>
+        <Show when={props.canRemove}>
+          <MenuSeparator />
+          <MenuItem
+            label={t("grants.roleMenu.remove")}
+            icon="minus"
+            danger
+            ariaDisabled={props.busy}
+            data-board-role-remove=""
+            onSelect={() => {
+              if (!props.busy) props.onRemove();
+            }}
+          />
+        </Show>
+      </MenuPanel>
+    </>
+  );
 }
 
 // One Board's management sheet: Profile and Claimants save together on the
@@ -98,6 +224,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     !props.board().archived &&
     props.account.is_admin &&
     canManageBoard(props.board(), props.account);
+  const manage = () => canManageBoard(props.board(), props.account);
 
   const owner = () => props.board().owner;
   const archived = () => props.board().archived;
@@ -304,6 +431,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   }
 
   function grant(principal: GroupPrincipal, role: GroupRole) {
+    if (busy() || archived() || !manage()) return;
     void apply(() =>
       props.commands.command("board_grant_set", {
         board: props.board().board,
@@ -314,14 +442,17 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   }
 
   async function revoke(principal: GroupPrincipal): Promise<void> {
+    if (busy() || !manage()) return;
+    const board = props.board().board;
+    const key = principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
     const saved = await apply(() =>
       props.commands.command("board_grant_revoke", {
-        board: props.board().board,
+        board,
         principal,
       }),
     );
     if (!saved) return;
-    setRevokeArmed(null);
+    setRevokeArmed((current) => (current === key ? null : current));
     if (principal.kind === "bot") {
       setClaimants((known) => known.filter((id) => id !== principal.id));
       setPartialGrants((known) => known.filter((id) => id !== principal.id));
@@ -395,39 +526,60 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     props.onClose();
   }
 
-  function revokeConfirm(name: string, principal: GroupPrincipal) {
-    const key = principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
-    return (
-      <InlineConfirm
-        armed={revokeArmed() === key}
-        label={t("boards.grants.removeShort")}
-        ariaLabel={t("boards.grants.remove", { name })}
-        confirmLabel={t("boards.grants.removeShort")}
-        hint={t("boards.grants.removeConfirm", { name })}
-        disabled={busy()}
-        working={busy()}
-        actionClass="board-settings__remove"
-        onArm={() => setRevokeArmed(key)}
-        onCancel={() => setRevokeArmed((current) => (current === key ? null : current))}
-        onConfirm={() => revoke(principal)}
-      />
-    );
+  // After a row disappears the keyboard lands on the nearest remaining Grant
+  // control, or on the dialog's Close when the list is empty.
+  function focusAfterRevoke(): HTMLElement | null {
+    const dialog = document.querySelector<HTMLElement>(".board-settings");
+    const groups = [
+      "[data-board-role]:not([hidden]), .board-settings__remove:not([hidden])",
+      ".board-settings__role, .board-settings__add select, .board-settings__add button",
+    ];
+    for (const selector of groups) {
+      for (const candidate of dialog?.querySelectorAll<HTMLElement>(selector) ?? []) {
+        if (candidate.isConnected && !(candidate as HTMLButtonElement).disabled) return candidate;
+      }
+    }
+    return dialog?.querySelector<HTMLElement>(".dialog__close") ?? null;
+  }
+
+  function removalHint(name: string, everyone: GroupRole | undefined): string {
+    if (everyone !== undefined) {
+      return t("grants.remove.stillEveryone", { name, role: roleLabel(everyone) });
+    }
+    return t("grants.remove.loses", { name, container: t("grants.container.board") });
+  }
+
+  function everyoneRole(value: string) {
+    if (busy()) return;
+    if (value === "none") {
+      setRevokeArmed("everyone");
+      return;
+    }
+    if (archived()) return;
+    if (value === "read" || value === "post") {
+      setRevokeArmed(null);
+      grant({ kind: "everyone" }, value);
+    }
   }
 
   function addMember(kind: "user" | "bot") {
+    if (busy() || archived() || !manage()) return;
     const id = kind === "user" ? addUser() : addBot();
-    if (id === "" || archived()) return;
+    if (id === "") return;
+    const board = props.board().board;
     void apply(() =>
       props.commands.command("board_grant_set", {
-        board: props.board().board,
+        board,
         principal: { kind, id },
         role: "post",
       }),
     ).then((saved) => {
       if (!saved) return;
-      if (kind === "user") setAddUser("");
-      else {
-        setAddBot("");
+      // A late answer clears only the target it was actually for.
+      if (kind === "user") {
+        if (addUser() === id) setAddUser("");
+      } else {
+        if (addBot() === id) setAddBot("");
         // A Bot joining the Board claims ready Tasks by default, the same as
         // one chosen in the Board form; the Advanced switch turns it off.
         setClaimants((known) => (known.includes(id) ? known : [...known, id]));
@@ -435,13 +587,188 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     });
   }
 
-  function everyoneRole(value: string) {
-    if (value === "none") {
-      void revoke({ kind: "everyone" });
-      return;
-    }
-    if (archived()) return;
-    if (value === "read" || value === "post") grant({ kind: "everyone" }, value);
+  function summarySection() {
+    return (
+      <div class="board-settings__grant board-settings__grant--owner board-settings__summary">
+        <span class="board-settings__mark" aria-hidden="true">
+          <Icon name="kanban" size="md" />
+        </span>
+        <span class="board-settings__person board-settings__summary-text">
+          <strong class="board-settings__container">{props.board().name}</strong>
+          <span class="board-settings__source">
+            {userName(owner())} · {t("boards.grants.owner")}
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  function everyoneRow() {
+    const name = t("boards.grants.everyone");
+    const role = () => props.board().everyone;
+    return (
+      <div class="board-settings__grant board-settings__grant--everyone">
+        <span class="board-settings__everyone-mark" aria-hidden="true">
+          <Icon name="globe" size="sm" />
+        </span>
+        <span class="board-settings__who">{name}</span>
+        <Show
+          when={manage()}
+          fallback={<Badge>{role() ? roleLabel(role()) : t("boards.grants.noneRole")}</Badge>}
+        >
+          <Show
+            when={!archived()}
+            fallback={<Show when={role()}>{(held) => <Badge>{roleLabel(held())}</Badge>}</Show>}
+          >
+            <Select
+              class="board-settings__role"
+              ariaLabel={t("boards.grants.roleFor", { name })}
+              value={role() ?? "none"}
+              disabled={busy()}
+              onChange={(event) => {
+                const select = event.currentTarget;
+                everyoneRole(select.value);
+                // Keep the held role visible until a removal is confirmed.
+                select.value = role() ?? "none";
+              }}
+            >
+              <option value="none">{t("boards.grants.noneRole")}</option>
+              <option value="read">{t("group.role.read")}</option>
+              <option value="post">{t("group.role.post")}</option>
+            </Select>
+          </Show>
+          <Show when={!archived()}>
+            <InlineConfirm
+              armed={revokeArmed() === "everyone"}
+              label={t("boards.grants.removeShort")}
+              ariaLabel={t("boards.grants.removeEveryone")}
+              confirmLabel={t("boards.grants.removeEveryone")}
+              hint={t("grants.removeEveryone.hint", { container: t("grants.container.board") })}
+              hiddenTrigger
+              disabled={busy()}
+              working={busy()}
+              fallback={() => focusAfterRevoke()}
+              onArm={() => setRevokeArmed("everyone")}
+              onCancel={() =>
+                setRevokeArmed((current) => (current === "everyone" ? null : current))
+              }
+              onConfirm={() => revoke({ kind: "everyone" })}
+            />
+          </Show>
+          <Show when={archived() && role()}>
+            <InlineConfirm
+              armed={revokeArmed() === "everyone"}
+              label={t("boards.grants.removeShort")}
+              ariaLabel={t("boards.grants.removeEveryone")}
+              confirmLabel={t("boards.grants.removeEveryone")}
+              hint={t("grants.removeEveryone.hint", { container: t("grants.container.board") })}
+              disabled={busy()}
+              working={busy()}
+              actionClass="board-settings__remove"
+              fallback={() => focusAfterRevoke()}
+              onArm={() => setRevokeArmed("everyone")}
+              onCancel={() =>
+                setRevokeArmed((current) => (current === "everyone" ? null : current))
+              }
+              onConfirm={() => revoke({ kind: "everyone" })}
+            />
+          </Show>
+        </Show>
+      </div>
+    );
+  }
+
+  function userRow(member: BoardView["members"][number]) {
+    const id = () => member.member.id;
+    const key = () => `user:${id()}`;
+    const personal = () => member.role ?? null;
+    const effective = () => effectiveRole(personal(), props.board().everyone);
+    return (
+      <div class="board-settings__grant">
+        <Avatar name={userName(id())} small />
+        <span class="board-settings__person">
+          <span class="board-settings__who">{userName(id())}</span>
+          <Show when={followsEveryone(personal(), props.board().everyone)}>
+            <span class="board-settings__source">
+              {t("grants.source.everyone", {
+                personal: roleLabel(personal()),
+                everyone: roleLabel(props.board().everyone),
+              })}
+            </span>
+          </Show>
+        </span>
+        <Show when={manage()} fallback={<Badge>{roleLabel(effective())}</Badge>}>
+          <BoardRoleMenu
+            name={userName(id())}
+            container={props.board().name}
+            personal={personal()}
+            effective={effective()}
+            everyone={props.board().everyone}
+            busy={busy()}
+            archived={archived()}
+            canRemove={id() !== owner()}
+            onPick={(role) => grant({ kind: "user", id: id() }, role)}
+            onRemove={() => setRevokeArmed(key())}
+          />
+          <InlineConfirm
+            armed={revokeArmed() === key()}
+            label={t("grants.roleMenu.remove")}
+            ariaLabel={t("boards.grants.remove", { name: userName(id()) })}
+            confirmLabel={t("grants.roleMenu.remove")}
+            hint={removalHint(userName(id()), props.board().everyone)}
+            hiddenTrigger
+            disabled={busy()}
+            working={busy()}
+            fallback={() => focusAfterRevoke()}
+            onArm={() => setRevokeArmed(key())}
+            onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
+            onConfirm={() => revoke({ kind: "user", id: id() })}
+          />
+        </Show>
+      </div>
+    );
+  }
+
+  function botRow(member: BoardView["members"][number]) {
+    const id = () => member.member.id;
+    const key = () => `bot:${id()}`;
+    const known = () => props.bots.find((bot) => bot.id === id());
+    return (
+      <div class="board-settings__grant">
+        <Show
+          when={known()}
+          fallback={
+            <span class="board-settings__mark" aria-hidden="true">
+              <Icon name="sparkles" size="sm" />
+            </span>
+          }
+        >
+          {(bot) => <BotAvatar name={bot().name} picture={bot().picture} size="sm" />}
+        </Show>
+        <span class="board-settings__person">
+          <span class="board-settings__who">{botName(id())}</span>
+        </span>
+        <Show when={!props.soloLocal}>
+          <Badge>{t("group.role.post")}</Badge>
+        </Show>
+        <Show when={manage()}>
+          <InlineConfirm
+            armed={revokeArmed() === key()}
+            label={t("boards.grants.removeShort")}
+            ariaLabel={t("boards.grants.remove", { name: botName(id()) })}
+            confirmLabel={t("boards.grants.removeShort")}
+            hint={removalHint(botName(id()), undefined)}
+            disabled={busy()}
+            working={busy()}
+            actionClass="board-settings__remove"
+            fallback={() => focusAfterRevoke()}
+            onArm={() => setRevokeArmed(key())}
+            onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
+            onConfirm={() => revoke({ kind: "bot", id: id() })}
+          />
+        </Show>
+      </div>
+    );
   }
 
   function grantsSection() {
@@ -450,143 +777,104 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         class="board-settings__grants"
         aria-label={props.soloLocal ? t("group.members.bots") : t("boards.grants")}
       >
-        <h3 class="board-settings__title">
-          {props.soloLocal ? t("boards.settings.bots") : t("boards.grants")}
-        </h3>
-
         <Show when={!props.soloLocal}>
-          <div class="board-settings__grant board-settings__grant--owner">
-            <span class="board-settings__who">{userName(owner())}</span>
-            <Badge>{t("boards.grants.owner")}</Badge>
-            <Badge>{t("group.role.manage")}</Badge>
-          </div>
-
-          <div class="board-settings__grant">
-            <span class="board-settings__who">{t("boards.grants.everyone")}</span>
-            <Select
-              class="board-settings__role"
-              ariaLabel={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
-              value={props.board().everyone ?? "none"}
-              disabled={busy() || (archived() && (props.board().everyone ?? "none") === "none")}
-              onChange={(event) => everyoneRole(event.currentTarget.value)}
-            >
-              <option value="none">{t("boards.grants.noneRole")}</option>
-              <option value="read" disabled={archived()}>
-                {t("group.role.read")}
-              </option>
-              <option value="post" disabled={archived()}>
-                {t("group.role.post")}
-              </option>
-            </Select>
-            <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
-          </div>
-
-          <For each={userMembers()}>
-            {(member) => (
-              <div class="board-settings__grant">
-                <span class="board-settings__who">{userName(member.member.id)}</span>
+          {summarySection()}
+          {everyoneRow()}
+          <h3 class="board-settings__title">{t("boards.grants.individual")}</h3>
+          <For each={userMembers()}>{(member) => userRow(member)}</For>
+          <Show when={userMembers().length === 0}>
+            <p class="field__hint">{t("boards.grants.none")}</p>
+          </Show>
+          <Show when={manage() && !archived() && grantableUsers().length > 0}>
+            <div class="board-settings__add">
+              <label class="field board-settings__pick" for="board-add-user">
+                <span class="field__label">{t("boards.grants.addUser")}</span>
                 <Select
-                  class="board-settings__role"
-                  ariaLabel={t("boards.grants.roleFor", { name: userName(member.member.id) })}
-                  value={member.role ?? "read"}
-                  disabled={busy() || archived()}
+                  id="board-add-user"
+                  value={addUser()}
+                  disabled={busy()}
                   onChange={(event) => {
-                    if (archived()) return;
-                    const role = event.currentTarget.value;
-                    if (role === "read" || role === "post" || role === "manage") {
-                      grant({ kind: "user", id: member.member.id }, role);
-                    }
+                    setError(null);
+                    setAddUser(event.currentTarget.value);
                   }}
                 >
-                  <For each={ROLES}>
-                    {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
+                  <option value="">{t("boards.grants.chooseUser")}</option>
+                  <For each={grantableUsers()}>
+                    {(user) => <option value={user.id}>{user.display_name}</option>}
                   </For>
                 </Select>
-                {revokeConfirm(userName(member.member.id), {
-                  kind: "user",
-                  id: member.member.id,
-                })}
-              </div>
-            )}
-          </For>
-        </Show>
-
-        <For each={botMembers()}>
-          {(member) => (
-            <div class="board-settings__grant">
-              <span class="board-settings__who">{botName(member.member.id)}</span>
-              <Show when={!props.soloLocal}>
-                <Badge>{t("group.role.post")}</Badge>
-              </Show>
-              {revokeConfirm(botName(member.member.id), {
-                kind: "bot",
-                id: member.member.id,
-              })}
-            </div>
-          )}
-        </For>
-
-        <Show when={!props.soloLocal && userMembers().length === 0 && botMembers().length === 0}>
-          <p class="field__hint">{t("boards.grants.none")}</p>
-        </Show>
-
-        <Show when={!props.soloLocal}>
-          <div class="board-settings__add">
-            <label class="field board-settings__pick" for="board-add-user">
-              <span class="field__label">{t("boards.grants.addUser")}</span>
-              <Select
-                id="board-add-user"
-                value={addUser()}
-                disabled={busy() || archived()}
-                onChange={(event) => setAddUser(event.currentTarget.value)}
+              </label>
+              <Button
+                variant="quiet"
+                ariaLabel={t("boards.grants.addUser")}
+                disabled={busy() || addUser() === ""}
+                onClick={() => addMember("user")}
               >
-                <option value="">{t("boards.grants.chooseUser")}</option>
-                <For each={grantableUsers()}>
-                  {(user) => <option value={user.id}>{user.display_name}</option>}
+                {t("boards.grants.add")}
+              </Button>
+              <Show when={addUser() !== ""}>
+                <p class="board-settings__preview field__hint" role="status">
+                  {t("grants.add.userPreview", {
+                    name: userName(addUser()),
+                    container: t("grants.container.board"),
+                  })}
+                </p>
+              </Show>
+            </div>
+          </Show>
+        </Show>
+
+        <h3 class="board-settings__title">{t("boards.settings.bots")}</h3>
+        <For each={botMembers()}>{(member) => botRow(member)}</For>
+        <Show when={manage() && !archived() && grantableBots().length > 0}>
+          <div class="board-settings__add">
+            <label class="field board-settings__pick" for="board-add-bot">
+              <span class="field__label">{t("boards.grants.addBot")}</span>
+              <Select
+                id="board-add-bot"
+                value={addBot()}
+                disabled={busy()}
+                onChange={(event) => {
+                  setError(null);
+                  setAddBot(event.currentTarget.value);
+                }}
+              >
+                <option value="">{t("boards.grants.chooseBot")}</option>
+                <For each={grantableBots()}>
+                  {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
                 </For>
               </Select>
             </label>
             <Button
               variant="quiet"
-              ariaLabel={t("boards.grants.addUser")}
-              disabled={busy() || archived() || addUser() === ""}
-              onClick={() => addMember("user")}
+              ariaLabel={t("boards.grants.addBot")}
+              disabled={busy() || addBot() === ""}
+              onClick={() => addMember("bot")}
             >
               {t("boards.grants.add")}
             </Button>
+            <Show when={addBot() !== ""}>
+              <p class="board-settings__preview field__hint" role="status">
+                {t("grants.add.botPreview", {
+                  name: botName(addBot()),
+                  container: t("grants.container.board"),
+                })}
+              </p>
+            </Show>
           </div>
         </Show>
-        <div class="board-settings__add">
-          <label class="field board-settings__pick" for="board-add-bot">
-            <span class="field__label">{t("boards.grants.addBot")}</span>
-            <Select
-              id="board-add-bot"
-              value={addBot()}
-              disabled={busy() || archived()}
-              onChange={(event) => setAddBot(event.currentTarget.value)}
-            >
-              <option value="">{t("boards.grants.chooseBot")}</option>
-              <For each={grantableBots()}>
-                {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
-              </For>
-            </Select>
-          </label>
-          <Button
-            variant="quiet"
-            ariaLabel={t("boards.grants.addBot")}
-            disabled={busy() || archived() || addBot() === ""}
-            onClick={() => addMember("bot")}
-          >
-            {t("boards.grants.add")}
-          </Button>
-        </div>
+        <Show when={!props.soloLocal && !manage()}>
+          <p class="field__hint">{t("boards.grants.readOnly")}</p>
+        </Show>
       </section>
     );
   }
 
   return (
     <DialogShell
-      title={t("boards.settings.title")}
+      title={
+        tab() === "share" && !props.soloLocal ? t("boards.share.title") : t("boards.settings.title")
+      }
       closeLabel={t("common.close")}
       size="md"
       class="board-settings"
@@ -844,32 +1132,6 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       </Show>
 
       <Show when={tab() === "share" && !props.soloLocal}>
-        <Show when={canShareOutside()}>
-          <div class="board-settings__invite">
-            <p class="field__hint board-settings__invite-note">{t("settings.invite.boardNote")}</p>
-            <Button
-              variant="quiet"
-              icon={inviteCopy.state() === "copied" ? "check" : "copy"}
-              loading={inviting()}
-              disabled={busy() || inviting()}
-              onClick={() => void copyInvite()}
-            >
-              {inviteCopy.state() === "copied"
-                ? t("settings.people.copied")
-                : t("settings.invite.copy")}
-            </Button>
-            <Show when={inviteError()}>
-              {(message) => (
-                <p class="board-settings__invite-note" role="status">
-                  {message()}
-                </p>
-              )}
-            </Show>
-            <span class="sr-only" role="status" aria-live="polite">
-              {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
-            </span>
-          </div>
-        </Show>
         {grantsSection()}
         <Show when={localBotInvolved() && boardShared()}>
           <p class="field__hint" data-local-bot-note>
@@ -914,6 +1176,32 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             </p>
           )}
         </For>
+        <Show when={canShareOutside()}>
+          <div class="board-settings__invite">
+            <p class="field__hint board-settings__invite-note">{t("settings.invite.boardNote")}</p>
+            <Button
+              variant="quiet"
+              icon={inviteCopy.state() === "copied" ? "check" : "copy"}
+              loading={inviting()}
+              disabled={busy() || inviting()}
+              onClick={() => void copyInvite()}
+            >
+              {inviteCopy.state() === "copied"
+                ? t("settings.people.copied")
+                : t("settings.invite.copy")}
+            </Button>
+            <Show when={inviteError()}>
+              {(message) => (
+                <p class="board-settings__invite-note" role="status">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <span class="sr-only" role="status" aria-live="polite">
+              {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
+            </span>
+          </div>
+        </Show>
       </Show>
 
       <Show when={error()}>

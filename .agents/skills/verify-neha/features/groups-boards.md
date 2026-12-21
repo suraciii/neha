@@ -20,6 +20,7 @@
 - At 390px the Task cards keep their tag labels: `@media (max-width: 560px)` wraps them under the meta row instead of hiding them (`BoardLanes.css.test.ts`).
 - In a personal Local Space (one Member), **New Group** offers the name, description, and Bots only, and the members sheet lists Bots only; **New Board** and **Board settings** keep name, description, labels, and the Bots list while hiding Users, Everyone, and the public checkbox, and the Board header action reads **Board settings** instead of **Share**. A multi-member Local Space and every Hosted Deployment keep the full collaboration sharing surfaces.
 - A Space Owner or Admin on a multi-member Space sees **Copy invite link (outside colleagues)** in **Board settings** (for a Board they manage) and in the **Group members** sheet (for a Group they manage); it creates a link that lands the new Member on that Board or Group after joining.
+- The Board sharing tab and the Group members sheet name the container and its Owner once, separate **Everyone** from individual Grants, and show each User's effective role (the higher of the individual Grant and Everyone) with the role menu marking the individual Grant. Removing an individual Grant confirms whether the person still has access through Everyone or loses it; removing Everyone preserves individual Grants. Adding a User or Bot previews the default `Post` access first. Archived Boards allow revocations but no additions or role changes. A Group manager edits each Bot's Group subscription (`mentions` / `new_threads`) and revokes it; an ordinary member can remove only a Bot they own or added. The outside invitation explains that the recipient joins the Space first and receives `Post` only if the container is still available and the inviter still manages it when accepted.
 - CLI entry points:
   - `neha chat send --group <id> [--bot <name> | --all-bots] [--reply-to <msg>] "<text>"`
   - `neha board create <name> [--bot <name>] [--claimant <name>] [--tag <tag>]`, `neha board list`, `neha board show <id>`, `neha board update <id>`
@@ -45,6 +46,12 @@ Pair live verification with the exhaustive Board claim-chain BFS checker and UI 
 ```bash
 cargo test --locked --all-features -p neha-space --lib formal_models::board_claim_chain_settlement_exhaustive_bfs
 pnpm --dir ui exec vitest run src/app/App.tasks.test.tsx src/app/App.groups.test.tsx
+```
+
+Grant and member-sheet coverage lives in `ui/src/pages/boards/ui/BoardSettingsSheet.test.tsx` and `ui/src/pages/chat/ui/GroupMembers.test.tsx`:
+
+```bash
+pnpm --dir ui exec vitest run src/pages/boards/ui/BoardSettingsSheet.test.tsx src/pages/chat/ui/GroupMembers.test.tsx
 ```
 
 ## Gotchas
