@@ -25,7 +25,13 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import { isAudienceApproval, viewCardPlainText } from "@/shared/lib/chat";
+import {
+  createFoldController,
+  type FoldController,
+  isAudienceApproval,
+  type MessageDocumentGroup,
+  viewCardPlainText,
+} from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
@@ -65,6 +71,7 @@ import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
+import { groupDocumentMessages } from "./fileGroups";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -97,6 +104,7 @@ type MessageTimelineProps = Pick<
   | "questions"
   | "answerableQuestions"
   | "messages"
+  | "focusMessage"
   | "decidingQuestion"
   | "answering"
   | "deciding"
@@ -145,6 +153,10 @@ type MessageTimelineProps = Pick<
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
   justConnected?: boolean;
+  // The reader's fold store, shared with a caller that locates a hidden row
+  // (for example the Library return flow). The timeline creates one when the
+  // caller does not provide it.
+  fold?: FoldController;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -852,6 +864,78 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return held;
   });
 
+  // The single Chat's fold state for image and document groups. Keys carry
+  // the Conversation and the group's own Message/File identity, so a refresh
+  // or a server update keeps the reader's choice and another Chat never
+  // inherits it.
+  const localFoldController = createFoldController();
+  const foldController = () => props.fold ?? localFoldController;
+
+  // A deep link can prepend one older Message to the latest page, leaving
+  // unloaded history between that Message and the page's first Message. The
+  // pair is remembered while both remain adjacent; loading the earlier page
+  // fills the hole and retires the boundary. The pure grouping function takes
+  // the boundary from its caller so tests can inject any gap directly.
+  const [historyGapPairs, setHistoryGapPairs] = createSignal<Record<string, string[]>>({});
+  const recordedGapPairs = new Map<string, Set<string>>();
+  createEffect(
+    () => {
+      if (props.group) return null;
+      const rows = props.timeline.rows();
+      const focus = props.focusMessage;
+      const first = rows[0]?.message;
+      const second = rows[1]?.message;
+      if (!first || !second || !focus || first.id !== focus) return null;
+      return {
+        conversation: props.conversationId,
+        after: first.id,
+        before: second.id,
+      };
+    },
+    (found) => {
+      if (!found) return;
+      let gaps = recordedGapPairs.get(found.conversation);
+      if (!gaps) {
+        gaps = new Set();
+        recordedGapPairs.set(found.conversation, gaps);
+      }
+      const pair = `${found.after}\u0000${found.before}`;
+      if (gaps.has(pair)) return;
+      gaps.add(pair);
+      setHistoryGapPairs((previous) => ({
+        ...previous,
+        [found.conversation]: [...(previous[found.conversation] ?? []), pair],
+      }));
+    },
+  );
+
+  // Document groups for the single Chat: consecutive ordinary documents inside
+  // one Message, and pure-document Bot Messages from one Run continuing that
+  // group only when no time group, Card, activity row, compaction mark, or
+  // recorded history gap separates them.
+  const documentGroups = createMemo<{
+    groups: MessageDocumentGroup[];
+    byMessage: Map<string, MessageDocumentGroup[]>;
+  }>(() => {
+    if (props.group) return { groups: [], byMessage: new Map() };
+    const rows = props.timeline.rows();
+    const messages = rows.map((row) => row.message);
+    const gapPairs = new Set(historyGapPairs()[props.conversationId] ?? []);
+    const currentLocale = locale();
+    const items = messages.map((message, index) => {
+      const before = index > 0 ? messages[index - 1] : undefined;
+      const breakBefore =
+        !before ||
+        startsTimeGroup(before, message, currentLocale) ||
+        cardsBefore(index).length > 0 ||
+        (heldAnchorId() === message.id && anchoredHeld() !== null) ||
+        before.compacted === true ||
+        gapPairs.has(`${before.id}\u0000${message.id}`);
+      return { message, fileIds: messageFiles(message), breakBefore };
+    });
+    return groupDocumentMessages(items, props.files, props.conversationId);
+  });
+
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
@@ -1538,7 +1622,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </For>
                       <Show when={messageFiles(message).length > 0}>
-                        <MessageFiles ids={messageFiles(message)} files={props.files} />
+                        <MessageFiles
+                          ids={messageFiles(message)}
+                          files={props.files}
+                          enhanced={!props.group}
+                          messageId={message.id}
+                          chatId={props.conversationId}
+                          fold={foldController()}
+                          documentGroups={documentGroups().byMessage.get(message.id)}
+                        />
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:

@@ -1198,7 +1198,8 @@ describe("App with an app Card", () => {
     const view = await openChat();
 
     await frameOf(view);
-    expect(element(view, ".file-card").getAttribute("href")).toBe("/api/files/f1");
+    const download = element<HTMLAnchorElement>(view, ".file-card-doc .file-card__download");
+    expect(download.getAttribute("href")).toBe("/api/files/f1");
     expect(view.container.querySelectorAll(".app-card")).toHaveLength(1);
   });
 

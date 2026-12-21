@@ -27,6 +27,9 @@ interface FileLightboxProps {
   // A Message's images open as one set so the reader can step between them.
   images?: FileLightboxImage[];
   index?: number;
+  // A caller whose trigger can leave the DOM (for example an image that fails
+  // while its viewer is open) names the visible control focus returns to.
+  restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onClose: () => void;
 }
 
@@ -173,6 +176,7 @@ export default function FileLightbox(props: FileLightboxProps) {
         closeButton = element;
       }}
       initialFocus={() => closeButton}
+      restoreFocus={props.restoreFocus}
       onClose={props.onClose}
       headerActions={
         <Show when={multiple()}>

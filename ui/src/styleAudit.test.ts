@@ -76,8 +76,9 @@ describe("the static style audit", () => {
   it("keeps component container queries on their local thresholds", () => {
     // Container queries measure a component's own inline size, not the
     // viewport, so they deliberately sit outside the viewport contract. They
-    // are still scanned for syntax and pinned to the two local thresholds the
-    // cards and lanes use (a 440px card, an 880px lane column).
+    // are still scanned for syntax and pinned to the local thresholds the
+    // cards, the message image group, and lanes use (a 440px card, a 460px
+    // image group, an 880px lane column).
     const found = new Set<number>();
     const unparsed: string[] = [];
     for (const { path, root } of all) {
@@ -90,7 +91,7 @@ describe("the static style audit", () => {
       });
     }
     expect(unparsed).toEqual([]);
-    expect([...found].sort((left, right) => left - right)).toEqual([440, 880]);
+    expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
   });
 
   it("leaves no uppercase kickers", () => {

@@ -505,3 +505,96 @@ describe("FileCard on the desktop shell", () => {
     }
   });
 });
+
+describe("FileCard document rows", () => {
+  afterEach(() => {
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+  });
+
+  it("keeps one browser download, shows the short label, and keeps the full name for verification", () => {
+    const view = render(() => (
+      <FileCard
+        id="d1"
+        file={fileOf({ id: "d1", name: "西湖晨读 · 学生版.pdf", media_type: "application/pdf" })}
+        variant="document-row"
+        shortName="学生版"
+      />
+    ));
+    const name = element<HTMLElement>(view.container, ".file-card-doc__name");
+    expect(name.textContent).toBe("学生版");
+    expect(name.getAttribute("title")).toBe("西湖晨读 · 学生版.pdf");
+    expect(view.container.querySelectorAll("a[download]")).toHaveLength(1);
+    const download = element<HTMLAnchorElement>(view.container, "a[download]");
+    expect(download.getAttribute("href")).toBe("/api/files/d1");
+    expect(download.download).toBe("西湖晨读 · 学生版.pdf");
+    expect(download.getAttribute("aria-label")).toBe("Download 西湖晨读 · 学生版.pdf");
+    expect(view.container.querySelector(".file-card-doc__meta")?.textContent).toContain("PDF");
+    const preview = element<HTMLButtonElement>(view.container, ".file-card-doc__open");
+    expect(preview.getAttribute("aria-label")).toBe("View PDF 西湖晨读 · 学生版.pdf");
+  });
+
+  it("keeps a non-PDF document's real actions without a made-up preview", () => {
+    const view = render(() => (
+      <FileCard
+        id="d2"
+        file={fileOf({
+          id: "d2",
+          name: "西湖晨读 · 学生版.docx",
+          media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        })}
+        variant="document-row"
+        shortName="学生版"
+      />
+    ));
+    expect(view.container.querySelector(".file-card-doc__open")).toBeNull();
+    expect(view.container.querySelector("iframe")).toBeNull();
+    const download = element<HTMLAnchorElement>(view.container, "a[download]");
+    expect(download.getAttribute("href")).toBe("/api/files/d2");
+    expect(download.download).toBe("西湖晨读 · 学生版.docx");
+    expect(view.container.querySelectorAll("a[download]")).toHaveLength(1);
+  });
+
+  it("keeps Open, Save as…, cancellation, failure, and PDF preview on the desktop shell", async () => {
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: "the disk is not connected" })
+        .mockResolvedValueOnce({ ok: true, revealed: true }),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: false, canceled: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const view = render(() => (
+      <FileCard
+        id="d3"
+        file={fileOf({ id: "d3", name: "tool.sh", media_type: "application/x-sh" })}
+        variant="document-row"
+        shortName="tool"
+      />
+    ));
+    expect(view.container.querySelector("a[download]")).toBeNull();
+    // The script is not a made-up preview; its real Open and Save as actions stay.
+    expect(view.container.querySelector(".file-card-doc__open")).toBeNull();
+    const open = view.getByRole("button", { name: "Open tool.sh" }) as HTMLButtonElement;
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Couldn't open this file: the disk is not connected",
+      ),
+    );
+    await waitFor(() => expect(open.disabled).toBe(false));
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="status"]')?.textContent).toContain(
+        "Showed the file in the file manager",
+      ),
+    );
+    const save = view.getByRole("button", { name: "Save tool.sh as…" });
+    fireEvent.click(save);
+    await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("d3", "tool.sh"));
+    // Dismissing the save dialog changes nothing and leaves no failure note.
+    await waitFor(() => expect(view.container.querySelector('[role="status"]')).toBeNull());
+  });
+});

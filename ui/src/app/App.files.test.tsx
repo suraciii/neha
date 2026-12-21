@@ -161,7 +161,7 @@ describe("App with Files", () => {
     const download = element<HTMLAnchorElement>(view, ".file-card__download");
     expect(download.getAttribute("href")).toBe("/api/files/f9");
     expect(download.getAttribute("aria-label")).toBe("Download report.pdf");
-    const card = element<HTMLElement>(view, ".file-card");
+    const card = element<HTMLElement>(view, ".file-card-doc");
     expect(card.textContent).toContain("report.pdf");
     expect(card.textContent).toContain("2.0 MiB");
     expect(view.baseElement.querySelector(".chat__text")?.textContent).toBe("Here it is.");
@@ -219,7 +219,7 @@ describe("App with Files", () => {
     );
 
     submit(view);
-    await waitFor(() => expect(view.baseElement.querySelector(".file-card")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".file-card-doc")).toBeTruthy());
     // The Message is accepted at once and its Run waits. The composer stays
     // live: a Message sent now queues behind the active Runs.
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
@@ -235,8 +235,9 @@ describe("App with Files", () => {
     expect(upload).toHaveBeenCalledWith("h1", file, "notes.txt", "text/plain");
     expect(space.sent).toEqual([{ chat: "h1", text: "", file: "f1", files: ["f1"] }]);
     expect(space.asked.indexOf("upload")).toBeLessThan(space.asked.indexOf("message_send"));
-    const card = element<HTMLAnchorElement>(view, ".file-card");
-    expect(card.getAttribute("href")).toBe("/api/files/f1");
+    const card = element<HTMLElement>(view, ".file-card-doc");
+    const download = element<HTMLAnchorElement>(view, ".file-card__download");
+    expect(download.getAttribute("href")).toBe("/api/files/f1");
     expect(card.textContent).toContain("notes.txt");
     expect(card.textContent).toContain("5 B");
     // A File alone is a Message, without an empty text.
@@ -277,7 +278,9 @@ describe("App with Files", () => {
     });
     expect(upload).toHaveBeenCalledTimes(2);
     expect(uploaded.map((file) => file.name)).toEqual(["a.txt", "b.txt"]);
-    await waitFor(() => expect(view.baseElement.querySelectorAll(".file-card")).toHaveLength(2));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".file-card-doc")).toHaveLength(2),
+    );
     expect(view.baseElement.querySelector(".attachment")).toBeNull();
   });
 
@@ -1234,5 +1237,225 @@ describe("App with Computers", () => {
     const sub = element(view, ".bot-panel .page__body .bot-section").textContent ?? "";
     expect(sub).toContain("Hosted Computer");
     expect(sub).not.toContain("Local Computer");
+  });
+});
+
+describe("App with Files in a single Chat", () => {
+  function doc(id: string, name: string, mediaType = "application/pdf", size = 2048): FileSummary {
+    return {
+      ...notes,
+      id,
+      name,
+      media_type: mediaType,
+      size,
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+    };
+  }
+
+  function botDoc(
+    id: string,
+    seq: string,
+    files: string[],
+    overrides: Partial<Message> = {},
+  ): Message {
+    return {
+      id,
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:00.000Z",
+      seq,
+      run: "r1",
+      file: files[0] ?? null,
+      files,
+      ...overrides,
+    };
+  }
+
+  it("folds consecutive pure-document Messages from one Run under their first Message", async () => {
+    const files = [
+      doc("f1", "西湖晨读 · 学生版.pdf"),
+      doc("f2", "西湖晨读 · 教师版.pdf"),
+      doc("f3", "西湖晨读 · 听力练习.pdf"),
+      doc("f4", "西湖晨读 · 写作自评表.pdf"),
+    ];
+    space.files.push(...files);
+    space.messages.push(botDoc("m1", "1", ["f1", "f2"]), botDoc("m2", "2", ["f3", "f4"]));
+    const view = await openChat();
+
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    const first = element<HTMLElement>(view, 'article[data-message="m1"]');
+    const second = element<HTMLElement>(view, 'article[data-message="m2"]');
+    const head = first.querySelector<HTMLButtonElement>(".message-docs__head");
+    expect(second.querySelector(".message-docs__head")).toBeNull();
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    expect(head?.textContent).toContain("西湖晨读");
+    expect(head?.textContent).toContain("View all 4 files");
+    // The header sits after the row's date/time line and before the File rows.
+    const row = first.closest<HTMLElement>(".chat-row");
+    const time = row?.querySelector(".chat__day, .chat__time");
+    expect(time).not.toBeNull();
+    expect(time!.compareDocumentPosition(head!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const firstRow = first.querySelector<HTMLElement>('[data-file="f1"]');
+    expect(
+      head!.compareDocumentPosition(firstRow!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4"]);
+    expect(first.querySelector('[data-file="f1"]')?.closest("article")?.dataset.message).toBe("m1");
+    expect(first.querySelector('[data-file="f2"]')?.closest("article")?.dataset.message).toBe("m1");
+    expect(second.querySelector('[data-file="f3"]')?.closest("article")?.dataset.message).toBe(
+      "m2",
+    );
+    expect(second.querySelector('[data-file="f4"]')?.closest("article")?.dataset.message).toBe(
+      "m2",
+    );
+    expect(rows[2]?.hidden).toBe(true);
+    expect(rows[3]?.hidden).toBe(true);
+    expect(second.querySelector<HTMLElement>(".message-docs")?.hidden).toBe(true);
+
+    flush(() => fireEvent.click(head!, { detail: 1 }));
+    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    expect(rows.every((entry) => entry.hidden === false)).toBe(true);
+    expect(second.querySelector<HTMLElement>(".message-docs")?.hidden).toBe(false);
+    expect(element(view, 'article[data-message="m1"]')).toBe(first);
+    expect(element(view, 'article[data-message="m2"]')).toBe(second);
+  });
+
+  it("never truncates a cross-Message group at ten Files", async () => {
+    const all = Array.from({ length: 12 }, (_, index) =>
+      doc(`f${index + 1}`, `西湖晨读 · 第${index + 1}课.pdf`),
+    );
+    space.files.push(...all);
+    space.messages.push(
+      botDoc(
+        "m1",
+        "1",
+        all.slice(0, 6).map((file) => file.id),
+      ),
+      botDoc(
+        "m2",
+        "2",
+        all.slice(6).map((file) => file.id),
+      ),
+    );
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(12),
+    );
+    const head = element<HTMLButtonElement>(view, ".message-docs__head");
+    expect(head.textContent).toContain("西湖晨读");
+    expect(head.textContent).toContain("View all 12 files");
+    flush(() => fireEvent.click(head, { detail: 1 }));
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows).toHaveLength(12);
+    expect(rows.every((entry) => entry.hidden === false)).toBe(true);
+  });
+
+  it("keeps Messages with text, another Run, or a User author out of a cross-Message group", async () => {
+    space.files.push(
+      doc("f1", "a.pdf"),
+      doc("f2", "b.pdf"),
+      doc("f3", "c.pdf"),
+      doc("f4", "d.pdf"),
+    );
+    space.messages.push(
+      botDoc("m1", "1", ["f1", "f2"]),
+      botDoc("m2", "2", ["f3", "f4"], { text: "说明" }),
+    );
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(2);
+    expect(view.baseElement.textContent).toContain("说明");
+    expect(view.baseElement.querySelectorAll("article[data-message]")).toHaveLength(2);
+  });
+
+  it("breaks a cross-Message group at a deep-linked history gap", async () => {
+    space.files.push(
+      doc("f1", "a.pdf"),
+      doc("f2", "b.pdf"),
+      doc("f3", "c.pdf"),
+      doc("f4", "d.pdf"),
+    );
+    space.messages.push(botDoc("m1", "5", ["f1", "f2"]), botDoc("m2", "50", ["f3", "f4"]));
+    history.replaceState(null, "", `/?chat=${space.chat.id}&message=m1`);
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    // m1 was prepended ahead of the latest page by the deep link; the history
+    // between it and m2 is unloaded, so the two Messages do not share a group.
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".message-docs")).toHaveLength(2);
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4"]);
+    expect(rows.every((entry) => entry.hidden === false)).toBe(true);
+  });
+
+  it("keeps a cross-Message document group's open state, rows, and focus across a live refresh", async () => {
+    space.files.push(
+      doc("f1", "西湖晨读 · 学生版.pdf"),
+      doc("f2", "西湖晨读 · 教师版.pdf"),
+      doc("f3", "西湖晨读 · 听力练习.pdf"),
+      doc("f4", "西湖晨读 · 写作自评表.pdf"),
+      doc("f5", "西湖晨读 · 课堂流程.pdf"),
+    );
+    space.messages.push(botDoc("m1", "1", ["f1", "f2"]), botDoc("m2", "2", ["f3"]));
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(3),
+    );
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+
+    const appendDoc = async (id: string, seq: string, fileIds: string[]) => {
+      space.messages.push(botDoc(id, seq, fileIds));
+      space.handlers?.onEvent?.({
+        seq,
+        kind: "neha.message.added",
+        version: 1,
+        at: "2026-01-01T00:00:01.000Z",
+        author: { kind: "bot", id: "b1" },
+        data: { chat: "h1", message: id, text: "", file: fileIds[0] ?? null, run: "r1" },
+      } as unknown as RecordEvent);
+    };
+
+    await appendDoc("m3", "3", ["f4"]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(4),
+    );
+    const head = element<HTMLButtonElement>(view, ".message-docs__head");
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"));
+    expect(rows[2]?.hidden).toBe(true);
+    expect(rows[3]?.hidden).toBe(true);
+    flush(() => fireEvent.click(head, { detail: 1 }));
+    head.focus();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(head);
+
+    await appendDoc("m4", "4", ["f5"]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".message-docs__row")).toHaveLength(5),
+    );
+    const afterHead = element<HTMLButtonElement>(view, ".message-docs__head");
+    expect(afterHead).toBe(head);
+    expect(afterHead.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(head);
+    const afterRows = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".message-docs__row"),
+    );
+    expect(afterRows.map((entry) => entry.dataset.file)).toEqual(["f1", "f2", "f3", "f4", "f5"]);
+    expect(afterRows[0]).toBe(rows[0]);
+    expect(afterRows[1]).toBe(rows[1]);
+    expect(afterRows[2]).toBe(rows[2]);
+    expect(afterRows[3]).toBe(rows[3]);
+    expect(afterRows.every((entry) => entry.hidden === false)).toBe(true);
   });
 });
