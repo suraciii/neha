@@ -25,7 +25,7 @@ use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 43;
+pub const PROTOCOL_VERSION: u16 = 44;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -322,6 +322,10 @@ pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
 /// N-1 Space never receives an unknown command frame.
 pub const FEATURE_FLAGS_CAPABILITY: &str = "feature_flags";
 
+/// The capability a caller names to receive `neha.labs.set` Presentation
+/// events and that the Space advertises when `CommandCall::LabsSet` is available.
+pub const LABS_CAPABILITY: &str = "labs";
+
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 
@@ -395,6 +399,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::ApprovalExceptionToggled => {
             Some(APPROVAL_EXCEPTIONS_CAPABILITY)
         }
+        crate::record::EventKind::LabsFlagSet => Some(LABS_CAPABILITY),
         crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
         crate::record::EventKind::ProviderUpdated => Some(PROVIDER_MANAGEMENT_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
@@ -1740,6 +1745,8 @@ pub enum CommandCall {
     SpaceInfo,
     /// Reads the caller's resolved feature flags and experimental feature list.
     FeatureFlags,
+    /// Toggles or resets an experimental (`Labs`) feature flag.
+    LabsSet(LabsSet),
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
     ///
     /// Each setting is a patch: an absent field keeps the current value.
@@ -5146,6 +5153,19 @@ pub struct SpaceQuotaMemberSet {
     pub monthly_limit_micro_usd: Option<u64>,
 }
 
+/// The arguments of `labs_set`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct LabsSet {
+    /// Canonical `snake_case` key of a registered `Labs` feature flag.
+    pub key: String,
+    /// `Some(true)` = enable, `Some(false)` = explicitly disable, `None` = reset
+    /// to inherit the deployment base rule.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
 #[cfg(test)]
 mod protocol_version_tests {
     use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
@@ -5155,7 +5175,7 @@ mod protocol_version_tests {
         // Bumping the window is a deliberate release step: pin both ends so a
         // new command or closed-enum value cannot ship without the handshake
         // gate that protects older Spaces and older clients.
-        assert_eq!(PROTOCOL_VERSION, 43);
+        assert_eq!(PROTOCOL_VERSION, 44);
         assert_eq!(MIN_PROTOCOL_VERSION, 33);
     }
 

@@ -90,7 +90,8 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
 impl BotFlagsPort for CommandPlane {
     fn snapshot_run_flags(&self, acting: Id) -> neha::flags::RunFlags {
         let ruleset = self.effective_flags();
-        crate::commands::feature_flags::snapshot_run_flags(&ruleset, acting)
+        let state = self.state.read().ok();
+        crate::commands::feature_flags::snapshot_run_flags(&ruleset, state.as_deref(), acting)
     }
 }
 

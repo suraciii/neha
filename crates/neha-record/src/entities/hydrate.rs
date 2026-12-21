@@ -22,9 +22,9 @@ use neha::vault::VaultBots;
 use crate::projection::{ActiveRunEntryRow, HotProjectionRows};
 use crate::state::{
     AccessView, ActionView, ApprovalExceptionView, BoardView, BotView, ChatStatus, ChatView,
-    ComputerView, GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView,
-    QuestionView, RuleView, RunUsage, RunView, SkillView, StandingWorkView, State,
-    StateCollections as _, StepView, UserView, VaultView,
+    ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView, ModelView,
+    PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
+    StandingWorkView, State, StateCollections as _, StepView, UserView, VaultView,
 };
 
 use super::dto::{
@@ -2237,6 +2237,66 @@ fn hydrate_hot_projections(
         }
     }
 
+    for row in &hot_projections.labs_overrides {
+        let scope = match row.scope.as_str() {
+            "space" => neha::flags::LabsScope::Space,
+            "user" => neha::flags::LabsScope::User,
+            other => {
+                return Err(invalid(
+                    "labs_overrides",
+                    &row.flag_key,
+                    format!("unknown scope `{other}`"),
+                ));
+            }
+        };
+        let user_id = match scope {
+            neha::flags::LabsScope::Space => {
+                if !row.user_id.is_empty() {
+                    return Err(invalid(
+                        "labs_overrides",
+                        &row.flag_key,
+                        "space-scoped override must have empty user_id".to_owned(),
+                    ));
+                }
+                None
+            }
+            neha::flags::LabsScope::User => {
+                let uid = parse_id("labs_overrides", &row.flag_key, "user_id", &row.user_id)?;
+                // A removed User's Labs overrides leave the roster with the User;
+                // an orphaned row (e.g. from an N-1 UserRemoved) is skipped so
+                // hydrated state matches replay.
+                if !state.users.contains_key(&uid) {
+                    continue;
+                }
+                Some(uid)
+            }
+        };
+        if !neha::flags::is_valid_flag_key(&row.flag_key) {
+            return Err(invalid(
+                "labs_overrides",
+                &row.flag_key,
+                "invalid flag_key".to_owned(),
+            ));
+        }
+        let enabled = parse_bool("labs_overrides", &row.flag_key, "enabled", row.enabled)?;
+        if state
+            .insert_labs_override(
+                (scope, user_id, row.flag_key.clone()),
+                LabsOverrideRecord {
+                    enabled,
+                    updated_seq: row.updated_seq,
+                },
+            )
+            .is_some()
+        {
+            return Err(invalid(
+                "labs_overrides",
+                &row.flag_key,
+                "duplicate labs override".to_owned(),
+            ));
+        }
+    }
+
     for row in &hot_projections.first_use_consents {
         let bot = parse_id("first_use_consents", &row.bot_id, "bot_id", &row.bot_id)?;
         let user = parse_id("first_use_consents", &row.user_id, "user_id", &row.user_id)?;
@@ -2564,6 +2624,11 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.approval_exceptions
     );
     check_eq!(
+        "labs_overrides",
+        hydrated.labs_overrides,
+        replayed.labs_overrides
+    );
+    check_eq!(
         "in_flight_modes",
         hydrated.in_flight_modes,
         replayed.in_flight_modes
@@ -2837,7 +2902,7 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
 mod tests {
     use super::*;
     use crate::projection::{
-        ApprovalExceptionRow, NotificationMuteRow, SpaceSettingsRow, SpaceUserRow,
+        ApprovalExceptionRow, LabsOverrideRow, NotificationMuteRow, SpaceSettingsRow, SpaceUserRow,
     };
     use crate::state::{State, apply_event};
     use neha::record::{Author, Event, EventKind, KIND_VERSION, NotificationScope};
@@ -3046,6 +3111,115 @@ mod tests {
         assert_eq!(effective[0].id, BUILTIN_PAYMENTS_EXCEPTION_ID);
         assert!(!effective[0].enabled);
         assert_eq!(effective[1].id, "custom-1");
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated Hot state matches full replay");
+    }
+
+    #[test]
+    fn labs_override_rows_skip_removed_users_keep_retired_keys_and_match_replay() {
+        let owner = Id::new();
+        let member = Id::new();
+        let mut replayed = State::default();
+        for event in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::UserJoined,
+                Author::User(member),
+                serde_json::json!({"display_name": "Bob", "is_admin": false}),
+                2,
+            ),
+            event(
+                EventKind::LabsFlagSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "key": "retired_space_lab",
+                    "scope": "space",
+                    "enabled": true,
+                }),
+                3,
+            ),
+            event(
+                EventKind::LabsFlagSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "key": "test_user_lab",
+                    "scope": "user",
+                    "user": owner,
+                    "enabled": false,
+                }),
+                4,
+            ),
+            event(
+                EventKind::LabsFlagSet,
+                Author::User(member),
+                serde_json::json!({
+                    "key": "test_user_lab",
+                    "scope": "user",
+                    "user": member,
+                    "enabled": true,
+                }),
+                5,
+            ),
+            event(
+                EventKind::UserRemoved,
+                Author::User(member),
+                serde_json::json!({"user": member, "owner": owner}),
+                6,
+            ),
+        ] {
+            apply_event(
+                &mut replayed,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            )
+            .expect("the replay event applies");
+        }
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(6)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            labs_overrides: vec![
+                LabsOverrideRow {
+                    scope: "space".to_owned(),
+                    user_id: String::new(),
+                    flag_key: "retired_space_lab".to_owned(),
+                    enabled: 1,
+                    updated_seq: 3,
+                },
+                LabsOverrideRow {
+                    scope: "user".to_owned(),
+                    user_id: owner.to_string(),
+                    flag_key: "test_user_lab".to_owned(),
+                    enabled: 0,
+                    updated_seq: 4,
+                },
+                // Orphan user-scoped override for a removed User must be skipped
+                // so hydrated Hot state matches full replay.
+                LabsOverrideRow {
+                    scope: "user".to_owned(),
+                    user_id: member.to_string(),
+                    flag_key: "test_user_lab".to_owned(),
+                    enabled: 1,
+                    updated_seq: 5,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let hydrated = hydrate_hot_state(&hot).expect("labs override rows hydrate");
+
+        assert_eq!(hydrated.labs_overrides, replayed.labs_overrides);
+        assert_eq!(hydrated.space_lab_override("retired_space_lab"), Some(true));
+        assert_eq!(
+            hydrated.user_lab_override(owner, "test_user_lab"),
+            Some(false)
+        );
+        assert_eq!(hydrated.user_lab_override(member, "test_user_lab"), None);
         verify_hot_state_parity(&hydrated, &replayed)
             .expect("hydrated Hot state matches full replay");
     }

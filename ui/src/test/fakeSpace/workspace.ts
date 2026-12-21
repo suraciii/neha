@@ -147,6 +147,57 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         labs: space.featureFlags.labs.map((lab) => ({ ...lab })),
         details: space.featureFlags.details.map((detail) => ({ ...detail })),
       } satisfies CommandResultMap["feature_flags"];
+    case "labs_set": {
+      const asked = args as { key: string; enabled?: boolean | null };
+      const index = space.featureFlags.labs.findIndex((lab) => lab.key === asked.key);
+      if (index === -1) {
+        throw refuseCommand("not_found", `unknown experimental feature ${asked.key}`);
+      }
+      const existing = space.featureFlags.labs[index]!;
+      if (!existing.can_edit || (existing.scope === "space" && !space.account.is_admin)) {
+        throw refuseCommand("forbidden", "only the Space Owner or an Admin changes Space Labs");
+      }
+      const nextOverride = asked.enabled ?? null;
+      if (existing.locked_off && nextOverride === true) {
+        throw refuseCommand("forbidden", `feature ${asked.key} is locked off by deployment policy`);
+      }
+      const effectiveEnabled = existing.locked_off
+        ? false
+        : nextOverride !== null
+          ? nextOverride
+          : existing.base_enabled;
+      const reason = existing.locked_off
+        ? ("kill_switch" as const)
+        : nextOverride === true
+          ? ("labs_opt_in" as const)
+          : nextOverride === false
+            ? ("labs_opt_out" as const)
+            : ("default" as const);
+      const updated = {
+        ...existing,
+        enabled: effectiveEnabled,
+        override_enabled: nextOverride ?? undefined,
+        reason,
+      };
+      space.featureFlags.revision += 1;
+      space.featureFlags.labs[index] = updated;
+      space.featureFlags.flags[asked.key] = effectiveEnabled;
+      const detail = space.featureFlags.details.find((entry) => entry.key === asked.key);
+      if (detail) {
+        detail.enabled = effectiveEnabled;
+        detail.reason = reason;
+      }
+      emit("neha.labs.set", {
+        key: asked.key,
+        scope: existing.scope,
+        ...(existing.scope === "user" ? { user: account.id } : {}),
+        enabled: nextOverride,
+      });
+      return {
+        revision: space.featureFlags.revision,
+        lab: { ...updated },
+      } satisfies CommandResultMap["labs_set"];
+    }
     case "space_settings":
       return {
         your_spaces_url: space.yourSpacesUrl,

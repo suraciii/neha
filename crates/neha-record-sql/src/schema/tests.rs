@@ -4755,7 +4755,11 @@ async fn upgrades_a_version_fifty_seven_database_to_schema_fifty_eight_and_adds_
 
     migrate(&mut legacy).await.unwrap();
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut legacy).await,
+        57,
+        "a database older than N-2 upgrades but keeps its existing reader gate"
+    );
     assert_eq!(
         pin_shape(&mut legacy).await,
         (fresh_columns.clone(), fresh_ddl.clone()),
@@ -4900,4 +4904,122 @@ async fn upgrades_a_version_fifty_eight_database_to_schema_fifty_nine_and_adds_a
         exception_shape(&mut legacy).await,
         (fresh_columns, fresh_ddl)
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_overrides() {
+    async fn labs_shape(
+        connection: &mut SqliteConnection,
+    ) -> (Vec<(String, String, i64, i64)>, String) {
+        let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('labs_overrides') \
+             ORDER BY cid",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'table' AND name = 'labs_overrides'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        (
+            columns,
+            ddl.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    }
+
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let (fresh_columns, fresh_ddl) = labs_shape(&mut fresh).await;
+    assert_eq!(
+        fresh_columns,
+        vec![
+            ("scope".to_owned(), "TEXT".to_owned(), 1, 1),
+            ("user_id".to_owned(), "TEXT".to_owned(), 1, 2),
+            ("flag_key".to_owned(), "TEXT".to_owned(), 1, 3),
+            ("enabled".to_owned(), "INTEGER".to_owned(), 1, 0),
+            ("updated_seq".to_owned(), "BIGINT".to_owned(), 1, 0),
+        ],
+        "a fresh schema carries the labs_overrides projection table"
+    );
+    assert!(
+        !fresh_ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+        "labs_overrides keeps the standard rowid so the offline migrator can page it: {fresh_ddl}"
+    );
+    let rowid: i64 = sqlx::query_scalar(
+        "INSERT INTO labs_overrides (scope, user_id, flag_key, enabled, updated_seq) \
+         VALUES ('space', '', 'demo_lab', 1, 5) RETURNING rowid",
+    )
+    .fetch_one(&mut fresh)
+    .await
+    .unwrap();
+    assert_eq!(rowid, 1);
+
+    // CHECK constraints reject mismatched scope/user_id combinations.
+    assert!(
+        sqlx::query(
+            "INSERT INTO labs_overrides (scope, user_id, flag_key, enabled, updated_seq) \
+             VALUES ('space', 'u1', 'bad_space', 1, 6)"
+        )
+        .execute(&mut fresh)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query(
+            "INSERT INTO labs_overrides (scope, user_id, flag_key, enabled, updated_seq) \
+             VALUES ('user', '', 'bad_user', 1, 7)"
+        )
+        .execute(&mut fresh)
+        .await
+        .is_err()
+    );
+
+    // Simulate a schema 59 database predating labs_overrides.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query("DROP TABLE labs_overrides")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 59")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '59' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        labs_shape(&mut legacy).await,
+        (fresh_columns.clone(), fresh_ddl.clone())
+    );
+
+    // Re-running is idempotent and preserves stored overrides.
+    sqlx::query(
+        "INSERT INTO labs_overrides (scope, user_id, flag_key, enabled, updated_seq) \
+         VALUES ('user', 'u1', 'demo_user_lab', 1, 9)",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM labs_overrides")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    sqlx::query("DROP TABLE labs_overrides")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(labs_shape(&mut legacy).await, (fresh_columns, fresh_ddl));
 }

@@ -38,10 +38,10 @@ use neha_record_sql::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABL
 use neha_record_sql::postgres::{self, PostgresError};
 use neha_record_sql::schema::{
     APPROVAL_EXCEPTIONS_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
-    LIBRARY_PINS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
-    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
-    V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES,
-    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    LABS_OVERRIDES_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION,
+    V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
+    V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES,
+    V60_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use neha_record_sql::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
@@ -97,6 +97,7 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V56_TABLES)
         .chain(V58_TABLES)
         .chain(V59_TABLES)
+        .chain(V60_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -263,6 +264,13 @@ impl SourceSpace {
         self.schema_version >= APPROVAL_EXCEPTIONS_SCHEMA_VERSION
     }
 
+    /// A source older than schema 60 predates the `labs_overrides` projection
+    /// table; the target starts it empty, exactly as a rebuild would leave a
+    /// table no schema 60 event feeds.
+    fn can_copy_v60(&self) -> bool {
+        self.schema_version >= LABS_OVERRIDES_SCHEMA_VERSION
+    }
+
     /// Validates that the source Space's database file exists at `root/db/space.db`.
     pub fn require_database_present(root: &Path) -> Result<(), MigrationError> {
         let database = root.join("db").join(DATABASE_FILE);
@@ -304,6 +312,14 @@ impl SourceSpace {
             return Err(invalid(format!(
                 "Space database is missing table {}",
                 V59_TABLES[0]
+            )));
+        }
+        let has_v60_tables = V60_TABLES.iter().all(|table| tables.contains(*table));
+        let v60_tables_missing = !has_v60_tables;
+        if v60_tables_missing && schema_version >= LABS_OVERRIDES_SCHEMA_VERSION {
+            return Err(invalid(format!(
+                "Space database is missing table {}",
+                V60_TABLES[0]
             )));
         }
         for table in &tables {
@@ -461,6 +477,8 @@ impl SourceSpace {
 
         let allow_missing_v59 =
             v59_tables_missing && schema_version < APPROVAL_EXCEPTIONS_SCHEMA_VERSION;
+        let allow_missing_v60 =
+            v60_tables_missing && schema_version < LABS_OVERRIDES_SCHEMA_VERSION;
         let trust_requires_rebuild = if has_v49_projection_columns
             && has_v50_tables
             && has_v51_tables
@@ -468,10 +486,14 @@ impl SourceSpace {
             && has_v52_question_columns
             && has_v56_tables
         {
-            // A stopped schema 58 source predates `approval_exceptions`; read
-            // its trust markers with that table treated as an empty projection.
+            // A stopped schema 58/59 source predates `approval_exceptions` /
+            // `labs_overrides`; read its trust markers treating those tables as
+            // empty projections.
             let metadata = if allow_missing_v59 {
                 sqlite::SqliteStore::read_projection_metadata_allowing_missing_v59(&mut connection)
+                    .await
+            } else if allow_missing_v60 {
+                sqlite::SqliteStore::read_projection_metadata_allowing_missing_v60(&mut connection)
                     .await
             } else {
                 sqlite::SqliteStore::read_projection_metadata(&mut connection).await
@@ -577,6 +599,7 @@ impl SourceSpace {
             self.can_copy_projections(target_minimum),
             self.can_copy_v58(),
             self.can_copy_v59(),
+            self.can_copy_v60(),
         )
         .await
     }
@@ -1273,6 +1296,7 @@ async fn build_space_plans(
     include_projections: bool,
     include_v58: bool,
     include_v59: bool,
+    include_v60: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
@@ -1290,6 +1314,7 @@ async fn build_space_plans(
         .chain(V56_TABLES)
         .chain(V58_TABLES)
         .chain(V59_TABLES)
+        .chain(V60_TABLES)
         .collect();
     let mut columns_by_table = target_columns_map(connection, &tables).await?;
     let mut plans = Vec::with_capacity(tables.len());
@@ -1342,7 +1367,8 @@ async fn build_space_plans(
                 || (!include_projections && V52_TABLES.contains(&table))
                 || (!include_projections && V56_TABLES.contains(&table))
                 || (!include_v58 && V58_TABLES.contains(&table))
-                || (!include_v59 && V59_TABLES.contains(&table)),
+                || (!include_v59 && V59_TABLES.contains(&table))
+                || (!include_v60 && V60_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1512,10 +1538,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v57_schema_present(connection).await?
         || !postgres::v58_schema_present(connection).await?
         || !postgres::v59_schema_present(connection).await?
+        || !postgres::v60_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing required Space tables, schema 56/57/58/59 objects, or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing required Space tables, schema 56/57/58/59/60 objects, or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1650,6 +1677,7 @@ pub async fn target_spaces_have_data(
         .chain(V56_TABLES)
         .chain(V58_TABLES)
         .chain(V59_TABLES)
+        .chain(V60_TABLES)
         .chain(SPACE_SKIPPED_TABLES)
         .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
         .collect();
@@ -2610,7 +2638,8 @@ async fn verify_space_in_transaction(
             || V51_TABLES.contains(&plan.target.as_str())
             || V52_TABLES.contains(&plan.target.as_str())
             || V56_TABLES.contains(&plan.target.as_str())
-            || V59_TABLES.contains(&plan.target.as_str());
+            || V59_TABLES.contains(&plan.target.as_str())
+            || V60_TABLES.contains(&plan.target.as_str());
         let rebuilt_projections = rebuild_projections && is_rebuilt_projection;
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
@@ -2644,6 +2673,7 @@ async fn verify_space_in_transaction(
             || V56_TABLES.contains(&plan.target.as_str())
             || V58_TABLES.contains(&plan.target.as_str())
             || V59_TABLES.contains(&plan.target.as_str())
+            || V60_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -3387,29 +3417,7 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. A schema 57 source is now older than N-1 (58) and must be refused.
-        for sql in [
-            "PRAGMA user_version = 57",
-            "UPDATE meta SET value = '57' WHERE key = 'min_reader_version'",
-        ] {
-            sqlx::query(sql).execute(&mut conn).await.unwrap();
-        }
-        conn.close().await.unwrap();
-        let refused = match SourceSpace::load(dir.path(), None).await {
-            Ok(_) => panic!("a schema 57 source must be refused once N-1 is 58"),
-            Err(error) => error.to_string(),
-        };
-        assert!(
-            refused.contains("schema version 57"),
-            "unexpected schema 57 refusal: {refused}"
-        );
-
-        // 2. An authentic N-1 schema 58 source (keeping `runs.finished_at`,
-        //    the v57 indexes, `page_public_links`, and `library_pins`) loads
-        //    cleanly without rebuilding projections.
-        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
-            .await
-            .unwrap();
+        // 1. A schema 58 source is now older than N-1 (59) and must be refused.
         for sql in [
             "PRAGMA user_version = 58",
             "UPDATE meta SET value = '58' WHERE key = 'min_reader_version'",
@@ -3417,14 +3425,36 @@ mod tests {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
+        let refused = match SourceSpace::load(dir.path(), None).await {
+            Ok(_) => panic!("a schema 58 source must be refused once N-1 is 59"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            refused.contains("schema version 58"),
+            "unexpected schema 58 refusal: {refused}"
+        );
+
+        // 2. An authentic N-1 schema 59 source (keeping `runs.finished_at`,
+        //    the v57 indexes, `page_public_links`, `library_pins`, and
+        //    `approval_exceptions`) loads cleanly without rebuilding projections.
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        for sql in [
+            "PRAGMA user_version = 59",
+            "UPDATE meta SET value = '59' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        }
+        conn.close().await.unwrap();
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a certified N-1 schema 58 source loads");
-        assert_eq!(source.schema_version, 58);
+            .expect("a certified N-1 schema 59 source loads");
+        assert_eq!(source.schema_version, 59);
         assert!(
             !source.rebuild_projections,
-            "certified N-1 schema 58 source copies directly without rebuild"
+            "certified N-1 schema 59 source copies directly without rebuild"
         );
         assert!(
             source
@@ -3488,17 +3518,17 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped N-1 Space predates the schema 59 approval_exceptions
-        // projection table: the target starts it empty, so the missing table
-        // is not damage and the certified markers still copy directly.
+        // A stopped N-1 Space predates the schema 60 labs_overrides projection
+        // table: the target starts it empty, so the missing table is not damage
+        // and the certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "DROP TABLE approval_exceptions".to_owned(),
-            "PRAGMA user_version = 58".to_owned(),
-            "UPDATE meta SET value = '58' WHERE key = 'min_reader_version'".to_owned(),
+            "DROP TABLE labs_overrides".to_owned(),
+            "PRAGMA user_version = 59".to_owned(),
+            "UPDATE meta SET value = '59' WHERE key = 'min_reader_version'".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(&mut conn)
@@ -3509,24 +3539,24 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 58 source without approval_exceptions loads");
-        assert_eq!(source.schema_version, 58);
+            .expect("a schema 59 source without labs_overrides loads");
+        assert_eq!(source.schema_version, 59);
         assert!(
             !source.rebuild_projections,
-            "the missing schema 59 table is treated as empty instead of forcing a rebuild"
+            "the missing schema 60 table is treated as empty instead of forcing a rebuild"
         );
         assert!(
-            !source.columns.contains_key("approval_exceptions"),
+            !source.columns.contains_key("labs_overrides"),
             "the absent table is not inspected"
         );
         assert!(
-            !source.can_copy_v59(),
-            "a source that predates schema 59 has no approval exceptions to copy"
+            !source.can_copy_v60(),
+            "a source that predates schema 60 has no labs overrides to copy"
         );
         let mut report = String::new();
         source.render_source_only(&mut report);
         assert!(
-            report.contains("approval_exceptions: 0 -> -"),
+            report.contains("labs_overrides: 0 -> -"),
             "the dry run lists the optional table: {report}"
         );
     }
@@ -3562,19 +3592,19 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 58 Space whose events were already pruned still
-        // treats the absent schema 59 table as empty: floor_seq > 0 forbids a
+        // A stopped schema 59 Space whose events were already pruned still
+        // treats the absent schema 60 table as empty: floor_seq > 0 forbids a
         // rebuild, so the trusted markers must carry the direct copy.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "DROP TABLE approval_exceptions",
+            "DROP TABLE labs_overrides",
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 58",
-            "UPDATE meta SET value = '58' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 59",
+            "UPDATE meta SET value = '59' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3582,25 +3612,25 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a pruned schema 58 source without approval_exceptions loads");
-        assert_eq!(source.schema_version, 58);
+            .expect("a pruned schema 59 source without labs_overrides loads");
+        assert_eq!(source.schema_version, 59);
         assert_eq!(source.floor_seq, Seq::from_i64(1).unwrap());
         assert!(
             !source.rebuild_projections,
-            "pruned schema 58 source copies directly without rebuilding"
+            "pruned schema 59 source copies directly without rebuilding"
         );
         assert!(
-            !source.columns.contains_key("approval_exceptions"),
+            !source.columns.contains_key("labs_overrides"),
             "the absent table is not inspected"
         );
         assert!(
-            !source.can_copy_v59(),
-            "a source that predates schema 59 has no approval exceptions to copy"
+            !source.can_copy_v60(),
+            "a source that predates schema 60 has no labs overrides to copy"
         );
         let mut report = String::new();
         source.render_source_only(&mut report);
         assert!(
-            report.contains("approval_exceptions: 0 -> -"),
+            report.contains("labs_overrides: 0 -> -"),
             "the dry run lists the optional table: {report}"
         );
     }

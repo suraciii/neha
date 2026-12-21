@@ -12,12 +12,12 @@ pub use neha::schema::{
     APPROVAL_EXCEPTIONS_SCHEMA_VERSION, BACKGROUND_PROCESSES_SCHEMA_VERSION,
     COMMAND_TTL_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
     CONFIG_ENTITIES_SOT_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-    LIBRARY_PINS_SCHEMA_VERSION, PAGE_PUBLIC_LINKS_SCHEMA_VERSION,
-    PROJ_TABLES_RENAMED_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
-    RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION, SPACE_ENTITIES_RETIRED_SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    EVENT_RETENTION_SCHEMA_VERSION, LABS_OVERRIDES_SCHEMA_VERSION,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION,
+    PAGE_PUBLIC_LINKS_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION,
+    SPACE_ENTITIES_RETIRED_SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -215,6 +215,14 @@ pub const V58_TABLES: [&str; 1] = ["library_pins"];
 /// alone, so replay rebuilds it identically. It is a standard rowid table so
 /// the offline migrator can page it.
 pub const V59_TABLES: [&str; 1] = ["approval_exceptions"];
+
+/// The clean projection table added by the additive schema 60 expansion.
+///
+/// `labs_overrides` holds per-User and Space-wide experimental (`Labs`) feature
+/// flag overrides. It is projected from `neha.labs.set` events alone, so replay
+/// rebuilds it identically. It is a standard rowid table so the offline migrator
+/// can page it.
+pub const V60_TABLES: [&str; 1] = ["labs_overrides"];
 
 /// The projection table added by the additive schema 38 expansion.
 ///
@@ -1262,6 +1270,18 @@ pub const VERSION_FIFTY_NINE_STATEMENTS: &[&str] =
         text TEXT NOT NULL, enabled INTEGER NOT NULL, created_at BIGINT NOT NULL, \
         PRIMARY KEY (user_id, id))"];
 
+/// Version 60 adds the `labs_overrides` projection table: one row per
+/// persisted Space-wide or per-User experimental (`Labs`) feature toggle.
+///
+/// Applied idempotently inside `ensure_v60_schema` from `ensure_v37_columns`,
+/// so partial synthetic restore fixtures are safe.
+pub const VERSION_SIXTY_STATEMENTS: &[&str] = &["CREATE TABLE IF NOT EXISTS labs_overrides (\
+        scope TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '', flag_key TEXT NOT NULL, \
+        enabled INTEGER NOT NULL, updated_seq BIGINT NOT NULL, \
+        PRIMARY KEY (scope, user_id, flag_key), \
+        CHECK (scope IN ('space', 'user')), \
+        CHECK ((scope = 'space' AND user_id = '') OR (scope = 'user' AND user_id <> '')))"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1329,6 +1349,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_SEVEN_STATEMENTS,
     VERSION_FIFTY_EIGHT_STATEMENTS,
     VERSION_FIFTY_NINE_STATEMENTS,
+    VERSION_SIXTY_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1527,6 +1548,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v57_schema(connection).await?;
     ensure_v58_schema(connection).await?;
     ensure_v59_schema(connection).await?;
+    ensure_v60_schema(connection).await?;
     // A restored or partially-created database may predate the runs
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -3163,6 +3185,31 @@ async fn ensure_v59_schema(connection: &mut SqliteConnection) -> Result<(), Sche
         return Ok(());
     }
     for statement in VERSION_FIFTY_NINE_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(*statement))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Creates the schema 60 `labs_overrides` projection table once the base
+/// record `events` table exists.
+///
+/// The table is a clean projection of `neha.labs.set` Presentation events;
+/// no earlier record can carry one, so an upgraded Space needs no rebuild and
+/// the empty table is already the correct projection.
+async fn ensure_v60_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_events == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_SIXTY_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(*statement))
             .execute(&mut *connection)
             .await

@@ -340,5 +340,7 @@ event_kinds! {
         ApprovalExceptionRemoved(super::ApprovalExceptionRemoved) => "neha.approval_exception.removed",
         /// A User turned a plain-language approval exception on or off.
         ApprovalExceptionToggled(super::ApprovalExceptionToggled) => "neha.approval_exception.toggled",
+        /// A User or Space Admin toggled or reset an experimental (Labs) feature flag.
+        LabsFlagSet(super::LabsFlagSet) => "neha.labs.set",
     }
 }

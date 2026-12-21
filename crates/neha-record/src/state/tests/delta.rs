@@ -2085,6 +2085,99 @@ fn file_deleted_produces_a_files_removal_delta() {
 }
 
 #[test]
+fn labs_overrides_overlay_and_direct_state_match_across_set_reset_and_user_removal() {
+    let owner = Id::new();
+    let member = Id::new();
+    let base = State::default();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    let apply = |direct: &mut State, overlay: &mut OverlayState<'_>, event: Event| {
+        apply_both_ok(direct, overlay, &event);
+    };
+
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserJoined,
+            Author::User(member),
+            serde_json::json!({"display_name": "Member", "is_admin": false}),
+            2,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::LabsFlagSet,
+            Author::User(owner),
+            serde_json::json!({"scope": "space", "key": "retired_space_lab", "enabled": true}),
+            3,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::LabsFlagSet,
+            Author::User(member),
+            serde_json::json!({
+                "scope": "user",
+                "user": member,
+                "key": "test_user_lab",
+                "enabled": true,
+            }),
+            4,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::LabsFlagSet,
+            Author::User(owner),
+            serde_json::json!({"scope": "space", "key": "retired_space_lab", "enabled": null}),
+            5,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::LabsFlagSet,
+            Author::User(owner),
+            serde_json::json!({"scope": "space", "key": "test_space_lab", "enabled": false}),
+            6,
+        ),
+    );
+    apply(
+        &mut direct,
+        &mut overlay,
+        event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            7,
+        ),
+    );
+
+    assert_eq!(direct.space_lab_override("retired_space_lab"), None);
+    assert_eq!(direct.space_lab_override("test_space_lab"), Some(false));
+    assert_eq!(direct.user_lab_override(member, "test_user_lab"), None);
+    assert_eq!(direct.labs_overrides, overlay.materialize().labs_overrides);
+}
+
+#[test]
 fn delta_test_registry_covers_every_event_kind() {
     let source = concat!(include_str!("overlay.rs"), include_str!("delta.rs"));
     for kind in EventKind::ALL {
