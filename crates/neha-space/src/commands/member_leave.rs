@@ -237,6 +237,11 @@ async fn remove_account_inner(
         return Err(ApiError::forbidden("the Space Owner cannot leave"));
     }
 
+    // Remember the Tasks that are already unfinished and owned by the Member
+    // before stopping their Runs releases any claimed Task to Ready. Only
+    // those Tasks were already orphaned; a Task released by this departure
+    // keeps the existing Board-release behavior.
+    let orphan_task_ids = departure_orphan_task_ids(&context, account.id).await?;
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.
     stop_member_runs(&context, account.id, generation).await?;
@@ -546,7 +551,7 @@ async fn remove_account_inner(
     // lose Post permission in would stay permanently unclaimable. Cancel them
     // in the same commit, before UserRemoved drops their roles; never hand
     // them to someone else.
-    let task_drafts = canceled_departing_tasks(&context, account.id).await?;
+    let task_drafts = canceled_departing_tasks(&context, account.id, &orphan_task_ids).await?;
     let had_secret_writes = !secret_writes.is_empty();
     let mut drafts = Vec::with_capacity(1 + rule_drafts.len() + task_drafts.len());
     drafts.extend(rule_drafts);
@@ -601,9 +606,39 @@ fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiE
 
 /// Builds the canceling drafts for the departing Member's unfinished Tasks in
 /// containers whose Post permission they lose when they leave.
+async fn departure_orphan_task_ids(
+    context: &CommandContext<'_>,
+    account: Id,
+) -> Result<std::collections::BTreeSet<Id>, ApiError> {
+    let containers = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        crate::space_backend::departure_orphan_task_containers(&state, account)
+    };
+    if containers.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let mut groups: Vec<Id> = containers.iter().copied().collect();
+    groups.sort_unstable();
+    let tasks = context
+        .store
+        .reader()
+        .tasks_for_groups(&groups, false)
+        .await
+        .map_err(store_error)?;
+    Ok(tasks
+        .into_iter()
+        .filter(|task| crate::space_backend::departure_task_is_orphan(task, &containers, account))
+        .map(|task| task.task)
+        .collect())
+}
+
 async fn canceled_departing_tasks(
     context: &CommandContext<'_>,
     account: Id,
+    planned: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let containers = {
         let state = context
@@ -625,7 +660,10 @@ async fn canceled_departing_tasks(
         .map_err(store_error)?;
     let mut orphan_tasks: Vec<_> = tasks
         .into_iter()
-        .filter(|task| crate::space_backend::departure_task_is_orphan(task, &containers, account))
+        .filter(|task| {
+            planned.contains(&task.task)
+                && crate::space_backend::departure_task_is_orphan(task, &containers, account)
+        })
         .collect();
     orphan_tasks.sort_by_key(|task| task.task);
     let mut drafts = Vec::with_capacity(orphan_tasks.len() * 2);

@@ -442,18 +442,19 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
         "another Computer's Scout does not take a suffixed folder"
     );
     let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
-    let state = fixture.space.plane.state.read().unwrap();
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(fixture.laptop)
-            .contains("scout")
-    );
-    assert!(
-        state
-            .used_bot_workspace_dirs_for_computer(fixture.second_laptop)
-            .contains("scout")
-    );
-    drop(state);
+    {
+        let state = fixture.space.plane.state.read().unwrap();
+        assert!(
+            state
+                .used_bot_workspace_dirs_for_computer(fixture.laptop)
+                .contains("scout")
+        );
+        assert!(
+            state
+                .used_bot_workspace_dirs_for_computer(fixture.second_laptop)
+                .contains("scout")
+        );
+    }
     // Both `meta` keys persist so an N-1 reader and a restarted Pod agree.
     {
         use neha_record::store::RecordBackend as _;
