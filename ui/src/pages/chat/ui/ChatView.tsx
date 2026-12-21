@@ -1916,6 +1916,7 @@ export default function ChatView(props: ChatViewProps) {
             commands={props.commands}
             account={props.account}
             users={props.users}
+            groups={props.groups ?? []}
             boards={props.boards ?? []}
             soloLocal={props.soloLocal}
             publicPagesEnabled={props.publicPagesEnabled}

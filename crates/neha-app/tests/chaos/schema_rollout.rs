@@ -113,14 +113,14 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 62 baseline and rewinds
-        // only the additive schema 62 `runs_active_bot_chat` index so it
-        // matches the real N-1 schema 61 database (which keeps
-        // `runs.finished_at`, `page_public_links`, `library_pins`,
-        // `approval_exceptions`, `labs_overrides`, and the v61 channel/locale
-        // auxiliary tables) that the pinned N-1 schema 61 binary serves
-        // directly.
-        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+        // The fixture starts from the current schema 63 baseline and rewinds
+        // only the additive schema 63 auxiliary table so it matches the real
+        // N-1 schema 62 database (which keeps `runs.finished_at`,
+        // `page_public_links`, `library_pins`, `approval_exceptions`,
+        // `labs_overrides`, the v61 channel/locale auxiliary tables, and the
+        // v62 `runs_active_bot_chat` index) that the pinned N-1 schema 62
+        // binary serves directly.
+        sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
             .execute(&admin)
             .await?;
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
@@ -145,7 +145,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned N-1 Space 61 baseline.
+        // The old binary is the pinned N-1 Space 62 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -408,6 +408,14 @@ impl Rollout {
             .await
             .map_err(Into::into)
     }
+
+    async fn v63_objects_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        Ok(
+            neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?
+                && neha_record_sql::postgres::v63_schema_present(&mut conn).await?,
+        )
+    }
     async fn cleanup(self) -> Result<()> {
         self.runtime.close().await;
         self.admin.close().await;
@@ -437,31 +445,35 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v56_objects_present().await?,
-        "the N-1 schema 59 fixture keeps its public-link projection"
+        "the N-1 schema 62 fixture keeps its public-link projection"
     );
     assert!(
         rollout.v57_objects_present().await?,
-        "the N-1 schema 59 fixture keeps runs.finished_at and all valid clean indexes"
+        "the N-1 schema 62 fixture keeps runs.finished_at and all valid clean indexes"
     );
     assert!(
         rollout.v58_objects_present().await?,
-        "the N-1 schema 59 fixture keeps the schema 58 pin table"
+        "the N-1 schema 62 fixture keeps the schema 58 pin table"
     );
     assert!(
         rollout.v59_objects_present().await?,
-        "the N-1 schema 61 fixture keeps the schema 59 approval_exceptions table"
+        "the N-1 schema 62 fixture keeps the schema 59 approval_exceptions table"
     );
     assert!(
         rollout.v60_objects_present().await?,
-        "the N-1 schema 61 fixture keeps the schema 60 labs_overrides table"
+        "the N-1 schema 62 fixture keeps the schema 60 labs_overrides table"
     );
     assert!(
         rollout.v61_objects_present().await?,
-        "the N-1 schema 61 fixture keeps the schema 61 auxiliary tables"
+        "the N-1 schema 62 fixture keeps the schema 61 auxiliary tables"
     );
     assert!(
-        !rollout.v62_objects_present().await?,
-        "the unexpanded N-1 schema 61 fixture must not have the schema 62 runs_active_bot_chat index"
+        rollout.v62_objects_present().await?,
+        "the N-1 schema 62 fixture keeps the schema 62 runs_active_bot_chat index and valid clean indexes"
+    );
+    assert!(
+        !rollout.v63_objects_present().await?,
+        "the unexpanded N-1 schema 62 fixture must not have the schema 63 digest_watermarks table"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -519,7 +531,11 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "expand must install the schema 62 runs_active_bot_chat index and valid clean indexes"
+        "expand must keep the schema 62 runs_active_bot_chat index and valid clean indexes"
+    );
+    assert!(
+        rollout.v63_objects_present().await?,
+        "expand must install the schema 63 digest_watermarks table"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -653,7 +669,11 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "expand must install the schema 62 runs_active_bot_chat index on the oldest supported baseline"
+        "expand must keep the schema 62 runs_active_bot_chat index on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v63_objects_present().await?,
+        "expand must install the schema 63 digest_watermarks table on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -862,7 +882,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded N-1 fixture lacks the schema 62 runs_active_bot_chat index.
+    // The unexpanded N-1 fixture lacks the schema 63 digest_watermarks table.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

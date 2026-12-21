@@ -329,7 +329,17 @@ pub(super) async fn search_messages(
                 if let Some(until) = search.until {
                     q.push(" AND at <= ").bind(until);
                 }
-                q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+                if let Some((seq, id)) = search.before {
+                    q.push(" AND (seq < ")
+                        .bind(seq.as_i64())
+                        .push(" OR (seq = ")
+                        .bind(seq.as_i64())
+                        .push(" AND message_id < ")
+                        .bind(id)
+                        .push("))");
+                }
+                q.push(" ORDER BY seq DESC, message_id DESC LIMIT ")
+                    .bind(limit);
                 for row in exec.fetch_all(q).await? {
                     rows.push(MessageRow::from_db_row(&row)?);
                 }
@@ -361,13 +371,28 @@ pub(super) async fn search_messages(
             if let Some(until) = search.until {
                 q.push(" AND at <= ").bind(until);
             }
-            q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+            if let Some((seq, id)) = search.before {
+                q.push(" AND (seq < ")
+                    .bind(seq.as_i64())
+                    .push(" OR (seq = ")
+                    .bind(seq.as_i64())
+                    .push(" AND message_id < ")
+                    .bind(id)
+                    .push("))");
+            }
+            q.push(" ORDER BY seq DESC, message_id DESC LIMIT ")
+                .bind(limit);
             for row in exec.fetch_all(q).await? {
                 rows.push(MessageRow::from_db_row(&row)?);
             }
         }
     }
-    rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
+    rows.sort_by(|left, right| {
+        right
+            .seq
+            .cmp(&left.seq)
+            .then_with(|| right.message_id.cmp(&left.message_id))
+    });
     rows.truncate(search.limit);
     rows.into_iter()
         .map(MessageRow::into_view)
@@ -401,6 +426,7 @@ fn push_search_files_tail<'a>(
     pattern: &'a str,
     since: Option<Timestamp>,
     until: Option<Timestamp>,
+    before: Option<(Seq, Id)>,
     limit: i64,
 ) {
     q.push(" AND name_folded LIKE ")
@@ -412,7 +438,17 @@ fn push_search_files_tail<'a>(
     if let Some(until) = until {
         q.push(" AND at <= ").bind(until);
     }
-    q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+    if let Some((seq, id)) = before {
+        q.push(" AND (seq < ")
+            .bind(seq.as_i64())
+            .push(" OR (seq = ")
+            .bind(seq.as_i64())
+            .push(" AND file_id < ")
+            .bind(id)
+            .push("))");
+    }
+    q.push(" ORDER BY seq DESC, file_id DESC LIMIT ")
+        .bind(limit);
 }
 
 pub(super) async fn search_files(
@@ -432,7 +468,14 @@ pub(super) async fn search_files(
                 let mut q = exec.sql();
                 push_search_files_select(&mut q, exec.dialect());
                 q.push("chat_id = ").bind(*chat);
-                push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
+                push_search_files_tail(
+                    &mut q,
+                    &pattern,
+                    search.since,
+                    search.until,
+                    search.before,
+                    limit,
+                );
                 for candidate in exec.fetch_all(q).await? {
                     let carrier = candidate.get_opt_str("carrier_message_id")?;
                     rows.push((FileRow::from_db_row(&candidate)?, carrier));
@@ -445,14 +488,26 @@ pub(super) async fn search_files(
             let mut q = exec.sql();
             push_search_files_select(&mut q, exec.dialect());
             q.push("chat_id ").in_strings(&chat_ids);
-            push_search_files_tail(&mut q, &pattern, search.since, search.until, limit);
+            push_search_files_tail(
+                &mut q,
+                &pattern,
+                search.since,
+                search.until,
+                search.before,
+                limit,
+            );
             for candidate in exec.fetch_all(q).await? {
                 let carrier = candidate.get_opt_str("carrier_message_id")?;
                 rows.push((FileRow::from_db_row(&candidate)?, carrier));
             }
         }
     }
-    rows.sort_by_key(|(file, _)| std::cmp::Reverse(file.seq));
+    rows.sort_by(|(left, _), (right, _)| {
+        right
+            .seq
+            .cmp(&left.seq)
+            .then_with(|| right.file_id.cmp(&left.file_id))
+    });
     rows.truncate(search.limit);
 
     let carrier_ids: Vec<String> = rows

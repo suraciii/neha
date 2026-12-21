@@ -714,7 +714,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 56/57/58/59/60/61 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 56/57/58/59/60/61/63 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1850,6 +1850,7 @@ mod tests {
             "missing-v59",
             "missing-v60",
             "missing-v61",
+            "missing-v63",
             "missing-v15",
             "missing-v16",
             "missing-v17",
@@ -1972,6 +1973,17 @@ mod tests {
                         .await
                         .unwrap();
                     }
+                }
+                "missing-v63" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP TABLE IF EXISTS digest_watermarks CASCADE")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
                 }
                 "missing-v15" => {
                     sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
@@ -2818,7 +2830,7 @@ mod tests {
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "DROP INDEX IF EXISTS runs_active_bot_chat".to_owned(),
+            "DROP TABLE IF EXISTS digest_watermarks".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -4065,7 +4077,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v61_source_copies_directly_into_v62_and_resumes_on_expanded_61_target() {
+    async fn certified_v62_source_copies_directly_into_v63_and_resumes_on_expanded_62_target() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4073,27 +4085,27 @@ mod tests {
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
 
-        // Rewind the certified SQLite source cleanly to schema 61 (without the
-        // additive schema 62 `runs_active_bot_chat` index) while keeping its
-        // trust markers certified so migration copies rows directly without
+        // Rewind the certified SQLite source cleanly to schema 62 (without the
+        // additive schema 63 `digest_watermarks` auxiliary table) while keeping
+        // its trust markers certified so migration copies rows directly without
         // rebuilding projections.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+        sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("PRAGMA user_version = 61")
+        sqlx::query("PRAGMA user_version = 62")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '61' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 62/62 target.
+        // 1. Direct copy + atomic `--resume` on a contracted 63/63 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4107,13 +4119,13 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v61 messages must copy into v62 messages");
+        assert!(msg_count > 0, "v62 messages must copy into v63 messages");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v61 runs must copy into v62 runs");
+        assert!(run_count > 0, "v62 runs must copy into v63 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4125,12 +4137,23 @@ mod tests {
                 .unwrap();
         assert_eq!(resumed_contracted_runs, run_count);
 
-        // 2. Direct copy + `--resume` onto an expanded 61/61 PostgreSQL target
-        //    (schema 62 objects present while the physical version and reader
-        //    gate stay at 61).
+        let watermark_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM digest_watermarks WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            watermark_count, 0,
+            "a schema 62 source has no digest watermark rows to copy"
+        );
+
+        // 2. Direct copy + `--resume` onto an expanded 62/62 PostgreSQL target
+        //    (schema 63 objects present while the physical version and reader
+        //    gate stay at 62).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 61, min_reader_version = 61")
+        sqlx::query("UPDATE neha_schema SET version = 62, min_reader_version = 62")
             .execute(&mut *admin_conn)
             .await
             .unwrap();

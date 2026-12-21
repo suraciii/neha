@@ -5159,3 +5159,107 @@ async fn upgrades_a_version_sixty_one_database_to_schema_sixty_two_and_adds_acti
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
     assert!(index_exists(&mut legacy, "runs_active_bot_chat").await);
 }
+
+#[tokio::test]
+async fn upgrades_a_version_sixty_two_database_to_schema_sixty_three_and_adds_digest_watermarks() {
+    async fn watermark_shape(
+        connection: &mut SqliteConnection,
+    ) -> (Vec<(String, String, i64, i64)>, String) {
+        let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('digest_watermarks') \
+             ORDER BY cid",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'table' AND name = 'digest_watermarks'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        (
+            columns,
+            ddl.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    }
+
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let (fresh_columns, fresh_ddl) = watermark_shape(&mut fresh).await;
+    assert_eq!(
+        fresh_columns,
+        vec![
+            ("user_id".to_owned(), "TEXT".to_owned(), 0, 1),
+            ("seen_seq".to_owned(), "BIGINT".to_owned(), 1, 0),
+            ("seen_at".to_owned(), "BIGINT".to_owned(), 1, 0),
+        ],
+        "a fresh schema carries the digest_watermarks preference table"
+    );
+    assert!(
+        !fresh_ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+        "digest_watermarks keeps the standard rowid so the offline migrator can page it: {fresh_ddl}"
+    );
+    let rowid: i64 = sqlx::query_scalar(
+        "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u1', 5, 100) RETURNING rowid",
+    )
+    .fetch_one(&mut fresh)
+    .await
+    .unwrap();
+    assert_eq!(rowid, 1);
+    assert!(
+        sqlx::query(
+            "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u1', 6, 200)"
+        )
+        .execute(&mut fresh)
+        .await
+        .is_err(),
+        "one watermark row per User"
+    );
+
+    // Simulate a schema 62 database predating digest_watermarks.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query("DROP TABLE digest_watermarks")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 62")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        watermark_shape(&mut legacy).await,
+        (fresh_columns.clone(), fresh_ddl.clone())
+    );
+
+    // Re-running is idempotent and preserves stored watermarks.
+    sqlx::query("INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u2', 9, 300)")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM digest_watermarks")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    sqlx::query("DROP TABLE digest_watermarks")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(
+        watermark_shape(&mut legacy).await,
+        (fresh_columns, fresh_ddl)
+    );
+}

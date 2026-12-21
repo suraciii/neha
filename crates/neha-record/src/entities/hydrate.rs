@@ -142,9 +142,18 @@ pub fn hydrate_hot_state_checked(
     // folder. Keep that name so deleting it later never frees a directory its
     // files may remain in.
     for bot in state.bots.values() {
+        let folder = bot.effective_workspace_dir().to_ascii_lowercase();
+        state.used_bot_workspace_dirs.insert(folder.clone());
         state
-            .used_bot_workspace_dirs
-            .insert(bot.effective_workspace_dir().to_ascii_lowercase());
+            .used_bot_workspace_dirs_by_computer
+            .entry(bot.computer)
+            .or_default()
+            .insert(folder);
+        state
+            .used_bot_workspace_dir_owners_by_computer
+            .entry(bot.computer)
+            .or_default()
+            .insert(bot.effective_workspace_dir().to_ascii_lowercase(), bot.id);
     }
     Ok(state)
 }

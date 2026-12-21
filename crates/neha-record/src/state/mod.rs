@@ -1022,6 +1022,23 @@ pub struct State {
     /// as empty and is filled from the Bots the record still holds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub used_bot_workspace_dirs: BTreeSet<String>,
+    /// The lowercased folder names reserved per Computer.
+    ///
+    /// Folder names are unique inside one Computer's Workspace, not across the
+    /// whole Space: two Computers may each hold a Bot named `Scout` in their
+    /// own `Scout` folder. A deleted Bot keeps its name under its Computer so
+    /// a later Bot there never inherits a directory its files may still
+    /// occupy. The flat [`Self::used_bot_workspace_dirs`] stays for older
+    /// readers; an absent map hydrates from the Bots and falls back to the
+    /// flat names so a record from before this field keeps its old rules.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>>,
+    /// The last Bot that reserved each folder on a Computer.
+    ///
+    /// A folder reservation survives a move and a deletion; the owner lets a
+    /// Bot return to its own former folder while another Bot cannot inherit it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.

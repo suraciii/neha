@@ -60,6 +60,13 @@ spec:
               value: https://neha.example.com
             - name: NEHA_PUBLIC_HOST
               value: neha.example.com
+            # Optional dedicated origin for public read-only Page links. It
+            # must sit outside NEHA_DOMAIN and its `<address>.<domain>` Space
+            # wildcard; point that host's ingress and certificate at the
+            # neha-gateway Service. Set the same value on the Space Pods and
+            # NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN on the Gateway.
+            # - name: NEHA_PUBLIC_PAGES_ORIGIN
+            #   value: https://pages.example.net
             # Compute pools this Host may place Spaces in and reach directly.
             # The defaults keep the single-cluster single-pool deployment
             # unchanged. A single cluster with several pools lists every pool

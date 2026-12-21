@@ -19,6 +19,7 @@ import type {
   Bot,
   Commands,
   FileSummary,
+  Group,
   Message,
   PageLibraryView,
   PageSummary,
@@ -64,6 +65,9 @@ interface BotLibraryProps {
   publicPagesEnabled?: boolean;
   account: Account;
   users: User[];
+  // The Groups the reader can see, so a Group Page names and restores its
+  // source Group in the Page viewer.
+  groups?: Group[];
   boards: BoardView[];
   commands: Commands;
   // Move when the record reports a Page or File change, so the open Library
@@ -575,6 +579,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             commands={props.commands}
             account={props.account}
             users={props.users}
+            groups={props.groups ?? []}
             boards={props.boards}
             soloLocal={props.soloLocal}
             publicPagesEnabled={props.publicPagesEnabled}

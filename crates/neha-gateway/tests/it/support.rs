@@ -125,6 +125,7 @@ pub fn base_config(root_upstreams: Vec<String>) -> Config {
         domain: DOMAIN.to_owned(),
         root_upstreams,
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -161,6 +162,7 @@ pub async fn single_space_gateway(
     let config = Config {
         root_upstreams: roots.iter().map(|root| root.addr.to_string()).collect(),
         single_space_address: Some("default".to_owned()),
+        public_pages_origin: None,
         refresh_interval: std::time::Duration::from_secs(1),
         ..base_config(Vec::new())
     };

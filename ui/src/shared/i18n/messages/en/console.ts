@@ -315,11 +315,12 @@ const console = {
   "console.create.title": "Create Space",
   "console.departure_impact.affected_other_standing_work":
     "Automations other Members created on those Bots affected: {count}",
-  "console.departure_impact.empty": "No Bots, Pages, or Groups will be affected.",
+  "console.departure_impact.empty": "No Bots, Pages, Groups, or Tasks will be affected.",
   "console.departure_impact.groups_needing_successor":
     "Groups needing an in-Group successor: {count}",
   "console.departure_impact.loading": "Loading impact…",
   "console.departure_impact.owned_bots": "Owned Bots: {count}",
+  "console.departure_impact.open_tasks_to_cancel": "Unfinished Tasks to cancel: {count}",
   "console.departure_impact.private_pages_deleted": "Private Pages to delete: {count}",
   "console.departure_impact.shared_bots": "Shared Bots other Members use: {count}",
   "console.departure_impact.shared_pages_to_archive":

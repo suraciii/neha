@@ -166,4 +166,94 @@ fn a_group_page_reads_to_its_group_members() {
     assert_eq!(state.page(page).unwrap().access, PageAccess::Group);
     assert!(state.reads_page(page, member).is_some());
     assert!(state.reads_page(page, outsider).is_none());
+
+    // The owner may narrow a Group Page to themselves and restore it to its
+    // source Group, but never retarget it to another Group.
+    let other_group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": other_group, "owner": owner, "name": "Other"}),
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            serde_json::json!({
+                "page": page,
+                "previous": {"kind": "group"},
+                "access": {"kind": "owner_only"},
+            }),
+            11,
+        ))
+        .unwrap();
+    assert_eq!(state.page(page).unwrap().access, PageAccess::OwnerOnly);
+    assert!(state.reads_page(page, member).is_none());
+    state
+        .apply(&event(
+            EventKind::PageAccessChanged,
+            Author::User(owner),
+            serde_json::json!({
+                "page": page,
+                "previous": {"kind": "owner_only"},
+                "access": {"kind": "group"},
+            }),
+            12,
+        ))
+        .unwrap();
+    assert_eq!(state.page(page).unwrap().access, PageAccess::Group);
+    assert!(state.reads_page(page, member).is_some());
+
+    // A Page from a Board cannot become a Group Page: only the source Group
+    // shares a Group Page.
+    let board = Id::new();
+    state
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Launch",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+            13,
+        ))
+        .unwrap();
+    let board_page = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "page": board_page,
+                "owner": owner,
+                "bot": bot,
+                "source_chat": board,
+                "title": "Board report",
+            }),
+            14,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .apply(&event(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                serde_json::json!({
+                    "page": board_page,
+                    "previous": {"kind": "board"},
+                    "access": {"kind": "group"},
+                }),
+                15,
+            ))
+            .is_err(),
+        "only a Group Page can be shared with its source Group"
+    );
 }

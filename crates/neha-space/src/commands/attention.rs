@@ -14,10 +14,11 @@
 //!
 //! The same projection also names the caller's recent unread Board Task
 //! outcomes and carries the Primary Bot digest card. Both read the caller's
-//! digest watermark and the Space's process-start baseline from process-local
-//! memory: no Event and no table backs them. A restart forgets what was marked
-//! seen but keeps every outcome that existed before the new process started
-//! hidden, so only results completed in the new process appear.
+//! persisted digest watermark (the `digest_watermarks` auxiliary table) and
+//! the Space's process-start baseline. The watermark survives a restart or a
+//! Pod switch; with no watermark yet, the baseline keeps every outcome that
+//! existed before the new process started hidden, so only results completed
+//! after it appear.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -100,8 +101,15 @@ pub(crate) async fn attention_list_command(
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
-    let watermark = context.presence.digest_watermark(account.id);
-    let floor = context.presence.digest_floor(account.id);
+    let watermark = context
+        .store
+        .reader()
+        .digest_watermark(account.id)
+        .await
+        .map_err(store_error)?;
+    let floor = context
+        .presence
+        .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
     let result = {
@@ -191,26 +199,50 @@ pub(crate) struct OutcomeCandidate {
 /// newest first, reading Task rows from the projection and container names
 /// from live state.
 ///
-/// Only a Completed or Failed Task the account owns, on a Board or Group the
-/// account still reads, enters. An archived or deleted Board drops its
-/// outcomes, and a Task whose last change is at or before `floor` was already
-/// seen: the floor is the caller's digest watermark, or the Space process's
-/// start cursor when the caller has no watermark yet. The list is bounded to
-/// [`MAX_RECENT_OUTCOMES`].
+/// Only a Completed or Failed Task on a Board or Group the account still reads
+/// enters, whether the account owns the Task or shares the Board. An archived
+/// or deleted Board drops its outcomes, and a Task whose last change is at or
+/// before `floor` was already seen: the floor is the caller's digest
+/// watermark, or the Space process's start cursor when the caller has no
+/// watermark yet. The list is bounded to [`MAX_RECENT_OUTCOMES`].
 pub(crate) async fn outcome_candidates(
     context: &CommandContext<'_>,
     account: Id,
     floor: Option<Seq>,
 ) -> Result<Vec<OutcomeCandidate>, ApiError> {
     // The projection narrows to this User's terminal Tasks above the digest
-    // cursor; the readable-container check below still owns access.
+    // cursor; the readable containers are named in the query, so private
+    // Boards cannot make every attention read scan their whole Task table.
+    let readable = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut readable = Vec::new();
+        for (id, board) in &state.boards {
+            if !board.archived && state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        for id in state.groups.keys() {
+            if state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        readable.sort_unstable();
+        readable.dedup();
+        readable
+    };
+    if readable.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut candidates = Vec::new();
     let mut after: Option<(Seq, Id)> = None;
     loop {
         let tasks = context
             .store
             .reader()
-            .terminal_tasks_for_owner_page(account, floor, after, OUTCOME_TASK_BATCH_ROWS)
+            .terminal_tasks_page(readable.clone(), floor, after, OUTCOME_TASK_BATCH_ROWS)
             .await
             .map_err(store_error)?;
         let page_len = tasks.len();
@@ -223,9 +255,6 @@ pub(crate) async fn outcome_candidates(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             for task in &tasks {
-                if task.owner != account {
-                    continue;
-                }
                 if !matches!(task.state, TaskState::Completed | TaskState::Failed) {
                     continue;
                 }
@@ -595,7 +624,15 @@ pub(crate) async fn digest_snapshot(
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
-    let floor = context.presence.digest_floor(account.id);
+    let watermark = context
+        .store
+        .reader()
+        .digest_watermark(account.id)
+        .await
+        .map_err(store_error)?;
+    let floor = context
+        .presence
+        .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let items = {
         let state = context
@@ -673,9 +710,9 @@ pub(crate) async fn digest_snapshot(
 /// The watermark advances to `up_to_seq`, or to the record's current end when
 /// absent, and never moves backwards. A cursor from a snapshot keeps a Task
 /// that changes after that answer unread instead of silently swallowing it.
-/// The watermark lives in process memory and records no event; calling it
-/// again with no newer outcome only advances the wall time, and a restart
-/// forgets it (the next process's baseline keeps older outcomes hidden).
+/// The watermark is persisted in `digest_watermarks` and records no event, so
+/// a restart or Pod switch keeps what was marked seen; calling it again with
+/// no newer outcome only advances the wall time.
 pub(crate) async fn digest_ack(
     context: &CommandContext<'_>,
     account: &Account,
@@ -689,8 +726,10 @@ pub(crate) async fn digest_ack(
         .map_err(store_error)?;
     let seq = up_to_seq.map_or(last_seq, |up_to| up_to.min(last_seq));
     let watermark = context
-        .presence
-        .mark_digest_seen(account.id, seq, Timestamp::now());
+        .store
+        .set_digest_watermark(account.id, seq, Timestamp::now())
+        .await
+        .map_err(store_error)?;
     let result = DigestAckResult {
         seen_at: watermark.at,
     };
@@ -853,11 +892,11 @@ fn digest_fallback_summary(locale: Locale, waiting: u32, outcomes: &[BoardTaskOu
 ///
 /// It reuses the authoritative [`attention_list_command`] queries: only the
 /// acting User's own waiting Approvals, Questions, credential requests, and
-/// takeover requests enter, plus the recent unread terminal Task outcomes the
-/// caller owns on Boards and Groups they may still read. Run-execution fields,
-/// full Approval arguments, File bytes, and Vault values never enter; free
-/// text is bounded. The digest watermark and process baseline bound the
-/// outcomes exactly as they do for the digest card.
+/// takeover requests enter, plus the recent unread terminal Task outcomes on
+/// Boards and Groups they may still read (owned by them or shared with them).
+/// Run-execution fields, full Approval arguments, File bytes, and Vault values
+/// never enter; free text is bounded. The digest watermark and process
+/// baseline bound the outcomes exactly as they do for the digest card.
 pub(crate) async fn attention_summary(
     context: &CommandContext<'_>,
     account: &Account,
@@ -874,7 +913,15 @@ pub(crate) async fn attention_summary(
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
-    let floor = context.presence.digest_floor(account.id);
+    let watermark = context
+        .store
+        .reader()
+        .digest_watermark(account.id)
+        .await
+        .map_err(store_error)?;
+    let floor = context
+        .presence
+        .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let items = {
         let state = context

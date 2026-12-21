@@ -1063,6 +1063,7 @@ async fn deleting_a_bot_resumes_another_bot_on_the_same_local_computer() {
                 assert!(generation > claim_generation);
                 control_ended = true;
             }
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             other => panic!("expected the delete's screen notices, got {other:?}"),
         }
     }
@@ -1074,6 +1075,7 @@ async fn deleting_a_bot_resumes_another_bot_on_the_same_local_computer() {
     let (id, named, action) = loop {
         match next_host_frame(&mut device).await {
             HostFrame::ScreenClose { .. } => {}
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             HostFrame::Action {
                 id, bot, action, ..
             } => break (id, bot, action),
@@ -1226,6 +1228,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
                 assert!(!held);
                 control_ended = true;
             }
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             other => panic!("expected the leave's screen notices, got {other:?}"),
         }
     }
@@ -1236,6 +1239,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     let (id, named, action) = loop {
         match next_host_frame(&mut device).await {
             HostFrame::ScreenClose { .. } => {}
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             HostFrame::Action {
                 id, bot, action, ..
             } => break (id, bot, action),
@@ -1376,12 +1380,21 @@ async fn a_viewer_registration_during_delete_cannot_attach_after_it() {
         }
         other => panic!("the late viewer was not refused: {other:?}"),
     }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device))
-            .await
-            .is_err(),
-        "the late viewer never opens the deleted Bot's screen"
-    );
+    let deadline = tokio::time::sleep(Duration::from_millis(150));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            () = &mut deadline => break,
+            frame = next_host_frame(&mut device) => match frame {
+                HostFrame::RemoveEmptyBotDir { workspace_dir } => {
+                    assert_eq!(workspace_dir, "Scout");
+                }
+                other => panic!(
+                    "the late viewer opened the deleted Bot's screen or produced another frame: {other:?}"
+                ),
+            },
+        }
+    }
 
     device.close(None).await.ok();
     socket.close(None).await.unwrap();

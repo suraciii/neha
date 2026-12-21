@@ -17,8 +17,8 @@ use neha::record::{
     PagePublicLinkEnabled, PagePublicLinkRevoked, PageRenamed, check_page_title,
 };
 use neha::surface::{
-    FileSummary, LibraryPinKey, LibraryPinKind, PageLibraryView, PagePublicLinkView, PageSummary,
-    PageView,
+    FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, PageLibraryView,
+    PagePublicLinkView, PageSummary, PageView,
 };
 use neha::time::Timestamp;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
@@ -103,9 +103,9 @@ async fn owner_public_link(
     context: &CommandContext<'_>,
     page: Id,
 ) -> Result<Option<PagePublicLinkView>, ApiError> {
-    let Some(origin) = public_pages_origin(context) else {
+    if public_pages_origin(context).is_none() {
         return Ok(None);
-    };
+    }
     let Some(record) = context
         .store
         .reader()
@@ -123,8 +123,14 @@ async fn owner_public_link(
     let Some(token) = token else {
         return Ok(None);
     };
+    let Some(url) = context
+        .config
+        .public_pages_link(context.deployment, context.space_id, &token)
+    else {
+        return Ok(None);
+    };
     Ok(Some(PagePublicLinkView {
-        url: format!("{}/p/{token}", origin.trim_end_matches('/')),
+        url,
         enabled_at: record.enabled_at,
     }))
 }
@@ -274,9 +280,12 @@ pub(super) async fn page_sharing(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let (owner, previous) = (view.owner, view.access.clone());
-        if previous == PageAccess::Group || access == PageAccess::Group {
+        // Group access follows the original source, symmetric to Board: the
+        // owner may restore or narrow it only while they belong to the source
+        // Group, and a Page is never retargeted to another Group.
+        if access == PageAccess::Group && !state.user_in_group(view.chat, owner) {
             return Err(ApiError::invalid_argument(
-                "a Group Page is shared with its Group",
+                "a Page can be shared only with its source Group",
             ));
         }
         // Board access follows the original source; the caller cannot retarget a Page.
@@ -698,12 +707,117 @@ pub(crate) async fn read_library_pages(
     Ok(pages)
 }
 
+/// Reads one keyset page of the unpinned, readable Pages of `board`, newest
+/// updated first.
+///
+/// The scan walks `pages_by_chat_page` windows until it has `limit` Pages or
+/// one more readable unpinned Page proves a next page exists. The returned
+/// cursor names the last Page returned, so the next read continues with older
+/// ones; an unreadable or pinned Page never consumes a place in the page.
+async fn read_board_library_page_window(
+    reader: &neha_record_sql::store::StoreReader,
+    state: neha_record::state::StateRef<'_>,
+    board: Id,
+    viewer: Id,
+    after: Option<LibraryPageCursor>,
+    pinned: &std::collections::HashSet<Id>,
+    limit: usize,
+) -> Result<(Vec<PageView>, Option<LibraryPageCursor>), neha_record_sql::store::StoreError> {
+    let mut pages = Vec::new();
+    let mut cursor = after.map(|cursor| neha_record::store::read::PageCursor {
+        updated: cursor.updated,
+        page: cursor.page,
+    });
+    loop {
+        let window = reader
+            .pages_by_chat_page(board, cursor, neha_record::store::read::READ_BATCH_ROWS)
+            .await?;
+        if window.pages.is_empty() {
+            break;
+        }
+        {
+            let guard = state.read().map_err(|_| {
+                neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
+            })?;
+            for page in window.pages {
+                if pinned.contains(&page.id) {
+                    continue;
+                }
+                if !guard.can_read_page(&page.access, page.owner, page.chat, viewer) {
+                    continue;
+                }
+                if pages.len() == limit {
+                    let next = pages.last().map(|page: &PageView| LibraryPageCursor {
+                        updated: page.updated,
+                        page: page.id,
+                    });
+                    return Ok((pages, next));
+                }
+                pages.push(page);
+            }
+        }
+        match window.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok((pages, None))
+}
+
+/// Reads one keyset page of the unpinned Files of `board`, newest record
+/// cursor first, returned in the Library's established oldest-first order.
+///
+/// The returned cursor names the oldest returned File's record cursor, so the
+/// next read continues with older Files; a pinned File never consumes a place
+/// in the page.
+async fn read_board_library_file_window(
+    reader: &neha_record_sql::store::StoreReader,
+    board: Id,
+    before: Option<neha::seq::Seq>,
+    pinned: &std::collections::HashSet<Id>,
+    limit: usize,
+) -> Result<(Vec<FileSummary>, Option<neha::seq::Seq>), neha_record_sql::store::StoreError> {
+    let mut newest_first: Vec<FileSummary> = Vec::new();
+    let mut cursor = before;
+    loop {
+        let batch = reader
+            .files_page(board, cursor, neha_record::store::read::READ_BATCH_ROWS)
+            .await?;
+        let Some(oldest) = batch.first().map(|file| file.seq) else {
+            break;
+        };
+        for file in batch.into_iter().rev() {
+            if pinned.contains(&file.id) {
+                continue;
+            }
+            if newest_first.len() == limit {
+                let next = newest_first.last().map(|file| file.seq);
+                newest_first.reverse();
+                return Ok((newest_first, next));
+            }
+            newest_first.push(file);
+        }
+        cursor = Some(oldest);
+    }
+    newest_first.reverse();
+    Ok((newest_first, None))
+}
+
 /// SQL supplies the Board's Pages and Files, and the final read fences
 /// membership and access rules while those reads ran.
+///
+/// The caller's pins are fetched by identifier independently of the regular
+/// 200-item window, so a pinned Page or File past the window never disappears
+/// from the Library. The regular unpinned lists page with `pages_cursor` and
+/// `files_cursor`; a reader that names neither keeps the old bounded first
+/// page.
 pub(crate) async fn board_library(
     context: &CommandContext<'_>,
     account: &Account,
     board: Id,
+    pages_cursor: Option<LibraryPageCursor>,
+    files_cursor: Option<neha::seq::Seq>,
+    limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
@@ -714,33 +828,132 @@ pub(crate) async fn board_library(
             .reads_board(board, account.id)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
     }
+    let limit = limit
+        .unwrap_or(neha::surface::MAX_LIBRARY_ITEMS)
+        .clamp(1, neha::surface::MAX_LIBRARY_ITEMS);
     let reader = context.store.reader();
-    let raw_pages = read_library_pages(&reader, context.state, board, account.id)
-        .await
-        .map_err(store_error)?;
-    let files = reader
-        .files_page(board, None, neha::surface::MAX_LIBRARY_ITEMS)
-        .await
-        .map_err(store_error)?;
-    let pins = reader
+    let pin_rows = reader
         .library_pins(account.id, board)
         .await
         .map_err(store_error)?;
+    let pinned_page_ids: Vec<Id> = pin_rows
+        .iter()
+        .filter(|pin| pin.item_kind == LibraryPinKind::Page)
+        .map(|pin| pin.item_id)
+        .collect();
+    let pinned_file_ids: Vec<Id> = pin_rows
+        .iter()
+        .filter(|pin| pin.item_kind == LibraryPinKind::File)
+        .map(|pin| pin.item_id)
+        .collect();
+    let raw_pinned_pages = reader
+        .pages_by_ids(&pinned_page_ids, None)
+        .await
+        .map_err(store_error)?;
+    let raw_pinned_files = reader
+        .files_by_ids(&pinned_file_ids, None)
+        .await
+        .map_err(store_error)?;
+    let pinned_pages_by_id: std::collections::HashMap<Id, PageView> = raw_pinned_pages
+        .into_iter()
+        .map(|page| (page.id, page))
+        .collect();
+    let pinned_files_by_id: std::collections::HashMap<Id, FileSummary> = raw_pinned_files
+        .into_iter()
+        .map(|file| (file.id, file))
+        .collect();
+    let (pinned_pages, pinned_files, pinned_keys, pinned_page_set, pinned_file_set) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut pinned_pages = Vec::new();
+        let mut pinned_files = Vec::new();
+        let mut pins = Vec::new();
+        for pin in pin_rows {
+            match pin.item_kind {
+                LibraryPinKind::Page => {
+                    let Some(page) = pinned_pages_by_id.get(&pin.item_id) else {
+                        continue;
+                    };
+                    if page.chat != board
+                        || !state.can_read_page(&page.access, page.owner, page.chat, account.id)
+                    {
+                        continue;
+                    }
+                    pinned_pages.push(neha_record_sql::store::read::page_summary(
+                        page.clone(),
+                        account.id,
+                    ));
+                    pins.push(pin);
+                }
+                LibraryPinKind::File => {
+                    let Some(file) = pinned_files_by_id.get(&pin.item_id) else {
+                        continue;
+                    };
+                    if file.chat != board || !state.reads_container(file.chat, account.id) {
+                        continue;
+                    }
+                    pinned_files.push(file.clone());
+                    pins.push(pin);
+                }
+            }
+        }
+        let page_ids = pinned_pages.iter().map(|page| page.id).collect();
+        let file_ids = pinned_files.iter().map(|file| file.id).collect();
+        (pinned_pages, pinned_files, pins, page_ids, file_ids)
+    };
+    let (regular_pages, next_pages_cursor) = read_board_library_page_window(
+        &reader,
+        context.state,
+        board,
+        account.id,
+        pages_cursor,
+        &pinned_page_set,
+        limit,
+    )
+    .await
+    .map_err(store_error)?;
+    let (regular_files, next_files_cursor) =
+        read_board_library_file_window(&reader, board, files_cursor, &pinned_file_set, limit)
+            .await
+            .map_err(store_error)?;
     super::read(context.state, |state| {
         state
             .reads_board(board, account.id)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        let pages = raw_pages
+        let mut pages = Vec::new();
+        for page in pinned_pages {
+            if state.can_read_page(&page.access, page.owner, page.chat, account.id) {
+                pages.push(page);
+            }
+        }
+        for page in regular_pages {
+            let summary = neha_record_sql::store::read::page_summary(page, account.id);
+            if state.can_read_page(&summary.access, summary.owner, summary.chat, account.id) {
+                pages.push(summary);
+            }
+        }
+        let mut files = Vec::new();
+        for file in pinned_files {
+            if file.chat == board && state.reads_container(file.chat, account.id) {
+                files.push(file);
+            }
+        }
+        files.extend(regular_files);
+        let pins = pinned_keys
             .into_iter()
-            .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, account.id))
-            .take(neha::surface::MAX_LIBRARY_ITEMS)
-            .map(|page| neha_record_sql::store::read::page_summary(page, account.id))
+            .filter(|pin| match pin.item_kind {
+                LibraryPinKind::Page => pages.iter().any(|page| page.id == pin.item_id),
+                LibraryPinKind::File => files.iter().any(|file| file.id == pin.item_id),
+            })
             .collect::<Vec<_>>();
-        let pins = pins_among(pins, &pages, &files);
         Ok(json!(super::responses::BoardLibraryResult {
             pages,
             files,
-            pins
+            pins,
+            next_pages_cursor,
+            next_files_cursor,
         }))
     })
 }

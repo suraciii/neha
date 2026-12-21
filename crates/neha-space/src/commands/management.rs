@@ -2269,7 +2269,7 @@ async fn read_board(
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
-    let library = crate::commands::board_library(&context, &account, board)
+    let library = crate::commands::board_library(&context, &account, board, None, None, None)
         .await?
         .result;
     let library = serde_json::from_value::<BoardLibraryResult>(library)

@@ -629,6 +629,7 @@ describe("Settings Members and Invitations", () => {
       shared_pages_to_archive: 3,
       private_pages_deleted: 2,
       groups_needing_successor: 1,
+      open_tasks_to_cancel: 2,
     };
     const preview = vi.spyOn(api, "memberRemoveImpact").mockResolvedValue(impact);
     const remove = vi.spyOn(api, "removeMember").mockImplementation(async (id) => {
@@ -654,6 +655,7 @@ describe("Settings Members and Invitations", () => {
     expect(confirmation.textContent).toContain("Shared Pages: 3 moved to read-only");
     expect(confirmation.textContent).toContain("Private Pages: 2 will be deleted");
     expect(confirmation.textContent).toContain("Groups needing a new owner: 1 Group");
+    expect(confirmation.textContent).toContain("Unfinished Tasks: 2 will be canceled");
     expect(confirmation.textContent).toContain("Their account and other Spaces are unaffected.");
 
     press(view, "Confirm remove");
@@ -670,6 +672,7 @@ describe("Settings Members and Invitations", () => {
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
+      open_tasks_to_cancel: 0,
     };
     const preview = vi
       .spyOn(api, "memberRemoveImpact")
@@ -711,6 +714,7 @@ describe("Settings Members and Invitations", () => {
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
+      open_tasks_to_cancel: 0,
     });
     const remove = vi
       .spyOn(api, "removeMember")
@@ -760,6 +764,7 @@ describe("Settings Members and Invitations", () => {
       shared_pages_to_archive: 0,
       private_pages_deleted: 0,
       groups_needing_successor: 0,
+      open_tasks_to_cancel: 0,
     });
     const leave = vi
       .spyOn(api, "leaveSpace")

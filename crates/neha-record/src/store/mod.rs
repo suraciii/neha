@@ -32,7 +32,9 @@ pub mod read;
 pub mod rows;
 
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
-pub use read::{FileSearchMatch, PageLibraryRows, PagePublicLinkRow, ThreadSnapshot};
+pub use read::{
+    DigestWatermark, FileSearchMatch, PageLibraryRows, PagePublicLinkRow, ThreadSnapshot,
+};
 
 pub use crate::state::Projection;
 pub use crate::store_error::StoreError;
@@ -1547,6 +1549,16 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         pinned: bool,
         pinned_at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Records a User's Attention Digest watermark without appending events.
+    ///
+    /// The watermark never moves backwards: a stale cursor or an older wall
+    /// time keeps the stored value. Returns the watermark now held.
+    fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>>;
     fn continuation(
         &self,
         run: Id,
@@ -1994,6 +2006,25 @@ impl StoreReader {
             .pages()
     }
 
+    /// Reads Files by ID in one batched query, sorted newest record cursor
+    /// first (`seq DESC, file_id DESC`).
+    pub async fn files_by_ids(
+        &self,
+        ids: &[Id],
+        limit: Option<usize>,
+    ) -> Result<Vec<FileView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::FilesByIds {
+                ids: ids.to_vec(),
+                limit,
+            })
+            .await?
+            .files()
+    }
+
     /// Reads one Task from its projection row.
     pub async fn task_by_id(&self, task: Id) -> Result<Option<crate::state::TaskView>, StoreError> {
         self.backend
@@ -2208,6 +2239,15 @@ impl StoreReader {
             .library_pins()
     }
 
+    /// Reads one User's persisted Attention Digest watermark, if they ever
+    /// marked the digest seen.
+    pub async fn digest_watermark(&self, user: Id) -> Result<Option<DigestWatermark>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::DigestWatermark { user })
+            .await?
+            .digest_watermark()
+    }
+
     /// Reads up to `limit` Pages whose title holds `needle_folded`,
     /// case-insensitively, newest update first (`updated DESC, page_id ASC`).
     ///
@@ -2301,6 +2341,27 @@ impl StoreReader {
         until: Option<neha::time::Timestamp>,
         limit: usize,
     ) -> Result<Vec<MessageView>, StoreError> {
+        self.search_messages_before(query, chats, files_only, since, until, None, limit)
+            .await
+    }
+
+    /// Searches Message projections inside the caller-authorized Conversations,
+    /// reading only matches strictly older than `before` in `(seq, id)` order.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_messages_before(
+        &self,
+        query: &str,
+        chats: &[Id],
+        files_only: bool,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        before: Option<(Seq, Id)>,
+        limit: usize,
+    ) -> Result<Vec<MessageView>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::SearchMessages(read::MessageSearch {
                 query: query.to_owned(),
@@ -2308,6 +2369,7 @@ impl StoreReader {
                 files_only,
                 since,
                 until,
+                before,
                 limit,
             }))
             .await?
@@ -2327,12 +2389,34 @@ impl StoreReader {
         until: Option<neha::time::Timestamp>,
         limit: usize,
     ) -> Result<Vec<FileSearchMatch>, StoreError> {
+        self.search_files_before(query, chats, since, until, None, limit)
+            .await
+    }
+
+    /// Searches File projections and resolves each File's first carrier
+    /// Message, reading only matches strictly older than `before` in
+    /// `(seq, id)` order.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_files_before(
+        &self,
+        query: &str,
+        chats: &[Id],
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        before: Option<(Seq, Id)>,
+        limit: usize,
+    ) -> Result<Vec<FileSearchMatch>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::SearchFiles(read::FileSearch {
                 query: query.to_owned(),
                 chats: chats.to_vec(),
                 since,
                 until,
+                before,
                 limit,
             }))
             .await?
@@ -3072,6 +3156,14 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         pinned_at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
+    }
+    fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
+        (**self).set_digest_watermark(user, seq, at)
     }
     fn continuation(
         &self,

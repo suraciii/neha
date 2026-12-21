@@ -256,6 +256,42 @@ pub async fn read_projection_snapshot(
             files.reverse();
             Ok(ReadResponse::Files(files))
         }
+        ReadRequest::FilesByIds { ids, limit } => {
+            let ids = sorted_unique_ids(ids);
+            let sql_limit = read_limit(limit)?;
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &ids).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut files = Vec::new();
+            for chunk in chunks {
+                let file_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(FILE_COLUMNS)
+                    .push(" FROM files WHERE ")
+                    .where_space()
+                    .push("file_id ")
+                    .in_strings(&file_ids)
+                    .push(" ORDER BY seq DESC, file_id DESC");
+                if let Some(sql_limit) = sql_limit {
+                    q.push(" LIMIT ").bind(sql_limit);
+                }
+                for row in exec.fetch_all(q).await? {
+                    files.push(FileRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                files.sort_by(|left, right| {
+                    right
+                        .seq
+                        .cmp(&left.seq)
+                        .then_with(|| right.id.cmp(&left.id))
+                });
+                if let Some(limit) = limit {
+                    files.truncate(limit);
+                }
+            }
+            Ok(ReadResponse::Files(files))
+        }
         ReadRequest::FileBySha256 {
             chat,
             sha256,
@@ -328,20 +364,21 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::OutcomeTasks {
-            owner,
+            groups,
             floor,
             after,
             limit,
         } => {
             let limit = read_limit(Some(limit))?
                 .ok_or_else(|| corrupt("outcome task page limit is missing"))?;
+            let group_ids = id_strings(&sorted_unique_ids(groups));
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
                 .push(" FROM tasks WHERE ")
                 .where_space()
-                .push("owner_id = ")
-                .bind(owner)
+                .push("group_id ")
+                .in_strings(&group_ids)
                 .push(" AND state IN ('completed', 'failed')");
             if let Some(floor) = floor {
                 q.push(" AND changed_seq > ").bind(floor.as_i64());
@@ -562,6 +599,10 @@ pub async fn read_projection_snapshot(
                 .map(public_link_row)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ReadResponse::PagePublicLinks(links))
+        }
+        ReadRequest::DigestWatermark { user } => {
+            let watermark = crate::store::auxiliary::digest_watermark(exec, user).await?;
+            Ok(ReadResponse::DigestWatermark(watermark))
         }
         ReadRequest::LibraryPins { user, scope } => {
             let mut q = exec.sql();

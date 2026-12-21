@@ -661,17 +661,123 @@ impl PublicPagesConfig {
         Ok(origin.to_string().trim_end_matches('/').to_owned())
     }
 
+    /// Reads the deployment-wide public Pages origin from
+    /// `NEHA_PUBLIC_PAGES_ORIGIN`.
+    ///
+    /// A deployment, its Gateway, and each Space read the same variable, so
+    /// one origin has one spelling and one validation across processes. An
+    /// unset or blank value means no origin.
+    pub fn origin_from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Option<String>, ConfigError> {
+        let Some(value) = lookup("NEHA_PUBLIC_PAGES_ORIGIN") else {
+            return Ok(None);
+        };
+        let value = value.into_string().map_err(|_| {
+            ConfigError::Invalid("NEHA_PUBLIC_PAGES_ORIGIN is not UTF-8".to_owned())
+        })?;
+        if value.trim().is_empty() {
+            return Ok(None);
+        }
+        Self::parse_origin(&value)
+            .map(Some)
+            .map_err(|detail| ConfigError::Invalid(format!("NEHA_PUBLIC_PAGES_ORIGIN {detail}")))
+    }
+
+    /// Returns the lowercased bare host name one normalized origin names.
+    #[must_use]
+    pub fn origin_host(origin: &str) -> Option<String> {
+        let host = url::Url::parse(origin).ok()?.host_str()?.to_owned();
+        Some(bare_host(&host).trim_end_matches('.').to_ascii_lowercase())
+    }
+
+    /// Returns whether a request host name (without a port) names one
+    /// normalized public origin's host.
+    ///
+    /// A public origin is matched on its host name because browser cookie
+    /// identity ignores scheme and port; the deployment routers already parse
+    /// the request `Host` into a bare host name before calling this.
+    #[must_use]
+    pub fn origin_matches_host(origin: &str, hostname: &str) -> bool {
+        Self::origin_host(origin).is_some_and(|expected| {
+            bare_host(hostname.trim())
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&expected)
+        })
+    }
+
+    /// Refuses a public-pages origin that would share a browser host (and so
+    /// a cookie boundary) with the deployment's root domain or its Spaces.
+    ///
+    /// Cookie identity ignores scheme and port, so only the host names are
+    /// compared: the public origin may be neither `domain` itself nor, when
+    /// Spaces answer on `<address>.<domain>` subdomains, any host inside that
+    /// wildcard namespace.
+    pub fn check_origin_isolation(
+        origin: &str,
+        domain: &str,
+        space_subdomains: bool,
+    ) -> Result<(), String> {
+        let Some(public_host) = Self::origin_host(origin) else {
+            return Err(PUBLIC_PAGES_ORIGIN_RULE.to_owned());
+        };
+        let domain = bare_host(domain.trim())
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if domain.is_empty() {
+            return Ok(());
+        }
+        let inside_wildcard = space_subdomains
+            && public_host.len() > domain.len()
+            && public_host.ends_with(&domain)
+            && public_host.as_bytes()[public_host.len() - domain.len() - 1] == b'.';
+        if public_host == domain || inside_wildcard {
+            return Err(
+                "public_pages.origin must differ from the deployment domain and its Space subdomains"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a public snapshot link names its Space in the URL path.
+    ///
+    /// A Standalone SingleOrigin deployment keeps `/p/<token>` for its one
+    /// default Space. A multi-Space Subdomain deployment and every Cluster
+    /// deployment serve several Spaces from one public origin and route by
+    /// the immutable Space id, so their links are `/p/<space_id>/<token>`.
+    #[must_use]
+    pub fn link_is_space_scoped(deployment: DeploymentMode, address_mode: &AddressMode) -> bool {
+        deployment == DeploymentMode::Cluster
+            || matches!(address_mode, AddressMode::Subdomain { .. })
+    }
+
+    /// Builds the public snapshot link for one token under this deployment's
+    /// route shape.
+    #[must_use]
+    pub fn public_link_url(
+        origin: &str,
+        token: &str,
+        deployment: DeploymentMode,
+        address_mode: &AddressMode,
+        space_id: &str,
+    ) -> String {
+        let origin = origin.trim_end_matches('/');
+        if Self::link_is_space_scoped(deployment, address_mode) {
+            format!("{origin}/p/{space_id}/{token}")
+        } else {
+            format!("{origin}/p/{token}")
+        }
+    }
+
     /// Whether public Pages can be served in this deployment.
     ///
-    /// Public routing currently exists only for a Standalone SingleOrigin
-    /// deployment. Local, Cluster, and multi-Space/Subdomain deployments must
-    /// fail closed even when an operator names an origin and enables links.
+    /// Every Hosted deployment (Standalone or Cluster, SingleOrigin or
+    /// Subdomain) serves public Pages when it names an origin and allows
+    /// links. A Local deployment never serves them, even with both set.
     #[must_use]
-    pub fn enabled(&self, mode: DeploymentMode, address_mode: &AddressMode) -> bool {
-        mode == DeploymentMode::Standalone
-            && matches!(address_mode, AddressMode::SingleOrigin { .. })
-            && self.origin.is_some()
-            && self.allow_public_page_links
+    pub fn enabled(&self, mode: DeploymentMode, _address_mode: &AddressMode) -> bool {
+        mode != DeploymentMode::Local && self.origin.is_some() && self.allow_public_page_links
     }
 }
 
@@ -1051,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn public_pages_need_standalone_single_origin_an_origin_and_the_link_switch() {
+    fn public_pages_need_a_hosted_deployment_an_origin_and_the_link_switch() {
         let off = PublicPagesConfig::default();
         assert_eq!(off.origin, None);
         assert!(!off.allow_public_page_links);
@@ -1074,8 +1180,9 @@ mod tests {
         };
         assert!(!on.enabled(DeploymentMode::Local, &single));
         assert!(on.enabled(DeploymentMode::Standalone, &single));
-        assert!(!on.enabled(DeploymentMode::Cluster, &single));
-        assert!(!on.enabled(DeploymentMode::Standalone, &subdomain));
+        assert!(on.enabled(DeploymentMode::Cluster, &single));
+        assert!(on.enabled(DeploymentMode::Standalone, &subdomain));
+        assert!(on.enabled(DeploymentMode::Cluster, &subdomain));
         assert!(
             !PublicPagesConfig {
                 allow_public_page_links: false,
@@ -1086,5 +1193,128 @@ mod tests {
         assert!(
             !PublicPagesConfig { origin: None, ..on }.enabled(DeploymentMode::Standalone, &single)
         );
+    }
+
+    #[test]
+    fn a_public_pages_origin_never_shares_a_host_with_the_deployment() {
+        use super::PublicPagesConfig;
+
+        // The deployment root domain is reserved in every topology, whatever
+        // the scheme or port a request spells it with.
+        for origin in [
+            "https://neha.example.com",
+            "https://neha.example.com:8443",
+            "http://neha.example.com",
+            "https://NEHA.Example.COM.",
+        ] {
+            assert!(
+                PublicPagesConfig::check_origin_isolation(origin, "neha.example.com", false)
+                    .is_err(),
+                "{origin} must not be the deployment domain"
+            );
+            assert!(
+                PublicPagesConfig::check_origin_isolation(origin, "neha.example.com", true)
+                    .is_err(),
+                "{origin} must stay outside the Space wildcard too"
+            );
+        }
+        // A Subdomain deployment owns every `<address>.<domain>` host, so a
+        // public origin there would compete with a Space's session cookies.
+        for origin in [
+            "https://team.neha.example.com",
+            "https://a.b.neha.example.com",
+            "https://TEAM.NEHA.EXAMPLE.COM:8443",
+        ] {
+            assert!(
+                PublicPagesConfig::check_origin_isolation(origin, "neha.example.com", true)
+                    .is_err(),
+                "{origin} must stay outside the Space wildcard"
+            );
+        }
+        // A SingleOrigin deployment reserves only the root domain; a sibling
+        // host or a label suffix that is not a subdomain stays usable.
+        for origin in [
+            "https://pages.example.com",
+            "https://neha.example.com.evil.test",
+            "https://evilneha.example.com",
+        ] {
+            assert!(
+                PublicPagesConfig::check_origin_isolation(origin, "neha.example.com", true).is_ok(),
+                "{origin} is outside the deployment namespace"
+            );
+        }
+        assert!(
+            PublicPagesConfig::check_origin_isolation(
+                "https://team.neha.example.com",
+                "neha.example.com",
+                false
+            )
+            .is_ok(),
+            "a SingleOrigin deployment reserves no Space subdomain namespace"
+        );
+    }
+
+    #[test]
+    fn public_links_name_the_space_only_outside_standalone_single_origin() {
+        use super::{AddressMode, DeploymentMode, PublicPagesConfig};
+
+        let single = AddressMode::SingleOrigin {
+            default_address: "default".to_owned(),
+        };
+        let subdomain = AddressMode::Subdomain {
+            domain: "neha.example.com".to_owned(),
+        };
+        let space_id = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let token = "tok";
+        assert_eq!(
+            PublicPagesConfig::public_link_url(
+                "https://pages.example.com/",
+                token,
+                DeploymentMode::Standalone,
+                &single,
+                space_id,
+            ),
+            "https://pages.example.com/p/tok",
+            "the Standalone SingleOrigin link stays byte-compatible"
+        );
+        for (deployment, address_mode) in [
+            (DeploymentMode::Standalone, &subdomain),
+            (DeploymentMode::Cluster, &single),
+            (DeploymentMode::Cluster, &subdomain),
+        ] {
+            assert_eq!(
+                PublicPagesConfig::public_link_url(
+                    "https://pages.example.com",
+                    token,
+                    deployment,
+                    address_mode,
+                    space_id,
+                ),
+                format!("https://pages.example.com/p/{space_id}/tok"),
+                "{deployment:?} {address_mode:?} routes by Space id"
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_origin_matches_only_its_own_host_name() {
+        use super::PublicPagesConfig;
+
+        assert!(PublicPagesConfig::origin_matches_host(
+            "https://pages.example.com",
+            "pages.example.com"
+        ));
+        assert!(PublicPagesConfig::origin_matches_host(
+            "https://PAGES.Example.com/",
+            "Pages.Example.COM."
+        ));
+        assert!(!PublicPagesConfig::origin_matches_host(
+            "https://pages.example.com",
+            "other.example.com"
+        ));
+        assert!(!PublicPagesConfig::origin_matches_host(
+            "https://pages.example.com",
+            "team.pages.example.com"
+        ));
     }
 }

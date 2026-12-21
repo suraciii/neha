@@ -754,6 +754,8 @@ async fn bot_library_items(
         pages,
         files,
         pins: Vec::new(),
+        next_pages_cursor: None,
+        next_files_cursor: None,
     })
 }
 

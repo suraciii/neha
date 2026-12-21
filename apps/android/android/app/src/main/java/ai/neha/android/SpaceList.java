@@ -3,9 +3,12 @@ package ai.neha.android;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The Spaces saved on this device, in the order they were added.
@@ -24,6 +27,8 @@ final class SpaceList {
 
     private final List<String> origins = new ArrayList<>();
     private final Map<String, SpaceBootstrap> metadata = new HashMap<>();
+    private final Set<String> catalog = new HashSet<>();
+    private final Set<String> dismissed = new LinkedHashSet<>();
     private String active;
 
     static SpaceList fromJson(String value) {
@@ -32,7 +37,7 @@ final class SpaceList {
         json.expect('{');
         List<String> saved = new ArrayList<>();
         String savedActive = null;
-        Map<String, String[]> savedMetadata = new LinkedHashMap<>();
+        Map<String, MetadataEntry> savedMetadata = new LinkedHashMap<>();
         json.whitespace();
         if (!json.consume('}')) {
             do {
@@ -60,13 +65,22 @@ final class SpaceList {
                 // Ignore a damaged entry rather than losing every valid Space.
             }
         }
-        for (Map.Entry<String, String[]> entry : savedMetadata.entrySet()) {
+        for (Map.Entry<String, MetadataEntry> entry : savedMetadata.entrySet()) {
             try {
                 String origin = normalize(entry.getKey());
-                if (!list.origins.contains(origin)) continue;
-                String[] fields = entry.getValue();
-                SpaceBootstrap info = SpaceBootstrap.of(origin, fields[0], fields[1]);
-                if (info != null) list.metadata.put(origin, info);
+                MetadataEntry fields = entry.getValue();
+                if (list.origins.contains(origin)) {
+                    SpaceBootstrap info =
+                        SpaceBootstrap.of(origin, fields.addressMode, fields.rootOrigin);
+                    if (info != null) {
+                        list.metadata.put(origin, info);
+                        if (fields.catalog) list.catalog.add(origin);
+                    }
+                } else if (fields.dismissed) {
+                    // A dismissed catalog Space keeps its tombstone without
+                    // occupying a row in the saved list.
+                    list.dismissed.add(origin);
+                }
             } catch (IllegalArgumentException ignored) {
                 // Ignore damaged or invalid metadata rather than losing the Space.
             }
@@ -93,6 +107,7 @@ final class SpaceList {
             if (origins.size() >= MAX_SPACES) return false;
             origins.add(origin);
         }
+        dismissed.remove(origin);
         active = origin;
         return true;
     }
@@ -110,6 +125,8 @@ final class SpaceList {
         String origin = normalize(address);
         if (!origins.remove(origin)) return false;
         metadata.remove(origin);
+        catalog.remove(origin);
+        dismissed.add(origin);
         if (origin.equals(active)) active = null;
         return true;
     }
@@ -132,6 +149,9 @@ final class SpaceList {
         if (targetIndex >= 0) {
             origins.remove(index);
             SpaceBootstrap previousMetadata = metadata.remove(from);
+            boolean wasCatalog = catalog.remove(from);
+            if (wasCatalog) catalog.add(to);
+            if (dismissed.remove(from)) dismissed.add(to);
             if (previousMetadata != null && !metadata.containsKey(to)) {
                 SpaceBootstrap migrated = SpaceBootstrap.of(
                     to,
@@ -146,6 +166,9 @@ final class SpaceList {
         if (indexOfHost(to) >= 0) return false;
         origins.set(index, to);
         SpaceBootstrap previousMetadata = metadata.remove(from);
+        boolean wasCatalog = catalog.remove(from);
+        if (wasCatalog) catalog.add(to);
+        if (dismissed.remove(from)) dismissed.add(to);
         if (previousMetadata != null) {
             SpaceBootstrap migrated = SpaceBootstrap.of(
                 to,
@@ -197,6 +220,11 @@ final class SpaceList {
         return info == null ? null : info.addressMode();
     }
 
+    String rootOriginOf(String address) {
+        SpaceBootstrap info = bootstrapOf(address);
+        return info == null ? null : info.rootOrigin();
+    }
+
     boolean setBootstrap(String address, SpaceBootstrap bootstrap) {
         String origin = normalize(address);
         if (!origins.contains(origin)) return false;
@@ -214,6 +242,144 @@ final class SpaceList {
         return true;
     }
 
+    /** Whether the saved Space was added by a Hosted Deployment catalog sync. */
+    boolean isCatalogOrigin(String address) {
+        try {
+            return catalog.contains(normalize(address));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    /** Whether the User removed this catalog origin and no sync may re-add it. */
+    boolean isDismissed(String address) {
+        try {
+            return dismissed.contains(normalize(address));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * The deployment roots this list may sync its catalog from.
+     *
+     * Only metadata a Space's bootstrap actually verified names a root: a
+     * Subdomain Space names its deployment root, and a SingleOrigin Space is
+     * its own deployment root. A legacy or Local Space with no verified hosted
+     * topology contributes none.
+     */
+    List<String> deploymentRoots() {
+        List<String> roots = new ArrayList<>();
+        for (String origin : origins) {
+            SpaceBootstrap info = metadata.get(origin);
+            if (info == null) continue;
+            String root = null;
+            if (info.isSubdomain()) {
+                String declared = SpaceBootstrap.normalizeRootOrigin(info.rootOrigin());
+                if (declared != null && SpaceBootstrap.isDirectSubdomainOf(origin, declared)) {
+                    root = declared;
+                }
+            } else if (info.isSingleOrigin()) {
+                root = SpaceBootstrap.normalizeRootOrigin(origin);
+            }
+            if (root != null && !roots.contains(root)) roots.add(root);
+        }
+        return roots;
+    }
+
+    /** Whether one saved SingleOrigin Space makes {@code rootOrigin} its root. */
+    boolean isSingleOriginRoot(String rootOrigin) {
+        String root = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (root == null) return false;
+        for (String origin : origins) {
+            SpaceBootstrap info = metadata.get(origin);
+            if (origin.equals(root) && info != null && info.isSingleOrigin()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Adds one catalog Space without changing the active selection.
+     *
+     * A hostname conflict, an invalid topology, or the Space cap refuses the
+     * addition. A dismissed origin is notable only through its caller.
+     */
+    boolean addCatalogSpace(String origin, SpaceBootstrap bootstrap) {
+        String normalized = normalize(origin);
+        if (bootstrap == null) return false;
+        SpaceBootstrap validated =
+            SpaceBootstrap.of(normalized, bootstrap.addressMode(), bootstrap.rootOrigin());
+        if (validated == null) return false;
+        if (origins.contains(normalized)) return false;
+        if (indexOfHost(normalized) >= 0) return false;
+        if (origins.size() >= MAX_SPACES) return false;
+        origins.add(normalized);
+        metadata.put(normalized, validated);
+        catalog.add(normalized);
+        dismissed.remove(normalized);
+        return true;
+    }
+
+    /**
+     * Records verified topology on an already saved Space without changing its
+     * catalog flag or active selection. Returns whether the metadata changed.
+     */
+    boolean refreshCatalogMetadata(String address, SpaceBootstrap bootstrap) {
+        String origin = normalize(address);
+        if (!origins.contains(origin) || bootstrap == null) return false;
+        SpaceBootstrap validated =
+            SpaceBootstrap.of(origin, bootstrap.addressMode(), bootstrap.rootOrigin());
+        if (validated == null) return false;
+        SpaceBootstrap previous = metadata.get(origin);
+        boolean same =
+            previous != null
+                && previous.addressMode().equals(validated.addressMode())
+                && ((previous.rootOrigin() == null && validated.rootOrigin() == null)
+                    || (previous.rootOrigin() != null
+                        && previous.rootOrigin().equals(validated.rootOrigin())));
+        if (same) return false;
+        metadata.put(origin, validated);
+        return true;
+    }
+
+    /** Removes one catalog-managed Space the Deployment no longer lists. */
+    boolean removeCatalogEntry(String address) {
+        try {
+            return removeQuietly(normalize(address));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Drops entries a SingleOrigin deployment can never have: subdomain rows
+     * under that root and catalog rows beneath it. Other rows and the active
+     * SingleOrigin Space stay.
+     */
+    boolean healSingleOrigin(String rootOrigin) {
+        String root = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (root == null) return false;
+        boolean changed = false;
+        for (String origin : new ArrayList<>(origins)) {
+            if (origin.equals(root)) continue;
+            SpaceBootstrap info = metadata.get(origin);
+            boolean subdomainOfRoot =
+                info != null && info.isSubdomain() && root.equals(info.rootOrigin());
+            boolean catalogUnderRoot =
+                catalog.contains(origin) && SpaceBootstrap.isDirectSubdomainOf(origin, root);
+            if ((subdomainOfRoot || catalogUnderRoot) && removeQuietly(origin)) changed = true;
+        }
+        return changed;
+    }
+
+    private boolean removeQuietly(String origin) {
+        if (!origins.remove(origin)) return false;
+        metadata.remove(origin);
+        catalog.remove(origin);
+        if (origin.equals(active)) active = null;
+        return true;
+    }
+
     String toJson() {
         StringBuilder json = new StringBuilder();
         json.append("{\"origins\":[");
@@ -227,24 +393,37 @@ final class SpaceList {
         } else {
             quote(json, active);
         }
-        if (!metadata.isEmpty()) {
+        if (!metadata.isEmpty() || !catalog.isEmpty() || !dismissed.isEmpty()) {
             json.append(",\"metadata\":{");
             boolean first = true;
             for (String origin : origins) {
                 SpaceBootstrap info = metadata.get(origin);
-                if (info == null) continue;
+                boolean isCatalog = catalog.contains(origin);
+                if (info == null && !isCatalog) continue;
                 if (!first) json.append(',');
                 first = false;
                 quote(json, origin);
                 json.append(":{\"address_mode\":");
-                quote(json, info.addressMode());
+                if (info == null) {
+                    json.append("null");
+                } else {
+                    quote(json, info.addressMode());
+                }
                 json.append(",\"root_origin\":");
-                if (info.rootOrigin() == null) {
+                if (info == null || info.rootOrigin() == null) {
                     json.append("null");
                 } else {
                     quote(json, info.rootOrigin());
                 }
+                if (isCatalog) json.append(",\"catalog\":true");
                 json.append('}');
+            }
+            for (String origin : dismissed) {
+                if (origins.contains(origin)) continue;
+                if (!first) json.append(',');
+                first = false;
+                quote(json, origin);
+                json.append(":{\"dismissed\":true}");
             }
             json.append('}');
         }
@@ -303,6 +482,26 @@ final class SpaceList {
             }
         }
         output.append('"');
+    }
+
+    /** A small parser for the JSON shape this class writes; no org.json needed. */
+    private static final class MetadataEntry {
+        final String addressMode;
+        final String rootOrigin;
+        final boolean catalog;
+        final boolean dismissed;
+
+        MetadataEntry(
+            String addressMode,
+            String rootOrigin,
+            boolean catalog,
+            boolean dismissed
+        ) {
+            this.addressMode = addressMode;
+            this.rootOrigin = rootOrigin;
+            this.catalog = catalog;
+            this.dismissed = dismissed;
+        }
     }
 
     /** A small parser for the JSON shape this class writes; no org.json needed. */
@@ -413,7 +612,7 @@ final class SpaceList {
             return string();
         }
 
-        void metadataMap(Map<String, String[]> target) {
+        void metadataMap(Map<String, MetadataEntry> target) {
             whitespace();
             if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
                 offset += 4;
@@ -425,13 +624,13 @@ final class SpaceList {
             do {
                 String origin = string();
                 expect(':');
-                String[] fields = metadataEntry();
+                MetadataEntry fields = metadataEntry();
                 if (fields != null) target.put(origin, fields);
             } while (consume(','));
             expect('}');
         }
 
-        private String[] metadataEntry() {
+        private MetadataEntry metadataEntry() {
             whitespace();
             if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
                 offset += 4;
@@ -440,6 +639,8 @@ final class SpaceList {
             expect('{');
             String addressMode = null;
             String rootOrigin = null;
+            boolean catalog = false;
+            boolean dismissed = false;
             whitespace();
             if (!consume('}')) {
                 do {
@@ -449,13 +650,30 @@ final class SpaceList {
                         addressMode = nullableString();
                     } else if ("root_origin".equals(key)) {
                         rootOrigin = nullableString();
+                    } else if ("catalog".equals(key)) {
+                        catalog = booleanValue();
+                    } else if ("dismissed".equals(key)) {
+                        dismissed = booleanValue();
                     } else {
                         skipValue(0);
                     }
                 } while (consume(','));
                 expect('}');
             }
-            return new String[] { addressMode, rootOrigin };
+            return new MetadataEntry(addressMode, rootOrigin, catalog, dismissed);
+        }
+
+        private boolean booleanValue() {
+            whitespace();
+            if (source.startsWith("true", offset)) {
+                offset += 4;
+                return true;
+            }
+            if (source.startsWith("false", offset)) {
+                offset += 5;
+                return false;
+            }
+            throw invalid();
         }
 
         private void skipValue(int depth) {

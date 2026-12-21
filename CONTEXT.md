@@ -451,6 +451,10 @@ _Avoid_: revision, snapshot, draft
 A Card that names a Page and the version its Message showed. The Card opens the Page's current version; it carries no Page content, and it is not a File.
 _Avoid_: page link, document card, preview
 
+**Public Page**:
+A read-only snapshot of one Page version that its owner publishes behind an unguessable link and can revoke; it is served from a separate public origin with no session or Space API, and it never exposes the Space.
+_Avoid_: public document, public site, shared link
+
 **Library**:
 A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Library groups the reference Files uploaded to that Board alongside the Pages authored and Files delivered in it. Neither holds a second record of its own; a pin belongs to the viewer's Library.
 _Avoid_: library item, file manager, knowledge base, Space library, Board Outputs

@@ -600,10 +600,12 @@ fn apply_workspace_archive_policy(
 }
 
 /// Refuses a public-pages origin that would also address the Space's own
-/// listener: the public route is the one place anonymous requests are served,
-/// so it must never share a Host with the signed-in Space origin.
+/// listener or any deployment browser host: the public route is the one
+/// place anonymous requests are served, so it must never share a Host (or a
+/// cookie boundary) with the signed-in root domain or a Space subdomain.
 fn validate_public_pages_origin(
     public_pages: &crate::config::PublicPagesConfig,
+    policy: &crate::config::DeploymentPolicy,
     browser_host: &str,
     public_url: Option<&str>,
 ) -> Result<(), crate::config::ConfigError> {
@@ -632,6 +634,27 @@ fn validate_public_pages_origin(
         return Err(crate::config::ConfigError::Invalid(
             "public_pages.origin must differ from the Space's public origin".to_owned(),
         ));
+    }
+    let deployment_host = public_url
+        .and_then(|value| reqwest::Url::parse(value).ok())
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| browser_host.to_owned());
+    match &policy.address_mode {
+        // Every `<address>.<domain>` host carries a Space's signed-in routes,
+        // and the root domain carries the Console's, so the public origin
+        // must stay outside both namespaces.
+        crate::config::AddressMode::Subdomain { domain } => {
+            crate::config::PublicPagesConfig::check_origin_isolation(origin, domain, true)
+                .map_err(crate::config::ConfigError::Invalid)?;
+        }
+        crate::config::AddressMode::SingleOrigin { .. } => {
+            crate::config::PublicPagesConfig::check_origin_isolation(
+                origin,
+                &deployment_host,
+                false,
+            )
+            .map_err(crate::config::ConfigError::Invalid)?;
+        }
     }
     Ok(())
 }
@@ -833,8 +856,13 @@ impl SpaceServer {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| browser_host(home.root()));
         let config = Config::load_with_storage(&home, storage_override)?;
-        validate_public_pages_origin(&config.public_pages, &browser_host, public_url.as_deref())
-            .map_err(ServerError::Config)?;
+        validate_public_pages_origin(
+            &config.public_pages,
+            &policy,
+            &browser_host,
+            public_url.as_deref(),
+        )
+        .map_err(ServerError::Config)?;
         let space_config = std::sync::Arc::new(config.runtime(policy.clone()));
         let storage = config.storage.clone();
         // Workspace archiving is an explicit deployment switch. Turning it on
@@ -1860,6 +1888,10 @@ impl SpaceServer {
             .route("/api/pages/{page}/print", get(page_print))
             .route("/api/pages/{page}/download", get(page_download))
             .route("/p/{token}", get(public_pages::public_page))
+            .route(
+                "/p/{space_id}/{token}",
+                get(public_pages::public_page_scoped),
+            )
             .route(
                 "/api/page-previews/pending",
                 get(crate::page_preview::pending),

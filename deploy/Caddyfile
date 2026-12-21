@@ -2,3 +2,11 @@
 	encode zstd gzip
 	reverse_proxy space:7337
 }
+
+# Public read-only Page links use a separate origin outside NEHA_DOMAIN (for
+# example pages.example.net). Route that host to the same listener too, and
+# set NEHA_PUBLIC_PAGES_ORIGIN on the Space:
+#
+# pages.example.net {
+# 	reverse_proxy space:7337
+# }

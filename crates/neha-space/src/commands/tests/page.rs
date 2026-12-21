@@ -574,34 +574,10 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
         };
     });
 
-    // Local and Cluster deployments never enable the feature even if configured.
-    for deployment in [
-        crate::config::DeploymentMode::Local,
-        crate::config::DeploymentMode::Cluster,
-    ] {
-        let context = space.context_in_deployment(deployment);
-        let error = match super::super::execute(
-            &context,
-            &owner,
-            &owner_session,
-            Id::new(),
-            CommandCall::PagePublicLinkEnable { page: fixture.page },
-        )
-        .await
-        {
-            Ok(_) => panic!("a Local deployment must not enable a public link"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
-    }
-    space.update_config(|config| {
-        config.policy.address_mode = crate::config::AddressMode::Subdomain {
-            domain: "neha.example.com".to_owned(),
-        };
-    });
-    let subdomain = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    // A Local deployment never enables the feature even if configured.
+    let local = space.context_in_deployment(crate::config::DeploymentMode::Local);
     let error = match super::super::execute(
-        &subdomain,
+        &local,
         &owner,
         &owner_session,
         Id::new(),
@@ -609,13 +585,72 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
     )
     .await
     {
-        Ok(_) => panic!("a Subdomain deployment must not enable a public link"),
+        Ok(_) => panic!("a Local deployment must not enable a public link"),
         Err(error) => error,
     };
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+
+    // A Subdomain deployment enables it with a Space-scoped link.
+    space.update_config(|config| {
+        config.policy.address_mode = crate::config::AddressMode::Subdomain {
+            domain: "neha.example.com".to_owned(),
+        };
+    });
+    let subdomain = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    let enabled_subdomain = super::super::execute(
+        &subdomain,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(enabled_subdomain.result.get("public_link").is_none());
+    let shown_subdomain = super::super::execute(
+        &subdomain,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let scoped_url = shown_subdomain.result["public_link"]["url"]
+        .as_str()
+        .unwrap();
+    assert!(
+        scoped_url.starts_with(&format!(
+            "https://pages.example.com/p/{}/",
+            space.plane.space_id
+        )),
+        "{scoped_url}"
+    );
+    assert_eq!(scoped_url.rsplit('/').next().unwrap().len(), 43);
     space.update_config(|config| {
         config.policy.address_mode = crate::config::AddressMode::default();
     });
+
+    // A Cluster deployment scopes the link by Space id too, even in
+    // SingleOrigin.
+    let cluster = space.context_in_deployment(crate::config::DeploymentMode::Cluster);
+    let shown_cluster = super::super::execute(
+        &cluster,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let cluster_url = shown_cluster.result["public_link"]["url"].as_str().unwrap();
+    assert!(
+        cluster_url.starts_with(&format!(
+            "https://pages.example.com/p/{}/",
+            space.plane.space_id
+        )),
+        "{cluster_url}"
+    );
 
     let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
     let enable_command = Id::new();
@@ -1202,7 +1237,12 @@ async fn library_pins_follow_the_item_the_scope_and_the_caller() {
     };
     let key = |item_kind: &str, item_id| json!({"item_kind": item_kind, "item_id": item_id});
     let bot_library = CommandCall::PageLibrary { bot: f.bot };
-    let board_library = CommandCall::BoardLibrary { board: f.board };
+    let board_library = CommandCall::BoardLibrary {
+        board: f.board,
+        pages_cursor: None,
+        files_cursor: None,
+        limit: None,
+    };
 
     // A pin is the caller's own row: no event, and the answer names the caller.
     let command_id = Id::new();
@@ -1452,7 +1492,12 @@ async fn library_pins_follow_the_item_the_scope_and_the_caller() {
             &space,
             f.member,
             Id::new(),
-            CommandCall::BoardLibrary { board: f.board }
+            CommandCall::BoardLibrary {
+                board: f.board,
+                pages_cursor: None,
+                files_cursor: None,
+                limit: None,
+            }
         )
         .await
         .is_err()
@@ -2764,7 +2809,12 @@ async fn board_library_pages_past_a_full_batch_of_unreadable_pages() {
         &space,
         owner,
         Id::new(),
-        CommandCall::BoardLibrary { board },
+        CommandCall::BoardLibrary {
+            board,
+            pages_cursor: None,
+            files_cursor: None,
+            limit: None,
+        },
     )
     .await
     .unwrap()
@@ -2772,4 +2822,228 @@ async fn board_library_pages_past_a_full_batch_of_unreadable_pages() {
     let pages = library["pages"].as_array().unwrap();
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0]["id"], json!(readable_old));
+}
+
+#[tokio::test]
+async fn board_library_pinned_page_past_the_window_stays_visible_and_cursors_walk_the_rest() {
+    use neha::surface::{LibraryPageCursor, LibraryPinKind};
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    // 204 more readable Pages on the Board: 205 in total. All share one update
+    // time, so the smallest identifier sorts last in `updated DESC, page_id
+    // DESC` and lands past the 200-item first window.
+    let mut extra: Vec<Id> = (0..204).map(|_| Id::new()).collect();
+    extra.sort();
+    let pinned = extra[0];
+    let drafts: Vec<EventDraft> = extra
+        .iter()
+        .map(|page| {
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(f.bot),
+                json!({
+                    "page": page,
+                    "source_chat": f.board,
+                    "owner": f.owner,
+                    "bot": f.bot,
+                    "title": "Extra",
+                }),
+            )
+            .acting(f.owner)
+        })
+        .collect();
+    space
+        .record_events(Id::new(), "board-library-overflow", drafts, json!(null))
+        .await;
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::LibraryPinSet {
+            scope: f.board,
+            item_kind: LibraryPinKind::Page,
+            item_id: pinned,
+            pinned: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let first = run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::BoardLibrary {
+            board: f.board,
+            pages_cursor: None,
+            files_cursor: None,
+            limit: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    let first_pages = first["pages"].as_array().unwrap();
+    assert_eq!(
+        first_pages.len(),
+        201,
+        "the pinned Page plus the 200 regular Pages"
+    );
+    assert_eq!(
+        first_pages[0]["id"],
+        json!(pinned),
+        "the pinned Page past the window leads the answer"
+    );
+    assert!(
+        first["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pin| pin["item_id"] == json!(pinned)),
+        "the pin past the window is never filtered out: {}",
+        first["pins"]
+    );
+    let cursor: LibraryPageCursor =
+        serde_json::from_value(first["next_pages_cursor"].clone()).unwrap();
+
+    let second = run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::BoardLibrary {
+            board: f.board,
+            pages_cursor: Some(cursor),
+            files_cursor: None,
+            limit: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    let second_pages = second["pages"].as_array().unwrap();
+    assert_eq!(
+        second_pages.len(),
+        5,
+        "the pinned Page plus the four older regular Pages"
+    );
+    assert!(second.get("next_pages_cursor").is_none());
+
+    let mut ids: Vec<Id> = first_pages
+        .iter()
+        .chain(second_pages.iter())
+        .map(|page| page["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 205, "every readable Page is reachable once");
+}
+
+#[tokio::test]
+async fn board_library_files_page_with_a_cursor_and_keep_a_pinned_old_file() {
+    use neha::surface::LibraryPinKind;
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    // Four more Files on the Board, so five exist in total; the fixture's
+    // Board File is the oldest and stays pinned outside the regular pages.
+    let digest = "b".repeat(64);
+    let mut extra = Vec::new();
+    let drafts: Vec<EventDraft> = (0..4)
+        .map(|index| {
+            let file = Id::new();
+            extra.push(file);
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::Bot(f.bot),
+                json!({
+                    "file": file,
+                    "chat": f.board,
+                    "name": format!("note-{index}.txt"),
+                    "media_type": "text/plain",
+                    "size": 4,
+                    "sha256": digest,
+                }),
+            )
+            .acting(f.owner)
+        })
+        .collect();
+    space
+        .record_events(Id::new(), "board-library-files", drafts, json!(null))
+        .await;
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::LibraryPinSet {
+            scope: f.board,
+            item_kind: LibraryPinKind::File,
+            item_id: f.board_file,
+            pinned: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let first = run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::BoardLibrary {
+            board: f.board,
+            pages_cursor: None,
+            files_cursor: None,
+            limit: Some(2),
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    let files1 = first["files"].as_array().unwrap();
+    assert_eq!(files1.len(), 3, "the pinned File plus two regular Files");
+    assert_eq!(files1[0]["id"], json!(f.board_file));
+    assert!(
+        first["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pin| pin["item_id"] == json!(f.board_file))
+    );
+    let cursor: neha::seq::Seq =
+        serde_json::from_value(first["next_files_cursor"].clone()).unwrap();
+
+    let second = run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::BoardLibrary {
+            board: f.board,
+            pages_cursor: None,
+            files_cursor: Some(cursor),
+            limit: Some(2),
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    let files2 = second["files"].as_array().unwrap();
+    assert_eq!(
+        files2.len(),
+        3,
+        "the pinned File plus the two older regular Files"
+    );
+    assert_eq!(files2[0]["id"], json!(f.board_file));
+    assert!(second.get("next_files_cursor").is_none());
+
+    let mut ids: Vec<Id> = files1
+        .iter()
+        .chain(files2.iter())
+        .map(|file| file["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 5, "every readable File is reachable once");
+    for file in &extra {
+        assert!(ids.contains(file), "each unpinned File shows on a page");
+    }
 }

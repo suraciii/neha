@@ -658,6 +658,9 @@ public class MainActivity extends BridgeActivity {
 
     /** Applies an approved Custom Tabs OIDC session by reloading the active surface. */
     void onCustomTabsOAuthApproved(String rootOrigin, String targetUrl, boolean reloadRootOverlay) {
+        // The sign-in made this deployment's Host Session current; refresh its
+        // Space catalog in the background so Your Spaces is ready next time.
+        NehaSpacePlugin.syncCatalogInBackground(this);
         if (reloadRootOverlay && rootView != null) {
             rootView.reload();
             return;
@@ -933,6 +936,7 @@ public class MainActivity extends BridgeActivity {
                         cookies.setCookie(link.origin(), header);
                     }
                     cookies.flush();
+                    NehaSpacePlugin.syncCatalogInBackground(this);
 
                     openSpaceDirect(finalUrl, false);
                 });
@@ -1075,6 +1079,9 @@ public class MainActivity extends BridgeActivity {
             } else {
                 store.setBootstrap(handoffOrigin, metadata);
             }
+            // The root handoff proves a fresh Host Session; refresh the
+            // deployment's catalog so the chooser lists the Account's Spaces.
+            NehaSpacePlugin.syncCatalogInBackground(this);
 
             openGeneration++;
             // Never retain the one-time /__auth?code=... URL in lastRequested.
@@ -1192,6 +1199,13 @@ public class MainActivity extends BridgeActivity {
             lastRequested = origin;
             lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
             UnifiedPushManager.syncSessionIfNeeded(this, origin);
+            SpaceList list = store.spaces();
+            SpaceBootstrap bootstrap = list.bootstrapOf(origin);
+            if (SpaceBootstrap.isConsolePage(origin, bootstrap, url)) {
+                // A SingleOrigin Hosted Console signed the User in inside the
+                // Space WebView; refresh the deployment catalog for chooser.
+                NehaSpacePlugin.syncCatalogInBackground(this);
+            }
             return;
         }
         if (SpaceAddress.canonicalLocalRedirect(origin, url)) {

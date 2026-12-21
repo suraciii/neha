@@ -14,12 +14,12 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 
 - **Zero privileged native bridge to Spaces**: Space pages in WebView receive no privileged bridge to saved Spaces or shell controls. Space selection stays strictly inside the shell chooser.
 - **Unreachable Spaces fail gracefully**: An offline or unreachable Space stays recoverable without trapping the User out of switching to other saved Spaces.
+- **Deployment catalog parity**: A signed-in Hosted Android shell merges the active Spaces of its deployment, so another device shows them without adding each one again.
 - **Verified direct updates**: Official GitHub Release updates verify size and SHA-256 before offering installation and never auto-install silently.
 
 ## Gaps
 
 - Native Android push notifications are not yet implemented.
-- Saved **Spaces** lists belong to one device; another device adds its Spaces again.
 
 ## User stories
 

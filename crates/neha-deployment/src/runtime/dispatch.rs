@@ -94,6 +94,20 @@ impl DeploymentRuntime {
         .flatten();
         let is_ip_host = is_ip_authority(&host);
 
+        // A Space-scoped public Page link (`/p/<space_id>/<token>`) names its
+        // Space by immutable id, so the Hosting directory resolves it in every
+        // non-Local topology, including Cluster SingleOrigin. The Space's own
+        // configuration still decides whether this Host is its public origin.
+        let public_space = match neha::routing::classify_public_snapshot_path(path) {
+            Some(neha::routing::PublicSnapshotPath::Space { space_id, .. }) => Some(space_id),
+            _ => None,
+        };
+        if let Some(space_id) = public_space
+            && hosting.placement.hosts_spaces()
+        {
+            return hosting.dispatch_public_page(space_id, request).await;
+        }
+
         if let AddressMode::SingleOrigin { default_address } = &hosting.cp.policy.address_mode {
             let Ok(origin) = reqwest::Url::parse(&hosting.cp.config.origin) else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -112,7 +126,14 @@ impl DeploymentRuntime {
                 // not the signed-in Space origin. Only `/p/` reaches the
                 // Space; its guard still requires the exact shared Host and
                 // refuses every other route on that origin.
-                if path.starts_with("/p/") && hosting.placement.hosts_spaces() {
+                // The single-token link belongs to a Standalone SingleOrigin
+                // deployment. A Cluster uses the Space-scoped link handled
+                // above, so its public origin never answers an ambiguous
+                // `/p/<token>` path to the default Space.
+                if path.starts_with("/p/")
+                    && hosting.placement.hosts_spaces()
+                    && !hosting.cp.proxy.deployment().is_cluster()
+                {
                     return hosting
                         .dispatch_single_origin_space(default_address, false, false, true, request)
                         .await;
@@ -445,6 +466,51 @@ impl DeploymentRuntime {
             .await
     }
 
+    /// Dispatches one Space-scoped public Page request
+    /// (`/p/<space_id>/<token>`) to the Space that id names in the
+    /// `host_spaces` directory.
+    ///
+    /// A disabled, deleted, or unknown Space, a Host that is not that Space's
+    /// configured public origin, and a Space owned by another compute pool all
+    /// answer without opening a runtime: the Host and Space are checked from
+    /// the cold Space's configuration first. A Space owned elsewhere moves the
+    /// caller with the standard `421`.
+    async fn dispatch_public_page(
+        self: &Arc<Self>,
+        space_id: Id,
+        request: Request<Body>,
+    ) -> Response {
+        if !self.placement.hosts_spaces() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let space = match self.cp.store.space(space_id).await {
+            Ok(Some(space)) if space.status == "active" && space.deleted_at.is_none() => space,
+            Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if space.compute_pool != self.compute_pool {
+            return StatusCode::MISDIRECTED_REQUEST.into_response();
+        }
+        let host = request
+            .headers()
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if !self.public_pages_host_matches(space.id, host).await {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let runtime = match self.space(&space.address).await {
+            Ok(runtime) => runtime,
+            Err(status) => {
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    return self.owner_moved_response(space.id).await;
+                }
+                return status.into_response();
+            }
+        };
+        self.oneshot_space(Some(space.id), &runtime, request).await
+    }
+
     /// Checks the public Page Host against the cold Space's own configuration.
     ///
     /// This reads only `config.toml`; it never opens the Record, starts the
@@ -463,11 +529,25 @@ impl DeploymentRuntime {
         {
             return false;
         }
-        config.public_pages.origin.as_deref().is_some_and(|origin| {
-            reqwest::Url::parse(origin)
-                .ok()
-                .is_some_and(|origin| single_origin_host(host, &origin))
-        })
+        let Some(origin) = config.public_pages.origin.as_deref() else {
+            return false;
+        };
+        // The public origin must stay outside the deployment domain and, in a
+        // Subdomain deployment, the Space wildcard. A stale or hand-edited
+        // Space config can never claim a signed-in host for anonymous pages.
+        let space_subdomains = matches!(self.cp.policy.address_mode, AddressMode::Subdomain { .. });
+        if neha::config::PublicPagesConfig::check_origin_isolation(
+            origin,
+            &self.cp.config.domain,
+            space_subdomains,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        reqwest::Url::parse(origin)
+            .ok()
+            .is_some_and(|origin| single_origin_host(host, &origin))
     }
 
     async fn dispatch_subdomain_space(
@@ -805,5 +885,197 @@ mod channel_inbound_route_tests {
             send(&hosting, &path, inbound_body(Id::new())).await,
             StatusCode::MISDIRECTED_REQUEST,
         );
+    }
+}
+
+#[cfg(test)]
+mod public_pages_route_tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::header::HOST;
+    use axum::http::{Request, StatusCode};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use neha::id::Id;
+    use neha_space::config::{DeploymentMode, DeploymentPolicy, Storage};
+
+    use super::*;
+
+    const DOMAIN: &str = "neha.example.com";
+    const PUBLIC_ORIGIN: &str = "https://pages.example.net";
+
+    fn config(root: &Path, multi_space: bool) -> Config {
+        Config {
+            root: root.to_path_buf(),
+            storage: Storage::Local,
+            domain: DOMAIN.to_owned(),
+            origin: format!("https://{DOMAIN}"),
+            external_origin: None,
+            ui: None,
+            multi_space,
+            worker_config: None,
+            mailer: None,
+        }
+    }
+
+    /// Builds one active Space whose `config.toml` names `PUBLIC_ORIGIN` and
+    /// whose blobs hold one public snapshot named by `token`.
+    async fn hosting_with_public_space(
+        directory: &Path,
+        deployment: DeploymentMode,
+        multi_space: bool,
+        address: &str,
+        token: &str,
+    ) -> (Arc<DeploymentRuntime>, HostSpace) {
+        let store = HostStore::open(directory).await.expect("the Host store");
+        let policy =
+            DeploymentPolicy::resolve(deployment, multi_space, Some(DOMAIN), false, false, None)
+                .expect("the deployment policy");
+        let mut hosting =
+            Hosting::for_test_with_policy(config(directory, multi_space), store, policy);
+        // Apply the deployment's proxy policy; the in-process test helper
+        // builds a Local one by default.
+        crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+            cp.proxy = if deployment == DeploymentMode::Cluster {
+                ProxyConfig::cluster_for_test("public-pages-test", "127.0.0.1/32")
+                    .expect("the Cluster test proxy")
+            } else {
+                ProxyConfig::standalone_for_test()
+            };
+        });
+        let owner = hosting
+            .cp
+            .store
+            .create_account("owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), address, "Public Space", owner.id)
+            .await
+            .expect("the Space row");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("an active Space");
+        let space_path = hosting.space_path(space.id);
+        std::fs::create_dir_all(&space_path).expect("the Space home");
+        std::fs::write(
+            space_path.join("config.toml"),
+            format!(
+                "[public_pages]\norigin = \"{PUBLIC_ORIGIN}\"\nallow_public_page_links = true\n"
+            ),
+        )
+        .expect("the Space public Pages config");
+        let blobs = neha_blob::blobs::Blobs::open(&space_path.join("blobs"), &Storage::Local)
+            .expect("the Space blobs");
+        let raw = URL_SAFE_NO_PAD
+            .decode(token)
+            .expect("the fixture token is base64url");
+        blobs
+            .put_public_page(
+                &neha::blob::digest(&raw),
+                bytes::Bytes::from_static(b"<h1>Deployment public Page</h1>"),
+            )
+            .await
+            .expect("the public snapshot");
+        hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "pending", "Pending Space", owner.id)
+            .await
+            .expect("a Space that is not active");
+        (hosting, space)
+    }
+
+    async fn send(hosting: &Arc<DeploymentRuntime>, host: &str, path: &str) -> StatusCode {
+        let mut request = Request::builder()
+            .uri(path)
+            .header(HOST, host)
+            .body(Body::empty())
+            .expect("the request");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_002))));
+        hosting
+            .deployment_router()
+            .oneshot(request)
+            .await
+            .expect("the router answers")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn public_pages_route_by_space_id_in_every_multi_space_topology() {
+        let token = URL_SAFE_NO_PAD.encode([0x52_u8; 32]);
+        for (deployment, multi_space, address) in [
+            (DeploymentMode::Standalone, true, "team"),
+            (DeploymentMode::Cluster, true, "team"),
+            (DeploymentMode::Cluster, false, "default"),
+        ] {
+            let directory = tempfile::tempdir().expect("a temporary directory");
+            let (hosting, space) = hosting_with_public_space(
+                directory.path(),
+                deployment,
+                multi_space,
+                address,
+                &token,
+            )
+            .await;
+            let label = format!("{deployment:?} multi_space={multi_space}");
+
+            // The public origin routes `/p/<space_id>/<token>` to the Space
+            // that id names.
+            assert_eq!(
+                send(
+                    &hosting,
+                    "pages.example.net",
+                    &format!("/p/{}/{token}", space.id),
+                )
+                .await,
+                StatusCode::OK,
+                "{label}"
+            );
+            // Another Space's id, an unknown id, and the legacy single-token
+            // link never resolve on the public origin.
+            let other = Id::new();
+            let pending = hosting
+                .cp
+                .store
+                .space_by_address("pending")
+                .await
+                .expect("the pending Space lookup")
+                .expect("the pending Space");
+            for path in [
+                format!("/p/{other}/{token}"),
+                format!("/p/{}/{token}", pending.id),
+                format!("/p/{token}"),
+            ] {
+                assert_eq!(
+                    send(&hosting, "pages.example.net", &path).await,
+                    StatusCode::NOT_FOUND,
+                    "{label} {path}"
+                );
+            }
+            // The root domain and the Space's own subdomain never serve the
+            // public snapshot.
+            for host in [
+                DOMAIN.to_owned(),
+                format!("{address}.{DOMAIN}"),
+                "unknown.example.net".to_owned(),
+            ] {
+                assert_eq!(
+                    send(&hosting, &host, &format!("/p/{}/{token}", space.id)).await,
+                    StatusCode::NOT_FOUND,
+                    "{label} {host}"
+                );
+            }
+        }
     }
 }

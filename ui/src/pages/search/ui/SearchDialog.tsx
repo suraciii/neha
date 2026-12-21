@@ -12,6 +12,7 @@ import type {
   BoardView,
   Bot,
   Group,
+  SearchCursor,
   SearchKind,
   SearchResult,
   SearchResults,
@@ -79,7 +80,10 @@ export interface SearchFilters {
   board: string | null;
   file: boolean;
   since: string | null;
-  older: boolean;
+  /** Continues older matches with the cursor the previous answer named. */
+  before?: SearchCursor;
+  /** Legacy fallback for an older Space that names no cursor. */
+  older?: boolean;
 }
 
 /** One result the reader opened from the surface, kept for this visit. */
@@ -255,10 +259,16 @@ export default function SearchDialog(props: SearchDialogProps) {
   const [scope, setScope] = createSignal<SearchScope>({ kind: "all" });
   const [fileOnly, setFileOnly] = createSignal(false);
   const [range, setRange] = createSignal<SearchRange>("any");
-  const [older, setOlder] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  // An older Space answers with `more` but no cursor. Remember that the
+  // reader asked for the wider search so it does not look like a fresh query.
+  const [legacyOlder, setLegacyOlder] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<SearchResults | null>(null);
+  // The cursor the shown answer named for older matches; absent when the
+  // answer left none behind.
+  const [nextCursor, setNextCursor] = createSignal<SearchCursor | null>(null);
   // The words the shown answer was asked for: typing the next ones keeps the
   // old rows on screen and their highlight stays true to them.
   const [answeredQuery, setAnsweredQuery] = createSignal("");
@@ -298,7 +308,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     return current.kind === "all" ? "all" : `${current.kind}:${current.id}`;
   }
 
-  async function requestMatches(wide: boolean) {
+  async function requestMatches(before: SearchCursor | null) {
     const current = generation;
     const words = query().trim();
     if (composing || words === "") {
@@ -311,11 +321,13 @@ export default function SearchDialog(props: SearchDialogProps) {
         ...scopeFilters(),
         file: fileOnly(),
         since: since(),
-        older: wide,
+        ...(before === null ? {} : { before }),
       });
       if (current !== generation) return;
       setAnswer(found);
+      setNextCursor(found.next_cursor ?? null);
       setAnsweredQuery(words);
+      setLegacyOlder(false);
       setError(null);
       setLoading(false);
       setActive(0);
@@ -323,6 +335,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       if (current !== generation) return;
       setError(messageFor(reason));
       setAnswer(null);
+      setNextCursor(null);
       setAnsweredQuery("");
       setLoading(false);
     }
@@ -330,29 +343,133 @@ export default function SearchDialog(props: SearchDialogProps) {
 
   // An immediate read for a narrowing or a retry; the answer already on screen
   // stays until the new one lands, so the list never blinks empty.
-  function search(wide: boolean) {
+  function search() {
     clearTimer();
     generation += 1;
-    setOlder(wide);
     setError(null);
+    setLoadingMore(false);
+    setLegacyOlder(false);
     setActive(0);
     if (composing || query().trim() === "") {
       setLoading(false);
       return;
     }
-    void requestMatches(wide);
+    void requestMatches(null);
+  }
+
+  // Loads the next page of older matches the answer named and appends it to
+  // the shown groups. The words and filters are the ones the answer was asked
+  // with, so results from an older query never mix into a newer one.
+  async function loadMore() {
+    const cursor = nextCursor();
+    const words = answeredQuery();
+    if (cursor === null || loading() || loadingMore() || words === "" || words !== query().trim()) {
+      return;
+    }
+    const current = generation;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const found = await props.onSearch(words, {
+        ...scopeFilters(),
+        file: fileOnly(),
+        since: since(),
+        before: cursor,
+      });
+      if (current !== generation) return;
+      setAnswer((known) => {
+        if (known === null) return found;
+        const incoming = new Map(found.groups.map((group) => [group.kind, group]));
+        const mergedKinds = new Set<SearchKind>();
+        const groups = known.groups.map((group) => {
+          const older = incoming.get(group.kind);
+          if (older === undefined) return { ...group, more: false };
+          mergedKinds.add(group.kind);
+          return { ...group, results: [...group.results, ...older.results], more: older.more };
+        });
+        for (const group of found.groups) {
+          if (
+            !mergedKinds.has(group.kind) &&
+            !known.groups.some((shown) => shown.kind === group.kind)
+          ) {
+            groups.push(group);
+          }
+        }
+        return {
+          groups,
+          ...(found.next_cursor === undefined ? {} : { next_cursor: found.next_cursor }),
+        };
+      });
+      setNextCursor(found.next_cursor ?? null);
+    } catch (reason) {
+      if (current !== generation) return;
+      setError(messageFor(reason));
+    } finally {
+      if (current === generation) setLoadingMore(false);
+    }
+  }
+
+  // An older Space has no cursor: re-run the answered query with `older` to
+  // widen each group, then leave the reader the old "more results" notice.
+  async function loadLegacyOlder() {
+    const words = answeredQuery();
+    if (
+      legacyOlder() ||
+      loading() ||
+      loadingMore() ||
+      words === "" ||
+      words !== query().trim() ||
+      !(answer()?.groups.some((group) => group.more) ?? false)
+    ) {
+      return;
+    }
+    const current = generation;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const found = await props.onSearch(words, {
+        ...scopeFilters(),
+        file: fileOnly(),
+        since: since(),
+        older: true,
+      });
+      if (current !== generation) return;
+      setAnswer(found);
+      setNextCursor(found.next_cursor ?? null);
+      setAnsweredQuery(words);
+      setLegacyOlder(true);
+      setLoadingMore(false);
+      setActive(0);
+    } catch (reason) {
+      if (current !== generation) return;
+      setError(messageFor(reason));
+      setLoadingMore(false);
+    }
+  }
+
+  function retry() {
+    if (answer() === null) {
+      search();
+    } else if (nextCursor() !== null) {
+      void loadMore();
+    } else if (answer()?.groups.some((group) => group.more) ?? false) {
+      void loadLegacyOlder();
+    } else {
+      search();
+    }
   }
 
   function typeQuery(value: string) {
     setQuery(value);
     clearTimer();
     generation += 1;
-    setOlder(false);
     setError(null);
+    setLoadingMore(false);
     setActive(0);
     if (value.trim() === "") {
       setLoading(false);
       setAnswer(null);
+      setNextCursor(null);
       setAnsweredQuery("");
       return;
     }
@@ -362,14 +479,14 @@ export default function SearchDialog(props: SearchDialogProps) {
     }
     timer = window.setTimeout(() => {
       timer = undefined;
-      void requestMatches(false);
+      void requestMatches(null);
     }, SEARCH_DELAY_MS);
   }
 
   function narrow() {
     // A narrowing is read after the signal it set lands: the field the User
     // moved writes its value first, and the search reads that value.
-    queueMicrotask(() => search(false));
+    queueMicrotask(() => search());
   }
 
   function clearFilters() {
@@ -538,10 +655,6 @@ export default function SearchDialog(props: SearchDialogProps) {
       }
     },
   );
-
-  function hasOlder(): boolean {
-    return answer()?.groups.some((group) => group.more) ?? false;
-  }
 
   function hasActiveFilters(): boolean {
     return scope().kind !== "all" || fileOnly() || range() !== "any";
@@ -757,7 +870,7 @@ export default function SearchDialog(props: SearchDialogProps) {
           {(said) => (
             <div class="search__state" role="alert">
               <p class="search__state-text">{said()}</p>
-              <Button variant="quiet" onClick={() => search(older())}>
+              <Button variant="quiet" onClick={retry}>
                 {t("search.retry")}
               </Button>
             </div>
@@ -766,7 +879,7 @@ export default function SearchDialog(props: SearchDialogProps) {
         <Show when={!error() && loading() && answer() === null}>
           <LoadingState class="search__state" label={t("search.loading")} />
         </Show>
-        <Show when={!error() && answer() !== null}>
+        <Show when={answer() !== null}>
           <Show
             when={resultGroups().length > 0}
             fallback={
@@ -828,13 +941,32 @@ export default function SearchDialog(props: SearchDialogProps) {
                 )}
               </For>
             </div>
-            <Show when={hasOlder()}>
+            <Show when={nextCursor() !== null}>
+              <Button
+                variant="quiet"
+                class="search__older"
+                disabled={loading() || loadingMore()}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore() ? t("common.loading") : t("search.loadMore")}
+              </Button>
+            </Show>
+            <Show
+              when={
+                nextCursor() === null && (answer()?.groups.some((group) => group.more) ?? false)
+              }
+            >
               <Show
-                when={!older()}
+                when={!legacyOlder()}
                 fallback={<p class="search__state search__state-text">{t("search.more")}</p>}
               >
-                <Button variant="quiet" class="search__older" onClick={() => search(true)}>
-                  {t("search.older")}
+                <Button
+                  variant="quiet"
+                  class="search__older"
+                  disabled={loading() || loadingMore()}
+                  onClick={() => void loadLegacyOlder()}
+                >
+                  {loadingMore() ? t("common.loading") : t("search.older")}
                 </Button>
               </Show>
             </Show>

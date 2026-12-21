@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 62;
+pub const SCHEMA_VERSION: i64 = 63;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -150,6 +150,14 @@ pub const CHANNEL_AUX_AND_LOCALE_SCHEMA_VERSION: i64 = 61;
 /// Space schema version that added the `runs_active_bot_chat` partial index
 /// for per-`(bot, chat)` Main lane scheduling and queue-place reads.
 pub const RUNS_ACTIVE_BOT_CHAT_SCHEMA_VERSION: i64 = 62;
+
+/// Space schema version that added the `digest_watermarks` auxiliary table.
+///
+/// A watermark is a User's Attention Digest read position, not a fact about the
+/// Space: it is written and read directly beside the record and never
+/// projected from events, so the table is rebuilt by nothing and survives a
+/// projection reset.
+pub const DIGEST_WATERMARKS_SCHEMA_VERSION: i64 = 63;
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -168,6 +176,7 @@ const _: () = assert!(APPROVAL_EXCEPTIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LABS_OVERRIDES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CHANNEL_AUX_AND_LOCALE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(RUNS_ACTIVE_BOT_CHAT_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

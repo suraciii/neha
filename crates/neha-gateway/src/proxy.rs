@@ -1907,6 +1907,19 @@ async fn handle(
 ) -> Response {
     let host = single_host(request.headers());
     let hostname = host.as_deref().ok().and_then(authority_host);
+    // The public Pages origin sits outside the deployment domain and serves
+    // only Space-scoped snapshot links, routed by the immutable Space id
+    // through the directory. Every other path on that origin is a 404.
+    if let Some(origin) = state.config.public_pages_origin.as_deref()
+        && hostname
+            .as_deref()
+            .is_some_and(|host| neha::config::PublicPagesConfig::origin_matches_host(origin, host))
+    {
+        return match host {
+            Ok(_) => state.public_page(request, peer).await,
+            Err(status) => status.into_response(),
+        };
+    }
     let topology = state.topology();
     match classify_request(
         topology,
@@ -2006,6 +2019,7 @@ impl From<SpaceSelector<'_>> for OwnedSpaceSelector {
 enum RouteKind {
     Public,
     PublicSingle,
+    PublicPage,
     InternalActivation,
     InternalPoolNode,
     InternalControl,
@@ -2013,6 +2027,29 @@ enum RouteKind {
 }
 
 impl State {
+    /// Routes one request on the dedicated public Pages origin.
+    ///
+    /// That origin answers only `/p/<space_id>/<token>`; every other path is
+    /// the same 404 a Space's public route gives. The immutable Space id is
+    /// looked up through the directory, and a disabled or deleted Space
+    /// answers 404 even though the id lookup itself keeps it visible for
+    /// Owner control.
+    async fn public_page(&self, request: Request<Body>, peer: SocketAddr) -> Response {
+        let Some(neha::routing::PublicSnapshotPath::Space { space_id, .. }) =
+            neha::routing::classify_public_snapshot_path(request.uri().path())
+        else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        self.space(
+            request,
+            peer,
+            SpaceSelector::Id(space_id),
+            RouteKind::PublicPage,
+            None,
+        )
+        .await
+    }
+
     /// Returns whether a SingleOrigin browser-shell request belongs to the
     /// default Space rather than the Host root origin.
     ///
@@ -2151,10 +2188,46 @@ impl State {
                     }
                 }
             }
-            SpaceSelector::Id(_) => match self.lookup_space(selector, false).await {
-                Ok(placement) => placement,
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            },
+            SpaceSelector::Id(id) => {
+                if route == RouteKind::PublicPage {
+                    let key = id.to_string();
+                    let negative = self
+                        .negative
+                        .lock()
+                        .expect("Gateway negative cache")
+                        .contains(&key, Instant::now());
+                    if negative {
+                        if !self.allow_unknown(&request, peer) {
+                            return rate_limited();
+                        }
+                        None
+                    } else {
+                        match self.lookup_space(selector, false).await {
+                            Ok(placement) => {
+                                if placement.is_none() {
+                                    let allowed = self.allow_unknown(&request, peer);
+                                    self.negative
+                                        .lock()
+                                        .expect("Gateway negative cache")
+                                        .insert(key, Instant::now());
+                                    if !allowed {
+                                        return rate_limited();
+                                    }
+                                }
+                                placement
+                            }
+                            Err(_) => {
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
+                        }
+                    }
+                } else {
+                    match self.lookup_space(selector, false).await {
+                        Ok(placement) => placement,
+                        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    }
+                }
+            }
         };
         let Some(mut placement) = placement else {
             // The root origin is the deployment itself, not an unknown
@@ -2166,6 +2239,18 @@ impl State {
                 StatusCode::NOT_FOUND.into_response()
             };
         };
+        if route == RouteKind::PublicPage && !placement.active {
+            let allowed = self.allow_unknown(&request, peer);
+            self.negative
+                .lock()
+                .expect("Gateway negative cache")
+                .insert(placement.id.to_string(), Instant::now());
+            return if allowed {
+                StatusCode::NOT_FOUND.into_response()
+            } else {
+                rate_limited()
+            };
+        }
         if !self.is_local_pool(&placement.compute_pool) {
             return self.forward_remote_or_loop(request, peer, &placement).await;
         }
@@ -2228,7 +2313,10 @@ impl State {
         if owner.is_none()
             && matches!(
                 route,
-                RouteKind::Public | RouteKind::PublicSingle | RouteKind::InternalActivation
+                RouteKind::Public
+                    | RouteKind::PublicSingle
+                    | RouteKind::PublicPage
+                    | RouteKind::InternalActivation
             )
             && owner_needs_node_refresh(&placement, &snapshot)
         {
@@ -2718,12 +2806,20 @@ impl State {
             .map_err(|_| StatusCode::BAD_GATEWAY)?
         {
             Some(placement) => placement,
-            None if matches!(route, RouteKind::Public | RouteKind::PublicSingle) => {
+            None if matches!(
+                route,
+                RouteKind::Public | RouteKind::PublicSingle | RouteKind::PublicPage
+            ) =>
+            {
                 return Err(StatusCode::NOT_FOUND);
             }
             None => return Err(StatusCode::BAD_GATEWAY),
         };
-        if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
+        if !current_placement.active
+            && matches!(
+                route,
+                RouteKind::Public | RouteKind::PublicSingle | RouteKind::PublicPage
+            )
         {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -2783,7 +2879,10 @@ impl State {
             MisdirectedRefresh::Found(placement) => placement,
             MisdirectedRefresh::NotFound => {
                 return Err(
-                    if matches!(route, RouteKind::Public | RouteKind::PublicSingle) {
+                    if matches!(
+                        route,
+                        RouteKind::Public | RouteKind::PublicSingle | RouteKind::PublicPage
+                    ) {
                         StatusCode::NOT_FOUND
                     } else {
                         StatusCode::BAD_GATEWAY
@@ -2792,7 +2891,11 @@ impl State {
             }
             MisdirectedRefresh::CooldownCacheMiss => placement.clone(),
         };
-        if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
+        if !current_placement.active
+            && matches!(
+                route,
+                RouteKind::Public | RouteKind::PublicSingle | RouteKind::PublicPage
+            )
         {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -2840,7 +2943,7 @@ impl State {
                 exclude.as_slice(),
             )
             .ok_or(StatusCode::SERVICE_UNAVAILABLE),
-            RouteKind::Public | RouteKind::PublicSingle => {
+            RouteKind::Public | RouteKind::PublicSingle | RouteKind::PublicPage => {
                 let node = rendezvous_excluding(
                     &placement.id.to_string(),
                     &placement.compute_pool,
@@ -4099,6 +4202,7 @@ mod tests {
             domain: "neha.example".to_owned(),
             root_upstreams: Vec::new(),
             single_space_address: None,
+            public_pages_origin: None,
             local_compute_pools: vec!["default".to_owned()],
             compute_pool_gateways: HashMap::new(),
             pool_only: false,

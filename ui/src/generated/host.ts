@@ -803,7 +803,13 @@ private_pages_deleted: number,
 /**
  * Groups whose owner must choose an in-Group successor.
  */
-groups_needing_successor: number, };
+groups_needing_successor: number,
+/**
+ * Open Tasks the Member owns in shared containers whose workspaces they
+ * leave when they go; the departure cancels these rather than leaving
+ * them permanently unclaimable.
+ */
+open_tasks_to_cancel?: number, };
 
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.

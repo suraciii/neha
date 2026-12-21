@@ -627,6 +627,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             since: None,
             until: None,
             older: false,
+            before: None,
         })
     };
     let found = command(&mut member, search(None)).await;
@@ -651,6 +652,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
             since: None,
             until: None,
             older: false,
+            before: None,
         }),
     )
     .await;

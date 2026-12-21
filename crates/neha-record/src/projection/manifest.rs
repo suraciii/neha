@@ -1,5 +1,8 @@
 //! Trust markers for the rebuildable entity and projection read models.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use neha::id::Id;
 use neha::seq::Seq;
 
 /// The entity/projection writer manifest. Bump this whenever the entity kind
@@ -219,6 +222,14 @@ pub struct ProjectionMetadata {
     /// Bot folder names ever reserved in this Space, kept beside the
     /// projection marker (existing `meta` table, no schema change).
     pub used_bot_workspace_dirs: Vec<String>,
+    /// Bot folder names reserved per Computer (`meta.used_bot_workspace_dirs_by_computer`).
+    ///
+    /// Absent on a record written before per-Computer tracking; the live Bots
+    /// and the flat names above then keep the old Space-wide collision rules.
+    pub used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>>,
+    /// The last Bot that reserved each folder per Computer
+    /// (`meta.used_bot_workspace_dir_owners_by_computer`).
+    pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
     /// Highest rule sequence covered by a completed legacy Computer MCP rule
     /// repair pass (`meta.legacy_computer_mcp_rules_repaired_seq`).
     ///
@@ -347,10 +358,41 @@ impl ProjectionMetadata {
                         .used_bot_workspace_dirs
                         .insert(directory.to_ascii_lowercase());
                 }
-                for bot in state.bots.values() {
+                for (computer, directories) in &self.used_bot_workspace_dirs_by_computer {
                     state
-                        .used_bot_workspace_dirs
-                        .insert(bot.effective_workspace_dir().to_ascii_lowercase());
+                        .used_bot_workspace_dirs_by_computer
+                        .entry(*computer)
+                        .or_default()
+                        .extend(
+                            directories
+                                .iter()
+                                .map(|directory| directory.to_ascii_lowercase()),
+                        );
+                }
+                for (computer, owners) in &self.used_bot_workspace_dir_owners_by_computer {
+                    state
+                        .used_bot_workspace_dir_owners_by_computer
+                        .entry(*computer)
+                        .or_default()
+                        .extend(
+                            owners
+                                .iter()
+                                .map(|(directory, bot)| (directory.to_ascii_lowercase(), *bot)),
+                        );
+                }
+                for bot in state.bots.values() {
+                    let folder = bot.effective_workspace_dir().to_ascii_lowercase();
+                    state.used_bot_workspace_dirs.insert(folder.clone());
+                    state
+                        .used_bot_workspace_dirs_by_computer
+                        .entry(bot.computer)
+                        .or_default()
+                        .insert(folder);
+                    state
+                        .used_bot_workspace_dir_owners_by_computer
+                        .entry(bot.computer)
+                        .or_default()
+                        .insert(bot.effective_workspace_dir().to_ascii_lowercase(), bot.id);
                 }
                 match cursor {
                     MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
@@ -598,6 +640,8 @@ mod tests {
                 hot_projections: None,
                 has_projection_rows: None,
                 used_bot_workspace_dirs: Vec::new(),
+                used_bot_workspace_dirs_by_computer: BTreeMap::new(),
+                used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
                 legacy_computer_mcp_rules_repaired_seq: None,
             };
             assert!(
@@ -640,6 +684,8 @@ mod tests {
             hot_projections: Some(hot_projections),
             has_projection_rows: Some(true),
             used_bot_workspace_dirs: Vec::new(),
+            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
+            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
@@ -1009,6 +1055,8 @@ mod tests {
             }),
             has_projection_rows: Some(true),
             used_bot_workspace_dirs: Vec::new(),
+            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
+            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));

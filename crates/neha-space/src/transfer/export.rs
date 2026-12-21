@@ -2512,7 +2512,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(summary.tables, 42);
+        assert_eq!(summary.tables, 43);
         assert_eq!(summary.manifest.format, EXPORT_FORMAT);
         assert_eq!(summary.manifest.source.space_id, fixture.space_id);
         assert_eq!(summary.manifest.meta.last_seq, 7);
@@ -2524,7 +2524,7 @@ mod tests {
             summary.manifest.meta.used_bot_workspace_dirs,
             vec!["old-bot-folder", "neha"]
         );
-        assert_eq!(summary.manifest.tables.len(), 42);
+        assert_eq!(summary.manifest.tables.len(), 43);
         assert_eq!(summary.manifest.blobs.len(), 3);
         let manifest = summary.manifest.clone();
         // Blob order: content blobs sorted by sha, then plugin archive.
@@ -4198,7 +4198,7 @@ mod tests {
             let summary = export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &out)
                 .await
                 .unwrap();
-            assert_eq!(summary.tables, 42);
+            assert_eq!(summary.tables, 43);
             assert_eq!(summary.manifest.meta.last_seq, 4);
             assert_eq!(
                 summary.manifest.meta.used_bot_workspace_dirs,
@@ -4221,7 +4221,7 @@ mod tests {
             let messages = rows_of(&entries, "messages");
             assert_eq!(messages[0].get("text"), Some(&json!("pg message")));
             assert!(!messages[0].contains_key("space_id"));
-            assert_eq!(entries.len(), 42 + 2 + 1);
+            assert_eq!(entries.len(), 43 + 2 + 1);
             assert!(!out_dir.path().join("pg-export.tar.gz.partial").exists());
         }
     }

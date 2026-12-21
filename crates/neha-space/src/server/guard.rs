@@ -223,11 +223,11 @@ pub(super) async fn guard(
     response
 }
 
-/// Whether one request path is exactly a public snapshot route
-/// (`/p/<one token segment>`); every other path on that origin stays 404.
+/// Whether one request path is exactly a public snapshot route: either the
+/// SingleOrigin `/p/<token>` or the Space-scoped `/p/<space_id>/<token>`.
+/// Every other path on that origin stays 404.
 fn is_public_snapshot_path(path: &str) -> bool {
-    path.strip_prefix("/p/")
-        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+    neha::routing::classify_public_snapshot_path(path).is_some()
 }
 
 /// Adds the headers every Space response uses, and HSTS on a public origin.

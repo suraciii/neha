@@ -7,7 +7,7 @@
 //! database, and both implementations share the [`DepartureImpact`] row
 //! accounting with the live command plane.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -252,8 +252,10 @@ impl SqliteSpaceBackend {
         let rows = sqlx::query(
             "SELECT key, value FROM meta WHERE key IN \
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
-              'hot_state_manifest_version', 'max_authority_kind_version', \
-              'used_bot_workspace_dirs', 'space_scope', 'min_reader_version', \
+             'hot_state_manifest_version', 'max_authority_kind_version', \
+              'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
+              'used_bot_workspace_dir_owners_by_computer', \
+              'space_scope', 'min_reader_version', \
               'legacy_computer_mcp_rules_repaired_seq')",
         )
         .fetch_all(&mut *connection)
@@ -267,6 +269,10 @@ impl SqliteSpaceBackend {
         let mut space_scope = None;
         let mut min_reader_version = None;
         let mut used_bot_workspace_dirs = Vec::new();
+        let mut used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>> =
+            BTreeMap::new();
+        let mut used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
+            BTreeMap::new();
         let mut legacy_computer_mcp_rules_repaired_seq = None;
         for row in rows {
             let key: String = row.try_get("key")?;
@@ -292,6 +298,14 @@ impl SqliteSpaceBackend {
                 "min_reader_version" => min_reader_version = Some(value),
                 "used_bot_workspace_dirs" => {
                     used_bot_workspace_dirs = serde_json::from_str(&value).unwrap_or_default();
+                }
+                "used_bot_workspace_dirs_by_computer" => {
+                    used_bot_workspace_dirs_by_computer =
+                        serde_json::from_str(&value).unwrap_or_default();
+                }
+                "used_bot_workspace_dir_owners_by_computer" => {
+                    used_bot_workspace_dir_owners_by_computer =
+                        serde_json::from_str(&value).unwrap_or_default();
                 }
                 "legacy_computer_mcp_rules_repaired_seq" => {
                     let Some(parsed) = parse_ascii_seq(&value) else {
@@ -332,6 +346,8 @@ impl SqliteSpaceBackend {
             hot_projections: None,
             has_projection_rows: None,
             used_bot_workspace_dirs,
+            used_bot_workspace_dirs_by_computer,
+            used_bot_workspace_dir_owners_by_computer,
             legacy_computer_mcp_rules_repaired_seq,
         }))
     }
@@ -624,7 +640,14 @@ impl SpaceBackend for SqliteSpaceBackend {
                     tally_owned_departure_pages(&reader, account.id, &mut tally)
                         .await
                         .map_err(crate::space_backend::store)?;
-                    Ok(tally.finish(&state))
+                    let containers = departure_orphan_task_containers(&state, account.id);
+                    let mut impact = tally.finish(&state);
+                    impact.open_tasks_to_cancel = Some(
+                        count_departing_orphan_tasks(&reader, &containers, account.id)
+                            .await
+                            .map_err(crate::space_backend::store)?,
+                    );
+                    Ok(impact)
                 }
                 HydratedProjectionTrust::CatchUp { state, from_seq } => {
                     let (state, _) = store
@@ -636,7 +659,14 @@ impl SpaceBackend for SqliteSpaceBackend {
                     tally_owned_departure_pages(&reader, account.id, &mut tally)
                         .await
                         .map_err(crate::space_backend::store)?;
-                    Ok(tally.finish(&state))
+                    let containers = departure_orphan_task_containers(&state, account.id);
+                    let mut impact = tally.finish(&state);
+                    impact.open_tasks_to_cancel = Some(
+                        count_departing_orphan_tasks(&reader, &containers, account.id)
+                            .await
+                            .map_err(crate::space_backend::store)?,
+                    );
+                    Ok(impact)
                 }
                 HydratedProjectionTrust::Rebuild(reason) => {
                     if !store.runtime_projection_rebuild_supported() {
@@ -746,8 +776,10 @@ pub(crate) struct DepartureStandingWorkRow {
 }
 
 pub(crate) struct DepartureGroupRow<'a> {
+    pub group: Id,
     pub owner: Id,
     pub members: &'a [GroupMemberView],
+    pub everyone: Option<neha::record::GroupRole>,
 }
 
 pub(crate) struct DepartureBoardRow<'a> {
@@ -765,6 +797,14 @@ pub(crate) struct DeparturePageRow<'a> {
     pub read_only: bool,
 }
 
+/// One unfinished Task the departing Member owns, reduced to the facts that
+/// decide whether it becomes unclaimable.
+pub(crate) struct DepartureTaskRow {
+    pub group: Id,
+    pub owner: Id,
+    pub state: neha::record::TaskState,
+}
+
 pub(crate) fn departure_board_is_shared(
     owner: Id,
     everyone: Option<neha::record::GroupRole>,
@@ -774,6 +814,124 @@ pub(crate) fn departure_board_is_shared(
         || members.iter().any(
             |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id != owner),
         )
+}
+
+/// Whether a Group loses the departing Member's Post role after `UserRemoved`.
+///
+/// A Group whose Owner leaves with no remaining User member is deleted;
+/// otherwise the departing Member keeps only an `Everyone` Grant, if any.
+fn departure_group_loses_post(group: &DepartureGroupRow<'_>, account: Id) -> bool {
+    use neha::record::{GroupMemberRef, GroupRole};
+    let vanishes = group.owner == account
+        && !group
+            .members
+            .iter()
+            .any(|member| matches!(member.member, GroupMemberRef::User { id } if id != account));
+    vanishes
+        || !group
+            .everyone
+            .is_some_and(|role| role.includes(GroupRole::Post))
+}
+
+/// Whether a standalone Board keeps the departing Member's Post role through
+/// an `Everyone` Grant after `UserRemoved`.
+///
+/// A solo Board is deleted with its Owner (and its Tasks with it), so only a
+/// shared Board whose `Everyone` role lacks Post loses the Member's access.
+fn departure_board_loses_post(board: &DepartureBoardRow<'_>) -> bool {
+    use neha::record::GroupRole;
+    board.standalone
+        && departure_board_is_shared(board.owner, board.everyone, board.members)
+        && !board
+            .everyone
+            .is_some_and(|role| role.includes(GroupRole::Post))
+}
+
+fn departure_task_loses_post(
+    task: &DepartureTaskRow,
+    groups: &[DepartureGroupRow<'_>],
+    boards: &[DepartureBoardRow<'_>],
+    account: Id,
+) -> bool {
+    if task.owner != account
+        || !matches!(
+            task.state,
+            neha::record::TaskState::Waiting | neha::record::TaskState::Ready
+        )
+    {
+        return false;
+    }
+    if let Some(group) = groups.iter().find(|group| group.group == task.group) {
+        return departure_group_loses_post(group, account);
+    }
+    boards
+        .iter()
+        .find(|board| board.board == task.group)
+        .is_some_and(departure_board_loses_post)
+}
+
+/// Returns the containers where the departing Member's unfinished Tasks
+/// become unclaimable, read from the live Hot `State`.
+pub(crate) fn departure_orphan_task_containers(state: &State, account: Id) -> HashSet<Id> {
+    use neha::record::{GroupMemberRef, GroupRole};
+    let mut containers = HashSet::new();
+    for group in state.groups.values() {
+        let vanishes = group.owner == account
+            && !group.members.iter().any(
+                |member| matches!(member.member, GroupMemberRef::User { id } if id != account),
+            );
+        let keeps_post = group
+            .everyone
+            .is_some_and(|role| role.includes(GroupRole::Post));
+        if vanishes || !keeps_post {
+            containers.insert(group.id);
+        }
+    }
+    for board in state.boards.values() {
+        if board.standalone
+            && departure_board_is_shared(board.owner, board.everyone, &board.members)
+            && !board
+                .everyone
+                .is_some_and(|role| role.includes(GroupRole::Post))
+        {
+            containers.insert(board.board);
+        }
+    }
+    containers
+}
+
+/// Whether one Task is canceled when the Member leaves: unfinished, owned by
+/// them, and inside a container they lose Post permission in.
+pub(crate) fn departure_task_is_orphan(
+    task: &neha_record::state::TaskView,
+    containers: &HashSet<Id>,
+    account: Id,
+) -> bool {
+    task.owner == account
+        && matches!(
+            task.state,
+            neha::record::TaskState::Waiting | neha::record::TaskState::Ready
+        )
+        && containers.contains(&task.group)
+}
+
+/// Counts the departing Member's unfinished Tasks in the containers they will
+/// lose Post permission in.
+pub(crate) async fn count_departing_orphan_tasks(
+    reader: &neha_record_sql::store::StoreReader,
+    containers: &HashSet<Id>,
+    account: Id,
+) -> Result<usize, neha_record_sql::store::StoreError> {
+    if containers.is_empty() {
+        return Ok(0);
+    }
+    let mut groups: Vec<Id> = containers.iter().copied().collect();
+    groups.sort_unstable();
+    let tasks = reader.tasks_for_groups(&groups, false).await?;
+    Ok(tasks
+        .iter()
+        .filter(|task| departure_task_is_orphan(task, containers, account))
+        .count())
 }
 
 fn departure_page_is_private(
@@ -853,7 +1011,12 @@ impl DeparturePageTally {
 
     /// Completes the counts against the live `State`'s non-Page rows.
     pub(crate) fn finish(self, state: &State) -> DepartureImpact {
-        let impact = departure_impact_for_state_rows(state, self.account, std::iter::empty());
+        let impact = departure_impact_for_state_rows(
+            state,
+            self.account,
+            std::iter::empty(),
+            std::iter::empty(),
+        );
         self.finish_with(impact)
     }
 
@@ -885,13 +1048,15 @@ pub(crate) async fn tally_owned_departure_pages(
     Ok(())
 }
 
-fn departure_impact_for_state_rows<'a, P>(
+fn departure_impact_for_state_rows<'a, P, T>(
     state: &'a State,
     account: Id,
     pages: P,
+    tasks: T,
 ) -> DepartureImpact
 where
     P: IntoIterator<Item = DeparturePageRow<'a>>,
+    T: IntoIterator<Item = DepartureTaskRow>,
 {
     departure_impact_for_rows(
         state.bots.values().map(|bot| DepartureBotRow {
@@ -907,8 +1072,10 @@ where
                 creator: work.creator,
             }),
         state.groups.values().map(|group| DepartureGroupRow {
+            group: group.id,
             owner: group.owner,
             members: &group.members,
+            everyone: group.everyone,
         }),
         state.boards.values().map(|board| DepartureBoardRow {
             board: board.board,
@@ -918,6 +1085,7 @@ where
             everyone: board.everyone,
         }),
         pages,
+        tasks,
         account,
     )
 }
@@ -934,16 +1102,22 @@ pub(crate) fn departure_impact_for_state(state: &ReplayState, account: Id) -> De
             source_chat: acl.source_chat,
             read_only: acl.read_only,
         }),
+        state.tasks().map(|task| DepartureTaskRow {
+            group: task.group,
+            owner: task.owner,
+            state: task.state,
+        }),
     )
 }
 
 /// Counts departure effects from the same rows used by the replayed State.
-pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P>(
+pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P, T>(
     bots: B,
     standing_work: S,
     groups: G,
     boards: D,
     pages: P,
+    tasks: T,
     account: Id,
 ) -> DepartureImpact
 where
@@ -952,9 +1126,11 @@ where
     G: IntoIterator<Item = DepartureGroupRow<'a>>,
     D: IntoIterator<Item = DepartureBoardRow<'a>>,
     P: IntoIterator<Item = DeparturePageRow<'a>>,
+    T: IntoIterator<Item = DepartureTaskRow>,
 {
     use neha::record::{BotAccess, GroupMemberRef};
     let bots: Vec<DepartureBotRow<'a>> = bots.into_iter().collect();
+    let groups: Vec<DepartureGroupRow<'a>> = groups.into_iter().collect();
     let boards: Vec<DepartureBoardRow<'a>> = boards.into_iter().collect();
     let owned_bots: Vec<&DepartureBotRow> =
         bots.iter().filter(|bot| bot.owner == account).collect();
@@ -988,7 +1164,7 @@ where
         }
     }
     let groups_needing_successor = groups
-        .into_iter()
+        .iter()
         .filter(|group| {
             group.owner == account
                 && group.members.iter().any(
@@ -1004,6 +1180,10 @@ where
                     && departure_board_is_shared(board.owner, board.everyone, board.members)
             })
             .count();
+    let open_tasks_to_cancel = tasks
+        .into_iter()
+        .filter(|task| departure_task_loses_post(task, &groups, &boards, account))
+        .count();
     DepartureImpact {
         owned_bots: owned_bots.len(),
         shared_bots,
@@ -1011,6 +1191,7 @@ where
         shared_pages_to_archive,
         private_pages_deleted,
         groups_needing_successor,
+        open_tasks_to_cancel: Some(open_tasks_to_cancel),
     }
 }
 

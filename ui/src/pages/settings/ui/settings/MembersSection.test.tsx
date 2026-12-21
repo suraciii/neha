@@ -53,6 +53,7 @@ const impact: DepartureImpact = {
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
   groups_needing_successor: 0,
+  open_tasks_to_cancel: 2,
 };
 const richImpact: DepartureImpact = {
   owned_bots: 2,
@@ -61,6 +62,7 @@ const richImpact: DepartureImpact = {
   shared_pages_to_archive: 3,
   private_pages_deleted: 2,
   groups_needing_successor: 1,
+  open_tasks_to_cancel: 4,
 };
 
 type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
@@ -185,12 +187,26 @@ describe("MembersSection", () => {
     expect(view.getByText(/Shared Pages: 0 moved to read-only/)).toBeTruthy();
     expect(view.getByText(/Private Pages: 0 will be deleted/)).toBeTruthy();
     expect(view.getByText(/Groups needing a new owner: 0/)).toBeTruthy();
+    expect(view.getByText(/Unfinished Tasks: 2 will be canceled/)).toBeTruthy();
     expect(
       view.getByText(/This cannot be undone\. Their account and other Spaces are unaffected\./),
     ).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
+  });
+
+  it("shows zero unfinished Tasks when an older preview omits the field", async () => {
+    const legacyImpact = {
+      ...impact,
+      open_tasks_to_cancel: undefined,
+    } as unknown as DepartureImpact;
+    const view = renderSection({ onRemoveImpact: async () => legacyImpact });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    expect(view.getByText(/Unfinished Tasks: 0 will be canceled/)).toBeTruthy();
   });
 
   it("confirms a promotion before granting Admin abilities", async () => {
@@ -599,6 +615,7 @@ describe("MembersSection", () => {
     expect(view.getByText(/Shared Pages: 3 moved to read-only/)).toBeTruthy();
     expect(view.getByText(/Private Pages: 2 will be deleted/)).toBeTruthy();
     expect(view.getByText(/Groups needing a new owner: 1 Group/)).toBeTruthy();
+    expect(view.getByText(/Unfinished Tasks: 4 will be canceled/)).toBeTruthy();
     expect(
       view.getByText(/This cannot be undone\. Your account and other Spaces are unaffected\./),
     ).toBeTruthy();

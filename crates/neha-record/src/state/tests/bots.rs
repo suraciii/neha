@@ -165,6 +165,197 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
 }
 
 #[test]
+fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let third = Id::new();
+    let one = Id::new();
+    let two = Id::new();
+    let mut state = State::default();
+    for (computer, seq, name) in [
+        (first, 1, "First"),
+        (second, 2, "Second"),
+        (third, 3, "Third"),
+    ] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    // Two Computers each lock their own `Scout` folder without colliding.
+    for (bot, computer, seq) in [(one, first, 4), (two, second, 5)] {
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                    "workspace_dir": "Scout",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(first)
+            .contains("scout")
+    );
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(second)
+            .contains("scout")
+    );
+    assert!(
+        !state
+            .used_bot_workspace_dirs_for_computer(third)
+            .contains("scout")
+    );
+    assert!(state.used_bot_workspace_dirs.contains("scout"));
+
+    // Moving a Bot into a Computer that already holds its folder is refused;
+    // moving it to a free Computer reserves the folder there.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::BotMoved,
+                Author::User(owner),
+                serde_json::json!({"bot": one, "from": first, "to": second}),
+                6,
+            ))
+            .is_err()
+    );
+    state
+        .apply(&event(
+            EventKind::BotMoved,
+            Author::User(owner),
+            serde_json::json!({"bot": one, "from": first, "to": third}),
+            7,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(third)
+            .contains("scout")
+    );
+    // The folder the Bot left stays reserved on the Computer it left.
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(first)
+            .contains("scout")
+    );
+
+    // Deleting a Bot keeps its tombstone under its Computer.
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": one, "deleted_by": owner, "groups": []}),
+            8,
+        ))
+        .unwrap();
+    assert!(state.used_bot_workspace_dirs_by_computer[&third].contains("scout"));
+    assert!(!state.bots.contains_key(&one));
+    // A deleted Bot's folder stays reserved against a same-named Bot moving
+    // in from another Computer.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::BotMoved,
+                Author::User(owner),
+                serde_json::json!({"bot": two, "from": second, "to": third}),
+                9,
+            ))
+            .is_err(),
+        "a move must not reuse a deleted Bot's folder tombstone"
+    );
+}
+
+#[test]
+fn a_hydrated_record_keeps_unclaimed_legacy_tombstones_per_computer() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+    for (id, seq, name) in [(computer, 1, "Laptop"), (other, 2, "Other")] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": id,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": Id::new(),
+            }),
+            3,
+        ))
+        .unwrap();
+    // Hydration backfills the live Bot into the per-Computer map. A legacy
+    // flat name no map claims is still a reservation on every Computer; a
+    // name the map does claim belongs only to its Computer. This is also the
+    // shape an N-1 writer leaves when it adds only the flat key.
+    state.used_bot_workspace_dirs.insert("old-bot".to_owned());
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(other)
+            .contains("old-bot"),
+        "a hydrated record keeps legacy names no map claims"
+    );
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(computer)
+            .contains(&bot.to_string())
+    );
+    assert!(
+        !state
+            .used_bot_workspace_dirs_for_computer(other)
+            .contains("scout"),
+        "a name claimed by one Computer's map is free on another Computer"
+    );
+    assert!(
+        !state
+            .used_bot_workspace_dirs_for_computer(other)
+            .contains(&bot.to_string()),
+        "the live Bot's folder stays with its own Computer"
+    );
+}
+
+#[test]
 fn a_bot_recorded_without_a_workspace_folder_uses_its_id() {
     let owner = Id::new();
     let home = Id::new();

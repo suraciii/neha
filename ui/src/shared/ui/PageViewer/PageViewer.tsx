@@ -6,7 +6,7 @@
 // scroll, draft, and panels.
 
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
+import type { Account, BoardView, Commands, Group, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   coverSiblingsOf,
@@ -38,6 +38,9 @@ interface PageViewerProps {
   // The Space's Users, so the owner may share the Page with one of them. The
   // owner is never offered, and the list names no Group.
   users: User[];
+  // The Groups the reader can see, so a Page shared through a Group names it
+  // and offers its source Group as the share choice again.
+  groups?: Group[];
   // The Boards the reader can see, so a Page shared through a Board names it.
   boards: BoardView[];
   // A one-person Local Deployment has nobody to share a Page with, so the
@@ -266,6 +269,14 @@ export default function PageViewer(props: PageViewerProps) {
     if (current === null) return null;
     return props.boards.find((board) => board.board === current.chat) ?? null;
   };
+  // The Group a Page was authored in, when this reader can still open it. A
+  // Page's `chat` is the Group's identifier, so the same Page names its Group
+  // without another read.
+  const groupOfPage = () => {
+    const current = view();
+    if (current === null) return null;
+    return (props.groups ?? []).find((group) => group.id === current.chat) ?? null;
+  };
   const accessLabel = () => {
     const current = view();
     if (current === null || current.access.kind === "owner_only") {
@@ -276,6 +287,12 @@ export default function PageViewer(props: PageViewerProps) {
       return board === null
         ? t("page.access.board")
         : t("page.access.boardNamed", { name: board.name });
+    }
+    if (current.access.kind === "group") {
+      const group = groupOfPage();
+      return group === null
+        ? t("page.access.group")
+        : t("page.access.groupNamed", { name: group.name });
     }
     return t("page.access.shared");
   };
@@ -392,8 +409,8 @@ export default function PageViewer(props: PageViewerProps) {
     const kind = shareKind();
     if (kind === "people") return { kind: "people", users: [...shareUsers()].sort() };
     if (kind === "space") return { kind: "space" };
-    // A Group Page starts with Group access, which no choice here names: Save
-    // keeps it rather than silently narrowing the Page to its owner.
+    // A Group Page follows its source Group's Grants; the choice restores that
+    // audience rather than naming a different Group.
     if (kind === "group") return { kind: "group" };
     // A Board Page follows the Board's Grants; the Page's own Board is the one
     // sharing it, so the choice is a Board grant rather than a new share.
@@ -728,6 +745,23 @@ export default function PageViewer(props: PageViewerProps) {
                 </p>
               </Show>
               <div class="page-share__choices">
+                <Show when={groupOfPage() !== null || shareKind() === "group"}>
+                  <Radio
+                    name="page_access"
+                    value="group"
+                    class="page-share__choice"
+                    checked={shareKind() === "group"}
+                    disabled={savingShare()}
+                    onChange={() => setShareKind("group")}
+                  >
+                    <span class="page-share__label">{t("page.share.group")}</span>
+                    <span class="page-share__hint">
+                      {groupOfPage() === null
+                        ? t("page.share.group.hint")
+                        : t("page.share.group.hintNamed", { name: groupOfPage()?.name ?? "" })}
+                    </span>
+                  </Radio>
+                </Show>
                 <Show when={boardOfPage() !== null || shareKind() === "board"}>
                   <Radio
                     name="page_access"

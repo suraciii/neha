@@ -73,6 +73,12 @@ Behind the TLS proxy, set `NEHA_TRUSTED_PROXIES` to the proxy's address, CIDR,
 or hostname. The deployment then reads `X-Forwarded-For` for sign-in
 throttling; without it every visitor shares the proxy's address.
 
+Public read-only Page links use a separate origin outside the deployment
+domain and its Space wildcard; set `NEHA_PUBLIC_PAGES_ORIGIN` on the
+deployment and point that host's TLS proxy at the same listener. The link is
+`/p/<space_id>/<token>`; [Pages](pages.md#public-read-only-link) and
+[Storage](storage.md#public-page-origin) cover the setup.
+
 For local development, an HTTP origin works:
 
 ```bash

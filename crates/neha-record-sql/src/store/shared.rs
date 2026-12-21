@@ -834,6 +834,17 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn set_digest_watermark( &self, user: Id, seq: Seq, at: neha::time::Timestamp, ) -> BoxFuture<'_, Result<crate::store::DigestWatermark, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::set_digest_watermark(
+                                &mut exec, user, seq, at,
+                            )
+                            .await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {

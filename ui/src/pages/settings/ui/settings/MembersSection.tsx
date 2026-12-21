@@ -61,6 +61,9 @@ function impactRows(impact: DepartureImpact): string {
         ? t("settings.members.impact.groups.one")
         : t("settings.members.impact.groups.many", { count: impact.groups_needing_successor })
     }`,
+    `${t("settings.members.impact.tasks")}: ${t("settings.members.impact.tasks.count", {
+      count: impact.open_tasks_to_cancel ?? 0,
+    })}`,
   ].join("\n");
 }
 

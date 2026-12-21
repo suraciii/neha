@@ -298,10 +298,11 @@ const console: Record<ConsoleKey, string> = {
   "console.create.title": "创建 Space",
   "console.departure_impact.affected_other_standing_work":
     "受影响的其他成员在这些 Bot 上创建的自动化：{count}",
-  "console.departure_impact.empty": "不会影响任何 Bot、页面或群组。",
+  "console.departure_impact.empty": "不会影响任何 Bot、页面、群组或任务。",
   "console.departure_impact.groups_needing_successor": "需要在群组内选择继任者的群组：{count}",
   "console.departure_impact.loading": "正在加载影响范围…",
   "console.departure_impact.owned_bots": "成员的 Bot：{count}",
+  "console.departure_impact.open_tasks_to_cancel": "将取消的未完成任务：{count}",
   "console.departure_impact.private_pages_deleted": "将删除的私有页面：{count}",
   "console.departure_impact.shared_bots": "共享给其他成员的 Bot：{count}",
   "console.departure_impact.shared_pages_to_archive": "将变为只读的共享页面：{count}",

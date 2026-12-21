@@ -107,6 +107,16 @@ pub struct PagePublicLinkRow {
     pub seq: Seq,
 }
 
+/// One User's Attention Digest watermark as the store keeps it beside the
+/// record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DigestWatermark {
+    /// The record cursor the User last marked seen.
+    pub seq: Seq,
+    /// When the User marked it seen.
+    pub at: Timestamp,
+}
+
 /// One Thread row and the Run status projected beside it.
 #[derive(Clone, Debug)]
 pub struct ThreadSnapshot {
@@ -873,22 +883,23 @@ impl StoreReader {
             .task_state_counts()
     }
 
-    /// Reads one keyset page of one User's completed or failed Tasks above a
-    /// digest cursor, newest first.
+    /// Reads one keyset page of every completed or failed Task above a digest
+    /// cursor, newest first.
     ///
-    /// The caller still checks that the User may read the Task's Board or
-    /// Group; this query only narrows the projection to the owner, the two
-    /// terminal states, and rows newer than `floor`.
-    pub async fn terminal_tasks_for_owner_page(
+    /// The caller still checks that the reader may read the Task's Board or
+    /// Group; this query only narrows the projection to the two terminal
+    /// states and rows newer than `floor`, so a shared Board's outcomes reach
+    /// every reader who may still open it.
+    pub async fn terminal_tasks_page(
         &self,
-        owner: Id,
+        groups: Vec<Id>,
         floor: Option<Seq>,
         after: Option<(Seq, Id)>,
         limit: usize,
     ) -> Result<Vec<TaskView>, StoreError> {
         self.backend
             .projection_read(ReadRequest::OutcomeTasks {
-                owner,
+                groups,
                 floor,
                 after,
                 limit,
@@ -1201,6 +1212,8 @@ pub struct MessageSearch {
     pub files_only: bool,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
+    /// Reads only Messages strictly older than this `(seq, id)` position.
+    pub before: Option<(Seq, Id)>,
     /// The candidate cap, including the extra row used to report `more`.
     pub limit: usize,
 }
@@ -1212,6 +1225,8 @@ pub struct FileSearch {
     pub chats: Vec<Id>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
+    /// Reads only Files strictly older than this `(seq, id)` position.
+    pub before: Option<(Seq, Id)>,
     /// The candidate cap, including the extra row used to report `more`.
     pub limit: usize,
 }
@@ -1579,7 +1594,8 @@ pub enum ReadRequest {
         limit: Option<usize>,
     },
     OutcomeTasks {
-        owner: Id,
+        /// The readable containers to search; an empty list reads nothing.
+        groups: Vec<Id>,
         floor: Option<Seq>,
         /// The last `(changed_seq, task)` of the previous page.
         after: Option<(Seq, Id)>,
@@ -1613,6 +1629,10 @@ pub enum ReadRequest {
     Page {
         page: Id,
     },
+    FilesByIds {
+        ids: Vec<Id>,
+        limit: Option<usize>,
+    },
     PagesByIds {
         ids: Vec<Id>,
         limit: Option<usize>,
@@ -1621,6 +1641,9 @@ pub enum ReadRequest {
         page: Id,
     },
     PagePublicLinks,
+    DigestWatermark {
+        user: Id,
+    },
     LibraryPins {
         user: Id,
         scope: Id,
@@ -1865,6 +1888,7 @@ pub enum ReadResponse {
     PageWindow(PageWindow),
     PagePublicLink(Option<PagePublicLinkRow>),
     PagePublicLinks(Vec<PagePublicLinkRow>),
+    DigestWatermark(Option<DigestWatermark>),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
@@ -1973,6 +1997,13 @@ impl ReadResponse {
         match self {
             Self::LibraryPins(pins) => Ok(pins),
             _ => Err(Self::wrong_response("library pins")),
+        }
+    }
+
+    pub fn digest_watermark(self) -> Result<Option<DigestWatermark>, StoreError> {
+        match self {
+            Self::DigestWatermark(watermark) => Ok(watermark),
+            _ => Err(Self::wrong_response("digest watermark")),
         }
     }
 

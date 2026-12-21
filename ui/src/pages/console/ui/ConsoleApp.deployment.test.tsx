@@ -1575,7 +1575,7 @@ describe("ConsoleApp Space leaving", () => {
 
     flush(() => fireEvent.click(required(buttonByText(dialog, "Try again"), "Retry is missing")));
     await waitFor(() =>
-      expect(dialog.textContent).toContain("No Bots, Pages, or Groups will be affected."),
+      expect(dialog.textContent).toContain("No Bots, Pages, Groups, or Tasks will be affected."),
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
@@ -1672,7 +1672,7 @@ describe("ConsoleApp Space leaving", () => {
     expect(dialog.textContent).toContain("共享页面将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));
-    expect(dialog.textContent).toContain("不会影响任何 Bot、页面或群组");
+    expect(dialog.textContent).toContain("不会影响任何 Bot、页面、群组或任务");
   });
 });
 

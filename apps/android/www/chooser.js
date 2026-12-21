@@ -165,6 +165,15 @@
     if (!bridge) return null;
     return {
       state: () => bridge.state(),
+      // The catalog sync arrived with the Your Spaces release; an older shell
+      // fails the call and the chooser silently keeps its saved list.
+      syncCatalog: () => {
+        try {
+          return Promise.resolve(bridge.syncCatalog());
+        } catch {
+          return Promise.resolve(null);
+        }
+      },
       connect: (options) => bridge.connect(options),
       scanQr: () => bridge.scanQr(),
       switch: (options) => {
@@ -292,6 +301,44 @@
     }
   }
 
+  function sameSavedState(spaces, active) {
+    const describe = (list, current) =>
+      JSON.stringify({
+        active: current,
+        spaces: list.map((space) => [space.origin, space.label, space.active]),
+      });
+    return describe(spaces, active);
+  }
+
+  /**
+   * Refreshes the Hosted Deployment catalogs through the native shell.
+   *
+   * The saved list is already on screen; a same-origin, offline, signed-out,
+   * or older-shell answer leaves it exactly as it is, and a server-added or
+   * dropped Space re-renders only when the list really changed.
+   */
+  async function syncSpaces() {
+    const bridge = plugin();
+    if (!bridge || typeof bridge.syncCatalog !== "function") return;
+    let next;
+    try {
+      next = await bridge.syncCatalog();
+    } catch {
+      return;
+    }
+    if (!next || !Array.isArray(next.spaces)) return;
+    const normalized = normalizeState(next);
+    const active = normalized.find((space) => space.active)?.origin ?? null;
+    const limit = Number.isInteger(next.limit) && next.limit > 0 ? next.limit : spaceLimit;
+    if (
+      limit === spaceLimit &&
+      sameSavedState(normalized, active) === sameSavedState(savedSpaces, activeOrigin)
+    ) {
+      return;
+    }
+    applyState(next);
+  }
+
   function renderSpaces() {
     rows.clear();
     confirmation = null;
@@ -382,6 +429,7 @@
     if (!bridge) throw new Error(copy.loginFallback);
     applyState(await bridge.state());
     void refreshPush();
+    void syncSpaces();
   }
 
   function formattedSize(bytes) {
@@ -757,6 +805,7 @@
       Promise.resolve(
         bridge.addListener("authEnded", () => {
           releaseHandedOffConnect();
+          void syncSpaces();
         }),
       ).catch(() => {
         // Older shells without Custom Tabs OIDC stay silent.
@@ -774,6 +823,7 @@
       releaseHandedOffConnect();
       void refreshUpdate();
       void refreshPush();
+      void syncSpaces();
     }
   });
 

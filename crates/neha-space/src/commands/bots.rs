@@ -321,19 +321,12 @@ fn workspace_folder_visible(state: &State, computer: Id) -> bool {
         .is_some_and(|view| view.kind == "ssh")
 }
 
-/// Returns every folder name a Bot on this Space holds or has used, so a new
-/// Bot never inherits another Bot's files, including a deleted Bot's.
-fn bot_workspace_existing_dirs(state: &State) -> Vec<String> {
+/// Returns every folder name reserved in one Computer's Workspace, so a new
+/// Bot there never inherits another Bot's files, including a deleted Bot's.
+fn bot_workspace_existing_dirs(state: &State, computer: Id) -> Vec<String> {
     state
-        .used_bot_workspace_dirs
-        .iter()
-        .cloned()
-        .chain(
-            state
-                .bots
-                .values()
-                .map(|view| view.effective_workspace_dir().into_owned()),
-        )
+        .used_bot_workspace_dirs_for_computer(computer)
+        .into_iter()
         .collect()
 }
 
@@ -567,8 +560,11 @@ pub(crate) async fn bot_create(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let workspace_dir =
-            neha::folder::derive_bot_workspace_dir(&name, bot, bot_workspace_existing_dirs(&state));
+        let workspace_dir = neha::folder::derive_bot_workspace_dir(
+            &name,
+            bot,
+            bot_workspace_existing_dirs(&state, computer),
+        );
         let visible = workspace_folder_visible(&state, computer);
         (workspace_dir, visible)
     };
@@ -746,8 +742,11 @@ pub async fn ensure_primary_bot(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let workspace_dir =
-            neha::folder::derive_bot_workspace_dir(&name, bot, bot_workspace_existing_dirs(&state));
+        let workspace_dir = neha::folder::derive_bot_workspace_dir(
+            &name,
+            bot,
+            bot_workspace_existing_dirs(&state, computer.id),
+        );
         let visible = workspace_folder_visible(&state, computer.id);
         (workspace_dir, visible)
     };
@@ -1042,6 +1041,33 @@ pub(crate) async fn bot_move(
             "the Bot already works on that Computer",
         ));
     }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.bots.values().any(|other| {
+            other.computer == computer
+                && other.id != bot
+                && other
+                    .effective_workspace_dir()
+                    .eq_ignore_ascii_case(&bot_view.effective_workspace_dir())
+        }) {
+            return Err(ApiError::invalid_argument(
+                "another Bot on that Computer already uses this Bot's folder",
+            ));
+        }
+        let folder = bot_view.effective_workspace_dir().to_ascii_lowercase();
+        if state
+            .used_bot_workspace_dirs_for_computer(computer)
+            .contains(&folder)
+            && state.workspace_folder_owner(computer, &folder) != Some(bot)
+        {
+            return Err(ApiError::invalid_argument(
+                "another Bot or a deleted Bot's folder on that Computer already reserves this Bot's folder",
+            ));
+        }
+    }
     if to_view.sharing == ComputerSharing::Exclusive {
         let state = context
             .state
@@ -1272,7 +1298,8 @@ pub(crate) async fn bot_delete_inner(
         // the same recorded Board set and still clears the deleted Bot's
         // channel target.
         let boards = deleted_bot_boards(&outcome.result);
-        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
+        let queued = finish_deleted_bot(context, &boards, bot, &outcome.result).await?;
+        outcome.queued = queued;
         return Ok(outcome);
     }
     // Deleting a Bot that may be its owner's Primary Bot waits for a
@@ -1336,7 +1363,8 @@ pub(crate) async fn bot_delete_inner(
         drop(_library);
         drop(_management);
         let boards = deleted_bot_boards(&outcome.result);
-        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
+        let queued = finish_deleted_bot(context, &boards, bot, &outcome.result).await?;
+        outcome.queued = queued;
         return Ok(outcome);
     }
     let plan = collect_bot_delete_plan(context, account, bot, notice_reason).await?;
@@ -1368,7 +1396,7 @@ pub(crate) async fn bot_delete_inner(
     // The last Bot on a non-default Hosted Computer leaves it unassigned;
     // the deletion itself commits below, so this is read before the record
     // drops the Bot.
-    let (unassigned_computer, release_generation) = {
+    let (unassigned_computer, release_generation, workspace_cleanup) = {
         let state = context
             .state
             .read()
@@ -1389,8 +1417,18 @@ pub(crate) async fn bot_delete_inner(
                 .screen_generation(control.computer, bot)
                 .saturating_add(1)
         });
-        (unassigned, release_generation)
+        // The Bot directory is cleaned after the deletion commits, so its
+        // Computer and locked folder name are read before the record drops it.
+        let workspace_cleanup = state
+            .bots
+            .get(&bot)
+            .map(|view| (view.computer, view.effective_workspace_dir().into_owned()));
+        (unassigned, release_generation, workspace_cleanup)
     };
+    if let Some((computer, workspace_dir)) = &workspace_cleanup {
+        result["workspace_computer"] = json!(computer);
+        result["workspace_dir"] = json!(workspace_dir);
+    }
     // A Page the deletion removes must stop serving its public snapshot
     // before the event commits; the sealed token goes with it.
     for page in &plan.deleted_bot_pages {
@@ -1426,7 +1464,8 @@ pub(crate) async fn bot_delete_inner(
         drop(_library);
         drop(_management);
         let boards = deleted_bot_boards(&outcome.result);
-        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
+        let queued = finish_deleted_bot(context, &boards, bot, &outcome.result).await?;
+        outcome.queued = queued;
         return Ok(outcome);
     }
     // Nothing was torn down before the append. A failed delete left the watch
@@ -1463,7 +1502,7 @@ pub(crate) async fn bot_delete_inner(
     // Releasing a claimed Task or clearing an assignee can make a ready Task
     // runnable on a Board that still has an idle claimant. The channel target
     // is cleared whether or not that scheduling pass succeeds.
-    queued.extend(finish_deleted_bot(context, &plan.scheduled_boards, bot).await?);
+    queued.extend(finish_deleted_bot(context, &plan.scheduled_boards, bot, &result).await?);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1837,6 +1876,7 @@ async fn finish_deleted_bot(
     context: &CommandContext<'_>,
     boards: &std::collections::BTreeSet<Id>,
     bot: Id,
+    result: &serde_json::Value,
 ) -> Result<Vec<Id>, ApiError> {
     let queued = schedule_deleted_bot_boards(context, boards).await;
     if let Err(error) = clear_deleted_channel_target(context, bot).await {
@@ -1855,7 +1895,62 @@ async fn finish_deleted_bot(
         cleanup.bot(bot).await;
     }
     context.runs.retire_bot(bot).await;
+    // A deleted Bot's folder is removed only when it is empty; a non-empty
+    // folder keeps every file and a replay ignores the missing directory.
+    if let Some((computer, workspace_dir)) = deleted_bot_workspace(result) {
+        remove_deleted_bot_workspace(context, computer, &workspace_dir);
+    }
     queued
+}
+
+/// The Computer and folder a recorded Bot deletion left to clean up, when the
+/// deletion recorded them.
+fn deleted_bot_workspace(result: &serde_json::Value) -> Option<(Id, String)> {
+    let computer = serde_json::from_value(result.get("workspace_computer")?.clone()).ok()?;
+    let workspace_dir = result.get("workspace_dir")?.as_str()?.to_owned();
+    Some((computer, workspace_dir))
+}
+
+/// Best-effort empty-folder cleanup after one Bot deletion commits.
+///
+/// A process-local Hosted Computer's folder is removed directly with a
+/// non-recursive `remove_dir`; a Local, SSH, or worker-backed Computer gets
+/// the version-gated `RemoveEmptyBotDir` notice, and its own daemon applies
+/// the same path fence. A missing or non-empty folder is left alone.
+fn remove_deleted_bot_workspace(context: &CommandContext<'_>, computer: Id, workspace_dir: &str) {
+    if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
+        return;
+    }
+    let kind = context
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
+    match kind.as_deref() {
+        Some("hosted") if !context.hosted.is_worker() => {
+            if let Some(local) = context.local_hosted {
+                neha_computer::local::remove_empty_bot_dir(
+                    &local.workspace_dir(computer),
+                    workspace_dir,
+                );
+            }
+        }
+        Some(_) => {
+            context.links.remove_empty_bot_dir(computer, workspace_dir);
+        }
+        None => {
+            // The Computer row can already be gone; try the live channel first
+            // and the process-local sandbox when none answers.
+            if !context.links.remove_empty_bot_dir(computer, workspace_dir)
+                && let Some(local) = context.local_hosted
+            {
+                neha_computer::local::remove_empty_bot_dir(
+                    &local.workspace_dir(computer),
+                    workspace_dir,
+                );
+            }
+        }
+    }
 }
 
 /// The Boards one recorded Bot deletion scheduled.

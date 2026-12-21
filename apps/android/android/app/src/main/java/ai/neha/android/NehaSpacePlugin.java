@@ -2,6 +2,7 @@ package ai.neha.android;
 
 import android.Manifest;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -27,6 +28,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
 /**
@@ -48,6 +51,10 @@ public class NehaSpacePlugin extends Plugin {
 
     private static final int NETWORK_TIMEOUT_MS = 5000;
     private static final int MAX_BOOTSTRAP_BYTES = 64 * 1024;
+    private static final int MAX_CATALOG_BYTES = 1_000_000;
+    private static final int CATALOG_TIMEOUT_MS = 4000;
+    private static final long BACKGROUND_CATALOG_INTERVAL_MS = 5000;
+    private static final AtomicLong LAST_BACKGROUND_CATALOG = new AtomicLong();
     private static final String CAMERA_PERMISSION_DENIED = "CAMERA_PERMISSION_DENIED";
     private static final String NOTIFICATION_PERMISSION_DENIED = "NOTIFICATION_PERMISSION_DENIED";
 
@@ -84,6 +91,53 @@ public class NehaSpacePlugin extends Plugin {
 
     @PluginMethod
     public void state(PluginCall call) {
+        call.resolve(stateObject());
+    }
+
+    /**
+     * Re-reads the Hosted Deployment catalogs this device may sync and returns
+     * the saved list the chooser should show. Offline, signed-out, or refused
+     * answers leave the saved list untouched.
+     */
+    @PluginMethod
+    public void syncCatalog(PluginCall call) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (!isBundledPage()) {
+                call.reject(getContext().getString(R.string.error_catalog_bundled_only));
+                return;
+            }
+            call.setKeepAlive(true);
+            new Thread(
+                () -> {
+                    try {
+                        syncCatalogWithNetwork(store);
+                    } catch (RuntimeException ignored) {
+                        // A malformed answer or exhausted bridge leaves the list as saved.
+                    }
+                    MainActivity current = shell();
+                    if (current == null) {
+                        call.setKeepAlive(false);
+                        call.resolve(stateObject());
+                        return;
+                    }
+                    current.runOnUiThread(
+                        () -> {
+                            call.setKeepAlive(false);
+                            call.resolve(stateObject());
+                        }
+                    );
+                },
+                "neha-space-catalog"
+            ).start();
+        });
+    }
+
+    private JSObject stateObject() {
         SpaceList list = store.spaces();
         JSArray spaces = new JSArray();
         for (String origin : list.origins()) {
@@ -99,7 +153,7 @@ public class NehaSpacePlugin extends Plugin {
         result.put("spaces", spaces);
         result.put("active", active == null ? JSONObject.NULL : active);
         result.put("limit", SpaceList.MAX_SPACES);
-        call.resolve(result);
+        return result;
     }
 
     @PluginMethod
@@ -790,6 +844,94 @@ public class NehaSpacePlugin extends Plugin {
             return null;
         }
         return SpaceBootstrap.parse(origin, result.body);
+    }
+
+    /**
+     * Refreshes every verified deployment catalog in the background with the
+     * Host Session cookie Android's cookie jar already holds.
+     *
+     * <p>Called after a Hosted sign-in completes so the next Your Spaces view
+     * already names the Account's Spaces; returning to the chooser also runs
+     * the chooser's own refresh.
+     */
+    static void syncCatalogInBackground(Context context) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext() == null
+            ? context
+            : context.getApplicationContext();
+        long now = System.currentTimeMillis();
+        long last = LAST_BACKGROUND_CATALOG.get();
+        if (now - last < BACKGROUND_CATALOG_INTERVAL_MS) return;
+        if (!LAST_BACKGROUND_CATALOG.compareAndSet(last, now)) return;
+        new Thread(
+            () -> {
+                try {
+                    syncCatalogWithNetwork(new SpaceStore(app));
+                } catch (RuntimeException ignored) {
+                    // Catalog sync is best effort; the saved list stays usable.
+                }
+            },
+            "neha-catalog-sync"
+        ).start();
+    }
+
+    static boolean syncCatalogWithNetwork(SpaceStore store) {
+        List<String> roots = store.catalogRoots();
+        boolean changed = false;
+        for (String root : roots) {
+            String allCookies;
+            try {
+                allCookies = CookieManager.getInstance().getCookie(root);
+            } catch (RuntimeException ignored) {
+                continue;
+            }
+            // Only a Host Session (SingleOrigin or the deployment root's
+            // console session) may read the catalog; a signed-out device stays
+            // silent.
+            String hostCookies = SpaceBootstrap.hostCookies(allCookies);
+            if (hostCookies == null) continue;
+            FetchResult result = fetchCatalog(root, hostCookies);
+            if (
+                result.networkError
+                    || result.status < 200
+                    || result.status >= 300
+                    || result.body == null
+            ) {
+                continue;
+            }
+            try {
+                if (store.mergeCatalog(root, result.body)) changed = true;
+            } catch (RuntimeException ignored) {
+                // A malformed catalog leaves the saved list untouched.
+            }
+        }
+        return changed;
+    }
+
+    private static FetchResult fetchCatalog(String origin, String cookieHeader) {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(origin + "/api/host/spaces");
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(CATALOG_TIMEOUT_MS);
+            connection.setReadTimeout(CATALOG_TIMEOUT_MS);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Cookie", cookieHeader);
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                return new FetchResult(status, null, false);
+            }
+            try (InputStream input = connection.getInputStream()) {
+                String body = readBounded(input, MAX_CATALOG_BYTES);
+                return new FetchResult(status, body, false);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return new FetchResult(-1, null, true);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     /** Best-effort desktop-equivalent sign-out; local removal always follows. */

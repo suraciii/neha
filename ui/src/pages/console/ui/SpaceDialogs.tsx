@@ -31,6 +31,7 @@ const departureImpactFields = [
   },
   { key: "private_pages_deleted", label: "console.departure_impact.private_pages_deleted" },
   { key: "groups_needing_successor", label: "console.departure_impact.groups_needing_successor" },
+  { key: "open_tasks_to_cancel", label: "console.departure_impact.open_tasks_to_cancel" },
 ] as const;
 
 interface DepartureImpactPreviewProps {
@@ -67,9 +68,9 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
               when={hasImpact()}
               fallback={<p class="dialog__text">{t("console.departure_impact.empty")}</p>}
             >
-              <For each={departureImpactFields.filter(({ key }) => impact()[key] > 0)}>
+              <For each={departureImpactFields.filter(({ key }) => (impact()[key] ?? 0) > 0)}>
                 {(field) => (
-                  <p class="dialog__text">{t(field.label, { count: impact()[field.key] })}</p>
+                  <p class="dialog__text">{t(field.label, { count: impact()[field.key] ?? 0 })}</p>
                 )}
               </For>
             </Show>

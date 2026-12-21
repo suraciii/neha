@@ -21,10 +21,10 @@ A Space holds everything a User or trusted circle shares: Users, Bots, Memory, C
 - **Single-origin and multi-Space parity**: A single-Space Deployment runs on one origin with zero extra routing; multi-Space Hosting isolates Spaces on subdomains under one Control Plane without leaking sibling Space metadata.
 - **Strict isolation of secrets and files**: Space secrets seal under the Space's master key, and Control Plane credentials never enter Space databases or backups.
 - **One Command surface for all clients**: The Web client, Desktop shell, Android shell, and CLI all speak the same typed Record and Command surface.
+- **Departing Members leave no stuck work**: Removing a Member cancels their unfinished Tasks in shared containers when the departure would make those Tasks unclaimable, instead of leaving them stuck.
 
 ## Gaps
 
-- Member departure does not yet reassign or close the departing Member's open Board Tasks, Threads, or Cards.
 - Protocol version negotiation admits only a fixed compatibility window rather than forward negotiation.
 
 ## User stories

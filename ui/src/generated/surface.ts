@@ -800,7 +800,21 @@ content: string, } } | { "name": "board_library", "args": {
 /**
  * The Board.
  */
-board: string, } } | { "name": "board_file_delete", "args": {
+board: string,
+/**
+ * Continues the regular Page list after this Page cursor, when named.
+ */
+pages_cursor?: LibraryPageCursor,
+/**
+ * Continues the regular File list older than this record cursor, when
+ * named.
+ */
+files_cursor?: string,
+/**
+ * Maximum number of regular Pages and Files to return (clamped to
+ * [`MAX_LIBRARY_ITEMS`]).
+ */
+limit?: number, } } | { "name": "board_file_delete", "args": {
 /**
  * The Board.
  */
@@ -1853,6 +1867,23 @@ key: string,
  * to inherit the deployment base rule.
  */
 enabled: boolean | null, };
+
+/**
+ * The position of one Page in a Board Library's regular Page list.
+ *
+ * The cursor names the last Page the previous page returned, in the
+ * `updated DESC, page_id DESC` order the Board Library reads, so the next
+ * page continues with older Pages.
+ */
+export type LibraryPageCursor = {
+/**
+ * The last returned Page's update time.
+ */
+updated: string,
+/**
+ * The last returned Page's identifier.
+ */
+page: string, };
 
 /**
  * One pinned File or Page in a Library scope.
@@ -3549,7 +3580,48 @@ until?: string | null,
 /**
  * Widens each kind to older matches.
  */
-older?: boolean, };
+older?: boolean,
+/**
+ * Reads only matches older than this cursor, when named.
+ */
+before?: SearchCursor, };
+
+/**
+ * Where one search page ended for each kind it returned.
+ *
+ * A client passes the `next_cursor` of one answer back as `before` to read
+ * older matches: each kind continues strictly after the position its group
+ * ended at, so no result repeats and a crowded kind cannot starve another.
+ */
+export type SearchCursor = {
+/**
+ * The last Message shown, ordered by `(seq, id)`.
+ */
+message?: SearchSeqCursor,
+/**
+ * The last File shown, ordered by `(seq, id)`.
+ */
+file?: SearchSeqCursor,
+/**
+ * The last Page shown, ordered by `(updated, id)`.
+ */
+page?: SearchTimeCursor,
+/**
+ * The last Bot shown, ordered by `(created, id)`.
+ */
+bot?: SearchTimeCursor,
+/**
+ * The last Group shown, ordered by `(created, id)`.
+ */
+group?: SearchTimeCursor,
+/**
+ * The last Board or Board Canvas result, ordered by time then id.
+ */
+board?: SearchTimeCursor,
+/**
+ * The last Group Canvas result, ordered by time then id.
+ */
+canvas?: SearchTimeCursor, };
 
 /**
  * The matches of one kind, newest first.
@@ -3619,7 +3691,38 @@ export type SearchResults = {
  *
  * A kind the search matched nothing of has no group.
  */
-groups: Array<SearchGroup>, };
+groups: Array<SearchGroup>,
+/**
+ * The cursor to pass as `before` for the next (older) page, when some
+ * group has older matches left.
+ */
+next_cursor?: SearchCursor, };
+
+/**
+ * One search kind's position in the record-cursor order.
+ */
+export type SearchSeqCursor = {
+/**
+ * The last returned item's record cursor.
+ */
+seq: string,
+/**
+ * The last returned item's identifier.
+ */
+id: string, };
+
+/**
+ * One search kind's position in the time order.
+ */
+export type SearchTimeCursor = {
+/**
+ * The last returned item's time.
+ */
+at: string,
+/**
+ * The last returned item's identifier.
+ */
+id: string, };
 
 /**
  * A frame the Space sends.

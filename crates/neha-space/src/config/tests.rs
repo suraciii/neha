@@ -2781,8 +2781,8 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
-    // An origin alone turns linking on, but only Standalone SingleOrigin has
-    // a public Page route that can reach the Space.
+    // An origin alone turns linking on in every Hosted deployment; a Local
+    // deployment keeps it off.
     let config = load_with_public_pages(
         &home,
         &[("NEHA_PUBLIC_PAGES_ORIGIN", " https://pages.example.com/ ")],
@@ -2802,7 +2802,10 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
         "a Local deployment serves nothing publicly"
     );
     assert!(runtime.public_pages_enabled(DeploymentMode::Standalone));
-    assert!(!runtime.public_pages_enabled(DeploymentMode::Cluster));
+    assert!(
+        runtime.public_pages_enabled(DeploymentMode::Cluster),
+        "a Cluster deployment serves public Pages through its Space directory"
+    );
     let subdomain = config.runtime(
         DeploymentPolicy::resolve(
             DeploymentMode::Standalone,
@@ -2815,8 +2818,25 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
         .unwrap(),
     );
     assert!(
-        !subdomain.public_pages_enabled(DeploymentMode::Standalone),
-        "a Hosted multi-Space/Subdomain deployment has no public-origin mapping"
+        subdomain.public_pages_enabled(DeploymentMode::Standalone),
+        "a Hosted multi-Space/Subdomain deployment routes public Pages by Space id"
+    );
+    assert_eq!(
+        subdomain
+            .public_pages_link(
+                DeploymentMode::Standalone,
+                "01890a5d-ac96-774b-bcce-b302099a8057",
+                "token",
+            )
+            .as_deref(),
+        Some("https://pages.example.com/p/01890a5d-ac96-774b-bcce-b302099a8057/token")
+    );
+    assert_eq!(
+        runtime
+            .public_pages_link(DeploymentMode::Standalone, "ignored", "token")
+            .as_deref(),
+        Some("https://pages.example.com/p/token"),
+        "the Standalone SingleOrigin link stays /p/<token>"
     );
 
     // The link switch turns linking off, and the file's origin still loads.
@@ -2838,7 +2858,14 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
     assert!(
         !config
             .runtime(DeploymentPolicy::default())
-            .public_pages_enabled(DeploymentMode::Cluster)
+            .public_pages_enabled(DeploymentMode::Cluster),
+        "the link switch turns public Pages off even on a Cluster deployment"
+    );
+    assert_eq!(
+        config
+            .runtime(DeploymentPolicy::default())
+            .public_pages_link(DeploymentMode::Cluster, "ignored", "token"),
+        None
     );
 
     // A switch without an origin has nothing to link to.
@@ -2860,6 +2887,91 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
         config
             .runtime(DeploymentPolicy::default())
             .public_pages_enabled(DeploymentMode::Standalone)
+    );
+}
+
+#[test]
+fn a_deployment_public_pages_origin_must_stay_outside_its_domain_and_space_wildcard() {
+    use super::DeploymentPlan;
+
+    let cluster_base = [
+        ("NEHA_DEPLOYMENT_MODE", "cluster"),
+        ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
+        (
+            "NEHA_KEK",
+            "abababababababababababababababababababababababababababababababab",
+        ),
+        ("NEHA_GATEWAY_SECRET", "gateway-secret"),
+        ("NEHA_WORKERS_DISABLED", "true"),
+    ];
+    let plan_with_origin = |origin: &str| {
+        let mut values = cluster_base.to_vec();
+        values.push(("NEHA_PUBLIC_PAGES_ORIGIN", origin));
+        DeploymentPlan::from_env_lookup(
+            Storage::S3(base_s3("tenants")),
+            true,
+            Some("neha.example.com"),
+            true,
+            os_env_lookup(&values),
+        )
+    };
+    for refused in [
+        "https://neha.example.com",
+        "https://team.neha.example.com",
+        "https://a.b.neha.example.com",
+    ] {
+        let error = plan_with_origin(refused).unwrap_err();
+        assert!(
+            error.to_string().contains("must differ"),
+            "{refused}: {error}"
+        );
+    }
+    assert!(
+        plan_with_origin("https://pages.example.net").is_ok(),
+        "a public origin outside the deployment namespace is accepted"
+    );
+
+    // A single-origin deployment reserves only its root domain; a subdomain
+    // of that domain is not a Space namespace there.
+    let single_origin = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        false,
+        Some("neha.example.com"),
+        true,
+        os_env_lookup(&[
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
+            (
+                "NEHA_KEK",
+                "abababababababababababababababababababababababababababababababab",
+            ),
+            ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"),
+            ("NEHA_PUBLIC_PAGES_ORIGIN", "https://pages.neha.example.com"),
+        ]),
+    );
+    assert!(
+        single_origin.is_ok(),
+        "SingleOrigin has no Space subdomain namespace"
+    );
+    assert!(
+        DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            false,
+            Some("neha.example.com"),
+            true,
+            os_env_lookup(&[
+                ("NEHA_DEPLOYMENT_MODE", "standalone"),
+                ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
+                (
+                    "NEHA_KEK",
+                    "abababababababababababababababababababababababababababababababab"
+                ),
+                ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"),
+                ("NEHA_PUBLIC_PAGES_ORIGIN", "https://neha.example.com"),
+            ]),
+        )
+        .is_err(),
+        "the deployment root domain is refused in SingleOrigin too"
     );
 }
 

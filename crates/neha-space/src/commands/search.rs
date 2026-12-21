@@ -7,7 +7,10 @@
 
 use neha::id::Id;
 use neha::record::Author;
-use neha::surface::{PageView, Search, SearchGroup, SearchKind, SearchResult, SearchResults};
+use neha::surface::{
+    PageView, Search, SearchCursor, SearchGroup, SearchKind, SearchResult, SearchResults,
+    SearchSeqCursor, SearchTimeCursor,
+};
 
 use crate::error::ApiError;
 use neha_record::state::{BotView, State, StateAccess};
@@ -90,28 +93,40 @@ pub(super) async fn search(
             .map(|bot| state.can_use_bot(bot, viewer).map(|bot| bot.id));
         (chats, scoped_bot)
     };
+    let cursor = arguments.before.as_ref();
+    let message_before = cursor
+        .and_then(|cursor| cursor.message)
+        .map(|position| (position.seq, position.id));
+    let file_before = cursor
+        .and_then(|cursor| cursor.file)
+        .map(|position| (position.seq, position.id));
+    let page_after = cursor
+        .and_then(|cursor| cursor.page)
+        .map(|position| (position.at, position.id));
     let candidate_limit = limit + 1;
-    let messages = context
+    let raw_messages = context
         .store
         .reader()
-        .search_messages(
+        .search_messages_before(
             &needle,
             &readable_chats,
             arguments.file,
             arguments.since,
             arguments.until,
+            message_before,
             candidate_limit,
         )
         .await
         .map_err(store_error)?;
-    let files = context
+    let raw_files = context
         .store
         .reader()
-        .search_files(
+        .search_files_before(
             &needle,
             &readable_chats,
             arguments.since,
             arguments.until,
+            file_before,
             candidate_limit,
         )
         .await
@@ -129,7 +144,7 @@ pub(super) async fn search(
     // an older readable Page, and `more` is derived only from visible rows.
     let mut matched_pages: Vec<PageView> = Vec::new();
     if !arguments.file && initial_scoped_bot != Some(None) {
-        let mut after = None;
+        let mut after = page_after;
         loop {
             let batch = context
                 .store
@@ -212,27 +227,36 @@ pub(super) async fn search(
         .bot
         .map(|bot| state.can_use_bot(bot, viewer).map(|bot| bot.id));
     let mut groups = Vec::new();
+    let mut next = SearchCursor::default();
 
-    let (messages, messages_more) = matches_newest_first(messages.iter(), limit, |message| {
-        if !readable_chat(&state, viewer, arguments, message.chat)
-            || (arguments.file && message.file.is_none())
-            || !in_range(message.at)
-        {
-            return None;
-        }
-        let searchable = neha_record::state::chats::searchable_message_text(message);
-        let snippet = search_snippet(&searchable, &needle)?;
-        Some(SearchResult {
-            id: message.id,
-            place: Some(message.chat),
-            message: Some(message.id),
-            title: None,
-            snippet: Some(snippet),
-            author: Some(message.author),
-            acting: message.acting,
-            at: Some(message.at),
-        })
-    });
+    let (messages, messages_more, message_cursor) =
+        matches_newest_first(raw_messages.iter(), limit, |message| {
+            if !readable_chat(&state, viewer, arguments, message.chat)
+                || (arguments.file && message.file.is_none())
+                || !in_range(message.at)
+            {
+                return None;
+            }
+            let searchable = neha_record::state::chats::searchable_message_text(message);
+            let snippet = search_snippet(&searchable, &needle)?;
+            Some((
+                SearchResult {
+                    id: message.id,
+                    place: Some(message.chat),
+                    message: Some(message.id),
+                    title: None,
+                    snippet: Some(snippet),
+                    author: Some(message.author),
+                    acting: message.acting,
+                    at: Some(message.at),
+                },
+                SearchSeqCursor {
+                    seq: message.seq,
+                    id: message.id,
+                },
+            ))
+        });
+    next.message = message_cursor;
     if !messages.is_empty() {
         groups.push(SearchGroup {
             kind: SearchKind::Message,
@@ -241,31 +265,40 @@ pub(super) async fn search(
         });
     }
 
-    let (files, files_more) = matches_newest_first(files.iter(), limit, |matched| {
-        let file = &matched.file;
-        if !readable_chat(&state, viewer, arguments, file.chat) || !in_range(file.at) {
-            return None;
-        }
-        // Messages and Files are immutable and disappear only with their
-        // Conversation, so the Hot Conversation check above is also the
-        // deletion recheck for both this File and its carrier.
-        // A File opens at the first Message that carried it; an upload that
-        // never became a Message opens nothing, and names no place inside it.
-        let carrier = matched.carrier.as_ref();
-        Some(SearchResult {
-            id: file.id,
-            place: Some(file.chat),
-            message: carrier.map(|message| message.id),
-            title: Some(file.name.clone()),
-            snippet: carrier.and_then(|message| {
-                let searchable = neha_record::state::chats::searchable_message_text(message);
-                search_preview(&searchable)
-            }),
-            author: Some(file.author),
-            acting: file.acting,
-            at: Some(file.at),
-        })
-    });
+    let (files, files_more, file_cursor) =
+        matches_newest_first(raw_files.iter(), limit, |matched| {
+            let file = &matched.file;
+            if !readable_chat(&state, viewer, arguments, file.chat) || !in_range(file.at) {
+                return None;
+            }
+            // Messages and Files are immutable and disappear only with their
+            // Conversation, so the Hot Conversation check above is also the
+            // deletion recheck for both this File and its carrier.
+            // A File opens at the first Message that carried it; an upload that
+            // never became a Message opens nothing, and names no place inside it.
+            let carrier = matched.carrier.as_ref();
+            Some((
+                SearchResult {
+                    id: file.id,
+                    place: Some(file.chat),
+                    message: carrier.map(|message| message.id),
+                    title: Some(file.name.clone()),
+                    snippet: carrier.and_then(|message| {
+                        let searchable =
+                            neha_record::state::chats::searchable_message_text(message);
+                        search_preview(&searchable)
+                    }),
+                    author: Some(file.author),
+                    acting: file.acting,
+                    at: Some(file.at),
+                },
+                SearchSeqCursor {
+                    seq: file.seq,
+                    id: file.id,
+                },
+            ))
+        });
+    next.file = file_cursor;
     if !files.is_empty() {
         groups.push(SearchGroup {
             kind: SearchKind::File,
@@ -280,6 +313,10 @@ pub(super) async fn search(
     if !arguments.file {
         let more = matched_pages.len() > limit;
         matched_pages.truncate(limit);
+        next.page = matched_pages.last().map(|page| SearchTimeCursor {
+            at: page.updated,
+            id: page.id,
+        });
         if !matched_pages.is_empty() {
             let results = matched_pages
                 .into_iter()
@@ -315,6 +352,7 @@ pub(super) async fn search(
                 None => true,
             })
             .filter(|bot| in_range(bot.created))
+            .filter(|bot| older_than(cursor.and_then(|cursor| cursor.bot), bot.created, bot.id))
             .filter(|bot| neha::search::fold_search_text(&bot.name).contains(&needle))
             .collect();
         // The newest Bot comes first; its identifier breaks a tie, so the
@@ -327,6 +365,10 @@ pub(super) async fn search(
         });
         let more = matched.len() > limit;
         matched.truncate(limit);
+        next.bot = matched.last().map(|bot| SearchTimeCursor {
+            at: bot.created,
+            id: bot.id,
+        });
         if !matched.is_empty() {
             let results = matched
                 .into_iter()
@@ -354,6 +396,13 @@ pub(super) async fn search(
             .groups
             .values()
             .filter(|group| state.reads_group(group.id, viewer).is_some())
+            .filter(|group| {
+                older_than(
+                    cursor.and_then(|cursor| cursor.group),
+                    group.created,
+                    group.id,
+                )
+            })
             .filter(|group| neha::search::fold_search_text(&group.name).contains(&needle))
             .cloned()
             .collect::<Vec<_>>();
@@ -365,6 +414,10 @@ pub(super) async fn search(
         });
         let more = matched.len() > limit;
         matched.truncate(limit);
+        next.group = matched.last().map(|group| SearchTimeCursor {
+            at: group.created,
+            id: group.id,
+        });
         if !matched.is_empty() {
             let results = matched
                 .into_iter()
@@ -397,6 +450,7 @@ pub(super) async fn search(
                 continue;
             };
             if in_range(board.created)
+                && older_than(cursor.and_then(|cursor| cursor.board), board.created, *id)
                 && neha::search::fold_search_text(&board.name).contains(&needle)
             {
                 matches.push(SearchResult {
@@ -412,6 +466,11 @@ pub(super) async fn search(
             }
             if let Some(canvas) = &board.canvas
                 && in_range(canvas.updated_at)
+                && older_than(
+                    cursor.and_then(|cursor| cursor.board),
+                    canvas.updated_at,
+                    *id,
+                )
                 && let Some(snippet) = search_snippet(&canvas.content, &needle)
             {
                 matches.push(SearchResult {
@@ -430,6 +489,9 @@ pub(super) async fn search(
             matches.sort_by_key(|row| (std::cmp::Reverse(row.at), row.id));
             let more = matches.len() > limit;
             matches.truncate(limit);
+            next.board = matches
+                .last()
+                .and_then(|row| row.at.map(|at| SearchTimeCursor { at, id: row.id }));
             groups.push(SearchGroup {
                 kind: SearchKind::Board,
                 results: matches,
@@ -450,6 +512,11 @@ pub(super) async fn search(
             .filter(|group| {
                 group.canvas.as_ref().is_some_and(|canvas| {
                     in_range(canvas.updated_at)
+                        && older_than(
+                            cursor.and_then(|cursor| cursor.canvas),
+                            canvas.updated_at,
+                            group.id,
+                        )
                         && neha::search::fold_search_text(&canvas.content).contains(&needle)
                 })
             })
@@ -470,6 +537,12 @@ pub(super) async fn search(
         });
         let more = matched.len() > limit;
         matched.truncate(limit);
+        next.canvas = matched.last().and_then(|group| {
+            group.canvas.as_ref().map(|canvas| SearchTimeCursor {
+                at: canvas.updated_at,
+                id: group.id,
+            })
+        });
         let results = matched
             .into_iter()
             .filter_map(|group| {
@@ -496,7 +569,20 @@ pub(super) async fn search(
         }
     }
 
-    Ok(SearchResults { groups })
+    let next_cursor = groups.iter().any(|group| group.more).then_some(next);
+    Ok(SearchResults {
+        groups,
+        next_cursor,
+    })
+}
+
+/// Returns whether a time-ordered result is strictly older than `cursor` in
+/// the shared `time DESC, id ASC` search order.
+///
+/// A kind with no cursor keeps every match; the cursor from one page records
+/// the last result it showed, so the next page never repeats it.
+fn older_than(cursor: Option<SearchTimeCursor>, at: neha::time::Timestamp, id: Id) -> bool {
+    cursor.is_none_or(|cursor| at < cursor.at || (at == cursor.at && id > cursor.id))
 }
 
 /// The historical Conversation read law, including retained private Chats.
@@ -517,30 +603,33 @@ fn readable_chat(state: &State, viewer: Id, arguments: &Search, chat: Id) -> boo
     true
 }
 
-/// Collects the newest matches one kind returns, and whether older ones exist.
+/// Collects the newest matches one kind returns, whether older ones exist, and
+/// the position of the last result shown.
 ///
 /// The items arrive newest first, so the collection stops at the page size
-/// after it sees one more match: that match is the `more` the caller widens
-/// to.
+/// after it sees one more match: that match proves older results exist. The
+/// last shown result's position becomes the kind's next-page cursor.
 fn matches_newest_first<'a, T: 'a>(
     items: impl Iterator<Item = &'a T>,
     limit: usize,
-    mut matched: impl FnMut(&'a T) -> Option<SearchResult>,
-) -> (Vec<SearchResult>, bool) {
+    mut matched: impl FnMut(&'a T) -> Option<(SearchResult, SearchSeqCursor)>,
+) -> (Vec<SearchResult>, bool, Option<SearchSeqCursor>) {
     let mut results = Vec::new();
     let mut more = false;
+    let mut last = None;
     for item in items {
-        let Some(result) = matched(item) else {
+        let Some((result, cursor)) = matched(item) else {
             continue;
         };
         if results.len() == limit {
             more = true;
             break;
         }
+        last = Some(cursor);
         results.push(result);
     }
 
-    (results, more)
+    (results, more, last)
 }
 
 /// Returns a Message's words around the query they matched.

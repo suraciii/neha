@@ -16,10 +16,10 @@ use crate::db::{DbExec, DbRow, DbVal, Sql, batch_chunks};
 
 use super::sql_error::SqlError as StoreError;
 use super::{
-    CommandRecord, ContinuationWrite, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS,
-    ReasoningRow, ReasoningSummary, RunMetadataWrite, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredSecret, StoredVaultValue, thinking_level_from_text,
-    thinking_level_to_text,
+    CommandRecord, ContinuationWrite, DigestWatermark, MAX_REASONING_BYTES,
+    MAX_REASONING_PREVIEW_CHARS, ReasoningRow, ReasoningSummary, RunMetadataWrite,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    thinking_level_from_text, thinking_level_to_text,
 };
 
 const _: () = assert!(MAX_REASONING_BYTES <= i32::MAX as usize);
@@ -901,6 +901,57 @@ async fn library_pin_count(exec: &mut DbExec<'_>, user: Id, scope: Id) -> Result
         .push(" AND scope_id = ")
         .bind(scope);
     Ok(exec.fetch_one(count).await?.col_i64(0)?)
+}
+
+/// Reads one User's persisted Attention Digest watermark.
+pub async fn digest_watermark(
+    exec: &mut DbExec<'_>,
+    user: Id,
+) -> Result<Option<DigestWatermark>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT seen_seq, seen_at FROM digest_watermarks WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user);
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let seq = Seq::from_i64(row.get_i64("seen_seq")?)
+        .ok_or_else(|| corrupt("a digest watermark holds an invalid cursor"))?;
+    let at = Timestamp::from_microseconds(row.get_i64("seen_at")?)
+        .ok_or_else(|| corrupt("a digest watermark holds an invalid time"))?;
+    Ok(Some(DigestWatermark { seq, at }))
+}
+
+/// Records a User's Attention Digest watermark, never moving it backwards.
+///
+/// A stale cursor keeps the newer cursor and an earlier wall time keeps the
+/// newer time, matching the digest acknowledgement contract. Returns the
+/// watermark now stored.
+pub async fn set_digest_watermark(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    seq: Seq,
+    at: Timestamp,
+) -> Result<DigestWatermark, StoreError> {
+    let next = match digest_watermark(exec, user).await? {
+        Some(current) if current.seq > seq => current,
+        Some(current) => DigestWatermark {
+            seq,
+            at: current.at.max(at),
+        },
+        None => DigestWatermark { seq, at },
+    };
+    let mut q = exec.sql();
+    q.insert("digest_watermarks")
+        .col("user_id", user)
+        .col("seen_seq", next.seq.as_i64())
+        .col("seen_at", next.at.as_microseconds())
+        .finish()
+        .on_conflict(&["user_id"])
+        .push(" DO UPDATE SET seen_seq = excluded.seen_seq, seen_at = excluded.seen_at");
+    exec.execute(q).await?;
+    Ok(next)
 }
 
 /// One stored `library_pins` row a cleanup pass evaluates.

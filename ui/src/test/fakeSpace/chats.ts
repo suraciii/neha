@@ -14,6 +14,8 @@ export function chatsState() {
     // command's own matching and grouping belong to the Space and are tested
     // there; the client surface is tested against the answer it is given.
     searchAnswers: {} as Record<string, SearchResults>,
+    // What a `search` with a `before` cursor answers, by the words sent.
+    searchOlderAnswers: {} as Record<string, SearchResults>,
     // Every `search` command the client sent, with its arguments as they arrived.
     searches: [] as Record<string, unknown>[],
     // A search can be held open, so a test can read the loading state.
@@ -45,6 +47,7 @@ export function resetChats(space: FakeSpace): void {
   space.messages = [];
   space.otherMessages = [];
   space.searchAnswers = {};
+  space.searchOlderAnswers = {};
   space.searches = [];
   space.searchDelay = null;
   space.chats = [chat];

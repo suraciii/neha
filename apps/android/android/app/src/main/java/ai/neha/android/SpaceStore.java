@@ -2,6 +2,7 @@ package ai.neha.android;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.List;
 
 /**
  * Persistent storage for the Spaces saved on this device.
@@ -94,6 +95,26 @@ final class SpaceStore {
             if (bootstrap != null) list.setBootstrap(address, bootstrap);
             save(list);
             return true;
+        }
+    }
+
+    /**
+     * Merges one deployment's catalog answer into the saved list under the
+     * same lock every other read-modify-write uses.
+     */
+    boolean mergeCatalog(String rootOrigin, String json) {
+        synchronized (LOCK) {
+            SpaceList list = read();
+            if (!SpaceCatalog.merge(list, rootOrigin, json)) return false;
+            save(list);
+            return true;
+        }
+    }
+
+    /** The verified deployment roots this device may read a catalog from. */
+    List<String> catalogRoots() {
+        synchronized (LOCK) {
+            return read().deploymentRoots();
         }
     }
 

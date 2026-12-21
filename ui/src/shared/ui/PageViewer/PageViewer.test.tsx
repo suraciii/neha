@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Commands, PageView, User } from "@/shared/api";
+import type { Account, BoardView, Commands, Group, PageView, User } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { declValue, findFlatRules } from "@/test/cssAudit";
 import PageViewer from "./PageViewer";
@@ -53,8 +53,23 @@ function board(overrides: Partial<BoardView> = {}): BoardView {
   };
 }
 
+function group(overrides: Partial<Group> = {}): Group {
+  return {
+    id: "group1",
+    owner: "u1",
+    name: "Design",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+    status: "idle",
+    active_runs: [],
+    deleted_bots: [],
+    ...overrides,
+  } as unknown as Group;
+}
+
 interface Options {
   boards?: BoardView[];
+  groups?: Group[];
   soloLocal?: boolean;
   publicPagesEnabled?: boolean;
   docked?: boolean;
@@ -84,6 +99,7 @@ function setup(start: PageView, answer: Answer, options: Options = {}) {
         commands={commands}
         account={account}
         users={users}
+        groups={options.groups ?? [group()]}
         boards={options.boards ?? [board()]}
         soloLocal={options.soloLocal}
         publicPagesEnabled={options.publicPagesEnabled}
@@ -208,13 +224,15 @@ afterEach(() => {
 
 describe("PageViewer", () => {
   it("keeps a Group Page's access when Save changes nothing", async () => {
-    const groupPage = page({ access: { kind: "group" } });
+    const groupPage = page({ chat: "group1", access: { kind: "group" } });
     const h = setup(groupPage, (name) => (name === "page_sharing" ? groupPage : groupPage));
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
     await openShare(h.view);
-    // Group access has no radio of its own; Save must return it unchanged
-    // instead of narrowing the Page to its owner.
+    // Save returns Group access unchanged instead of narrowing the Page.
+    expect(
+      document.querySelector<HTMLInputElement>(".page-share input[value=group]")?.checked,
+    ).toBe(true);
     fireEvent.click(button(document, "Save"));
 
     await waitFor(() =>
@@ -224,6 +242,52 @@ describe("PageViewer", () => {
       }),
     );
     await waitFor(() => expect(sheet(".page-share")).toBeNull());
+  });
+
+  it("names a Group Page's Group and restores its sharing", async () => {
+    const ownerOnly = page({ chat: "group1", access: { kind: "owner_only" } });
+    const h = setup(ownerOnly, (name) => (name === "page_sharing" ? ownerOnly : ownerOnly));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+
+    await openShare(h.view);
+    const choice = document.querySelector<HTMLInputElement>(".page-share input[value=group]");
+    expect(choice?.checked).toBe(false);
+    expect(sheet(".page-share")?.textContent).toContain("Everyone in this Group");
+    expect(sheet(".page-share")?.textContent).toContain("Anyone who can read Design");
+    fireEvent.change(element<HTMLInputElement>(document, ".page-share input[value=group]"), {
+      target: { checked: true },
+    });
+    await waitFor(() => expect(button(document, "Save").disabled).toBe(false));
+    fireEvent.click(button(document, "Save"));
+    await waitFor(() =>
+      expect(h.commands.command).toHaveBeenCalledWith("page_sharing", {
+        page: "pg1",
+        access: { kind: "group" },
+      }),
+    );
+    await waitFor(() => expect(sheet(".page-share")).toBeNull());
+  });
+
+  it("narrows a Group Page's sharing away from its Group", async () => {
+    const shared = page({ chat: "group1", access: { kind: "group" } });
+    const visible = setup(shared, () => shared);
+    await waitFor(() =>
+      expect(element(visible.view.container, ".page-viewer__meta").textContent).toContain(
+        "Shared with Design",
+      ),
+    );
+    await openShare(visible.view);
+    fireEvent.change(element<HTMLInputElement>(document, ".page-share input[value=owner_only]"), {
+      target: { checked: true },
+    });
+    await waitFor(() => expect(button(document, "Save").disabled).toBe(false));
+    fireEvent.click(button(document, "Save"));
+    await waitFor(() =>
+      expect(visible.commands.command).toHaveBeenCalledWith("page_sharing", {
+        page: "pg1",
+        access: { kind: "owner_only" },
+      }),
+    );
   });
 
   it("names a Board Page's Board and switches its sharing away", async () => {

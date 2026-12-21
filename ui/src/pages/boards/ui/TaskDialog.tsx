@@ -1694,6 +1694,7 @@ export default function TaskDialog(props: TaskDialogProps) {
               commands={props.commands}
               account={props.account}
               users={props.users}
+              groups={props.groups}
               boards={boardsForPages()}
               soloLocal={props.soloLocal}
               publicPagesEnabled={props.publicPagesEnabled}
