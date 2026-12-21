@@ -34,163 +34,36 @@ fn timed_out_result(message: String) -> neha_computer::ActionResult {
     }
 }
 
-/// Returns the channel version the bound runtime sends its actions over,
-/// binding a lazy remote runtime first.
+/// Whether this action must eagerly bind a lazy remote channel before Vault
+/// use is audited.
 ///
-/// A process-local runtime has no channel, and neither does an SSH Computer:
-/// neither negotiates a version.
-pub(super) async fn runtime_channel_version(runtime: &RunRuntime) -> Result<Option<u32>, String> {
-    match runtime {
-        RunRuntime::Remote(remote) => remote.bind_channel_version().await.map(Some),
-        // An SSH Computer receives no Vault delivery, so it has no channel
-        // version to refuse.
-        RunRuntime::Managed(_) | RunRuntime::Ssh(_) => Ok(None),
-    }
-}
-
-/// Whether one screen command requires channel version 22 or newer.
-fn app_command_needs_v22(command: &ScreenCommand) -> bool {
-    matches!(
-        command,
-        ScreenCommand::AppObserve { .. }
-            | ScreenCommand::AppAct { .. }
-            | ScreenCommand::AppWindows { query: Some(_) }
-    )
-}
-
-/// Evaluates channel-version refusals for an action after binding its channel.
-///
-/// Enforces exact precedence:
-/// 1. Local app observation/action/filtered-windows (v22)
-/// 2. Blind Vault secret screen typing (v16)
-/// 3. Hosted browser tools (v23) or horizontal scroll (v21)
-/// 4. Vault file credentials delivery (`SECRET_FILES_VERSION`)
-fn action_channel_version_refusal(
-    action: &Action,
-    has_secret_screen: bool,
-    needs_vault_bind: bool,
-    secret_files: &[(String, SecretString)],
-    version: Option<u32>,
-) -> Option<String> {
-    let screen_command = match action {
-        Action::Screen { command } => Some(command),
-        _ => None,
-    };
-    if screen_command.is_some_and(app_command_needs_v22)
-        && let Some(reason) = version.and_then(neha::computer::app_observe_version_refusal)
-    {
-        return Some(reason);
-    }
-    if has_secret_screen
-        && let Some(reason) = version.and_then(neha::computer::secret_screen_version_refusal)
-    {
-        return Some(reason);
-    }
-    if let Some(command) = screen_command {
-        if command.is_browser() {
-            if let Some(reason) = version.and_then(neha::computer::browser_cdp_version_refusal) {
-                return Some(reason);
-            }
-        } else if command.has_horizontal_scroll()
-            && let Some(reason) =
-                version.and_then(neha::computer::horizontal_scroll_version_refusal)
-        {
-            return Some(reason);
-        }
-    }
-    if needs_vault_bind && let Some(reason) = vault_delivery_refusal(action, secret_files, version)
-    {
-        return Some(reason);
-    }
-    None
-}
-
-/// Returns whether this action must eagerly bind a lazy remote channel before
-/// Vault audit runs.
-///
-/// Preserves all four bind triggers:
-/// 1. `app_command_needs_v22`
-/// 2. `has_secret_screen`
-/// 3. `command.is_browser() || command.has_horizontal_scroll()`
-/// 4. `accepts_vault && has_vault_entries` (even when `secret_files` is empty,
+/// Preserves both bind triggers:
+/// 1. `secret_screen.is_some()` (a blind screen Vault fill records use
+///    outside `deliver_vault`)
+/// 2. `accepts_vault && has_vault_entries` (even when `secret_files` is empty,
 ///    so an offline lazy Computer fails visibly before `deliver_vault` records
 ///    `neha.vault.used`)
-fn action_needs_channel_version_bind(
-    action: &Action,
+fn action_needs_vault_bind(
     has_secret_screen: bool,
     accepts_vault: bool,
     has_vault_entries: bool,
 ) -> bool {
-    let screen_bind = matches!(
-        action,
-        Action::Screen { command }
-            if app_command_needs_v22(command)
-                || command.is_browser()
-                || command.has_horizontal_scroll()
-    );
-    screen_bind || has_secret_screen || (accepts_vault && has_vault_entries)
+    has_secret_screen || (accepts_vault && has_vault_entries)
 }
 
-/// Binds the action's runtime channel when any channel-version or Vault
-/// pre-audit gate applies, refusing incompatible or offline channels before
-/// Vault use is audited.
-async fn preflight_action_channel_version(
+/// Binds the action's runtime channel when a Vault use is about to be
+/// audited, refusing an offline lazy Computer before `neha.vault.used` is
+/// recorded.
+async fn preflight_vault_bind(
     runtime: &RunRuntime,
-    action: &Action,
     has_secret_screen: bool,
     accepts_vault: bool,
     has_vault_entries: bool,
-    secret_files: &[(String, SecretString)],
 ) -> Result<(), String> {
-    if !action_needs_channel_version_bind(
-        action,
-        has_secret_screen,
-        accepts_vault,
-        has_vault_entries,
-    ) {
+    if !action_needs_vault_bind(has_secret_screen, accepts_vault, has_vault_entries) {
         return Ok(());
     }
-    let version = runtime_channel_version(runtime).await?;
-    if let Some(reason) = action_channel_version_refusal(
-        action,
-        has_secret_screen,
-        accepts_vault && has_vault_entries,
-        secret_files,
-        version,
-    ) {
-        return Err(reason);
-    }
-    Ok(())
-}
-
-/// Returns why an Action may not run, when the Vault delivered file
-/// credentials the Computer's channel cannot receive.
-///
-/// A Computer speaking an older channel ignores
-/// `HostFrame::Action::secret_files`, so the action would run without the
-/// file its command reads. The refusal fails the action visibly before the
-/// Vault use is recorded, instead of letting a server-side strip warning be
-/// the only trace of the lost credential. Only an Action that consumes file
-/// credentials is refused: a File or screen action never carries them, so an
-/// older Computer still serves it. A process-local runtime, and a Computer
-/// whose bound runtime holds no channel, negotiate no version: their own
-/// execution path decides what they can receive.
-pub(super) fn vault_delivery_refusal(
-    action: &Action,
-    secret_files: &[(String, SecretString)],
-    version: Option<u32>,
-) -> Option<String> {
-    if !crate::remote::action_accepts_vault_delivery(action) || secret_files.is_empty() {
-        return None;
-    }
-    let version = version?;
-    if version >= neha_computer::channel::SECRET_FILES_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
-        neha_computer::channel::SECRET_FILES_VERSION
-    ))
+    runtime.bind().await
 }
 
 /// The name of the built-in read-only Office Skill.
@@ -466,8 +339,8 @@ impl RedactingRuntime<'_> {
             return neha_computer::ActionResult::failed("the Space is closed");
         }
         // Bind the Computer first: a granted worker-backed one may wake here,
-        // and the version that decides delivery is the one its bound channel
-        // negotiated, not one some other link reported before the wake.
+        // so the pre-audit Vault bind below names the runtime that will
+        // actually receive the action.
         let runtime = match self.runtime_for(target).await {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
@@ -493,16 +366,14 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = runtime.stale_reason() {
             return neha_computer::ActionResult::failed(reason);
         }
-        // Bind and validate the negotiated channel version whenever any
-        // version-gated surface or Vault delivery applies, strictly before
-        // Vault use is audited (`deliver_vault` / `audit_vault_use`).
-        if let Err(reason) = preflight_action_channel_version(
+        // Bind a lazy channel whenever a Vault use is about to be audited
+        // (`deliver_vault` / `audit_vault_use`), so an offline Computer fails
+        // visibly instead of recording a use that never reached it.
+        if let Err(reason) = preflight_vault_bind(
             &runtime,
-            &action,
             secret_screen.is_some(),
             accepts_vault,
             !selection.entries.is_empty(),
-            &selection.secret_files,
         )
         .await
         {
@@ -1294,122 +1165,18 @@ impl RedactingRuntime<'_> {
 
 #[cfg(test)]
 mod tests {
-    use neha::computer::{Action, AppAction, Pointer, ScreenCommand};
-    use neha::vault::SecretString;
-
-    use super::{action_channel_version_refusal, action_needs_channel_version_bind};
+    use super::action_needs_vault_bind;
 
     #[test]
-    fn channel_version_preflight_preserves_all_four_bind_triggers_and_precedence() {
-        let shell = Action::Shell {
-            command: "echo hi".to_owned(),
-        };
-        // Non-vault shell without screen secret does not trigger an eager bind.
-        assert!(!action_needs_channel_version_bind(
-            &shell, false, true, false
-        ));
-        // Trigger 4: accepts_vault && has_vault_entries binds even when secret_files is empty!
-        assert!(action_needs_channel_version_bind(&shell, false, true, true));
-
-        // Trigger 1: app_command_needs_v22
-        let filtered_windows = Action::Screen {
-            command: ScreenCommand::AppWindows {
-                query: Some("Safari".to_owned()),
-            },
-        };
-        assert!(action_needs_channel_version_bind(
-            &filtered_windows,
-            false,
-            false,
-            false
-        ));
-        let unfiltered_windows = Action::Screen {
-            command: ScreenCommand::AppWindows { query: None },
-        };
-        assert!(!action_needs_channel_version_bind(
-            &unfiltered_windows,
-            false,
-            false,
-            false
-        ));
-
-        // Trigger 2: secret_screen
-        assert!(action_needs_channel_version_bind(
-            &unfiltered_windows,
-            true,
-            false,
-            false
-        ));
-
-        // Trigger 3: browser and horizontal scroll
-        let hscroll = Action::Screen {
-            command: ScreenCommand::Pointer {
-                pointer: Pointer::Scroll {
-                    x: 10,
-                    y: 20,
-                    delta: 0,
-                    dx: 5,
-                },
-            },
-        };
-        assert!(action_needs_channel_version_bind(
-            &hscroll, false, false, false
-        ));
-        let browser = Action::Screen {
-            command: ScreenCommand::BrowserSnapshot { query: None },
-        };
-        assert!(action_needs_channel_version_bind(
-            &browser, false, false, false
-        ));
-
-        // Precedence: app v22 beats secret_screen v16 on an AppAct with secret_screen.
-        let app_act = Action::Screen {
-            command: ScreenCommand::AppAct {
-                app: None,
-                window: Some("w1".to_owned()),
-                action: AppAction::Activate,
-            },
-        };
-        assert_eq!(
-            action_channel_version_refusal(&app_act, true, false, &[], Some(15)),
-            neha::computer::app_observe_version_refusal(15)
-        );
-        // Secret screen v16 beats browser v23 when both fail on v15.
-        assert_eq!(
-            action_channel_version_refusal(&browser, true, false, &[], Some(15)),
-            neha::computer::secret_screen_version_refusal(15)
-        );
-        // Browser v23 refuses on v22 once v16 passes.
-        assert_eq!(
-            action_channel_version_refusal(&browser, true, false, &[], Some(22)),
-            neha::computer::browser_cdp_version_refusal(22)
-        );
-        // Horizontal scroll v21 refuses on v20.
-        assert_eq!(
-            action_channel_version_refusal(&hscroll, false, false, &[], Some(20)),
-            neha::computer::horizontal_scroll_version_refusal(20)
-        );
-        // Secret files version refuses on older channels when secret_files non-empty.
-        let files = vec![("token".to_owned(), SecretString::new("s".to_owned()))];
-        assert!(
-            action_channel_version_refusal(
-                &shell,
-                false,
-                true,
-                &files,
-                Some(neha_computer::channel::SECRET_FILES_VERSION - 1),
-            )
-            .is_some()
-        );
-        assert!(
-            action_channel_version_refusal(
-                &shell,
-                false,
-                true,
-                &files,
-                Some(neha_computer::channel::SECRET_FILES_VERSION),
-            )
-            .is_none()
-        );
+    fn vault_bind_triggers_cover_both_vault_audit_paths_and_nothing_else() {
+        // A non-vault shell without a Vault screen fill does not bind ahead.
+        assert!(!action_needs_vault_bind(false, true, false));
+        // A shell delivery with Vault entries binds even when secret_files is empty.
+        assert!(action_needs_vault_bind(false, true, true));
+        // A blind screen secret fill binds before its audit even without Vault
+        // entries on the shell delivery path.
+        assert!(action_needs_vault_bind(true, false, false));
+        // Neither trigger applies to an action with no Vault use to audit.
+        assert!(!action_needs_vault_bind(false, false, false));
     }
 }

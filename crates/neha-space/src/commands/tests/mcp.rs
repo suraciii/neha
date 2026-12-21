@@ -6534,9 +6534,7 @@ async fn computer_mcp_space_for(owner: Id, kind: &str) -> (TestSpace, Id, Id, Id
 async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLinks, ScreenDeclaration};
     use neha_bot::run::{ComputerMcpSource, McpCatalog};
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
 
     let (space, owner, computer, bot, chat, run) = computer_mcp_fixture("local").await;
     space.plane.state.write().unwrap().attended_runs.insert(run);
@@ -6549,7 +6547,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(vec![McpServerInfo {
@@ -6811,40 +6809,6 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         .unwrap()
         .kind = "local".to_owned();
 
-    // A daemon older than COMPUTER_MCP_VERSION is never sent an MCP frame.
-    let (old_frames, mut old_incoming) = tokio::sync::mpsc::channel(8);
-    let old_links = ComputerLinks::new();
-    let old_link = old_links.connect_with_version(
-        computer,
-        old_frames,
-        AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION - 1,
-        None,
-    );
-    old_link.set_mcp_servers(vec![McpServerInfo {
-        name: "fake-dev".to_owned(),
-        state: McpServerState::Idle,
-        tool_count: None,
-    }]);
-    let (old, _, _) = crate::commands::runs::discover_computer_mcp(
-        &space.plane.state,
-        Some(&old_links),
-        space.plane.store.as_ref(),
-        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
-        None,
-        bot,
-        owner,
-        Some(run),
-    )
-    .await;
-    assert!(old.is_empty());
-    assert!(
-        old_incoming.try_recv().is_err(),
-        "a version 22 daemon never receives McpList"
-    );
     // A server whose listing fails keeps the Computer's real failure detail
     // for the owner-visible prompt and logs it; the link snapshot records the
     // failed state.
@@ -6857,7 +6821,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     bad_link.set_mcp_servers(vec![McpServerInfo {
@@ -6911,8 +6875,8 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
 #[tokio::test]
 async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers() {
     use crate::commands::computers::{computer_mcp_snapshot, viewed_computer_for};
-    use crate::computer_link::{AccessCapabilities, ComputerLinks, ScreenDeclaration};
-    use neha_computer::channel::{COMPUTER_MCP_VERSION, McpServerInfo, McpServerState};
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
 
     let (space, owner, computer, _bot, _chat, _run) = computer_mcp_fixture("local").await;
     let view = space.plane.state.read().unwrap().computers[&computer].clone();
@@ -6940,7 +6904,7 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(vec![McpServerInfo {
@@ -6949,7 +6913,7 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
         tool_count: None,
     }]);
     let reported = computer_mcp_snapshot("local", computer, &space.plane.links)
-        .expect("a connected owner's v23 Computer reports a list");
+        .expect("a connected owner's Computer reports a list");
     assert_eq!(reported.len(), 1);
     let owner_view = viewed_computer_for(
         &view,
@@ -6978,20 +6942,6 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
     );
     // An SSH Computer never reports Computer MCP servers.
     assert!(computer_mcp_snapshot("ssh", computer, &space.plane.links).is_none());
-    // An older daemon has no reports field, so its list is unknown too.
-    let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
-    let old_links = ComputerLinks::new();
-    let _old = old_links.connect_with_version(
-        computer,
-        old_frames,
-        AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION - 1,
-        None,
-    );
-    assert!(computer_mcp_snapshot("local", computer, &old_links).is_none());
     // A call whose future is dropped before any answer records the failed
     // state instead of leaving the readout at its greeting placeholder.
     let dropped = tokio::time::timeout(
@@ -7009,9 +6959,7 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
 #[tokio::test]
 async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
     use crate::computer_link::{AccessCapabilities, ComputerLinks, ScreenDeclaration};
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, McpContentBlock, McpToolResult, WirePicture,
-    };
+    use neha_computer::channel::{McpContentBlock, McpToolResult, WirePicture};
 
     let (space, owner, computer, bot, chat, run) = computer_mcp_fixture("local").await;
     space.plane.state.write().unwrap().attended_runs.insert(run);
@@ -7024,7 +6972,7 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     assert!(
@@ -7152,28 +7100,6 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
         view.origin = neha::record::RunOrigin::User;
         state.attended_runs.insert(run);
     }
-    let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
-    let old_links = ComputerLinks::new();
-    let _old_link = old_links.connect_with_version(
-        computer,
-        old_frames,
-        AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION - 1,
-        None,
-    );
-    let reason = crate::commands::runs::computer_mcp_denial(
-        &space.plane.state,
-        owner,
-        run,
-        computer,
-        &old_links,
-    )
-    .expect("a version 22 channel is refused");
-    assert!(reason.contains("channel version"), "{reason}");
-
     let picture = neha_computer::picture::encode_picture(&[200_u8; 4 * 4 * 3], 4, 4).expect("JPEG");
     let wire = WirePicture {
         media_type: picture.media_type.to_owned(),
@@ -7239,7 +7165,6 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
 async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use neha_bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
-    use neha_computer::channel::COMPUTER_MCP_VERSION;
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
@@ -7262,7 +7187,7 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let server = neha::computer::computer_mcp_server_id(computer, "fake");
@@ -7363,26 +7288,6 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         neha_loop::Authorization::Refuse(reason) => assert!(reason.contains("owner"), "{reason}"),
         _ => panic!("a non-owner is refused"),
     }
-    // An older channel refuses with the upgrade reason.
-    let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
-    let _old_link = space.plane.links.connect_with_version(
-        computer,
-        old_frames,
-        AccessCapabilities::UNSUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION - 1,
-        None,
-    );
-    let mut old = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
-    old.mcp = catalog;
-    match old.approve(1, &call, Id::new(), &[], false).await.unwrap() {
-        neha_loop::Authorization::Refuse(reason) => {
-            assert!(reason.contains("channel version"), "{reason}")
-        }
-        _ => panic!("an old channel is refused"),
-    }
 }
 
 /// One owner's Local Computer with a connected Computer MCP channel and a
@@ -7405,7 +7310,6 @@ struct ComputerMcpApproval {
 async fn computer_mcp_approval_fixture() -> ComputerMcpApproval {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use neha_bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
-    use neha_computer::channel::COMPUTER_MCP_VERSION;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let computer = space.plane.state.read().unwrap().bots[&bot].computer;
@@ -7425,7 +7329,7 @@ async fn computer_mcp_approval_fixture() -> ComputerMcpApproval {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let server = neha::computer::computer_mcp_server_id(computer, "fake");
@@ -7968,9 +7872,7 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
 
 #[tokio::test]
 async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
-    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use neha::record::RuleEffect;
-    use neha_computer::channel::COMPUTER_MCP_VERSION;
     use neha_loop::Recorder as _;
     use neha_record::state::RuleView;
 
@@ -8109,43 +8011,12 @@ async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
         neha_loop::Authorization::Refuse(reason) => assert!(reason.contains("owner"), "{reason}"),
         _ => panic!("another User's resume is refused"),
     }
-    // The old channel replaces the link and refuses at resume too.
-    let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
-    let _old_link = fixture.space.plane.links.connect_with_version(
-        computer,
-        old_frames,
-        AccessCapabilities::UNSUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION - 1,
-        None,
-    );
-    let mut old = vault_recorder(
-        &fixture.space,
-        &model,
-        (owner, bot, chat, run),
-        vec![fixture.call.clone()],
-    );
-    old.mcp = fixture.catalog.clone();
-    match old
-        .authorized_action(resume_action, &fixture.call)
-        .await
-        .unwrap()
-    {
-        neha_loop::Authorization::Refuse(reason) => {
-            assert!(reason.contains("channel version"), "{reason}")
-        }
-        _ => panic!("an old channel resume is refused"),
-    }
 }
 
 #[tokio::test]
 async fn a_serverless_rule_is_recorded_but_does_not_cover_a_computer_mcp_tool() {
     use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
 
     let admin = account(true);
     let (space, owner, computer, bot, chat, run) = computer_mcp_space_for(admin.id, "local").await;
@@ -8158,7 +8029,7 @@ async fn a_serverless_rule_is_recorded_but_does_not_cover_a_computer_mcp_tool() 
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(vec![McpServerInfo {
@@ -10825,9 +10696,7 @@ async fn computer_mcp_auto_review_allows_a_tainted_local_call_after_calling_the_
 #[tokio::test]
 async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache() {
     use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let admin = account(true);
@@ -10841,7 +10710,7 @@ async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(vec![McpServerInfo {
@@ -10964,7 +10833,7 @@ async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache
 #[tokio::test]
 async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
-    use neha_computer::channel::{COMPUTER_MCP_VERSION, McpServerInfo, McpServerState};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
 
     let admin = account(true);
     let (space, owner, computer, bot, _chat, run) = computer_mcp_space_for(admin.id, "local").await;
@@ -10977,7 +10846,7 @@ async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(
@@ -11021,7 +10890,7 @@ async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
 async fn a_computer_mcp_discovery_error_is_scrubbed_bounded_and_cooled_down() {
     use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
     use neha::record::{Author, EventDraft, EventKind};
-    use neha_computer::channel::{COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState};
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const VALUE: &str = "sk-vault-discovery-value";
@@ -11124,7 +10993,7 @@ async fn a_computer_mcp_discovery_error_is_scrubbed_bounded_and_cooled_down() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     link.set_mcp_servers(vec![McpServerInfo {
@@ -11453,9 +11322,7 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
     use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
     use neha::record::{Author, EventDraft, EventKind, LocalExecutionPolicy};
     use neha_bot::run::{McpCatalog, OfferedTools, PendingComputerMcp, UnavailableMcp};
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
     use neha_loop::Recorder as _;
     use neha_loop::tools::LoadToolsCall;
 
@@ -11631,7 +11498,7 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     new_link.set_mcp_servers(vec![McpServerInfo {
@@ -11754,9 +11621,7 @@ async fn a_pending_computer_mcp_approval_starts_its_server_on_resume() {
     use neha_bot::run::{
         ComputerMcpSource, ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp,
     };
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
     use neha_loop::Recorder as _;
 
     let fixture = computer_mcp_approval_fixture().await;
@@ -11875,7 +11740,7 @@ async fn a_pending_computer_mcp_approval_starts_its_server_on_resume() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     new_link.set_mcp_servers(vec![McpServerInfo {
@@ -12115,9 +11980,7 @@ async fn a_resume_authorizes_the_exact_normalized_pending_server() {
     use neha_bot::run::{
         ComputerMcpSource, ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp,
     };
-    use neha_computer::channel::{
-        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
-    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
     use neha_loop::Recorder as _;
 
     let fixture = computer_mcp_approval_fixture().await;
@@ -12286,7 +12149,7 @@ async fn a_resume_authorizes_the_exact_normalized_pending_server() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     new_link.set_mcp_servers(servers);
@@ -12528,7 +12391,7 @@ async fn a_resume_recovers_a_long_server_name_by_its_hashed_prefix() {
 #[tokio::test]
 async fn a_reconnecting_channel_does_not_inherit_old_discovery_cooldown() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
-    use neha_computer::channel::{COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState};
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState};
 
     let mut fixture = computer_mcp_approval_fixture().await;
     let (owner, bot, run, computer) = (fixture.owner, fixture.bot, fixture.run, fixture.computer);
@@ -12552,7 +12415,7 @@ async fn a_reconnecting_channel_does_not_inherit_old_discovery_cooldown() {
                     None,
                     None,
                     ScreenDeclaration::default(),
-                    COMPUTER_MCP_VERSION,
+                    neha_computer::channel::CHANNEL_VERSION,
                     None,
                 );
                 new_link.set_mcp_servers(vec![server()]);

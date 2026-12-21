@@ -479,12 +479,6 @@ async fn read_reply(
     }
     let link =
         live_link(context, row.computer_id, "read its output").map_err(InspectError::Other)?;
-    if link.channel_version() < neha_computer::PROCESS_PEEK_VERSION {
-        return Err(InspectError::Other(ApiError::unavailable(format!(
-            "this Computer is too old to inspect a background terminal; update it to channel version {} and reconnect it",
-            neha_computer::PROCESS_PEEK_VERSION
-        ))));
-    }
     let id = context.links.next_id();
     let answer = link
         .request(
@@ -522,11 +516,6 @@ fn stop_row(context: &CommandContext<'_>, row: &BackgroundProcessRow) -> Result<
         return Ok(());
     }
     let link = live_link(context, row.computer_id, "stop it")?;
-    if link.channel_version() < neha_computer::PROCESS_BACKGROUND_VERSION {
-        return Err(ApiError::unavailable(
-            "this Computer is too old to stop a background process; update and reconnect it",
-        ));
-    }
     let sent = link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
         bot,
         owner_key: Some(row.owner_key.clone()),
@@ -550,11 +539,6 @@ fn live_link(
             "this Computer is disconnected; it cannot {verb} right now"
         )));
     };
-    if link.channel_version() < neha_computer::PROCESS_BACKGROUND_VERSION {
-        return Err(ApiError::unavailable(
-            "this Computer does not speak the background-process protocol; update and reconnect it",
-        ));
-    }
     Ok(link)
 }
 

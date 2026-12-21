@@ -31,7 +31,7 @@ mod request;
 mod resume;
 
 pub use calls::call_id;
-use calls::{StepCall, refuses_before_observation, screen_input};
+use calls::{StepCall, recorded_tool_offered, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
     KEPT_TOOL_RESULTS, chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system,
@@ -1459,14 +1459,15 @@ where
                 // can run asks, a File move included. An action the User
                 // already answered runs under its identifier without a second
                 // card, and the Space resolves the identity it recorded, but
-                // only while the run still offers its tool.
+                // only while the run still offers its tool (or the recorded
+                // retired name resumes under the current tool family).
                 let mut dispatched = Dispatched::default();
                 let mut refused = None;
                 if approved_here {
                     // The answer is a decision about this call; a tool the run
                     // no longer offers cannot run under it, and recording a
                     // refused call credits no first run.
-                    if tools.iter().any(|tool| tool.name == call.recorded.tool) {
+                    if recorded_tool_offered(&call.recorded.tool, &tools) {
                         match recorder.authorized_action(action, &call.recorded).await? {
                             Authorization::Allow(answered) => dispatched = answered,
                             Authorization::Refuse(reason) => refused = Some(reason),

@@ -73,15 +73,13 @@ pub(super) fn resumed_calls(
                 // A tool the run offers no longer cannot run, whatever the
                 // record of the reply says: the Space's decision now wins.
                 // A recorded legacy `load_mcp_tools` call still resumes under
-                // the renamed `load_tools` loader the run offers now.
-                None if !offered.iter().any(|tool| tool.name == recorded.tool)
-                    && !legacy_loader_offered(&recorded.tool, offered) =>
-                {
-                    Err(format!(
-                        "the tool {:?} is not offered to this run",
-                        recorded.tool
-                    ))
-                }
+                // the renamed `load_tools` loader the run offers now, and a
+                // recorded retired `app_*` call resumes while the run offers
+                // the current application-tool family.
+                None if !recorded_tool_offered(&recorded.tool, offered) => Err(format!(
+                    "the tool {:?} is not offered to this run",
+                    recorded.tool
+                )),
                 None => tools::parse(&recorded.tool, &recorded.arguments.to_string()),
             };
             StepCall { parsed, recorded }
@@ -89,6 +87,17 @@ pub(super) fn resumed_calls(
         .collect();
     distinct_ids(&calls)?;
     Ok(calls)
+}
+
+/// Whether a recorded tool is still offered, including the resume-only
+/// bridges for retired names.
+///
+/// Only a resumed or already-approved call gets the bridges; a fresh call
+/// still has to name an offered tool exactly (see [`step_calls`]).
+pub(super) fn recorded_tool_offered(tool: &str, offered: &[ToolSpec]) -> bool {
+    offered.iter().any(|offered| offered.name == tool)
+        || legacy_loader_offered(tool, offered)
+        || legacy_app_offered(tool, offered)
 }
 
 /// Whether a recorded legacy loader call still has the renamed loader offered.
@@ -100,6 +109,22 @@ fn legacy_loader_offered(tool: &str, offered: &[ToolSpec]) -> bool {
         && offered
             .iter()
             .any(|offered| tools::is_load_tools(&offered.name))
+}
+
+/// Whether a recorded retired application call still has the current
+/// application-tool family offered.
+///
+/// The seven pre-version-22 names (`app_windows`, `app_snapshot`, `app_click`,
+/// `app_type`, `app_type_secret`, `app_set_value`, `app_scroll`) are no longer
+/// offered, but a recorded call resumes while the run offers the current Local
+/// application tools (`app_windows`, `app_observe`, `app_act`). The retired
+/// `app_type_secret` parses as a Space call and the rest as Computer actions;
+/// both enter [`tools::parse`] here.
+fn legacy_app_offered(tool: &str, offered: &[ToolSpec]) -> bool {
+    tools::LEGACY_APP_NAMES.contains(&tool)
+        && offered
+            .iter()
+            .any(|offered| tools::APP_NAMES.contains(&offered.name.as_str()))
 }
 
 /// Two calls of one step must not answer under one identifier, or nobody
@@ -199,7 +224,7 @@ fn recorded_arguments(parsed: &Result<tools::Call, String>, raw: &str) -> Value 
 mod tests {
     use super::super::RecordedCall;
     use super::resumed_calls;
-    use crate::model::ToolSpec;
+    use crate::model::{ToolCall, ToolSpec};
     use crate::tools::{self, SpaceCall};
 
     fn loader(name: &str) -> ToolSpec {
@@ -211,13 +236,25 @@ mod tests {
     }
 
     fn recorded(tool: &str) -> RecordedCall {
+        recorded_with(tool, serde_json::json!({"tools": ["space_info"]}))
+    }
+
+    fn recorded_with(tool: &str, arguments: serde_json::Value) -> RecordedCall {
         RecordedCall {
             call: "call-0".to_owned(),
             tool: tool.to_owned(),
             server: None,
             tool_name: None,
-            arguments: serde_json::json!({"tools": ["space_info"]}),
+            arguments,
             refused: None,
+        }
+    }
+
+    fn fresh_call(tool: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "call-0".to_owned(),
+            name: tool.to_owned(),
+            arguments: arguments.to_string(),
         }
     }
 
@@ -255,5 +292,104 @@ mod tests {
         // Neither name resumes when the run offers no loader at all.
         let absent = resumed_calls(vec![recorded(tools::LOAD_TOOLS)], &[]).expect("a step parses");
         assert!(absent[0].parsed.is_err(), "no loader is offered");
+    }
+
+    #[test]
+    fn recorded_legacy_app_calls_resume_while_current_app_tools_are_offered() {
+        let offered = tools::app_specs();
+        for (tool, arguments) in [
+            ("app_windows", serde_json::json!({})),
+            ("app_snapshot", serde_json::json!({"window": "w1"})),
+            ("app_click", serde_json::json!({"target": "@snap-1:e1"})),
+            (
+                "app_type",
+                serde_json::json!({"target": "@snap-1:e1", "text": "hi"}),
+            ),
+            (
+                "app_set_value",
+                serde_json::json!({"target": "@snap-1:e1", "value": "v"}),
+            ),
+            (
+                "app_scroll",
+                serde_json::json!({"target": "@snap-1:e1", "direction": "down", "amount": 2}),
+            ),
+        ] {
+            let resumed = resumed_calls(vec![recorded_with(tool, arguments)], &offered)
+                .expect("a step parses");
+            assert!(
+                matches!(resumed[0].parsed, Ok(tools::Call::Computer(_))),
+                "{tool} resumes as its current Computer application action: {:?}",
+                resumed[0].parsed
+            );
+        }
+    }
+
+    #[test]
+    fn a_recorded_app_type_secret_resumes_while_current_app_tools_are_offered() {
+        let resumed = resumed_calls(
+            vec![recorded_with(
+                tools::APP_TYPE_SECRET,
+                serde_json::json!({"target": "@snap-1:e1", "entry": "login"}),
+            )],
+            &tools::app_specs(),
+        )
+        .expect("a step parses");
+        assert!(
+            matches!(
+                resumed[0].parsed,
+                Ok(tools::Call::Space(SpaceCall::AppTypeSecret { .. }))
+            ),
+            "the retired secret fill resumes as its Space call: {:?}",
+            resumed[0].parsed
+        );
+    }
+
+    #[test]
+    fn fresh_legacy_app_calls_are_still_refused_without_an_exact_offer() {
+        let offered = tools::app_specs();
+        for (tool, arguments) in [
+            ("app_snapshot", serde_json::json!({"window": "w1"})),
+            ("app_click", serde_json::json!({"target": "@snap-1:e1"})),
+            (
+                tools::APP_TYPE_SECRET,
+                serde_json::json!({"target": "@snap-1:e1", "entry": "login"}),
+            ),
+        ] {
+            let fresh = super::step_calls(0, &[fresh_call(tool, arguments)], &offered)
+                .expect("a step parses");
+            assert!(
+                fresh[0]
+                    .parsed
+                    .as_ref()
+                    .is_err_and(|error| error.contains("not offered to this run")),
+                "a fresh {tool} call is refused as not offered: {:?}",
+                fresh[0].parsed
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_legacy_app_calls_stay_refused_without_the_app_tool_family() {
+        let offered = tools::specs();
+        for (tool, arguments) in [
+            ("app_windows", serde_json::json!({})),
+            ("app_snapshot", serde_json::json!({"window": "w1"})),
+            ("app_click", serde_json::json!({"target": "@snap-1:e1"})),
+            (
+                "app_type_secret",
+                serde_json::json!({"target": "@snap-1:e1", "entry": "login"}),
+            ),
+        ] {
+            let resumed = resumed_calls(vec![recorded_with(tool, arguments)], &offered)
+                .expect("a step parses");
+            assert!(
+                resumed[0]
+                    .parsed
+                    .as_ref()
+                    .is_err_and(|error| error.contains("not offered to this run")),
+                "no app tool is offered, so {tool} stays refused: {:?}",
+                resumed[0].parsed
+            );
+        }
     }
 }

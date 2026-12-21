@@ -61,14 +61,10 @@ pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
 };
 pub use channel::{
-    APPEND_FILE_VERSION, BROWSER_CDP_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent,
-    DeviceFrame, HORIZONTAL_SCROLL_VERSION, HostFrame, LOCAL_NATIVE_VERSION,
-    MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-    MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION,
-    PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView,
-    ProcessSignal, SCREEN_CHANGED_WHILE_READY, SECRET_SCREEN_VERSION, SyncedProcessSession,
-    WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
-    screen_input_is_stale,
+    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
+    MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
+    PlatformOs, ProcessReadView, ProcessSignal, SCREEN_CHANGED_WHILE_READY, SyncedProcessSession,
+    WatchReason, WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     LocalRuntime, ProcessCall, ProcessChunk, ProcessInfo, ProcessListReply, ProcessManager,

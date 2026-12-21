@@ -269,9 +269,9 @@ pub fn is_app_tool(name: &str) -> bool {
 /// Whether an application tool only observes the desktop and changes nothing.
 ///
 /// `app_windows` and `app_observe` are the current reads; `app_snapshot` is
-/// the legacy read offered to a daemon older than `APP_OBSERVE_VERSION`.
-/// Approval classification uses this so a legacy snapshot keeps the read path
-/// while every other application action rides the machine's mutation policy.
+/// the retired read kept for historical record replay. Approval classification
+/// uses this so a legacy snapshot keeps the read path while every other
+/// application action rides the machine's mutation policy.
 #[must_use]
 pub fn is_app_read(name: &str) -> bool {
     matches!(name, APP_WINDOWS | APP_OBSERVE | "app_snapshot")

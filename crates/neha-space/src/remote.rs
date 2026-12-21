@@ -23,13 +23,6 @@ use crate::computer_link::{
 use neha_record::wait_window::WaitWindow;
 
 use crate::workers::{RunDemandGuard, WorkerRuntime};
-#[allow(unused_imports)]
-pub(crate) use neha::computer::{
-    append_file_version_refusal, browser_cdp_version_refusal, horizontal_scroll_version_refusal,
-    process_background_version_refusal, process_call_version_refusal, process_cwd_version_refusal,
-    process_peek_version_refusal, process_version_refusal, process_wait_for_exit_version_refusal,
-    secret_screen_version_refusal, write_working_dir_version_refusal,
-};
 
 /// How long past the tool timeout a real Computer may take to answer.
 ///
@@ -471,19 +464,14 @@ pub fn action_accepts_vault_delivery(action: &Action) -> bool {
     matches!(action, Action::Shell { .. } | Action::RunScript { .. })
 }
 
-/// The longest wait a pre-v17 Computer accepts on `HostFrame::ProcessRead`.
-pub(crate) const LEGACY_PROCESS_READ_WAIT_MS: u64 = 30_000;
-
 /// Returns whether a File delivery path names an unambiguously absolute path
 /// in the target Computer's path style.
 ///
-/// A pre-21 daemon cannot receive the Run's working directory on a File
-/// delivery, so only a path that resolves the same way without it may be sent
-/// to one. A Windows Computer treats a drive-letter path as absolute while a
-/// POSIX Computer treats `C:/out.txt` as a relative name, so the classification
+/// A Windows Computer treats a drive-letter path as absolute while a POSIX
+/// Computer treats `C:/out.txt` as a relative name, so the classification
 /// follows the Computer's declared style. Rooted but drive-less Windows paths
-/// and drive-relative paths stay in the relative class: refusing them on an old
-/// daemon is safer than letting them land in the Bot's folder.
+/// and drive-relative paths stay in the relative class, so a relative delivery
+/// resolves inside the Run's working directory as intended.
 #[must_use]
 pub(crate) fn is_absolute_delivery_path(path: &str, style: neha::folder::PathStyle) -> bool {
     match style {
@@ -794,9 +782,6 @@ impl RemoteRuntime {
 
     /// Returns the channel version the link this runtime sends over
     /// negotiated.
-    ///
-    /// A run checks it before delivering a Vault file credential: a Computer
-    /// speaking an older version cannot receive one.
     #[must_use]
     pub fn channel_version(&self) -> Option<u32> {
         self.link
@@ -804,16 +789,6 @@ impl RemoteRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|bound| bound.link.channel_version())
-    }
-
-    /// Binds the live channel when this runtime is lazy and returns the channel
-    /// version it negotiated.
-    ///
-    /// An action that delivers Vault credentials binds before auditing use so
-    /// an offline Computer or a channel that predates file credentials refuses
-    /// without recording a `neha.vault.used` event that never reached it.
-    pub async fn bind_channel_version(&self) -> Result<u32, String> {
-        self.ensure_link().await.map(|link| link.channel_version())
     }
 
     /// Returns the Run's working directory and whether it came from
@@ -839,10 +814,6 @@ impl RemoteRuntime {
     }
 
     /// Names the Bot's locked single-component folder inside its Workspace.
-    ///
-    /// A Space sends it only to a Computer that speaks
-    /// [`neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION`]; an older
-    /// daemon keeps using the Bot's identifier.
     #[must_use]
     pub fn with_bot_folder(mut self, bot_folder: Option<String>) -> Self {
         self.bot_folder = bot_folder;
@@ -872,27 +843,6 @@ impl RemoteRuntime {
     #[must_use]
     pub(crate) fn pinned_workspace(&self) -> Option<String> {
         self.workspace.clone()
-    }
-
-    /// Returns the Bot folder to put on a frame for a Computer at `version`.
-    fn framed_bot_folder(&self, version: u32) -> Option<String> {
-        (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
-            .then(|| self.bot_folder.clone())
-            .flatten()
-    }
-
-    /// Returns whether a frame to a Computer at `version` asks it to ensure
-    /// its shared folder.
-    fn framed_ensure_shared(&self, version: u32) -> bool {
-        version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION && self.ensure_shared
-    }
-
-    /// Returns the pinned working directory to put on a frame for a Computer
-    /// at `version`.
-    fn framed_workspace(&self, version: u32) -> Option<String> {
-        (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
-            .then(|| self.workspace.clone())
-            .flatten()
     }
 
     /// Sets the owner-granted write access this run carries.
@@ -1038,60 +988,9 @@ impl RemoteRuntime {
                         return ActionResult::failed(reason);
                     }
                 };
-                // A lazy bind learns the channel version only now. Refuse file
-                // credentials an older channel would silently drop instead of
-                // recording a Vault use that never reached the Computer.
-                if !secret_files.is_empty()
-                    && action_accepts_vault_delivery(&action)
-                    && link.channel_version() < neha_computer::channel::SECRET_FILES_VERSION
-                {
-                    zeroize_action_secret(&mut action);
-                    return ActionResult::failed(format!(
-                        "this Computer speaks channel version {}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
-                        link.channel_version(),
-                        neha_computer::channel::SECRET_FILES_VERSION
-                    ));
-                }
-                // Re-check after `ensure_link()` in case the Computer
-                // reconnected on an older channel between dispatch
-                // preparation and bind: never serialize plaintext secret
-                // bytes onto a `< v16` channel.
-                if matches!(
-                    &action,
-                    Action::Screen {
-                        command: ScreenCommand::TypeSecret { .. }
-                            | ScreenCommand::AppTypeSecret { .. }
-                    }
-                ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
-                {
-                    zeroize_action_secret(&mut action);
-                    return ActionResult::failed(reason);
-                }
-                if matches!(&action, Action::AppendFile { .. })
-                    && let Some(reason) = append_file_version_refusal(link.channel_version())
-                {
-                    return ActionResult::failed(reason);
-                }
-                // A daemon that predates Hosted browser tools or the horizontal
-                // scroll axis closes its channel on a command or field it
-                // cannot decode. Refuse before anything is serialized.
-                if let Action::Screen { command } = &action {
-                    if command.is_browser()
-                        && let Some(reason) = browser_cdp_version_refusal(link.channel_version())
-                    {
-                        zeroize_action_secret(&mut action);
-                        return ActionResult::failed(reason);
-                    }
-                    if command.has_horizontal_scroll()
-                        && let Some(reason) =
-                            horizontal_scroll_version_refusal(link.channel_version())
-                    {
-                        return ActionResult::failed(reason);
-                    }
-                }
-                // Take a one-shot grant only once the bind and the channel
-                // version check passed: a failed bind must not consume it, and
-                // a retry of the same action must not take it twice.
+                // Take a one-shot grant only once the bind passed: a failed
+                // bind must not consume it, and a retry of the same action must
+                // not take it twice.
                 if rebinds == 0 {
                     if let Ok(mut once) = self.once_grant.lock()
                         && let Some(folder) = once.take()
@@ -1116,9 +1015,9 @@ impl RemoteRuntime {
                         &env,
                         &secret_files,
                         screen_generation,
-                        self.framed_bot_folder(link.channel_version()),
-                        self.framed_ensure_shared(link.channel_version()),
-                        self.framed_workspace(link.channel_version()),
+                        self.bot_folder.clone(),
+                        self.ensure_shared,
+                        self.workspace.clone(),
                     ),
                 )
                 .await;
@@ -1269,20 +1168,11 @@ impl RemoteRuntime {
                 Ok(link) => link,
                 Err(message) => return ActionResult::failed(message),
             };
-            let version = link.channel_version();
-            // The gate belongs here, not only at the caller: a lazy runtime has
-            // no negotiated version until this bind, a replacement channel may
-            // speak another version, and a frame an older daemon does not know
-            // would drop the whole channel or silently ignore `cwd` /
-            // `wait_for_exit`.
-            if let Some(reason) = process_call_version_refusal(version, &call, owner_key) {
-                return ActionResult::failed(reason);
-            }
             let bot = self.bot.to_string();
             let run = run.to_string();
-            let bot_folder = self.framed_bot_folder(version);
-            let ensure_shared = self.framed_ensure_shared(version);
-            let workspace = self.framed_workspace(version);
+            let bot_folder = self.bot_folder.clone();
+            let ensure_shared = self.ensure_shared;
+            let workspace = self.workspace.clone();
             let (frame, timeout) = match call.clone() {
                 neha_computer::ProcessCall::Start {
                     command,
@@ -1356,13 +1246,8 @@ impl RemoteRuntime {
                     watch_idle_secs,
                     ..
                 } => {
-                    let max_wait_ms = if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION
-                    {
-                        LEGACY_PROCESS_READ_WAIT_MS
-                    } else {
-                        neha_computer::local::MAX_PROCESS_WAIT.as_millis() as u64
-                    };
-                    let wait_ms = wait_ms.min(max_wait_ms);
+                    let wait_ms =
+                        wait_ms.min(neha_computer::local::MAX_PROCESS_WAIT.as_millis() as u64);
                     let timeout = self
                         .timeout
                         .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
@@ -1522,8 +1407,8 @@ impl ComputerRuntime for RemoteRuntime {
                         self.working_dir.as_deref(),
                         self.working_dir_fallback,
                         &self.access,
-                        self.framed_bot_folder(link.channel_version()),
-                        self.framed_workspace(link.channel_version()),
+                        self.bot_folder.clone(),
+                        self.workspace.clone(),
                     ),
                 )
                 .await;
@@ -1604,14 +1489,6 @@ impl ComputerRuntime for RemoteRuntime {
                     self.working_dir.as_deref()
                 };
                 let working_dir_fallback = working_dir.is_some() && self.working_dir_fallback;
-                // Re-check the channel version inside the loop: a replacement
-                // channel may speak a version that would ignore the working
-                // directory the frame carries.
-                if working_dir.is_some()
-                    && let Some(reason) = write_working_dir_version_refusal(link.channel_version())
-                {
-                    return Err(ByteError::Failed(reason));
-                }
                 let answer = tokio::time::timeout(
                     self.timeout,
                     link.write_attempt(
@@ -1622,8 +1499,8 @@ impl ComputerRuntime for RemoteRuntime {
                         working_dir,
                         working_dir_fallback,
                         &self.access,
-                        self.framed_bot_folder(link.channel_version()),
-                        self.framed_workspace(link.channel_version()),
+                        self.bot_folder.clone(),
+                        self.workspace.clone(),
                     ),
                 )
                 .await;

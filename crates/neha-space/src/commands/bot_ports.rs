@@ -740,9 +740,6 @@ fn notify_stop_scope(
     let Some(link) = links.link(computer) else {
         return;
     };
-    if link.channel_version() < neha_computer::channel::PROCESS_BACKGROUND_VERSION {
-        return;
-    }
     link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
         bot: bot.to_owned(),
         owner_key: owner_key.map(ToOwned::to_owned),
@@ -904,9 +901,6 @@ fn mcp_list_links<'a>(
         let Some(link) = links.link(computer) else {
             return Err("the Computer went offline".to_owned());
         };
-        if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
-            return Err(reason);
-        }
         link.mcp_list_shared(server).await
     })
 }
@@ -924,9 +918,6 @@ fn mcp_call_links<'a>(
         let Some(link) = links.link(computer) else {
             return Err("the Computer went offline".to_owned());
         };
-        if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
-            return Err(reason);
-        }
         // A server's call_timeout_secs may be raised up to the maximum; the
         // Space waits for that window plus the transport grace so the
         // Computer's own timeout answer reaches the Run instead of being cut

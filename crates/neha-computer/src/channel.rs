@@ -1,10 +1,11 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. A Space accepts [`MIN_CHANNEL_VERSION`]
-//! through [`CHANNEL_VERSION`], and both ends refuse a frame larger than
-//! [`MAX_CHANNEL_FRAME_BYTES`]. A field that
-//! carries bytes holds them as base64 in the URL-safe alphabet without
-//! padding (RFC 4648 §5), so a frame stays plain JSON text.
+//! One frame is one JSON object. A Space accepts only the current channel
+//! version ([`CHANNEL_VERSION`], which [`MIN_CHANNEL_VERSION`] equals) and
+//! refuses every other version at handshake; both ends refuse a frame larger
+//! than [`MAX_CHANNEL_FRAME_BYTES`]. A field that carries bytes holds them as
+//! base64 in the URL-safe alphabet without padding (RFC 4648 §5), so a frame
+//! stays plain JSON text.
 //!
 //! The Space sends [`HostFrame`] and the Computer sends [`DeviceFrame`]. An
 //! action is a [`WireAction`], the wire spelling of [`Action`]; [`HostFrame`]
@@ -19,15 +20,9 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    APP_OBSERVE_VERSION, APPEND_FILE_VERSION, AccessFrame, AppControlDriver, BROWSER_CDP_VERSION,
-    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
-    CONTROL_INPUT_VERSION, ComputerMcpServerConfig, HORIZONTAL_SCROLL_VERSION,
-    LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState,
-    McpToolInfo, McpToolResult, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
-    PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView,
-    ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
-    SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-    WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
+    AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig, MIN_CHANNEL_VERSION,
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
+    ProcessSignal, ReadIsolationReport, SyncedProcessSession, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -131,27 +126,20 @@ pub enum HostFrame {
         action: WireAction,
         /// The Bot's locked single-component folder inside the Computer's
         /// Workspace; absent uses the Bot's identifier.
-        ///
-        /// A Space sends this field only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]. An older daemon keeps using the
-        /// Bot's identifier for this run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
         /// The Local Computer working directory this request belongs to.
         ///
         /// A Run pins the root it started in, so changing the owner's working
         /// directory applies to later Runs and leaves an in-flight Run on the
-        /// root it opened. A Space sends it only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
-        /// active working directory.
+        /// root it opened; absent names the Computer's active working
+        /// directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
         /// Whether this Local Computer also ensures the shared `shared/`
         /// folder exists, because more than one Bot uses the machine.
         ///
-        /// A Space sends it only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]. A single-Bot machine stays clean
-        /// and never receives it.
+        /// A single-Bot machine stays clean and never receives it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ensure_shared: bool,
         /// The directory this run works in; absent means the Bot's folder.
@@ -203,17 +191,12 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder the path uses.
         bot: String,
-        /// The Bot's locked single-component folder inside the Workspace.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        /// The Bot's locked single-component folder inside the Workspace;
+        /// absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
-        /// The Local Computer working directory this request belongs to.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
-        /// active working directory.
+        /// The Local Computer working directory this request belongs to;
+        /// absent names the Computer's active working directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
         /// The path to read.
@@ -237,17 +220,12 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder the path uses.
         bot: String,
-        /// The Bot's locked single-component folder inside the Workspace.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        /// The Bot's locked single-component folder inside the Workspace;
+        /// absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
-        /// The Local Computer working directory this request belongs to.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
-        /// active working directory.
+        /// The Local Computer working directory this request belongs to;
+        /// absent names the Computer's active working directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
         /// The path to write.
@@ -256,11 +234,8 @@ pub enum HostFrame {
         bytes: String,
         /// The directory this run works in; absent means the Bot's folder.
         ///
-        /// A Space sends this field only to a Computer that speaks
-        /// `WRITE_WORKING_DIR_VERSION`. An older Computer receives the
-        /// pre-version frame without it for an absolute path, and a relative
-        /// delivery that would resolve in another folder is refused before
-        /// serialization.
+        /// A relative delivery resolves inside this folder instead of the
+        /// Bot's own folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         /// Whether `working_dir` came from configuration, so a missing folder
@@ -287,17 +262,12 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder and access the session uses.
         bot: String,
-        /// The Bot's locked single-component folder inside the Workspace.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        /// The Bot's locked single-component folder inside the Workspace;
+        /// absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
-        /// The Local Computer working directory this request belongs to.
-        ///
-        /// Sent only to a Computer that speaks
-        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
-        /// active working directory.
+        /// The Local Computer working directory this request belongs to;
+        /// absent names the Computer's active working directory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
         /// Whether this Local Computer also ensures the shared `shared/`
@@ -570,8 +540,7 @@ pub enum HostFrame {
     /// The Space states the resolution its Computer setting names when the
     /// channel reconnects, before the control notices that follow. Only a
     /// Worker-backed Hosted Computer has Bot desktops to resize; a Local daemon
-    /// ignores the frame. A Space that speaks an older channel sends no such
-    /// frame.
+    /// ignores the frame.
     ScreenGeometry {
         /// The desktop resolution tier.
         geometry: ScreenGeometry,
@@ -618,8 +587,7 @@ pub enum HostFrame {
     ///
     /// Only the server's configured name crosses the channel: its command,
     /// arguments, working directory, and environment stay on the owner's
-    /// machine. A Space sends this frame only to a Computer that speaks
-    /// [`COMPUTER_MCP_VERSION`].
+    /// machine.
     McpList {
         /// The id the Space assigned this request.
         id: u64,
@@ -630,8 +598,7 @@ pub enum HostFrame {
     ///
     /// The call carries no environment, credential, or secret: a Computer
     /// MCP server runs with the machine's own state and the owner's explicit
-    /// local configuration, never with a Space Vault credential. A Space sends
-    /// this frame only to a Computer that speaks [`COMPUTER_MCP_VERSION`].
+    /// local configuration, never with a Space Vault credential.
     McpCall {
         /// The id the Space assigned this request.
         id: u64,
@@ -647,9 +614,7 @@ pub enum HostFrame {
     /// Reads the owner's Computer-local MCP server configuration.
     ///
     /// The owner reads it over the owner-only channel so Settings can edit it;
-    /// the Space never records it and no other viewer sees it. A Space sends
-    /// this frame only to a Computer that speaks
-    /// [`COMPUTER_MCP_CONFIG_VERSION`].
+    /// the Space never records it and no other viewer sees it.
     McpConfigGet {
         /// The id the Space assigned this request.
         id: u64,
@@ -661,8 +626,7 @@ pub enum HostFrame {
     /// a round trip keeps the working directory and timeout overrides an
     /// editing form does not change. The answer is
     /// [`DeviceFrame::McpConfig`]; a successful save is followed by
-    /// [`DeviceFrame::McpInventoryUpdated`]. A Space sends this frame only to
-    /// a Computer that speaks [`COMPUTER_MCP_CONFIG_VERSION`].
+    /// [`DeviceFrame::McpInventoryUpdated`].
     McpConfigSet {
         /// The id the Space assigned this request.
         id: u64,
@@ -675,8 +639,7 @@ pub enum HostFrame {
     /// only one safe single-component folder name directly inside the
     /// Computer's current Workspace and ignores a missing or non-empty folder
     /// instead of deleting anything else. The notice carries no id and asks
-    /// for no answer. A Space sends it only to a Computer that speaks
-    /// [`REMOVE_EMPTY_BOT_DIR_VERSION`].
+    /// for no answer.
     RemoveEmptyBotDir {
         /// The Bot's locked folder name inside the Workspace.
         workspace_dir: String,
@@ -932,9 +895,9 @@ pub enum DeviceFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         os: Option<PlatformOs>,
         /// What this granted machine lets a Bot read and refuses, when it
-        /// declares a read allowlist. An older daemon reads the whole machine
-        /// and reports none. Boxed so the greeting does not enlarge every
-        /// channel event that carries it.
+        /// declares a read allowlist. A Local daemon runs natively and reports
+        /// none. Boxed so the greeting does not enlarge every channel event
+        /// that carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         read_isolation: Option<Box<ReadIsolationReport>>,
         /// Desktop permissions observed at connection time.
@@ -1298,16 +1261,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        APP_OBSERVE_VERSION, APPEND_FILE_VERSION, AppControlDriver, BROWSER_CDP_VERSION,
-        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
-        CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HORIZONTAL_SCROLL_VERSION, HostFrame,
-        LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
-        PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
-        PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION,
-        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-        WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction,
-        WirePicture,
+        AppControlDriver, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
+        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
+        MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SyncedProcessSession,
+        WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1319,46 +1276,7 @@ mod tests {
     #[test]
     fn the_channel_is_pinned_to_version_twenty_seven_and_a_64_mib_frame() {
         assert_eq!(CHANNEL_VERSION, 27);
-        assert_eq!(APPEND_FILE_VERSION, 26);
-        assert_eq!(WORKSPACE_MANAGEMENT_VERSION, 25);
-        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 27);
-        assert_eq!(REMOVE_EMPTY_BOT_DIR_VERSION, 27);
-        assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(BROWSER_CDP_VERSION, 24);
-        assert_eq!(HORIZONTAL_SCROLL_VERSION, 24);
-        assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(APP_OBSERVE_VERSION, 22);
-        assert_eq!(PERMISSION_REQUEST_VERSION, 22);
-        assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
-        assert_eq!(SCREEN_GEOMETRY_VERSION, 21);
-        assert_eq!(CONTROL_INPUT_VERSION, 20);
-        assert_eq!(LOCAL_NATIVE_VERSION, 19);
-        assert_eq!(CANCEL_VERSION, 12);
-        assert_eq!(PROCESS_VERSION, 14);
-        assert_eq!(SECRET_SCREEN_VERSION, 16);
-        assert_eq!(PROCESS_CWD_WAIT_VERSION, 17);
-        assert_eq!(PROCESS_BACKGROUND_VERSION, 18);
-        assert_eq!(PROCESS_PEEK_VERSION, 18);
-        const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
-        const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
-        const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
-        const { assert!(PROCESS_CWD_WAIT_VERSION <= CHANNEL_VERSION) };
-        const { assert!(PROCESS_BACKGROUND_VERSION <= CHANNEL_VERSION) };
-        const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
-        const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
-        const { assert!(SCREEN_GEOMETRY_VERSION <= CHANNEL_VERSION) };
-        const { assert!(COMPUTER_MCP_VERSION <= CHANNEL_VERSION) };
-        const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
-        const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
-        const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
-        const { assert!(COMPUTER_MCP_CONFIG_VERSION <= CHANNEL_VERSION) };
-        const { assert!(REMOVE_EMPTY_BOT_DIR_VERSION <= CHANNEL_VERSION) };
-        const { assert!(APP_OBSERVE_VERSION <= CHANNEL_VERSION) };
-        const { assert!(PERMISSION_REQUEST_VERSION <= CHANNEL_VERSION) };
-        const { assert!(BROWSER_CDP_VERSION <= CHANNEL_VERSION) };
-        const { assert!(HORIZONTAL_SCROLL_VERSION <= CHANNEL_VERSION) };
-        const { assert!(WORKSPACE_MANAGEMENT_VERSION <= CHANNEL_VERSION) };
-        const { assert!(APPEND_FILE_VERSION <= CHANNEL_VERSION) };
+        assert_eq!(MIN_CHANNEL_VERSION, CHANNEL_VERSION);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -2787,8 +2705,8 @@ mod tests {
             serde_json::from_value::<SyncedProcessSession>(announced).unwrap(),
             synced(true)
         );
-        // An older Computer that never heard the flag still reads as "no
-        // buffered exit", so the Space falls back to its own reconciliation.
+        // A frame that omits the flag still reads as "no buffered exit", so
+        // the Space falls back to its own reconciliation.
         let silent = serde_json::to_value(synced(false)).unwrap();
         assert!(silent.get("has_pending_exit_event").is_none());
         assert_eq!(

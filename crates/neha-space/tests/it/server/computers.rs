@@ -2715,67 +2715,6 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
     running.shutdown().await;
 }
 
-/// A Computer that speaks an older supported channel version still receives
-/// process frames when that version already introduced them.
-///
-/// A channel bump must not drop an older daemon's process support: the Space
-/// accepts the rolling window through `CHANNEL_VERSION` and gates the process
-/// frames on [`neha_computer::PROCESS_VERSION`], not on the newest version.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_adjacent_version_computer_still_receives_process_frames() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (computer, machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(81)).await;
-    let mut device = raw_computer(&running, &machine).await;
-    send_hello(
-        &mut device,
-        neha_computer::CHANNEL_VERSION - 1,
-        &computer.to_string(),
-        true,
-    )
-    .await;
-    wait_online(&mut socket, computer).await;
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![
-        tool(
-            "process_start",
-            json!({"command": "npm run dev", "wait_ms": 0}),
-        ),
-        text("done"),
-    ])
-    .await;
-    command(&mut socket, Id::new(), provider_add(base)).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
-    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
-    allow_first_use(&mut socket, chat).await;
-    let id = match next_host_frame(&mut device).await {
-        HostFrame::ProcessStart { id, command, .. } => {
-            assert_eq!(command, "npm run dev");
-            id
-        }
-        other => panic!("a v14 Computer receives a process start, got {other:?}"),
-    };
-    reply_process(
-        &mut device,
-        id,
-        &process_reply("process-1", 0, 5, "ready", false),
-    )
-    .await;
-    let shown = wait_run(&mut socket, run).await;
-    assert_eq!(shown["status"], "succeeded", "{shown}");
-    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
-    assert!(
-        !requests.contains("channel version"),
-        "the adjacent version is served rather than refused: {requests}"
-    );
-
-    device.close(None).await.unwrap();
-    provider_task.abort();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
 /// A second connection replaces the first, and the Space drops everything the
 /// first connection's generation left counted as active work.
 #[tokio::test(flavor = "multi_thread")]
@@ -3014,13 +2953,10 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     socket.close(None).await.unwrap();
 }
 
-/// A Computer speaking channel v17 (`PROCESS_BACKGROUND_VERSION - 1`) is
-/// refused by the connection window before it can claim the Computer.
-///
-/// Version 18 is the oldest channel this Space accepts and it still serves the
-/// existing Run-bound process frames.
+/// A Computer speaking an older channel version is refused by the connection
+/// window before it can claim the Computer.
 #[tokio::test(flavor = "multi_thread")]
-async fn channel_v17_computer_is_refused_by_the_connection_window() {
+async fn an_older_channel_version_is_refused_by_the_connection_window() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -3028,7 +2964,7 @@ async fn channel_v17_computer_is_refused_by_the_connection_window() {
     let mut device = raw_computer(&running, &machine).await;
     let hello = json!({
         "type": "hello",
-        "version": neha_computer::channel::PROCESS_BACKGROUND_VERSION - 1,
+        "version": neha_computer::channel::CHANNEL_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,
@@ -3037,15 +2973,15 @@ async fn channel_v17_computer_is_refused_by_the_connection_window() {
         .send(Message::Text(hello.to_string().into()))
         .await
         .unwrap();
-    // The accepted window is the current channel version and the one before
-    // it. A daemon older than both is refused before it can claim the
-    // Computer, so it never receives an action it cannot serve.
+    // Only the current channel version is accepted. An older daemon is
+    // refused before it can claim the Computer, so it never receives an
+    // action it cannot serve.
     let next = tokio::time::timeout(Duration::from_secs(2), device.next())
         .await
         .expect("the Space closes a refused channel");
     assert!(
         !matches!(next, Some(Ok(Message::Text(_)))),
-        "a v17 daemon receives no frame: {next:?}"
+        "an older daemon receives no frame: {next:?}"
     );
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert!(

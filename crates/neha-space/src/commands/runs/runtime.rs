@@ -51,7 +51,6 @@ pub(crate) use self::mcp::{computer_mcp_action_result, computer_mcp_denial};
 pub(crate) use self::process::pause_process_dispatch_for_test;
 pub(crate) use self::redaction::VaultReasoningRedactor;
 
-use self::action::{runtime_channel_version, vault_delivery_refusal};
 #[cfg(test)]
 use self::mcp::computer_mcp_failure;
 #[cfg(test)]

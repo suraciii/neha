@@ -580,9 +580,7 @@ pub enum ScreenCommand {
     /// Lists targetable application windows on the Local Computer.
     ///
     /// A query narrows the inventory to applications and windows whose app
-    /// name, bundle id, pid, window id, or title contains it. An older daemon
-    /// ignores the field, so the Space sends a query only to a Computer that
-    /// speaks [`APP_OBSERVE_VERSION`].
+    /// name, bundle id, pid, window id, or title contains it.
     AppWindows {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query: Option<String>,
@@ -1489,263 +1487,44 @@ pub struct ProcessInfo {
 
 /// The protocol version both ends speak.
 ///
-/// Version 6 is the first version with screen actions. Version 7 is the first
-/// with a viewer's control of a screen: the Space tells the Computer which
-/// session holds the keyboard and mouse, and forwards that session's input.
-/// Version 8 adds the screen's held lease: a screen inside its reconnect grace
-/// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
-/// screen's control generation: the Space states it with every control notice,
-/// and a screen-input action carries the decision it was chosen from so the
-/// Computer refuses one the screen moved past. Version 10 declares the target
-/// Computer's path style and whether it serves a named working directory.
-/// Version 11 declares screen capability and platform permission observations.
-/// Version 12 adds `HostFrame::Cancel` so the Space can end a queued or
-/// running action or file transfer when a caller stops waiting instead of
-/// blocking later requests. Version 13 adds `HostFrame::Action::secret_files`
-/// so a multi-line credential travels to the action's sandbox as a private
-/// file: the Computer writes each pair to a `0600` file and sets its variable
-/// to that path. A Space accepts version 13 and version 12 during a rolling
-/// upgrade, sends no `Cancel` frame to a version 11 Computer, and sends no
-/// secret file to one either. Version 14 adds the managed process and PTY
-/// session frames: the Space starts one, reads its output by cursor, writes its
-/// input, stops it, lists the sessions of a Run, and ends a whole Run's
-/// sessions. A Space accepts version 14 and version 13 during a rolling
-/// upgrade and never sends a process frame to a version 13 Computer.
-/// Version 16 adds `ScreenCommand::TypeSecret` and
-/// `ScreenCommand::AppTypeSecret` so a Space can blindly type a sealed Vault
-/// value into a Hosted screen or Local application control without returning
-/// its text or length.
-/// Version 17 adds optional `cwd` on `HostFrame::ProcessStart` and
-/// `wait_for_exit` (plus waits up to five minutes) on `HostFrame::ProcessRead`,
-/// and retires `AccessFrame::cli_bridges`. A Space accepts version 17 and
-/// version 16 during a rolling upgrade and refuses `cwd` or `wait_for_exit` on
-/// a version 16 Computer instead of silently dropping them. Version 18 adds
+/// The Space accepts only this version: a Computer on any other version is
+/// refused during the handshake with an upgrade message, so every frame on a
+/// live channel is understood by both ends. Version 27 adds the owner-editable
+/// Computer MCP configuration (`HostFrame::McpConfigGet` and
+/// `HostFrame::McpConfigSet`, answered by `DeviceFrame::McpConfig`, with
+/// `DeviceFrame::McpInventoryUpdated` pushing the refreshed inventory after a
+/// hot reload) and pre-reserves `HostFrame::RemoveEmptyBotDir`, a one-way notice
+/// that removes one empty Bot folder under the Computer's Workspace without
+/// recursion.
+///
+/// Earlier pre-release versions, in order: 6 screen actions; 7 viewer control;
+/// 8 the held screen lease; 9 the screen control generation; 10 the target
+/// Computer's path style and named working directory; 11 screen capability and
+/// platform permission observations; 12 `HostFrame::Cancel`; 13
+/// `HostFrame::Action::secret_files`; 14 managed process and PTY sessions; 16
+/// `ScreenCommand::TypeSecret` and `ScreenCommand::AppTypeSecret`; 17 optional
+/// `cwd` and `wait_for_exit` and retirement of `AccessFrame::cli_bridges`; 18
 /// persistent background sessions, the rendered terminal screen, the one-shot
-/// silence watch, and the reconnect synchronization frames. A Space accepts
-/// version 18 and version 17 during a rolling upgrade; it refuses a background
-/// start, a screen read, or a watch on a version 17 Computer instead of
-/// silently dropping the request, and drops a `HostFrame::ProcessStopScope` it
-/// cannot send instead of closing the channel. Version 18 also carries
-/// `HostFrame::ProcessPeek`, the cursor-free read a person watching a terminal
-/// uses; a Space sends it only to a version 18 Computer and refuses the client
-/// inspect command on a version 17 one.
-/// Version 19 makes a Local Computer's native execution explicit: a Local
-/// daemon reports `sandbox: false` and `read_isolation: None`, accepts a run
-/// directory, and ignores the access fields for its file decisions, while a
-/// Hosted worker keeps reporting its container as the sandbox. The access
-/// fields stay on the wire so the pre-19 fence path remains decodable.
-///
-/// Version 20 adds unified control input: `ControlEvent::Text` for a text
-/// submission, an optional horizontal axis on `ControlEvent::Wheel`, the
-/// text and horizontal-wheel capability bits and platform name on
-/// `DeviceFrame::Hello`, and `DeviceFrame::ControlRejected` for one event the
-/// screen cannot take without ending its session. A Space sends no text event
-/// or horizontal wheel to a Computer that does not declare the new
-/// capabilities.
-///
-/// Version 21 adds the Run's working directory to `HostFrame::Write` so a
-/// relative File delivery resolves inside that folder instead of the Bot's own
-/// folder, and carries the configured-folder fallback marker with it. It also
-/// adds the Hosted Computer screen size: the one-way
-/// `HostFrame::ScreenGeometry` restatement and the acknowledged
-/// `HostFrame::SetScreenGeometry` request, answered by
-/// `DeviceFrame::ScreenGeometryApplied`. A Space accepted versions 18 through
-/// 21 while version 21 was current. It sends no geometry frame to a version 20
-/// Computer, refuses a resolution change while a version 20 Computer is
-/// connected or offline, and refuses a version 20 Worker whose Computer has a
-/// non-standard recorded size. It sends neither Write field to a version 20 or
-/// older Computer: a relative write that needs the working folder is refused
-/// with an upgrade message before serialization instead of landing in the
-/// Bot's folder.
-///
-/// Version 22 adds the resident Local application-control surface: the
-/// `app_observe` and `app_act` screen commands, `AppWindows`'s optional query,
-/// and the greeting's [`AppControlDriver`]. A Space refuses the new commands
-/// and queries on an older Computer and falls back to the legacy inventory.
-///
-/// Version 23 adds Computer-local MCP: `HostFrame::McpList` and
-/// `HostFrame::McpCall` list and call the MCP servers the machine's owner
-/// configured in `<computer_home>/mcp.json`, answered by
-/// `DeviceFrame::McpTools` and `DeviceFrame::McpResult`, and
-/// `DeviceFrame::Hello` reports the configured server names with a bounded
-/// status. A Space sends no MCP frame to a version 22 or older Computer: that
-/// daemon would close the channel on the unknown frame, so the request is
-/// refused with an upgrade message instead. Version 23 is also
-/// [`COMPUTER_MCP_VERSION`].
-///
-/// Version 24 adds the Hosted browser semantic tools (`browser_navigate`,
-/// `browser_snapshot`, `browser_act`) over the visible Worker browser's
-/// loopback CDP port, and the horizontal axis on a screen pointer scroll. A
-/// Space sends no browser command or horizontal scroll to a version 23 or
-/// older Computer: an older daemon would reject the unknown command and drop
-/// the channel, and an older pointer scroll would ignore the horizontal axis.
-/// Version 25 adds the Computer's working directory to the channel: a Bot's
-/// locked single-component folder (`bot_folder`) on `HostFrame::Action`,
-/// `HostFrame::Read`, `HostFrame::Write`, and `HostFrame::ProcessStart`, the
-/// acknowledged `HostFrame::SetWorkspace` request answered by
-/// `DeviceFrame::WorkspaceUpdated`, and the multi-Bot `shared/` request
-/// (`ensure_shared`) on `HostFrame::Action` and `HostFrame::ProcessStart`. A
-/// Space sends no `bot_folder` or `ensure_shared` field to a version 24 or
-/// older Computer, which would fall back to `<bot-id>` and never see a v25
-/// frame field it does not know; it refuses a workspace change while a
-/// version 24 or older Computer is paired or offline. A v24 daemon already
-/// ignores the optional fields, so the frames stay forward-compatible, but
-/// the Space still omits them for a peer that cannot honor them.
-///
-/// Version 26 adds `WireAction::AppendFile` so `write_file(..., append: true)`
-/// appends atomically without overwriting existing bytes. A Space refuses
-/// `AppendFile` on a version 25 or older Computer instead of sending an
-/// unknown variant that would close the channel.
-///
-/// Version 27 adds the owner-editable Computer MCP configuration:
-/// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` read and replace the
-/// owner's local server table, answered by `DeviceFrame::McpConfig`, and
-/// `DeviceFrame::McpInventoryUpdated` pushes the refreshed inventory (names,
-/// state, and tool counts only) after the daemon hot-reloads it. The same
-/// version pre-reserves `HostFrame::RemoveEmptyBotDir`, a one-way notice that
-/// removes one empty Bot folder under the Computer's Workspace without
-/// recursion. A Space sends none of these frames to a version 26 or older
-/// Computer: that daemon closes its whole channel on an unknown frame, so the
-/// request is refused with an upgrade message instead. A Space accepts
-/// versions 18 through 27 during a rolling upgrade.
+/// silence watch, and `HostFrame::ProcessPeek`; 19 explicit native Local
+/// execution (`sandbox: false` and `read_isolation: None`); 20 unified control
+/// input (`ControlEvent::Text`, the horizontal wheel axis, the greeting
+/// capability bits, and `DeviceFrame::ControlRejected`); 21 the Run's working
+/// directory on `HostFrame::Write` and the Hosted screen size frames; 22 the
+/// resident Local application-control surface (`app_observe`/`app_act`,
+/// `AppWindows`'s query, and [`AppControlDriver`]); 23 Computer-local MCP
+/// (`HostFrame::McpList`/`McpCall` and `DeviceFrame::McpTools`/`McpResult`);
+/// 24 the Hosted browser semantic tools and the horizontal screen scroll axis;
+/// 25 working-directory management (`bot_folder`, `SetWorkspace`/
+/// `WorkspaceUpdated`, and `ensure_shared`); 26 `WireAction::AppendFile`.
 pub const CHANNEL_VERSION: u32 = 27;
-
-/// The channel version that first carries `WireAction::AppendFile`.
-///
-/// A Space sends none to a Computer that speaks an older version: that daemon
-/// would close its channel on the unknown action variant.
-pub const APPEND_FILE_VERSION: u32 = 26;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
-/// A version 17 daemon is refused before it can claim the Computer, so it never
-/// receives an action it cannot serve.
-pub const MIN_CHANNEL_VERSION: u32 = 18;
+/// Only [`CHANNEL_VERSION`] is accepted: a Computer on any older version is
+/// refused before it can claim the Computer, so it never receives a frame it
+/// cannot decode.
+pub const MIN_CHANNEL_VERSION: u32 = CHANNEL_VERSION;
 
-/// The channel version that first carries the Run's working directory on
-/// `HostFrame::Write`.
-///
-/// A File delivery is a write rather than an action: an older daemon ignores
-/// the new fields and resolves a relative path in the Bot's folder, which is a
-/// different file when the Run works in a configured folder. A Space refuses
-/// that relative write on an older daemon, and omits the fields when the path
-/// is absolute or no working directory applies.
-pub const WRITE_WORKING_DIR_VERSION: u32 = 21;
-
-/// The channel version that first carries `HostFrame::Cancel`.
-///
-/// Cancel was introduced in channel version 12, so a version 12 Computer must
-/// still receive it: a Space's frame gate uses this number, not
-/// [`CHANNEL_VERSION`], so the next bump does not start dropping a
-/// cancellation the peer already understands.
-pub const CANCEL_VERSION: u32 = 12;
-
-/// The channel version that first carries `HostFrame::Action::secret_files`.
-///
-/// A Space sends none to a Computer that speaks an older version. This stays
-/// its own number so the next bump does not start stripping a credential from
-/// a Computer that already understands it.
-pub const SECRET_FILES_VERSION: u32 = 13;
-
-/// The channel version that first carries the managed process session frames.
-///
-/// A Space sends no `Process*` frame to a Computer that speaks an older
-/// version: that daemon would refuse the unknown frame and drop the whole
-/// channel. This stays its own number so the next bump does not start dropping
-/// a process frame a Computer already understands.
-pub const PROCESS_VERSION: u32 = 14;
-
-/// The channel version that first carries `ScreenCommand::TypeSecret` and
-/// `ScreenCommand::AppTypeSecret`.
-///
-/// A Space sends neither to a Computer that speaks an older version: that
-/// daemon would reject the unknown screen command variant.
-pub const SECRET_SCREEN_VERSION: u32 = 16;
-
-/// The channel version that first carries `HostFrame::ProcessStart::cwd` and
-/// `HostFrame::ProcessRead::wait_for_exit` (and long reads up to five minutes).
-///
-/// A Space refuses those options on an older Computer so a session never runs
-/// silently in the wrong directory or ignores `wait_for_exit`.
-pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
-
-/// The channel version that first carries persistent background sessions.
-///
-/// A background start, a rendered screen read, a one-shot watch, a reconnect
-/// synchronization frame, and the ownership fields on the process frames all
-/// arrive with this version. A Space refuses those options on an older
-/// Computer instead of silently dropping the request, and never sends a
-/// `HostFrame::ProcessStopScope` to one: an older daemon would reject the
-/// unknown frame and drop the whole channel.
-pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
-
-/// The channel version that first carries `HostFrame::ProcessPeek`.
-///
-/// A person inspecting a terminal must not move the Bot's shared read cursor,
-/// so the peek has its own frame. It arrived with the background channel, so
-/// the same version 17 Computer that refuses a background read also refuses
-/// this one.
-pub const PROCESS_PEEK_VERSION: u32 = 18;
-
-/// The channel version that first carries unified control input.
-///
-/// Text submissions, the horizontal wheel axis, the matching greeting
-/// capability bits, and `DeviceFrame::ControlRejected` arrive together in
-/// version 20. A Space sends none of them to a Computer that speaks an older
-/// version: an old daemon would refuse the unknown event or field and drop the
-/// channel. This stays its own number so the next bump does not start dropping
-/// input a Computer already understands.
-pub const CONTROL_INPUT_VERSION: u32 = 20;
-
-/// The channel version that first carries the Hosted screen size frames.
-///
-/// A Space sends no geometry frame to a Computer that speaks an older version:
-/// an old daemon would refuse the unknown frame and drop the whole channel.
-/// This stays its own number so the next bump does not start dropping
-/// resolution changes a Computer already understands.
-pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
-
-/// The channel version that first carries `ScreenCommand::AppObserve`,
-/// `ScreenCommand::AppAct`, and `ScreenCommand::AppWindows`'s query.
-///
-/// A Space never sends those commands to a Computer that speaks an older
-/// version: that daemon would reject the unknown variant or ignore the query
-/// and answer with a different observation. The new tools are refused before
-/// approval and again after the channel binds.
-pub const APP_OBSERVE_VERSION: u32 = 22;
-
-/// The channel version that added Local permission guidance frames.
-///
-/// Older daemons close the channel on an unknown `HostFrame`, so the Space
-/// refuses the request before sending it to a daemon below this version.
-pub const PERMISSION_REQUEST_VERSION: u32 = 22;
-
-/// The channel version that first carries Computer-local MCP frames.
-///
-/// A Computer's owner configures MCP servers on that machine and the Space
-/// lists their tools and calls them over the outbound channel. A Space sends
-/// no `HostFrame::Mcp*` frame to a Computer that speaks an older version: that
-/// daemon would reject the unknown frame and close the channel, so requests
-/// fail with an upgrade message instead. A Computer MCP server never receives
-/// a Space Vault credential; the frames therefore carry no credential, env, or
-/// secret field at all.
-pub const COMPUTER_MCP_VERSION: u32 = 23;
-/// The channel version that first carries the owner-editable Computer MCP
-/// configuration.
-///
-/// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` arrive in version
-/// 27, answered by `DeviceFrame::McpConfig`, and a successful save pushes
-/// `DeviceFrame::McpInventoryUpdated`. An older daemon would reject the
-/// unknown frames and close the channel, so the Space refuses the request with
-/// an upgrade message instead.
-pub const COMPUTER_MCP_CONFIG_VERSION: u32 = 27;
-/// The channel version that first carries `HostFrame::RemoveEmptyBotDir`.
-///
-/// The notice asks a Computer to remove one empty Bot folder with a
-/// non-recursive `remove_dir` after the daemon's path fence accepts the folder
-/// name. An older daemon closes the channel on an unknown frame, so a Space
-/// sends it only to a Computer that speaks this version or newer.
-pub const REMOVE_EMPTY_BOT_DIR_VERSION: u32 = 27;
 /// The most Computer MCP servers one machine may configure.
 pub const COMPUTER_MCP_MAX_SERVERS: usize = 32;
 /// The longest configured Computer MCP server name a machine can store.
@@ -1779,156 +1558,6 @@ pub const COMPUTER_MCP_STARTUP_BUDGET: Duration =
 /// misses this short budget stays a pending group the Model can load on
 /// demand, and warms in the background for later Runs.
 pub const COMPUTER_MCP_DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
-/// The channel version that first carries a Local Computer's native execution.
-///
-/// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
-/// None`, accepts a run directory, and stops fencing its file tools, while a
-/// Hosted worker keeps reporting its container as the sandbox. This is kept
-/// separate from [`CHANNEL_VERSION`]: the Space still asks a version 19 Local
-/// daemon for full access on execution frames and keeps the old fence on its
-/// file frames.
-pub const LOCAL_NATIVE_VERSION: u32 = 19;
-
-/// The channel version that first carries the Hosted browser semantic tools.
-///
-/// A daemon that predates `ScreenCommand::BrowserNavigate`,
-/// `BrowserSnapshot`, and `BrowserAct` would reject the unknown variant and
-/// drop the whole channel, so a Space refuses those commands before sending
-/// them to an older Computer. This stays its own number so a later bump does
-/// not start sending browser commands to a Computer that cannot serve them.
-pub const BROWSER_CDP_VERSION: u32 = 24;
-
-/// The channel version that first carries the horizontal screen scroll axis.
-///
-/// An older daemon ignores the `dx` field on `Pointer::Scroll`, so a Space
-/// refuses a horizontal scroll to it instead of silently turning nothing.
-pub const HORIZONTAL_SCROLL_VERSION: u32 = 24;
-
-/// The channel version that first carries a Computer's working-directory
-/// management.
-///
-/// A Space sends `HostFrame::SetWorkspace` only to a Computer that speaks this
-/// version or newer: an older daemon would reject the unknown frame and drop
-/// the channel, so the change is refused with an upgrade message instead. The
-/// same version carries the `bot_folder` field on the action, read, write, and
-/// process-start frames and the multi-Bot `shared/` request.
-pub const WORKSPACE_MANAGEMENT_VERSION: u32 = 25;
-
-/// Returns why a Computer of one channel version cannot run a process session.
-///
-/// A daemon that predates the process frames would drop the whole channel on
-/// one it does not know, so the Space refuses the call before sending it.
-#[must_use]
-pub fn process_version_refusal(version: u32) -> Option<String> {
-    if version >= PROCESS_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {PROCESS_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve `process_start`
-/// with an explicit `cwd`.
-#[must_use]
-pub fn process_cwd_version_refusal(version: u32) -> Option<String> {
-    if version >= PROCESS_CWD_WAIT_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support process_start with cwd; update the Computer to channel version {PROCESS_CWD_WAIT_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve `process_read`
-/// with `wait_for_exit`.
-#[must_use]
-pub fn process_wait_for_exit_version_refusal(version: u32) -> Option<String> {
-    if version >= PROCESS_CWD_WAIT_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support process_read with wait_for_exit; update the Computer to channel version {PROCESS_CWD_WAIT_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve one managed
-/// process call.
-///
-/// A daemon older than [`PROCESS_VERSION`] would drop the whole channel on any
-/// process frame, and a daemon older than [`PROCESS_CWD_WAIT_VERSION`] would
-/// silently ignore `cwd` or `wait_for_exit`.
-#[must_use]
-pub fn process_call_version_refusal(
-    version: u32,
-    call: &ProcessCall,
-    owner_key: Option<&str>,
-) -> Option<String> {
-    if let Some(reason) = process_version_refusal(version) {
-        return Some(reason);
-    }
-    // A background session, a rendered screen, and a silence watch arrived
-    // with `PROCESS_BACKGROUND_VERSION`. An older daemon ignores the fields
-    // and would run a very different request than the Model asked for.
-    let background = owner_key.is_some()
-        || match call {
-            ProcessCall::Start {
-                background,
-                label,
-                notify_on_exit,
-                watch_idle_secs,
-                ..
-            } => *background || label.is_some() || *notify_on_exit || watch_idle_secs.is_some(),
-            ProcessCall::Read {
-                view,
-                watch_idle_secs,
-                ..
-            } => !view.is_stream() || watch_idle_secs.is_some(),
-            ProcessCall::Write {
-                watch_idle_secs, ..
-            } => watch_idle_secs.is_some(),
-            ProcessCall::Stop { .. } | ProcessCall::List => false,
-        };
-    if background {
-        return process_background_version_refusal(version);
-    }
-    match call {
-        ProcessCall::Start { cwd: Some(_), .. } => process_cwd_version_refusal(version),
-        ProcessCall::Read {
-            wait_for_exit: true,
-            ..
-        } => process_wait_for_exit_version_refusal(version),
-        _ => None,
-    }
-}
-
-/// Returns why a Computer of one channel version cannot serve a persistent
-/// background feature.
-#[must_use]
-pub fn process_background_version_refusal(version: u32) -> Option<String> {
-    if version >= PROCESS_BACKGROUND_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support persistent background process sessions, terminal screen reads, or silence watches; update the Computer to channel version {PROCESS_BACKGROUND_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve a cursor-free
-/// terminal inspect.
-///
-/// A version 17 daemon would reject the unknown frame and close the whole
-/// channel, so the refusal happens before serialization.
-#[must_use]
-pub fn process_peek_version_refusal(version: u32) -> Option<String> {
-    if version >= PROCESS_PEEK_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot inspect a background terminal without moving the Bot's read cursor; update the Computer to channel version {PROCESS_PEEK_VERSION} and reconnect it, then try again"
-    ))
-}
-
 /// Why Local application control is refused when the acting User is not the
 /// Computer's owner or no ready app driver is attached.
 pub const LOCAL_APP_CONTROL_REFUSAL: &str =
@@ -1938,143 +1567,6 @@ pub const LOCAL_APP_CONTROL_REFUSAL: &str =
 #[must_use]
 pub fn local_offline_refusal(name: &str) -> String {
     format!("{name} is offline, so nothing can run there now")
-}
-
-/// Returns why a Computer of one channel version cannot blindly type a Vault
-/// secret into a Screen or desktop app.
-///
-/// A daemon that predates `ScreenCommand::TypeSecret` and
-/// `ScreenCommand::AppTypeSecret` would reject the unknown variant, so the
-/// Space refuses before Approval and again after binding the channel.
-#[must_use]
-pub fn secret_screen_version_refusal(version: u32) -> Option<String> {
-    if version >= SECRET_SCREEN_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot blindly type Vault secrets; update the Computer to channel version {SECRET_SCREEN_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve the resident
-/// Local application-control tools (`app_observe`, `app_act`, or a filtered
-/// `app_windows`).
-///
-/// A daemon older than [`APP_OBSERVE_VERSION`] would reject the unknown
-/// `ScreenCommand` variant or ignore `AppWindows`'s query, so the Space
-/// refuses before approval and again after binding the channel.
-#[must_use]
-pub fn app_observe_version_refusal(version: u32) -> Option<String> {
-    if version >= APP_OBSERVE_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support the full Local application-control surface (app_observe, app_act, or a filtered app_windows); update the Computer to channel version {APP_OBSERVE_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot run Hosted browser
-/// semantic tools.
-///
-/// A daemon older than [`BROWSER_CDP_VERSION`] would reject the unknown
-/// `ScreenCommand::Browser*` variant and drop the whole channel, so the Space
-/// refuses before serialization and again after binding.
-#[must_use]
-pub fn browser_cdp_version_refusal(version: u32) -> Option<String> {
-    if version >= BROWSER_CDP_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot run Hosted browser tools; update the Computer to channel version {BROWSER_CDP_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot scroll horizontally.
-///
-/// A daemon older than [`HORIZONTAL_SCROLL_VERSION`] ignores the horizontal
-/// axis on `Pointer::Scroll`, so the Space refuses the action instead of
-/// silently scrolling the wrong way.
-#[must_use]
-pub fn horizontal_scroll_version_refusal(version: u32) -> Option<String> {
-    if version >= HORIZONTAL_SCROLL_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot scroll horizontally; update the Computer to channel version {HORIZONTAL_SCROLL_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot append to a file.
-///
-/// A daemon older than [`APPEND_FILE_VERSION`] cannot decode
-/// `WireAction::AppendFile` and would close its channel on receipt, so the
-/// Space refuses the action cleanly instead of serializing it.
-#[must_use]
-pub fn append_file_version_refusal(version: u32) -> Option<String> {
-    if version >= APPEND_FILE_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot append to files; update the Computer to channel version {APPEND_FILE_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot resolve a relative
-/// File delivery inside the Run's working directory.
-#[must_use]
-pub fn write_working_dir_version_refusal(version: u32) -> Option<String> {
-    if version >= WRITE_WORKING_DIR_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot write a relative File path inside the Run's working folder; update the Local Computer daemon to channel version {WRITE_WORKING_DIR_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve Computer MCP.
-///
-/// A daemon that predates the Computer MCP frames would reject the unknown
-/// frame and close its whole channel, so the Space fails the request with an
-/// upgrade message instead of sending it.
-#[must_use]
-pub fn computer_mcp_version_refusal(version: u32) -> Option<String> {
-    if version >= COMPUTER_MCP_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot serve Computer MCP tools; update the Computer to channel version {COMPUTER_MCP_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot read or change its
-/// Computer MCP configuration.
-///
-/// A daemon that predates the configuration frames would reject the unknown
-/// frame and close its whole channel, so the Space fails the request with an
-/// upgrade message instead of sending it.
-#[must_use]
-pub fn computer_mcp_config_version_refusal(version: u32) -> Option<String> {
-    if version >= COMPUTER_MCP_CONFIG_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot read or change its Computer MCP servers; update the Computer to channel version {COMPUTER_MCP_CONFIG_VERSION} and reconnect it, then try again"
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot remove an empty Bot
-/// folder.
-///
-/// A daemon that predates the notice would close its whole channel on an
-/// unknown frame, so the Space sends none to it.
-#[must_use]
-pub fn remove_empty_bot_dir_version_refusal(version: u32) -> Option<String> {
-    if version >= REMOVE_EMPTY_BOT_DIR_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot remove empty Bot folders; update the Computer to channel version {REMOVE_EMPTY_BOT_DIR_VERSION} and reconnect it, then try again"
-    ))
 }
 
 /// The timestamp prefix of the identifier the Space mints for one Computer MCP
@@ -2918,7 +2410,7 @@ mod tests {
         BINARY_SNIFF_BYTES, BrowserAction, ComputerMcpServerConfig, ComputerMcpServerConfigInput,
         DEFAULT_TIMEOUT, FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture, PictureFormat,
         ScreenCommand, SecretText, ShellExit, ShellOutcome, ShellOutput, ShellStream, TAIL_BYTES,
-        ToolOutput, app_observe_version_refusal, render_file, render_shell, truncate,
+        ToolOutput, render_file, render_shell, truncate,
     };
     use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -3058,15 +2550,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_application_surface_requires_channel_version_twenty_two() {
-        assert!(app_observe_version_refusal(18).is_some());
-        let old = app_observe_version_refusal(21).unwrap();
-        assert!(
-            old.contains("channel version 21") && old.contains("22"),
-            "{old}"
-        );
-        assert!(app_observe_version_refusal(22).is_none());
-        assert!(app_observe_version_refusal(23).is_none());
+    fn app_control_driver_wire_values() {
         assert_eq!(
             serde_json::to_value(AppControlDriver::None).unwrap(),
             "none"

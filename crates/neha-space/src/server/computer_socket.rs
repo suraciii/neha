@@ -1,38 +1,9 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 27. Every accepted
-//! version supports screen capabilities, platform
-//! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
-//! and blind secret screen typing; version 17 adds optional `cwd` on
-//! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
-//! minutes) on `HostFrame::ProcessRead`; version 18 adds persistent background
-//! sessions, the rendered terminal screen, the one-shot silence watch, the
-//! reconnect synchronization frames, and the cursor-free `HostFrame::ProcessPeek`;
-//! version 19 makes a Local daemon native and stops it fencing folders;
-//! version 20 adds unified control input: text submissions, the horizontal
-//! wheel axis, the matching greeting capabilities, and one-event screen input
-//! refusal; version 21 adds the Run's working directory to `HostFrame::Write`
-//! so relative File deliveries resolve inside it, and the Hosted Computer screen
-//! size: the acknowledged `SetScreenGeometry` request and the reconnect
-//! `ScreenGeometry` restatement. Version 23 adds Computer-local MCP:
-//! `HostFrame::McpList` and `HostFrame::McpCall`, answered by
-//! `DeviceFrame::McpTools` and `DeviceFrame::McpResult`, and the configured
-//! server names in `DeviceFrame::Hello`. A Space sends no MCP frame to a
-//! version 22 or older Computer: that daemon would close the channel on the
-//! unknown frame, so the request is refused with an upgrade message instead.
-//! Version 24 adds the Hosted browser semantic commands and the horizontal
-//! axis on a screen pointer scroll; a Space sends neither to a version 23 or
-//! older Computer. Version 27 adds the owner-editable Computer MCP
-//! configuration: `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet`,
-//! answered by `DeviceFrame::McpConfig`, and the `DeviceFrame::McpInventoryUpdated`
-//! push after a hot reload; it also pre-reserves the one-way
-//! `HostFrame::RemoveEmptyBotDir` notice. A Space sends none of those frames
-//! to a version 26 or older Computer.
-//! When an older Computer is connected during a rolling upgrade, the Space
-//! refuses newer fields before approval or dispatch and caps plain
-//! `process_read` waits to 30 seconds at the wire boundary. A relative File
-//! write that needs a working directory is refused on a version 20 or older
-//! Computer instead of silently landing in the Bot's folder.
+//! A Space accepts only the current Computer channel version
+//! ([`neha_computer::channel::CHANNEL_VERSION`]) and refuses every other
+//! version during the handshake with an upgrade message, so every frame on a
+//! live channel is understood by both ends.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -48,16 +19,12 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::ScreenGeometry;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use crate::screens::control::screen_generation;
 use neha_computer::channel::{
-    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
-    CONTROL_INPUT_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION,
-    REMOVE_EMPTY_BOT_DIR_VERSION, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION,
-    WRITE_WORKING_DIR_VERSION,
+    CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+    MIN_CHANNEL_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -310,40 +277,6 @@ fn supported_channel_version(version: u32) -> bool {
     (MIN_CHANNEL_VERSION..=CHANNEL_VERSION).contains(&version)
 }
 
-/// Whether a Computer speaking `version` understands [`HostFrame::Cancel`].
-///
-/// Cancel arrived in channel version 12, so the writer gates on that number
-/// rather than on [`CHANNEL_VERSION`]: the next protocol bump must not start
-/// dropping a cancellation an accepted peer already understands.
-fn cancel_reaches(version: u32) -> bool {
-    version >= CANCEL_VERSION
-}
-
-/// Whether one Computer-local MCP frame may reach a Computer of `version`.
-///
-/// A daemon older than the frame's own version would close its whole channel
-/// on the unknown frame, so the writer answers the request with an upgrade
-/// refusal instead of serializing it. Never send a new frame to an old daemon.
-fn mcp_frame_reaches(version: u32, frame: &HostFrame) -> bool {
-    match frame {
-        HostFrame::McpList { .. } | HostFrame::McpCall { .. } => version >= COMPUTER_MCP_VERSION,
-        HostFrame::McpConfigGet { .. } | HostFrame::McpConfigSet { .. } => {
-            version >= COMPUTER_MCP_CONFIG_VERSION
-        }
-        _ => true,
-    }
-}
-
-/// Whether one one-way Bot-folder cleanup notice may reach a Computer of
-/// `version`.
-///
-/// `RemoveEmptyBotDir` carries no request id, so an older daemon would close
-/// its whole channel with no request to fail; the writer drops the frame
-/// instead.
-fn remove_empty_bot_dir_reaches(version: u32, frame: &HostFrame) -> bool {
-    !matches!(frame, HostFrame::RemoveEmptyBotDir { .. }) || version >= REMOVE_EMPTY_BOT_DIR_VERSION
-}
-
 /// Applies one hot-reload MCP inventory push to the live link.
 ///
 /// The push refreshes the greeting snapshot (names, state, and tool counts
@@ -378,62 +311,9 @@ enum FrameStamp {
 /// current lists too, and the daemon separates a standing grant from a one-off
 /// answer with them: only a folder in the current list becomes a lasting
 /// capability. `Close` is reserved for a state that cannot answer at all.
-/// `version` is the current writer connection's own channel version, not the
-/// published link's.
-/// Returns the access a frame carries, when it carries one.
-fn access_for_frame(frame: &mut HostFrame) -> Option<&mut neha_computer::channel::AccessFrame> {
-    match frame {
-        HostFrame::Action { access, .. }
-        | HostFrame::ProcessStart { access, .. }
-        | HostFrame::Read { access, .. }
-        | HostFrame::Write { access, .. } => Some(access),
-        _ => None,
-    }
-}
-
-fn stamp_current_grants(
-    server: &SpaceServer,
-    computer: Id,
-    version: u32,
-    frame: &mut HostFrame,
-) -> FrameStamp {
-    // A frame that opens work on the machine; `executes` says whether an old
-    // Local daemon should run it natively, and `stamps` whether the standing
-    // folder lists travel on it. A file read or delivery carries its own pinned
-    // access, and a terminal write carries none.
-    let (executes, stamps) = match frame {
-        HostFrame::Action {
-            action:
-                neha_computer::channel::WireAction::Shell { .. }
-                | neha_computer::channel::WireAction::RunScript { .. },
-            ..
-        }
-        | HostFrame::ProcessStart { .. } => (true, true),
-        HostFrame::Action { .. } => (false, true),
-        HostFrame::Read { .. } | HostFrame::Write { .. } => (false, false),
-        // A Computer MCP call runs work on the machine.
-        HostFrame::McpCall { .. } => (true, true),
-        HostFrame::McpList { .. } => (false, false),
-        // A terminal write, signal, stop, or session read is an action on the
-        // machine.
-        HostFrame::ProcessWrite { .. }
-        | HostFrame::ProcessRead { .. }
-        | HostFrame::ProcessPeek { .. }
-        | HostFrame::ProcessStop { .. }
-        | HostFrame::ProcessList { .. } => (false, false),
-        _ => return FrameStamp::Send,
-    };
+fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFrame) -> FrameStamp {
     let bot = match frame {
-        HostFrame::Action { bot, .. }
-        | HostFrame::ProcessStart { bot, .. }
-        | HostFrame::Read { bot, .. }
-        | HostFrame::Write { bot, .. }
-        | HostFrame::ProcessWrite { bot, .. }
-        | HostFrame::ProcessRead { bot, .. }
-        | HostFrame::ProcessPeek { bot, .. }
-        | HostFrame::ProcessStop { bot, .. }
-        | HostFrame::ProcessList { bot, .. }
-        | HostFrame::McpCall { bot, .. } => bot.clone(),
+        HostFrame::Action { bot, .. } | HostFrame::ProcessStart { bot, .. } => bot.clone(),
         _ => return FrameStamp::Send,
     };
     let Ok(state) = server.state.read() else {
@@ -446,132 +326,25 @@ fn stamp_current_grants(
     {
         return FrameStamp::Send;
     }
-    let legacy = version < LOCAL_NATIVE_VERSION;
-    // A pre-19 Local daemon's full-access path skipped Neha's own
-    // configuration guard. Its file tools keep their fence, so no
-    // non-execution frame ever carries full access to it, even when the Run
-    // pinned it.
-    if legacy
-        && !executes
-        && let Some(access) = access_for_frame(frame)
-    {
-        access.full_access = false;
-    }
     let Ok(bot) = bot.parse::<Id>() else {
         return FrameStamp::Close;
     };
+    // A run may have pinned grants before a revoke or a Bot move. Only this
+    // Bot's current binding can grant folders here.
+    let binding = state.bots.get(&bot).filter(|bot| bot.computer == computer);
+    let current_grants = binding.map(|bot| bot.grants.clone()).unwrap_or_default();
+    let current_read_grants = binding
+        .map(|bot| bot.read_grants.clone())
+        .unwrap_or_default();
     let Some(access) = (match frame {
-        HostFrame::Action { access, .. }
-        | HostFrame::ProcessStart { access, .. }
-        | HostFrame::Read { access, .. }
-        | HostFrame::Write { access, .. } => Some(access),
+        HostFrame::Action { access, .. } | HostFrame::ProcessStart { access, .. } => Some(access),
         _ => None,
     }) else {
         return FrameStamp::Send;
     };
-    if !stamps {
-        return FrameStamp::Send;
-    }
-    // A Local daemon older than this protocol still fences folders with its
-    // host micro-sandbox, and its commands fail on `.rustup`, a deep tree, or
-    // a symbolic link. Its execution frames ask for full access, the same
-    // native conduct this protocol makes the only Local conduct. Its file
-    // tools keep their fence: the old full-access path skipped the guard of
-    // Neha's own configuration directories, and that guard is not negotiable
-    // during a rolling upgrade.
-    if executes && legacy {
-        access.full_access = true;
-        access.write_roots.clear();
-        access.read_roots.clear();
-        access.current_grants = Some(Vec::new());
-        access.current_read_grants = Some(Vec::new());
-        return FrameStamp::Send;
-    }
-    // A run may have pinned grants before a revoke or a Bot move. Only this
-    // Bot's current binding can grant folders here.
-    let binding = state.bots.get(&bot).filter(|bot| bot.computer == computer);
-    access.current_grants = Some(binding.map(|bot| bot.grants.clone()).unwrap_or_default());
-    access.current_read_grants = Some(
-        binding
-            .map(|bot| bot.read_grants.clone())
-            .unwrap_or_default(),
-    );
+    access.current_grants = Some(current_grants);
+    access.current_read_grants = Some(current_read_grants);
     FrameStamp::Send
-}
-
-/// Whether one background-era frame may reach a Computer of `version`.
-///
-/// A `ProcessStopScope` answers no request, so it is the one frame a version
-/// check can only drop: an older daemon closes the whole channel on a frame
-/// it does not know. Every other background field rides on a frame whose
-/// request id lets the writer report the refusal instead.
-fn process_frame_reaches(version: u32, frame: &HostFrame) -> bool {
-    !matches!(frame, HostFrame::ProcessStopScope { .. }) || version >= PROCESS_BACKGROUND_VERSION
-}
-
-/// Whether one permission-guide request may reach a Computer of `version`.
-///
-/// The frame arrived in channel version 22; an older daemon closes its
-/// channel on an unknown `HostFrame`. The permission command refuses an
-/// older Computer before building the request, and this final guard keeps a
-/// frame that bypassed that check off the wire.
-fn permission_request_reaches(version: u32, frame: &HostFrame) -> bool {
-    !matches!(frame, HostFrame::PermissionRequest { .. })
-        || version >= neha_computer::channel::PERMISSION_REQUEST_VERSION
-}
-
-/// Whether one screen-size frame may reach a Computer of `version`.
-///
-/// A version 20 daemon closes the whole channel on a frame it does not know,
-/// so a version gate can only drop these frames. The update command refuses a
-/// size change while a version 20 Worker is connected or while one with a
-/// recorded HD size reconnects, and this keeps a reconnect restatement from
-/// reaching one.
-fn screen_geometry_reaches(version: u32, frame: &HostFrame) -> bool {
-    !matches!(
-        frame,
-        HostFrame::ScreenGeometry { .. } | HostFrame::SetScreenGeometry { .. }
-    ) || version >= SCREEN_GEOMETRY_VERSION
-}
-
-/// What the final wire boundary does with one screen control frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ControlGate {
-    /// The frame travels as written.
-    Send,
-    /// The frame has nothing an older daemon can use: drop it.
-    Drop,
-    /// The daemon cannot take text: drop the frame and tell its viewer.
-    RefuseText,
-}
-
-/// Enforces the pre-`CONTROL_INPUT_VERSION` wire boundary on screen input.
-///
-/// A daemon older than version 20 rejects a `ControlEvent::Text` or a nonzero
-/// `Wheel.dx` and drops its whole channel. The Space checks the daemon's
-/// greeting earlier, and this final guard keeps a frame from a caller that
-/// bypassed that check from reaching the wire: a wheel's horizontal axis is
-/// zeroed (and a horizontal-only wheel is dropped), while text is refused
-/// without closing the channel so the viewer keeps its watch.
-fn guard_control_frame_for_version(frame: &mut HostFrame, version: u32) -> ControlGate {
-    if version >= CONTROL_INPUT_VERSION {
-        return ControlGate::Send;
-    }
-    let HostFrame::Control { event, .. } = frame else {
-        return ControlGate::Send;
-    };
-    match event {
-        neha_computer::channel::ControlEvent::Text { .. } => ControlGate::RefuseText,
-        neha_computer::channel::ControlEvent::Wheel { delta, dx } => {
-            *dx = 0;
-            if *delta == 0 {
-                ControlGate::Drop
-            } else {
-                ControlGate::Send
-            }
-        }
-        _ => ControlGate::Send,
-    }
 }
 
 /// Serializes one Host Frame for a Computer.
@@ -633,208 +406,8 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
     Some(Message::Text(serialized.as_str().into()))
 }
 
-/// Whether a Computer of `version` may run with the Hosted size the Space
-/// recorded.
-///
-/// A version 20 Worker cannot apply a recorded HD tier and would keep running
-/// standard desktops while the Space's UI and screen generations name HD, so
-/// its connection is refused until it is updated. An unset or standard size
-/// is the version 20 Worker's own default and connects normally.
-fn version_accepts_recorded_geometry(version: u32, geometry: Option<ScreenGeometry>) -> bool {
-    version >= SCREEN_GEOMETRY_VERSION || geometry != Some(ScreenGeometry::Hd)
-}
-
-/// Refuses `WireAction::AppendFile` to an older Computer that would close its
-/// channel on the unknown variant.
-fn guard_append_file_for_version(frame: &HostFrame, version: u32) -> Option<(u64, String)> {
-    let HostFrame::Action {
-        id,
-        action: neha_computer::channel::WireAction::AppendFile { .. },
-        ..
-    } = frame
-    else {
-        return None;
-    };
-    crate::remote::append_file_version_refusal(version).map(|reason| (*id, reason))
-}
-
-/// Refuses Hosted browser commands and horizontal screen scrolls to an older
-/// Computer that would close its channel on the unknown variant or ignore the
-/// horizontal axis.
-fn guard_browser_screen_for_version(frame: &HostFrame, version: u32) -> Option<(u64, String)> {
-    let HostFrame::Action {
-        id,
-        action: neha_computer::channel::WireAction::Screen { command },
-        ..
-    } = frame
-    else {
-        return None;
-    };
-    let refusal = if command.is_browser() {
-        crate::remote::browser_cdp_version_refusal(version)
-    } else if command.has_horizontal_scroll() {
-        crate::remote::horizontal_scroll_version_refusal(version)
-    } else {
-        None
-    };
-    refusal.map(|reason| (*id, reason))
-}
-
-/// Enforces the `< PROCESS_CWD_WAIT_VERSION` wire boundary on managed process
-/// frames before serialization.
-///
-/// Refuses `cwd` on `ProcessStart` and `wait_for_exit` on `ProcessRead` with
-/// the request id and refusal message, and caps plain `ProcessRead` waits to
-/// the legacy 30-second ceiling.
-fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<(u64, String)> {
-    match frame {
-        // A background start, an owned lookup, a rendered screen, or a
-        // silence watch reached the wire only in `PROCESS_BACKGROUND_VERSION`.
-        // These checks come before the older-field checks: a version 16
-        // Computer ignores the unknown fields and would answer a screen read
-        // as a stream read, which is worse than a clear upgrade refusal.
-        HostFrame::ProcessStart {
-            id,
-            background,
-            owner_key,
-            label,
-            notify_on_exit,
-            watch_idle_secs,
-            watch_max_secs,
-            max_ttl_secs,
-            unwatched_idle_ttl_secs,
-            ..
-        } if *background
-            || owner_key.is_some()
-            || label.is_some()
-            || *notify_on_exit
-            || watch_idle_secs.is_some()
-            || watch_max_secs.is_some()
-            || max_ttl_secs.is_some()
-            || unwatched_idle_ttl_secs.is_some() =>
-        {
-            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessRead {
-            id,
-            owner_key,
-            view,
-            watch_idle_secs,
-            ..
-        } if owner_key.is_some() || !view.is_stream() || watch_idle_secs.is_some() => {
-            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessWrite {
-            id,
-            owner_key,
-            watch_idle_secs,
-            ..
-        } if owner_key.is_some() || watch_idle_secs.is_some() => {
-            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessStop { id, owner_key, .. } if owner_key.is_some() => {
-            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessList {
-            id,
-            owner_key,
-            include_all_background,
-            ..
-        } if owner_key.is_some() || *include_all_background => {
-            crate::remote::process_background_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessPeek { id, .. } if version < PROCESS_PEEK_VERSION => {
-            crate::remote::process_peek_version_refusal(version).map(|reason| (*id, reason))
-        }
-        HostFrame::ProcessStart {
-            id, cwd: Some(_), ..
-        } => crate::remote::process_cwd_version_refusal(version).map(|reason| (*id, reason)),
-        HostFrame::ProcessRead {
-            id,
-            wait_for_exit: true,
-            ..
-        } => crate::remote::process_wait_for_exit_version_refusal(version)
-            .map(|reason| (*id, reason)),
-        HostFrame::ProcessRead { wait_ms, .. }
-            if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION =>
-        {
-            *wait_ms = (*wait_ms).min(crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
-            None
-        }
-        _ => None,
-    }
-}
-
-/// Enforces the pre-`WRITE_WORKING_DIR_VERSION` wire boundary on File writes.
-///
-/// A version 20 or older daemon ignores `working_dir` and
-/// `working_dir_fallback` on [`HostFrame::Write`], so a relative path would
-/// resolve in the Bot's folder instead of the Run's working folder. Refuse that
-/// request with the request id; an absolute path resolves the same way without
-/// the fields, so strip them and let the older daemon serve the delivery.
-fn guard_write_frame_for_version(
-    frame: &mut HostFrame,
-    version: u32,
-    path_style: neha::folder::PathStyle,
-) -> Option<(u64, String)> {
-    if version >= WRITE_WORKING_DIR_VERSION {
-        return None;
-    }
-    let HostFrame::Write {
-        id,
-        path,
-        working_dir,
-        working_dir_fallback,
-        ..
-    } = frame
-    else {
-        return None;
-    };
-    if working_dir.is_none() && !*working_dir_fallback {
-        return None;
-    }
-    if working_dir.is_some() && !crate::remote::is_absolute_delivery_path(path, path_style) {
-        return crate::remote::write_working_dir_version_refusal(version)
-            .map(|reason| (*id, reason));
-    }
-    *working_dir = None;
-    *working_dir_fallback = false;
-    None
-}
-/// Removes file credentials an adjacent-version Computer cannot receive.
-///
-/// A version 12 Computer ignores the unknown field, so the action would run
-/// without the credential its command reads. Stripping the field keeps the
-/// frame valid and the log says the action lost it; the contents never reach a
-/// log or an error message.
-fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
-    if version >= SECRET_FILES_VERSION {
-        return;
-    }
-    let HostFrame::Action {
-        id, secret_files, ..
-    } = frame
-    else {
-        return;
-    };
-    if secret_files.is_empty() {
-        return;
-    }
-    let count = secret_files.len();
-    secret_files.clear();
-    tracing::warn!(
-        target: "neha::computer",
-        event = "computer.secret_files_unsupported",
-        request_id = id,
-        channel_version = version,
-        files = count,
-        "a Computer on channel version {version} cannot receive secret files, so this action runs without {count} file credential(s); update the Computer to version {SECRET_FILES_VERSION}"
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 fn screen_declaration(
-    version: u32,
     supports_screen: Option<bool>,
     supports_local_viewing: bool,
     supports_local_control: bool,
@@ -846,19 +419,14 @@ fn screen_declaration(
     os: Option<neha_computer::channel::PlatformOs>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
 ) -> computer_link::ScreenDeclaration {
-    // A daemon older than CONTROL_INPUT_VERSION cannot decode a text input
-    // event or a nonzero horizontal wheel axis. Whatever its greeting claims,
-    // never record or advertise those capabilities for it; the frame guard
-    // still keeps such a frame off the wire.
-    let control_input = version >= CONTROL_INPUT_VERSION;
     computer_link::ScreenDeclaration {
         available: supports_screen,
         local_viewing: supports_local_viewing,
         local_control: supports_local_control,
         apps: supports_app_control && has_app_driver,
         has_app_driver,
-        supports_text_input: control_input && supports_text_input,
-        supports_horizontal_wheel: control_input && supports_horizontal_wheel,
+        supports_text_input,
+        supports_horizontal_wheel,
         supports_app_scroll_target,
         os,
         permissions,
@@ -868,7 +436,7 @@ fn screen_declaration(
 /// Serves one Computer's channel until it goes away.
 ///
 /// The first frame must be a `Hello` naming the Computer the token belongs to,
-/// speaking this Space's version or the preceding version, and stating that
+/// speaking this Space's channel version, and stating that
 /// the machine fences its Bots. The channel then registers, the run queue
 /// wakes, and frames flow both ways until the connection drops, the Computer
 /// stays silent for too long, or the Computer breaks the protocol.
@@ -993,7 +561,6 @@ async fn handle_computer_socket(
                             origin,
                             read_isolation,
                             screen_declaration(
-                                version,
                                 supports_screen,
                                 supports_local_viewing,
                                 supports_local_control,
@@ -1069,8 +636,8 @@ async fn handle_computer_socket(
             None
         };
         if let Some(rejection) = version_rejection {
-            // Adjacent versions are compatible. A wider gap needs an upgrade
-            // on one side before the channel can carry either side's work.
+            // Only the current channel version is accepted. Any other version
+            // needs an upgrade on one side before the channel can carry work.
             eprintln!(
                 "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}; {rejection}, so update the Computer (or the Space), then reconnect it"
             );
@@ -1100,8 +667,8 @@ async fn handle_computer_socket(
         None => None,
     };
     // The connection generation scopes this channel's session ids and its
-    // records in the Space. A greeting from an older daemon carries none; the
-    // Space mints one so the connection is still isolated and replaceable.
+    // records in the Space. A greeting without one gets a minted generation so
+    // the connection is still isolated and replaceable.
     let generation = connection
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
@@ -1134,13 +701,9 @@ async fn handle_computer_socket(
     // update, so a change an older link acknowledged cannot be contradicted by
     // a restatement queued for this one. The restatement is queued before the
     // link is published, so every Action or command this channel carries
-    // follows it. A Computer whose recorded size is HD cannot be served by a
-    // Worker that predates the size frames: it would run standard desktops
-    // while the Space names HD in its UI and screen generations. Standard and
-    // an unset size are what that Worker already uses, so it connects normally.
-    // The screen-geometry gate comes before the assignment lock: a resize
-    // holds it across its request and commit, so this handshake reads and
-    // restates only a size that has finished changing.
+    // follows it. The screen-geometry gate comes before the assignment lock: a
+    // resize holds it across its request and commit, so this handshake reads
+    // and restates only a size that has finished changing.
     let geometry_guard = if hosted {
         Some(server.locks.screen_geometry(computer).await)
     } else {
@@ -1157,21 +720,6 @@ async fn handle_computer_socket(
     } else {
         None
     };
-    if !version_accepts_recorded_geometry(version, recorded_geometry) {
-        let rejection = "the Computer's recorded screen size is HD, which this channel version cannot apply, so update the Computer, then reconnect it";
-        eprintln!("neha: this Computer speaks channel version {version}, but {rejection}");
-        tracing::warn!(
-            target: "neha::computer",
-            event = "computer.reject",
-            computer_id = %computer,
-            version,
-            sandbox,
-            reason = "screen_geometry_requires_update",
-            "{rejection}"
-        );
-        return;
-    }
-
     let (mut sink, mut stream) = socket.split();
     let (frames, mut outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
     // The daemon waits for this acknowledgement before it calls the channel
@@ -1182,9 +730,7 @@ async fn handle_computer_socket(
         .send(HostFrame::Welcome)
         .await
         .expect("the fresh channel queue accepts its first frame");
-    if version >= SCREEN_GEOMETRY_VERSION
-        && let Some(geometry) = recorded_geometry
-    {
+    if let Some(geometry) = recorded_geometry {
         // Restate the Hosted desktop size before any work can reach the new
         // link, so an early screenshot sees the recorded tier.
         frames
@@ -1389,150 +935,6 @@ async fn handle_computer_socket(
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(mut frame) = frame else { break; };
-                        if matches!(frame, HostFrame::Cancel { .. }) && !cancel_reaches(version) {
-                            // A version N - 1 Computer closes the channel on
-                            // unknown frames; drop Cancel rather than breaking
-                            // an adjacent-version rolling upgrade.
-                            continue;
-                        }
-                        if !process_frame_reaches(version, &frame) {
-                            // StopScope answers no request, so dropping it is
-                            // the only safe choice: an older daemon would close
-                            // the whole channel on the unknown frame. The
-                            // cascade still deletes the Space-side rows.
-                            continue;
-                        }
-                        if !screen_geometry_reaches(version, &frame) {
-                            // A version N - 1 Computer closes the channel on an
-                            // unknown frame; the resolution change itself is
-                            // refused before it is recorded, so dropping a
-                            // restatement loses nothing.
-                            continue;
-                        }
-                        if !permission_request_reaches(version, &frame) {
-                            // The permission command already refuses an older
-                            // Computer; never let the new frame close a v21
-                            // channel if a caller bypassed that check.
-                            continue;
-                        }
-                        if !mcp_frame_reaches(version, &frame) {
-                            // An old daemon closes the whole channel on an
-                            // unknown frame; fail the request in place with
-                            // the upgrade message instead of sending it.
-                            if let Some(id) = frame.request_id() {
-                                let reason = match &frame {
-                                    HostFrame::McpConfigGet { .. }
-                                    | HostFrame::McpConfigSet { .. } => {
-                                        neha::computer::computer_mcp_config_version_refusal(version)
-                                    }
-                                    _ => neha::computer::computer_mcp_version_refusal(version),
-                                }
-                                    .unwrap_or_else(|| {
-                                        "this Computer cannot serve Computer MCP tools".to_owned()
-                                    });
-                                link.deliver(
-                                    id,
-                                    crate::computer_link::Answer::Failed(reason),
-                                );
-                            }
-                            continue;
-                        }
-                        if !remove_empty_bot_dir_reaches(version, &frame) {
-                            // The notice has no answer to fail; a missing
-                            // cleanup only leaves an empty folder behind.
-                            continue;
-                        }
-                        // A version N - 1 Computer would silently ignore the
-                        // field and run without the credential, so drop it and
-                        // say so instead of pretending it arrived.
-                        strip_unsupported_secret_files(&mut frame, version);
-                        // Final wire-boundary guard: never serialize a blind
-                        // secret screen command onto a `< SECRET_SCREEN_VERSION`
-                        // channel even if a caller bypassed an earlier check.
-                        if let HostFrame::Action {
-                            id,
-                            action:
-                                neha_computer::channel::WireAction::Screen {
-                                    command:
-                                        neha_computer::screen_driver::ScreenCommand::TypeSecret { .. }
-                                        | neha_computer::screen_driver::ScreenCommand::AppTypeSecret {
-                                            ..
-                                        },
-                                },
-                            ..
-                        } = &frame
-                            && let Some(reason) =
-                                crate::remote::secret_screen_version_refusal(version)
-                        {
-                            link.deliver(*id, crate::computer_link::Answer::Failed(reason));
-                            continue;
-                        }
-                        // Final wire-boundary guard: never serialize
-                        // `WireAction::AppendFile` onto a `< APPEND_FILE_VERSION`
-                        // channel that cannot decode it.
-                        if let Some((id, reason)) = guard_append_file_for_version(&frame, version) {
-                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
-                            continue;
-                        }
-                        // Final wire-boundary guard: never serialize the Hosted
-                        // browser commands or the horizontal scroll axis onto
-                        // a channel that cannot decode them.
-                        if let Some((id, reason)) =
-                            guard_browser_screen_for_version(&frame, version)
-                        {
-                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
-                            continue;
-                        }
-                        // Final wire-boundary guard: never serialize `cwd` or
-                        // `wait_for_exit` onto a `< PROCESS_CWD_WAIT_VERSION`
-                        // channel, and cap plain `process_read` waits to the
-                        // legacy 30s ceiling.
-                        if let Some((id, reason)) =
-                            guard_process_frame_for_version(&mut frame, version)
-                        {
-                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
-                            continue;
-                        }
-                        // A version 20 or older daemon ignores the Write
-                        // working-directory fields and would write a relative
-                        // delivery into the Bot's folder; refuse it or strip
-                        // the fields from an absolute path that does not need
-                        // them.
-                        if let Some((id, reason)) =
-                            guard_write_frame_for_version(&mut frame, version, link.path_style())
-                        {
-                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
-                            continue;
-                        }
-                        // Final wire-boundary guard: an older daemon closes
-                        // its channel on text or a horizontal wheel axis it
-                        // cannot decode. Strip the axis, drop a no-op wheel,
-                        // and refuse text to its viewer without dropping the
-                        // channel.
-                        match guard_control_frame_for_version(&mut frame, version) {
-                            ControlGate::Send => {}
-                            ControlGate::Drop => continue,
-                            ControlGate::RefuseText => {
-                                if let HostFrame::Control {
-                                    session,
-                                    event: neha_computer::channel::ControlEvent::Text { text },
-                                    ..
-                                } = &mut frame
-                                {
-                                    let session = session.clone();
-                                    text.zeroize();
-                                    writer_server.screens.report(
-                                        &session,
-                                        computer,
-                                        crate::screens::ScreenEvent::InputRejected(
-                                            "this Computer cannot type text; update the Computer to send text input"
-                                                .to_owned(),
-                                        ),
-                                    );
-                                }
-                                continue;
-                            }
-                        }
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -1547,8 +949,7 @@ async fn handle_computer_socket(
                         // carries the Bot's complete standing grant lists, so
                         // a revocation that landed after the Run pinned its
                         // access is still honoured.
-                        match stamp_current_grants(&writer_server, computer, version, &mut frame)
-                        {
+                        match stamp_current_grants(&writer_server, computer, &mut frame) {
                             FrameStamp::Send => {}
                             FrameStamp::Close => {
                                 link.close();
@@ -2249,128 +1650,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_local_frame_keeps_its_file_fence() {
-        use super::{FrameStamp, stamp_current_grants};
-        use crate::computer_link::ScreenDeclaration;
-        use neha::record::{ComputerSharing, LocalExecutionPolicy};
-        use neha_computer::channel::{AccessFrame, HostFrame, WireAction};
-
-        let directory = tempfile::tempdir().expect("temporary home");
-        let home =
-            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
-                .expect("home");
-        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
-            .await
-            .expect("Space");
-        let server = server_for_test(&running);
-        let (computer, bot) = (Id::new(), Id::new());
-        {
-            let mut state = server.state.write().expect("state");
-            let view = neha_record::entities::recorded_computer(
-                computer,
-                bot,
-                "local".to_owned(),
-                "/home/ada/Neha".to_owned(),
-                "Laptop".to_owned(),
-                ComputerSharing::Shared,
-                false,
-                None,
-                Some(LocalExecutionPolicy::Allow),
-                None,
-            )
-            .expect("a Local Computer view");
-            state.computers.insert(computer, view);
-            state.computer_order.push(computer);
-        }
-        let (frames, _incoming) = mpsc::channel(1);
-        server.links.connect_with_version(
-            computer,
-            frames,
-            AccessCapabilities::SUPPORTED,
-            None,
-            None,
-            ScreenDeclaration::default(),
-            18,
-            None,
-        );
-        let action = |action: WireAction, full_access: bool| HostFrame::Action {
-            working_dir_fallback: false,
-            id: 1,
-            bot: bot.to_string(),
-            action,
-            working_dir: None,
-            access: AccessFrame {
-                full_access,
-                ..AccessFrame::default()
-            },
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-
-            bot_folder: None,
-            ensure_shared: false,
-
-            workspace: None,
-        };
-
-        // A pre-19 daemon runs a shell natively, but its file tools keep the
-        // old fence even when the Run pinned full access.
-        let mut shell = action(
-            WireAction::Shell {
-                command: "pwd".to_owned(),
-            },
-            false,
-        );
-        assert!(matches!(
-            stamp_current_grants(server, computer, 18, &mut shell),
-            FrameStamp::Send
-        ));
-        let HostFrame::Action { access, .. } = &shell else {
-            panic!("a shell action");
-        };
-        assert!(access.full_access, "a legacy shell asks for full access");
-        // The connection's own version decides legacy conduct, not the
-        // version of whichever link happens to be published now.
-        let mut native_shell = action(
-            WireAction::Shell {
-                command: "pwd".to_owned(),
-            },
-            false,
-        );
-        assert!(matches!(
-            stamp_current_grants(server, computer, 19, &mut native_shell),
-            FrameStamp::Send
-        ));
-        let HostFrame::Action { access, .. } = &native_shell else {
-            panic!("a native shell action");
-        };
-        assert!(
-            !access.full_access,
-            "a version 19 connection is not treated as a legacy frame"
-        );
-        let mut read = action(
-            WireAction::ReadFile {
-                path: "notes.txt".to_owned(),
-            },
-            true,
-        );
-        assert!(matches!(
-            stamp_current_grants(server, computer, 18, &mut read),
-            FrameStamp::Send
-        ));
-        let HostFrame::Action { access, .. } = &read else {
-            panic!("a read action");
-        };
-        assert!(
-            !access.full_access,
-            "a legacy file frame keeps the guard of Neha's configuration"
-        );
-
-        running.shutdown().await;
-    }
-
-    #[tokio::test]
     async fn a_mcp_inventory_push_refreshes_the_live_link_snapshot() {
         use super::apply_mcp_inventory;
         use crate::computer_link::ScreenDeclaration;
@@ -2474,167 +1753,19 @@ mod tests {
 }
 
 #[cfg(test)]
-mod version_tests {
-    use super::{
-        ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
-        guard_append_file_for_version, guard_browser_screen_for_version,
-        guard_control_frame_for_version, guard_process_frame_for_version,
-        guard_write_frame_for_version, mcp_frame_reaches, permission_request_reaches,
-        process_frame_reaches, remove_empty_bot_dir_reaches, screen_declaration,
-        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
-        supported_channel_version, version_accepts_recorded_geometry,
-    };
-    use neha::record::ScreenGeometry;
+mod wire_tests {
+    use super::{serialize_host_frame, supported_channel_version};
     use neha_computer::channel::{
-        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
-        CONTROL_INPUT_VERSION, ControlEvent, HostFrame, MIN_CHANNEL_VERSION,
-        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, REMOVE_EMPTY_BOT_DIR_VERSION,
-        SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
+        CHANNEL_VERSION, ControlEvent, HostFrame, MIN_CHANNEL_VERSION, WireAction,
     };
 
-    fn action(secret_files: Vec<(String, String)>) -> HostFrame {
-        HostFrame::Action {
-            working_dir_fallback: false,
-            id: 4,
-            bot: "bot-1".to_owned(),
-            action: WireAction::Shell {
-                command: "cat \"$KEY_FILE\"".to_owned(),
-            },
-            working_dir: None,
-            access: neha_computer::channel::AccessFrame::default(),
-            env: vec![("TOKEN".to_owned(), "value".to_owned())],
-            secret_files,
-            traceparent: None,
-            screen_generation: None,
-
-            bot_folder: None,
-            ensure_shared: false,
-
-            workspace: None,
-        }
-    }
-
     #[test]
-    fn a_version_twelve_computer_gets_cancel() {
-        assert!(
-            cancel_reaches(CANCEL_VERSION),
-            "version 12 introduced Cancel, so a version 12 Computer must receive it"
-        );
-        assert!(
-            cancel_reaches(CANCEL_VERSION + 1),
-            "a newer accepted version still receives Cancel"
-        );
-        assert!(
-            !cancel_reaches(CANCEL_VERSION - 1),
-            "a Computer older than the version that introduced Cancel never gets it"
-        );
-    }
-
-    #[test]
-    fn a_v19_computer_gets_no_text_or_horizontal_wheel_axis() {
-        assert!(
-            supported_channel_version(19),
-            "the rolling-upgrade window still accepts a v19 daemon: {MIN_CHANNEL_VERSION}..={CHANNEL_VERSION}"
-        );
-        assert!(supported_channel_version(CONTROL_INPUT_VERSION - 1));
-
-        // A v19 greeting that claims the newer input capabilities is clamped,
-        // so the recorded link never advertises what its channel cannot decode.
-        let old = screen_declaration(
-            CONTROL_INPUT_VERSION - 1,
-            Some(true),
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            false,
-            Some(neha_computer::channel::PlatformOs::Linux),
-            vec![],
-        );
-        assert!(old.local_viewing && old.local_control);
-        assert!(!old.supports_text_input);
-        assert!(!old.supports_horizontal_wheel);
-        assert!(!old.supports_app_scroll_target);
-        let current = screen_declaration(
-            CONTROL_INPUT_VERSION,
-            Some(true),
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            Some(neha_computer::channel::PlatformOs::Linux),
-            vec![],
-        );
-        assert!(current.supports_text_input);
-        assert!(current.supports_horizontal_wheel);
-        assert!(current.supports_app_scroll_target);
-
-        let mut text = HostFrame::Control {
-            session: "s".to_owned(),
-            bot: "b".to_owned(),
-            event: ControlEvent::Text {
-                text: "secret".to_owned(),
-            },
-        };
-        assert_eq!(
-            guard_control_frame_for_version(&mut text, CONTROL_INPUT_VERSION - 1),
-            ControlGate::RefuseText,
-            "older daemons never receive a text event"
-        );
-        assert_eq!(
-            guard_control_frame_for_version(&mut text, CONTROL_INPUT_VERSION),
-            ControlGate::Send,
-            "a v20 daemon accepts text"
-        );
-
-        let mut wheel = HostFrame::Control {
-            session: "s".to_owned(),
-            bot: "b".to_owned(),
-            event: ControlEvent::Wheel { delta: 5, dx: 3 },
-        };
-        assert_eq!(
-            guard_control_frame_for_version(&mut wheel, CONTROL_INPUT_VERSION - 1),
-            ControlGate::Send
-        );
-        let HostFrame::Control {
-            event: ControlEvent::Wheel { delta, dx },
-            ..
-        } = &wheel
-        else {
-            panic!("the frame stayed a wheel");
-        };
-        assert_eq!((*delta, *dx), (5, 0), "the horizontal axis is zeroed");
-        let serialized = serde_json::to_value(&wheel).unwrap();
-        assert!(
-            serialized["event"].get("dx").is_none(),
-            "the old daemon never sees the dx field: {serialized}"
-        );
-
-        let mut horizontal_only = HostFrame::Control {
-            session: "s".to_owned(),
-            bot: "b".to_owned(),
-            event: ControlEvent::Wheel { delta: 0, dx: 4 },
-        };
-        assert_eq!(
-            guard_control_frame_for_version(&mut horizontal_only, CONTROL_INPUT_VERSION - 1),
-            ControlGate::Drop,
-            "a horizontal-only wheel has nothing the old daemon can take"
-        );
-        let mut current_wheel = HostFrame::Control {
-            session: "s".to_owned(),
-            bot: "b".to_owned(),
-            event: ControlEvent::Wheel { delta: 0, dx: 4 },
-        };
-        assert_eq!(
-            guard_control_frame_for_version(&mut current_wheel, CONTROL_INPUT_VERSION),
-            ControlGate::Send,
-            "a v20 daemon keeps the horizontal wheel"
-        );
+    fn only_version_27_is_accepted_in_the_channel_window() {
+        assert_eq!(MIN_CHANNEL_VERSION, 27);
+        assert_eq!(CHANNEL_VERSION, 27);
+        assert!(supported_channel_version(CHANNEL_VERSION));
+        assert!(!supported_channel_version(26));
+        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
     }
 
     #[test]
@@ -2715,530 +1846,5 @@ mod version_tests {
             text.is_empty(),
             "the source secret is cleared after serialization"
         );
-    }
-
-    #[test]
-    fn a_version_twenty_computer_gets_no_screen_geometry() {
-        for geometry in [
-            HostFrame::ScreenGeometry {
-                geometry: ScreenGeometry::Hd,
-            },
-            HostFrame::SetScreenGeometry {
-                id: 1,
-                geometry: ScreenGeometry::Hd,
-            },
-        ] {
-            assert!(
-                screen_geometry_reaches(SCREEN_GEOMETRY_VERSION, &geometry),
-                "version 21 introduced the screen size frames"
-            );
-            assert!(
-                !screen_geometry_reaches(SCREEN_GEOMETRY_VERSION - 1, &geometry),
-                "a version 20 Computer never receives a frame it cannot decode"
-            );
-        }
-        assert!(
-            screen_geometry_reaches(SCREEN_GEOMETRY_VERSION - 1, &HostFrame::Ping),
-            "the gate drops only the resolution frame"
-        );
-        assert!(
-            version_accepts_recorded_geometry(SCREEN_GEOMETRY_VERSION - 1, None)
-                && version_accepts_recorded_geometry(
-                    SCREEN_GEOMETRY_VERSION - 1,
-                    Some(ScreenGeometry::Standard)
-                ),
-            "a version 20 Worker connects for an unset or standard size"
-        );
-        assert!(
-            !version_accepts_recorded_geometry(
-                SCREEN_GEOMETRY_VERSION - 1,
-                Some(ScreenGeometry::Hd)
-            ),
-            "a version 20 Worker is refused while the Computer is recorded HD"
-        );
-        assert!(version_accepts_recorded_geometry(
-            SCREEN_GEOMETRY_VERSION,
-            Some(ScreenGeometry::Hd)
-        ));
-    }
-
-    #[test]
-    fn a_version_twenty_two_computer_never_receives_a_mcp_frame() {
-        let list = HostFrame::McpList {
-            id: 1,
-            server: "chrome-devtools".to_owned(),
-        };
-        let call = HostFrame::McpCall {
-            id: 2,
-            bot: "bot-1".to_owned(),
-            server: "chrome-devtools".to_owned(),
-            tool: "take_screenshot".to_owned(),
-            arguments: serde_json::json!({}),
-        };
-        assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 27);
-        assert_eq!(CHANNEL_VERSION, 27);
-        assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
-        assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
-        assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
-        assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &call));
-        // Every existing frame keeps reaching an older Computer.
-        assert!(mcp_frame_reaches(MIN_CHANNEL_VERSION, &HostFrame::Ping));
-        assert!(mcp_frame_reaches(
-            MIN_CHANNEL_VERSION,
-            &HostFrame::Cancel { id: 3 }
-        ));
-        assert!(supported_channel_version(COMPUTER_MCP_VERSION));
-        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
-
-        // The v27 configuration frames reach no v26 Computer: that daemon
-        // would close its channel on the unknown frame.
-        let get = HostFrame::McpConfigGet { id: 4 };
-        let set = HostFrame::McpConfigSet {
-            id: 5,
-            servers: Vec::new(),
-        };
-        assert!(mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION, &get));
-        assert!(mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION, &set));
-        assert!(!mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION - 1, &get));
-        assert!(!mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION - 1, &set));
-        assert!(mcp_frame_reaches(CHANNEL_VERSION, &get));
-    }
-
-    #[test]
-    fn a_remove_empty_bot_dir_notice_reaches_only_version_27_and_newer() {
-        let remove = HostFrame::RemoveEmptyBotDir {
-            workspace_dir: "bot-1".to_owned(),
-        };
-        assert!(!remove_empty_bot_dir_reaches(
-            REMOVE_EMPTY_BOT_DIR_VERSION - 1,
-            &remove
-        ));
-        assert!(remove_empty_bot_dir_reaches(
-            REMOVE_EMPTY_BOT_DIR_VERSION,
-            &remove
-        ));
-        assert!(remove_empty_bot_dir_reaches(18, &HostFrame::Ping));
-    }
-
-    #[test]
-    fn a_version_twelve_computer_gets_no_secret_files() {
-        let mut frame = action(vec![(
-            "KEY_FILE".to_owned(),
-            "-----BEGIN OPENSSH PRIVATE KEY-----\n".to_owned(),
-        )]);
-        strip_unsupported_secret_files(&mut frame, SECRET_FILES_VERSION - 1);
-        let HostFrame::Action {
-            env, secret_files, ..
-        } = &frame
-        else {
-            panic!("the frame stayed an action");
-        };
-        assert!(
-            secret_files.is_empty(),
-            "a version 12 Computer receives no secret file"
-        );
-        assert_eq!(
-            env,
-            &vec![("TOKEN".to_owned(), "value".to_owned())],
-            "the single-line environment still arrives"
-        );
-    }
-
-    #[test]
-    fn a_current_computer_keeps_its_secret_files() {
-        let files = vec![("KEY_FILE".to_owned(), "contents\n".to_owned())];
-        let mut frame = action(files.clone());
-        strip_unsupported_secret_files(&mut frame, SECRET_FILES_VERSION);
-        let HostFrame::Action { secret_files, .. } = &frame else {
-            panic!("the frame stayed an action");
-        };
-        assert_eq!(secret_files, &files);
-    }
-
-    #[test]
-    fn a_v16_wire_guard_refuses_cwd_and_wait_for_exit_and_clamps_plain_read() {
-        let mut start = HostFrame::ProcessStart {
-            working_dir_fallback: false,
-            id: 7,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            command: "pwd".to_owned(),
-            pty: false,
-            working_dir: None,
-            cwd: Some("sub".to_owned()),
-            access: neha_computer::channel::AccessFrame::default(),
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            wait_ms: 1_000,
-            background: false,
-            owner_key: None,
-            label: None,
-            notify_on_exit: false,
-            watch_idle_secs: None,
-            watch_max_secs: None,
-            max_ttl_secs: None,
-            unwatched_idle_ttl_secs: None,
-
-            bot_folder: None,
-            ensure_shared: false,
-
-            workspace: None,
-        };
-        let refused = guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION - 1);
-        assert!(matches!(refused, Some((7, ref msg)) if msg.contains("cwd")));
-        assert!(guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION).is_none());
-
-        let mut wait_read = HostFrame::ProcessRead {
-            id: 8,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            session: "s1".to_owned(),
-            stdout_cursor: 0,
-            stderr_cursor: 0,
-            wait_ms: 120_000,
-            wait_for_exit: true,
-            owner_key: None,
-            view: neha_computer::channel::ProcessReadView::Stream,
-            watch_idle_secs: None,
-        };
-        let refused = guard_process_frame_for_version(&mut wait_read, PROCESS_CWD_WAIT_VERSION - 1);
-        assert!(matches!(refused, Some((8, ref msg)) if msg.contains("wait_for_exit")));
-        assert!(
-            guard_process_frame_for_version(&mut wait_read, PROCESS_CWD_WAIT_VERSION).is_none()
-        );
-
-        let mut plain_read = HostFrame::ProcessRead {
-            id: 9,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            session: "s1".to_owned(),
-            stdout_cursor: 0,
-            stderr_cursor: 0,
-            wait_ms: 180_000,
-            wait_for_exit: false,
-            owner_key: None,
-            view: neha_computer::channel::ProcessReadView::Stream,
-            watch_idle_secs: None,
-        };
-        assert!(
-            guard_process_frame_for_version(&mut plain_read, PROCESS_CWD_WAIT_VERSION - 1)
-                .is_none()
-        );
-        let HostFrame::ProcessRead { wait_ms, .. } = plain_read else {
-            panic!("expected ProcessRead");
-        };
-        assert_eq!(wait_ms, crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
-    }
-
-    #[test]
-    fn a_v17_wire_guard_refuses_background_screen_and_watch_but_v18_accepts_them() {
-        let v17 = PROCESS_BACKGROUND_VERSION - 1;
-        let mut start = HostFrame::ProcessStart {
-            working_dir_fallback: false,
-            id: 1,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            command: "pwd".to_owned(),
-            pty: false,
-            working_dir: None,
-            cwd: None,
-            access: neha_computer::channel::AccessFrame::default(),
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            wait_ms: 1_000,
-            background: true,
-            owner_key: Some("owner".to_owned()),
-            label: Some("dev server".to_owned()),
-            notify_on_exit: true,
-            watch_idle_secs: Some(30),
-            watch_max_secs: Some(600),
-            max_ttl_secs: None,
-            unwatched_idle_ttl_secs: None,
-
-            bot_folder: None,
-            ensure_shared: false,
-
-            workspace: None,
-        };
-        assert!(
-            guard_process_frame_for_version(&mut start, v17)
-                .is_some_and(|(_, reason)| reason.contains("background")),
-            "a v17 Computer refuses a background start"
-        );
-        assert!(guard_process_frame_for_version(&mut start, PROCESS_BACKGROUND_VERSION).is_none());
-
-        let mut screen = HostFrame::ProcessRead {
-            id: 2,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            session: "s1".to_owned(),
-            stdout_cursor: 0,
-            stderr_cursor: 0,
-            wait_ms: 0,
-            wait_for_exit: false,
-            owner_key: None,
-            view: neha_computer::channel::ProcessReadView::Screen,
-            watch_idle_secs: None,
-        };
-        assert!(guard_process_frame_for_version(&mut screen, v17).is_some());
-        assert!(guard_process_frame_for_version(&mut screen, PROCESS_BACKGROUND_VERSION).is_none());
-        let mut peek = HostFrame::ProcessPeek {
-            id: 4,
-            bot: "b1".to_owned(),
-            session: "s1".to_owned(),
-            owner_key: "owner".to_owned(),
-            view: neha_computer::channel::ProcessReadView::Screen,
-        };
-        assert!(
-            guard_process_frame_for_version(&mut peek, v17)
-                .is_some_and(|(_, reason)| reason.contains("inspect")),
-            "a v17 Computer refuses the cursor-free inspect"
-        );
-        assert!(guard_process_frame_for_version(&mut peek, PROCESS_PEEK_VERSION).is_none());
-        let mut watch = HostFrame::ProcessWrite {
-            id: 3,
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-            session: "s1".to_owned(),
-            input: Some("q".to_owned()),
-            signal: None,
-            owner_key: None,
-            watch_idle_secs: Some(30),
-        };
-        assert!(guard_process_frame_for_version(&mut watch, v17).is_some());
-        assert!(guard_process_frame_for_version(&mut watch, PROCESS_BACKGROUND_VERSION).is_none());
-
-        // A stop scope has no request to refuse, so an older Computer must
-        // simply never receive it, while a current one does.
-        let stop_scope = HostFrame::ProcessStopScope {
-            bot: "b1".to_owned(),
-            owner_key: None,
-            session: None,
-        };
-        assert!(!process_frame_reaches(v17, &stop_scope));
-        assert!(process_frame_reaches(
-            PROCESS_BACKGROUND_VERSION,
-            &stop_scope
-        ));
-        let run_end = HostFrame::ProcessStopRun {
-            bot: "b1".to_owned(),
-            run: "r1".to_owned(),
-        };
-        assert!(process_frame_reaches(v17, &run_end));
-    }
-
-    #[test]
-    fn the_supported_channel_window_includes_v18_through_v27() {
-        assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 27);
-        assert!(supported_channel_version(MIN_CHANNEL_VERSION));
-        assert!(supported_channel_version(CHANNEL_VERSION));
-        assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
-        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
-    }
-
-    #[test]
-    fn a_permission_request_frame_reaches_only_version_22_and_newer() {
-        let request = HostFrame::PermissionRequest {
-            id: 1,
-            permission: "accessibility".to_owned(),
-            open_settings: false,
-        };
-        assert!(!permission_request_reaches(21, &request));
-        assert!(permission_request_reaches(22, &request));
-        assert!(permission_request_reaches(18, &HostFrame::Ping));
-    }
-
-    fn write(path: &str, working_dir: Option<&str>, fallback: bool) -> HostFrame {
-        HostFrame::Write {
-            id: 9,
-            bot: "bot-1".to_owned(),
-            path: path.to_owned(),
-            bytes: String::new(),
-            working_dir: working_dir.map(ToOwned::to_owned),
-            working_dir_fallback: fallback,
-            access: neha_computer::channel::AccessFrame::default(),
-
-            bot_folder: None,
-
-            workspace: None,
-        }
-    }
-
-    #[test]
-    fn a_write_working_directory_is_refused_or_stripped_for_older_computers() {
-        let old = WRITE_WORKING_DIR_VERSION - 1;
-        let posix = neha::folder::PathStyle::Posix;
-        let windows = neha::folder::PathStyle::Windows;
-
-        // A relative File write needs the Run's working directory; an older
-        // daemon would silently resolve it in the Bot's folder, so the writer
-        // refuses the request before serialization.
-        let mut relative = write("out/report.bin", Some("/data/work"), true);
-        let refusal = guard_write_frame_for_version(&mut relative, old, posix)
-            .expect("a relative write with a working directory is refused");
-        assert_eq!(refusal.0, 9);
-        assert!(refusal.1.contains("channel version"), "{}", refusal.1);
-        assert!(refusal.1.contains("21"), "{}", refusal.1);
-        assert!(
-            refusal.1.contains("update the Local Computer daemon"),
-            "{}",
-            refusal.1
-        );
-        assert!(matches!(
-            &relative,
-            HostFrame::Write { working_dir, .. } if working_dir.is_some()
-        ));
-
-        // A v21 Computer receives the working directory and its fallback
-        // marker unchanged.
-        let mut current = write("out/report.bin", Some("/data/work"), true);
-        assert!(
-            guard_write_frame_for_version(&mut current, WRITE_WORKING_DIR_VERSION, posix).is_none()
-        );
-        assert!(matches!(
-            current,
-            HostFrame::Write {
-                working_dir: Some(ref dir),
-                working_dir_fallback: true,
-                ..
-            } if dir == "/data/work"
-        ));
-
-        // An existing Write to the Bot's folder carries no new fields and
-        // reaches an older Computer unchanged.
-        let mut bot_folder = write("out/report.bin", None, false);
-        assert!(guard_write_frame_for_version(&mut bot_folder, old, posix).is_none());
-        assert!(matches!(
-            bot_folder,
-            HostFrame::Write {
-                working_dir: None,
-                working_dir_fallback: false,
-                ..
-            }
-        ));
-
-        // An absolute path resolves the same way without the working
-        // directory, so the older frame is safe once the new fields are
-        // stripped.
-        let mut absolute = write("/tmp/report.bin", Some("/data/work"), true);
-        assert!(guard_write_frame_for_version(&mut absolute, old, posix).is_none());
-        assert!(matches!(
-            absolute,
-            HostFrame::Write {
-                working_dir: None,
-                working_dir_fallback: false,
-                ..
-            }
-        ));
-
-        // The target's own path style decides what counts as absolute: a
-        // drive-letter delivery is relative on a POSIX Computer and absolute
-        // on a Windows one.
-        let mut drive_on_posix = write("C:/out.txt", Some("/data/work"), true);
-        assert!(
-            guard_write_frame_for_version(&mut drive_on_posix, old, posix).is_some(),
-            "a POSIX daemon must not resolve a drive-letter name in the Bot's folder"
-        );
-        let mut drive_on_windows = write("C:/out.txt", Some("C:/work"), true);
-        assert!(
-            guard_write_frame_for_version(&mut drive_on_windows, old, windows).is_none(),
-            "a drive-letter delivery is absolute on a Windows Computer"
-        );
-    }
-
-    #[test]
-    fn browser_commands_and_horizontal_scrolls_stay_off_older_channels() {
-        use neha_computer::channel::{AccessFrame, WireAction};
-        use neha_computer::screen_driver::{Pointer, ScreenCommand};
-
-        let action = |wire: WireAction| HostFrame::Action {
-            id: 41,
-            bot: "bot-1".to_owned(),
-            action: wire,
-            working_dir: None,
-            working_dir_fallback: false,
-            access: AccessFrame::default(),
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-
-            bot_folder: None,
-            ensure_shared: false,
-
-            workspace: None,
-        };
-        let old = neha_computer::channel::BROWSER_CDP_VERSION - 1;
-        let navigate = action(WireAction::Screen {
-            command: ScreenCommand::BrowserNavigate {
-                url: "https://example.com".to_owned(),
-            },
-        });
-        let refused = guard_browser_screen_for_version(&navigate, old)
-            .expect("an old daemon cannot receive a browser command");
-        assert_eq!(refused.0, 41);
-        assert!(
-            refused.1.contains(&format!("channel version {old}")),
-            "{}",
-            refused.1
-        );
-        assert!(
-            refused
-                .1
-                .contains(&neha_computer::channel::BROWSER_CDP_VERSION.to_string()),
-            "{}",
-            refused.1
-        );
-        assert!(guard_browser_screen_for_version(&navigate, CHANNEL_VERSION).is_none());
-
-        let snapshot = action(WireAction::Screen {
-            command: ScreenCommand::BrowserSnapshot { query: None },
-        });
-        assert!(guard_browser_screen_for_version(&snapshot, old).is_some());
-        assert!(guard_browser_screen_for_version(&snapshot, CHANNEL_VERSION).is_none());
-
-        let horizontal = action(WireAction::Screen {
-            command: ScreenCommand::Pointer {
-                pointer: Pointer::Scroll {
-                    x: 1,
-                    y: 2,
-                    delta: 0,
-                    dx: 3,
-                },
-            },
-        });
-        let refused = guard_browser_screen_for_version(&horizontal, old)
-            .expect("an old daemon ignores the horizontal axis");
-        assert!(refused.1.contains("scroll horizontally"), "{}", refused.1);
-        assert!(guard_browser_screen_for_version(&horizontal, CHANNEL_VERSION).is_none());
-
-        let vertical = action(WireAction::Screen {
-            command: ScreenCommand::Pointer {
-                pointer: Pointer::Scroll {
-                    x: 1,
-                    y: 2,
-                    delta: -2,
-                    dx: 0,
-                },
-            },
-        });
-        assert!(guard_browser_screen_for_version(&vertical, old).is_none());
-
-        let old_append = neha_computer::channel::APPEND_FILE_VERSION - 1;
-        let append = action(WireAction::AppendFile {
-            path: "notes.txt".to_owned(),
-            content: "more".to_owned(),
-        });
-        let refused = guard_append_file_for_version(&append, old_append)
-            .expect("an old daemon cannot receive AppendFile");
-        assert_eq!(refused.0, 41);
-        assert!(
-            refused.1.contains(&format!("channel version {old_append}")),
-            "{}",
-            refused.1
-        );
-        assert!(guard_append_file_for_version(&append, CHANNEL_VERSION).is_none());
     }
 }

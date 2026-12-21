@@ -775,8 +775,8 @@ impl Recorder for RunRecorder<'_> {
             return Err(LoopError::Draining);
         }
         // The deterministic approval rules run before the Auto-review model,
-        // so a refusal the User already made, an SSH host, a draining Worker,
-        // or an older channel always wins. The planner marks the cards a
+        // so a refusal the User already made, an SSH host, or a draining
+        // Worker always wins. The planner marks the cards a
         // review Model may judge: a tainted local mutation, a boundary card
         // for a shared container or an unattended Run, and a routine AskEvery
         // mutation. Every hard red line stays a human card.

@@ -354,7 +354,7 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let owner_stop = execute(
@@ -451,7 +451,7 @@ async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     execute(
@@ -508,7 +508,7 @@ async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let sessions = fixture.space.plane.process_sessions();
@@ -576,7 +576,7 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     execute(
@@ -676,7 +676,7 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     execute(
@@ -1069,7 +1069,7 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_PEEK_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let screen = format!("{long}\n{short}\n{token}\n");
@@ -1282,7 +1282,7 @@ async fn inspect_keeps_other_unavailability() {
         None,
         None,
         ScreenDeclaration::default(),
-        neha_computer::PROCESS_PEEK_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let withheld = execute(&context, &author, &caller, Id::new(), inspect("e-nosecret"))

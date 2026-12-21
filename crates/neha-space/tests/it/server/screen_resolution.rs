@@ -337,8 +337,8 @@ async fn a_held_screen_keeps_its_control_and_hears_the_new_generation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_offline_or_version_twenty_worker_is_refused_without_recording_a_size() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+async fn an_offline_worker_is_refused_without_recording_a_size() {
+    let (_dir, running, invite, _tokens, _supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (bot, _chat, computer) = resizable_computer(&mut socket).await;
 
@@ -371,46 +371,6 @@ async fn an_offline_or_version_twenty_worker_is_refused_without_recording_a_size
             .screen_generation(computer, bot),
         0
     );
-
-    // A version 20 Worker cannot decode the request, so a size change while it
-    // is online is refused and names the update.
-    let old = connect_worker_version(&running, &tokens, computer, Some(true), 20).await;
-    wait_online(&mut socket, computer).await;
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        geometry_update(computer, ScreenGeometry::Hd),
-    )
-    .await;
-    let Err((ErrorCode::InvalidArgument, message)) = refused else {
-        panic!("a version 20 Worker must refuse the change: {refused:?}");
-    };
-    assert!(
-        message.contains("update the Computer"),
-        "the refusal says to update the Computer: {message}"
-    );
-    assert_eq!(
-        running.test_fields().state.read().unwrap().computers[&computer].screen_geometry,
-        None,
-        "the refused change is not recorded"
-    );
-    assert_eq!(
-        running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .screen_generation(computer, bot),
-        0
-    );
-    finish_worker(
-        &mut socket,
-        old,
-        tokio::spawn(async {}),
-        supervisor_task,
-        running,
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -644,91 +604,6 @@ async fn a_recorded_resize_replays_without_asking_the_worker() {
     finish_worker(
         &mut socket,
         device,
-        tokio::spawn(async {}),
-        supervisor_task,
-        running,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_version_twenty_worker_is_refused_for_a_recorded_hd_size_and_served_for_standard() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (bot, _chat, computer) = resizable_computer(&mut socket).await;
-    let mut device = connect_worker(&running, &tokens, computer).await;
-    wait_online(&mut socket, computer).await;
-    let updated = change_size(
-        &mut socket,
-        &mut device,
-        geometry_update(computer, ScreenGeometry::Hd),
-        ScreenGeometry::Hd,
-    )
-    .await
-    .expect("the Worker acknowledges the size");
-    assert_eq!(updated["screen_geometry"], "hd");
-    expect_free_generation(&mut device, bot, 1).await;
-    device.close(None).await.ok();
-    wait_offline(&mut socket, computer).await;
-
-    // A version 20 Worker would keep standard desktops while the Space names
-    // HD, so its reconnect is refused without a Welcome.
-    let mut old = connect_worker_version(&running, &tokens, computer, Some(true), 20).await;
-    let refused = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match old.next().await {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break true,
-                Some(Ok(Message::Text(_))) => break false,
-                Some(Ok(_)) => continue,
-            }
-        }
-    })
-    .await
-    .expect("the Space answers the reconnecting Worker");
-    assert!(
-        refused,
-        "a version 20 Worker is refused while HD is recorded"
-    );
-    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-    assert!(
-        !online_of(&listed, computer),
-        "the refused Worker never comes online: {listed}"
-    );
-
-    // A version 21 Worker reconnects, hears the recorded size, and changes it
-    // back to Standard through an acknowledged request.
-    let mut device = connect_worker(&running, &tokens, computer).await;
-    match next_host_frame(&mut device).await {
-        HostFrame::ScreenGeometry { geometry } => assert_eq!(geometry, ScreenGeometry::Hd),
-        other => panic!("expected the recorded screen size, got {other:?}"),
-    }
-    wait_online(&mut socket, computer).await;
-    let updated = change_size(
-        &mut socket,
-        &mut device,
-        geometry_update(computer, ScreenGeometry::Standard),
-        ScreenGeometry::Standard,
-    )
-    .await
-    .expect("the Worker acknowledges the standard size");
-    assert_eq!(updated["screen_geometry"], "standard");
-    expect_free_generation(&mut device, bot, 2).await;
-    device.close(None).await.ok();
-    wait_offline(&mut socket, computer).await;
-
-    // The standard recorded size is what a version 20 Worker already uses, so
-    // it connects normally and hears no geometry frame.
-    let mut standard = connect_worker_version(&running, &tokens, computer, Some(true), 20).await;
-    wait_online(&mut socket, computer).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut standard))
-            .await
-            .is_err(),
-        "a version 20 Worker hears no geometry frame for a standard size"
-    );
-    finish_worker(
-        &mut socket,
-        standard,
         tokio::spawn(async {}),
         supervisor_task,
         running,
