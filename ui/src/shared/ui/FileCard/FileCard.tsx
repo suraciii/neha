@@ -7,6 +7,7 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { documentTypeLabel } from "@/shared/lib/chat";
 import Button from "@/shared/ui/Button";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
@@ -18,10 +19,19 @@ interface FileCardProps {
   file: FileSummary | null;
   // "card" is the raised File a Message or Page carries. "row" is the compact
   // hairline row a surface uses when it lists many Files, such as a Library.
-  variant?: "card" | "row";
+  // "document-row" is the single-layer row a Message's document group reads:
+  // the name wraps, the second line states type and size, and the right side
+  // keeps the File's own actions.
+  variant?: "card" | "row" | "document-row";
   // A message image already failed to paint inline; the fallback card keeps
   // only the download/open actions instead of retrying the same preview.
   preview?: boolean;
+  // Safe visible label while File metadata is pending; existing callers keep
+  // the File id as the label.
+  placeholderName?: string;
+  // The short label a themed document group shows. The full name stays the
+  // title, the accessible name, and the download name.
+  shortName?: string;
 }
 
 const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -50,7 +60,9 @@ function desktopFiles(): boolean {
 // download control of its own, while the desktop shell offers open and save
 // instead of handing out links.
 export default function FileCard(props: FileCardProps) {
-  const name = () => props.file?.name ?? props.id;
+  const name = () => props.file?.name ?? props.placeholderName ?? props.id;
+  const visibleName = () =>
+    props.variant === "document-row" && props.shortName ? props.shortName : name();
   const downloadUrl = () => `/api/files/${encodeURIComponent(props.id)}`;
   const previewUrl = () => `${downloadUrl()}?inline=1`;
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
@@ -174,24 +186,149 @@ export default function FileCard(props: FileCardProps) {
     </div>
   );
 
+  const documentMeta = () => (
+    <span class="file-card-doc__meta">
+      <span>{documentTypeLabel(props.file)}</span>
+      <span aria-hidden="true">·</span>
+      <Show when={props.file}>{(file) => <span>{formatBytes(file().size)}</span>}</Show>
+    </span>
+  );
+
+  const documentRow = () => (
+    <div class="file-card-doc">
+      <Show
+        when={canReadPdf()}
+        fallback={
+          <div class="file-card-doc__main">
+            <span class="file-card-doc__icon">
+              <Icon name="file" size="sm" />
+            </span>
+            <span class="file-card-doc__text">
+              <span class="file-card-doc__name" title={name()}>
+                {visibleName()}
+              </span>
+              {documentMeta()}
+            </span>
+          </div>
+        }
+      >
+        <button
+          class="file-card-doc__main file-card-doc__open"
+          type="button"
+          ref={previewButton}
+          aria-label={t("chat.file.viewPdf", { name: name() })}
+          data-pointer-return={pointerReturn() || undefined}
+          onBlur={() => {
+            if (!pdfOpen()) setPointerReturn(false);
+          }}
+          onKeyDown={() => setPointerReturn(false)}
+          onClick={openPdf}
+        >
+          <span class="file-card-doc__icon">
+            <Icon name="file" size="sm" />
+          </span>
+          <span class="file-card-doc__text">
+            <span class="file-card-doc__name" title={name()}>
+              {visibleName()}
+            </span>
+            {documentMeta()}
+          </span>
+          <Icon name="eye" size="sm" class="file-card-doc__hint" />
+        </button>
+      </Show>
+      <Show
+        when={desktopFiles()}
+        fallback={
+          <a
+            class="file-card__download"
+            href={downloadUrl()}
+            download={name()}
+            aria-label={t("chat.file.download", { name: name() })}
+          >
+            <Icon name="download" size="sm" />
+          </a>
+        }
+      >
+        {openSaveActions()}
+      </Show>
+      {actionNote()}
+      <Show when={pdfOpen()}>
+        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+      </Show>
+    </div>
+  );
+
   return (
     <Show
       when={props.variant === "row"}
       fallback={
         <Show
-          when={canPreview()}
+          when={props.variant === "document-row"}
           fallback={
             <Show
-              when={canReadPdf()}
+              when={canPreview()}
               fallback={
                 <Show
-                  when={desktopFiles()}
+                  when={canReadPdf()}
                   fallback={
-                    <a
-                      class="file-card"
-                      href={downloadUrl()}
-                      download={name()}
-                      aria-label={t("chat.file.download", { name: name() })}
+                    <Show
+                      when={desktopFiles()}
+                      fallback={
+                        <a
+                          class="file-card"
+                          href={downloadUrl()}
+                          download={name()}
+                          aria-label={t("chat.file.download", { name: name() })}
+                        >
+                          <span class="file-card__icon">
+                            <Icon name="file" size="sm" />
+                          </span>
+                          <span class="file-card__text">
+                            <span class="file-card__name">{name()}</span>
+                            <Show when={props.file}>
+                              {(file) => (
+                                <span class="file-card__size">{formatBytes(file().size)}</span>
+                              )}
+                            </Show>
+                          </span>
+                          <Icon name="download" size="sm" class="file-card__action" />
+                        </a>
+                      }
+                    >
+                      <div class="file-card">
+                        {/* The head stays one line: the file name shrinks inside its
+                        own ellipsis before the actions could ever leave it. */}
+                        <div class="file-card__head">
+                          <span class="file-card__icon">
+                            <Icon name="file" size="sm" />
+                          </span>
+                          <span class="file-card__text">
+                            <span class="file-card__name">{name()}</span>
+                            <Show when={props.file}>
+                              {(file) => (
+                                <span class="file-card__size">{formatBytes(file().size)}</span>
+                              )}
+                            </Show>
+                          </span>
+                          {openSaveActions()}
+                        </div>
+                        {actionNote()}
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="file-card file-card--document">
+                    <button
+                      class="file-card__open"
+                      type="button"
+                      ref={previewButton}
+                      aria-label={t("chat.file.viewPdf", { name: name() })}
+                      data-pointer-return={pointerReturn() || undefined}
+                      onBlur={() => {
+                        if (!pdfOpen()) setPointerReturn(false);
+                      }}
+                      onKeyDown={() => setPointerReturn(false)}
+                      onClick={openPdf}
                     >
                       <span class="file-card__icon">
                         <Icon name="file" size="sm" />
@@ -204,129 +341,89 @@ export default function FileCard(props: FileCardProps) {
                           )}
                         </Show>
                       </span>
-                      <Icon name="download" size="sm" class="file-card__action" />
-                    </a>
-                  }
-                >
-                  <div class="file-card">
-                    {/* The head stays one line: the file name shrinks inside its
-                        own ellipsis before the actions could ever leave it. */}
-                    <div class="file-card__head">
-                      <span class="file-card__icon">
-                        <Icon name="file" size="sm" />
-                      </span>
-                      <span class="file-card__text">
-                        <span class="file-card__name">{name()}</span>
-                        <Show when={props.file}>
-                          {(file) => (
-                            <span class="file-card__size">{formatBytes(file().size)}</span>
-                          )}
-                        </Show>
-                      </span>
+                      <Icon name="eye" size="sm" class="file-card__action" />
+                    </button>
+                    <Show
+                      when={desktopFiles()}
+                      fallback={
+                        <a
+                          class="file-card__download"
+                          href={downloadUrl()}
+                          download={name()}
+                          aria-label={t("chat.file.download", { name: name() })}
+                        >
+                          <Icon name="download" size="sm" />
+                        </a>
+                      }
+                    >
                       {openSaveActions()}
-                    </div>
+                    </Show>
                     {actionNote()}
+                    <Show when={pdfOpen()}>
+                      <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+                    </Show>
                   </div>
                 </Show>
               }
             >
-              <div class="file-card file-card--document">
+              <div class="file-card file-card--preview">
                 <button
-                  class="file-card__open"
+                  class="file-card__preview"
                   type="button"
                   ref={previewButton}
-                  aria-label={t("chat.file.viewPdf", { name: name() })}
+                  aria-label={t("chat.file.view", { name: name() })}
                   data-pointer-return={pointerReturn() || undefined}
                   onBlur={() => {
-                    if (!pdfOpen()) setPointerReturn(false);
+                    if (!lightboxOpen()) setPointerReturn(false);
                   }}
                   onKeyDown={() => setPointerReturn(false)}
-                  onClick={openPdf}
+                  onClick={openLightbox}
                 >
-                  <span class="file-card__icon">
-                    <Icon name="file" size="sm" />
-                  </span>
+                  <img
+                    class="file-card__image"
+                    src={previewUrl()}
+                    alt={name()}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => setFailedPreviewId(props.id)}
+                  />
+                </button>
+                <div class="file-card__details">
                   <span class="file-card__text">
                     <span class="file-card__name">{name()}</span>
                     <Show when={props.file}>
                       {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
                     </Show>
                   </span>
-                  <Icon name="eye" size="sm" class="file-card__action" />
-                </button>
-                <Show
-                  when={desktopFiles()}
-                  fallback={
-                    <a
-                      class="file-card__download"
-                      href={downloadUrl()}
-                      download={name()}
-                      aria-label={t("chat.file.download", { name: name() })}
-                    >
-                      <Icon name="download" size="sm" />
-                    </a>
-                  }
-                >
-                  {openSaveActions()}
-                </Show>
+                  <Show
+                    when={desktopFiles()}
+                    fallback={
+                      <a
+                        class="file-card__download"
+                        href={downloadUrl()}
+                        download={name()}
+                        aria-label={t("chat.file.download", { name: name() })}
+                      >
+                        <Icon name="download" size="sm" />
+                      </a>
+                    }
+                  >
+                    {openSaveActions()}
+                  </Show>
+                </div>
                 {actionNote()}
-                <Show when={pdfOpen()}>
-                  <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+                <Show when={lightboxOpen()}>
+                  <FileLightbox
+                    id={props.id}
+                    name={name()}
+                    onClose={() => setLightboxOpen(false)}
+                  />
                 </Show>
               </div>
             </Show>
           }
         >
-          <div class="file-card file-card--preview">
-            <button
-              class="file-card__preview"
-              type="button"
-              ref={previewButton}
-              aria-label={t("chat.file.view", { name: name() })}
-              data-pointer-return={pointerReturn() || undefined}
-              onBlur={() => {
-                if (!lightboxOpen()) setPointerReturn(false);
-              }}
-              onKeyDown={() => setPointerReturn(false)}
-              onClick={openLightbox}
-            >
-              <img
-                class="file-card__image"
-                src={previewUrl()}
-                alt={name()}
-                loading="lazy"
-                decoding="async"
-                onError={() => setFailedPreviewId(props.id)}
-              />
-            </button>
-            <div class="file-card__details">
-              <span class="file-card__text">
-                <span class="file-card__name">{name()}</span>
-                <Show when={props.file}>
-                  {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
-                </Show>
-              </span>
-              <Show
-                when={desktopFiles()}
-                fallback={
-                  <a
-                    class="file-card__download"
-                    href={downloadUrl()}
-                    download={name()}
-                    aria-label={t("chat.file.download", { name: name() })}
-                  >
-                    <Icon name="download" size="sm" />
-                  </a>
-                }
-              >
-                {openSaveActions()}
-              </Show>
-            </div>
-            {actionNote()}
-            <Show when={lightboxOpen()}>
-              <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
-            </Show>
-          </div>
+          {documentRow()}
         </Show>
       }
     >

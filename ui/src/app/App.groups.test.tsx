@@ -3480,4 +3480,27 @@ describe("App Groups", () => {
     record("neha.approval.decided", { approval: "a1", run: "sub1", decided: true, allow: true });
     await waitFor(() => expect(view.baseElement.textContent).toContain("Research · Working"));
   });
+
+  it("keeps a Group Chat's Files as the original cards without single-Chat groups", async () => {
+    space.files.push(
+      fileOf({ id: "gf1", chat: "g1", name: "一.pdf", media_type: "application/pdf", size: 2048 }),
+      fileOf({ id: "gf2", chat: "g1", name: "二.pdf", media_type: "application/pdf", size: 2048 }),
+      fileOf({ id: "gf3", chat: "g1", name: "三.pdf", media_type: "application/pdf", size: 2048 }),
+      fileOf({ id: "gf4", chat: "g1", name: "四.pdf", media_type: "application/pdf", size: 2048 }),
+    );
+    const base = groupMessage("gm-files", "", "bot", "b1");
+    const message: Message = {
+      ...base,
+      files: ["gf1", "gf2", "gf3", "gf4"],
+      file: "gf1",
+    };
+    const view = await openGroup([message]);
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".file-card")).toHaveLength(4));
+    expect(view.baseElement.querySelector(".message-docs")).toBeNull();
+    expect(view.baseElement.querySelector(".message-docs__head")).toBeNull();
+    expect(view.baseElement.querySelector(".message-docs__row")).toBeNull();
+    for (const file of view.baseElement.querySelectorAll<HTMLElement>(".file-card__download")) {
+      expect(file.getAttribute("href")).toMatch(/^\/api\/files\/gf[1-4]$/);
+    }
+  });
 });

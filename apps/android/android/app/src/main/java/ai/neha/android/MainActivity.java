@@ -38,6 +38,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -159,6 +160,7 @@ public class MainActivity extends BridgeActivity {
         }
         registerPlugin(NehaSpacePlugin.class);
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
 
         local = getBridge().getWebView();
         configureLocalWebView();
@@ -259,10 +261,10 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Applies the shell's light or dark surface. Capacitor's SystemBars plugin
-     * caches its startup bar style, so the Activity updates the DecorView,
-     * system-bar appearances, and every native surface on each configuration
-     * change itself.
+     * Applies the shell's light or dark surface. The Activity updates the
+     * DecorView, system-bar appearances, and every native surface on each
+     * configuration change so the Space WebView, overlays, and bundled pages
+     * stay in sync with the device theme.
      */
     private void applySurfaceTheme() {
         boolean night = isNightMode();

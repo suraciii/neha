@@ -42,7 +42,7 @@ def test_doctor_parsers_and_json_contract() -> None:
     assert parse_version("no version here") is None
 
     msrv, channel = read_rust_requirements(ROOT)
-    assert msrv >= (1, 94, 0)
+    assert msrv >= (1, 95, 0)
     assert channel is not None
 
     # Use stub binaries in an isolated PATH so this test stays fast, deterministic,
@@ -52,7 +52,7 @@ def test_doctor_parsers_and_json_contract() -> None:
         repo = tmp / "repo"
         repo.mkdir()
         (repo / "Cargo.toml").write_text(
-            '[workspace.package]\nrust-version = "1.94"\n',
+            '[workspace.package]\nrust-version = "1.95"\n',
             encoding="utf-8",
         )
         (repo / "rust-toolchain.toml").write_text(

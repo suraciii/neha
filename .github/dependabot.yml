@@ -1,9 +1,10 @@
 version: 2
 
-# Keep the pinned workflow actions, the Rust crates, and the two client
-# lockfiles current. Minor and patch updates arrive as one pull request per
-# configured ecosystem and directory; a major update stays separate because it
-# needs a decision.
+# Keep the pinned workflow actions, the Rust crates, and the client lockfiles
+# current. Tightly coupled families (`kube*`/`k8s-openapi` and `@capacitor/*`)
+# stay grouped across majors; other minor and patch updates arrive as one pull
+# request per configured ecosystem and directory while major updates stay
+# separate because they need a decision.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -27,6 +28,9 @@ updates:
     commit-message:
       prefix: "build(deps)"
     groups:
+      kube:
+        patterns: ["kube*", "k8s-openapi"]
+        update-types: ["major", "minor", "patch"]
       cargo:
         patterns: ["*"]
         update-types: ["minor", "patch"]
@@ -66,6 +70,9 @@ updates:
     commit-message:
       prefix: "build(android)"
     groups:
+      capacitor:
+        patterns: ["@capacitor/*"]
+        update-types: ["major", "minor", "patch"]
       android:
         patterns: ["*"]
         update-types: ["minor", "patch"]

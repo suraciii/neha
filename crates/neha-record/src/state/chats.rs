@@ -632,7 +632,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         let message = MessageView {
             id: root_id,
@@ -790,7 +789,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         apply_event(
             &mut state,

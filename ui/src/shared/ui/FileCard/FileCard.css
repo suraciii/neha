@@ -177,6 +177,87 @@
     color: var(--ink);
   }
 
+  /* A Message's document row: the group owns the one sheet of paper, so the
+     row itself has no elevation. The name wraps, the type and size sit on a
+     quiet second line, and the File's own actions stay on the right. */
+  .file-card-doc {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-width: 0;
+    color: var(--ink);
+  }
+
+  .file-card-doc__main {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--gap-item);
+    min-width: 0;
+    padding: var(--sp-2) 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+  }
+
+  .file-card-doc__open {
+    cursor: zoom-in;
+  }
+
+  .file-card-doc__open:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .file-card-doc__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    color: var(--ink-3);
+  }
+
+  .file-card-doc__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .file-card-doc__name {
+    color: var(--ink);
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .file-card-doc__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .file-card-doc__hint {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .file-card-doc .file-card__actions {
+    flex: none;
+  }
+
   @media (max-width: 900px) {
     /* A phone raises the preview control to the 40px touch floor. */
     .file-card-row__icon,

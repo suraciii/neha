@@ -18,8 +18,8 @@ workflow run in Actions. Android asks you to allow installs from that source
 the first time. A nightly artifact is a signed release when the repository
 holds the signing secrets, and a debug preview otherwise.
 
-The app needs Android 7.0 (API 24) or later with a current Android System
-WebView. The repository builds it with Platform 36 and Build-Tools 36.0.0.
+The app needs Android 8.0 (API 26) or later with a current Android System
+WebView. The repository builds it with Platform 37 and Build-Tools 36.0.0.
 
 ## Connect
 

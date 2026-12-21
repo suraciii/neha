@@ -153,6 +153,103 @@ describe("TaskFormSheet", () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it("offers no Unassigned choice in a Group and asks for a Bot before it writes", async () => {
+    const command = vi.fn(async () => ({ task: "t1", message: "m1" }));
+    render(() => (
+      <TaskFormSheet
+        mode="create"
+        group={group}
+        account={account}
+        tasks={[]}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+
+    const assignee = document.querySelector<HTMLSelectElement>('select[name="task_assignee"]');
+    if (!assignee) throw new Error("no assignee picker");
+    // A Group Task left unassigned would never run: no Board claims it.
+    const choices = [...assignee.options].filter((option) => !option.disabled);
+    expect(choices.map((option) => option.value)).toEqual(["bot-1"]);
+
+    const text = document.querySelector<HTMLTextAreaElement>('textarea[name="task_text"]');
+    if (!text) throw new Error("no Task name field");
+    flush(() => fireEvent.input(text, { target: { value: "Plan launch" } }));
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Task form");
+    fireEvent.submit(form);
+
+    await waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+        "Choose the Bot that works on this Task.",
+      ),
+    );
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("refuses clearing a plain Group Task assignee while keeping Unassigned on a Board", async () => {
+    const plainTask = taskOf("t1", group.id, { assignee: "bot-1" });
+    const groupCommand = vi.fn(async () => ({ task: "t1" }));
+    const groupView = render(() => (
+      <TaskFormSheet
+        mode="edit"
+        group={group}
+        account={account}
+        task={plainTask}
+        tasks={[plainTask]}
+        titles={{ "m-t1": "Group work" }}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: groupCommand } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+
+    const groupSelect = document.querySelector<HTMLSelectElement>('select[name="task_assignee"]');
+    if (!groupSelect) throw new Error("no assignee picker");
+    expect([...groupSelect.options].map((option) => option.value)).toEqual(["bot-1"]);
+    groupView.unmount();
+
+    const targetBoard = boardOf("b1", "Roadmap", {
+      members: [
+        { member: { kind: "user", id: account.id }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post" },
+      ],
+    });
+    const boardTask = taskOf("t2", targetBoard.board, { assignee: "bot-1" });
+    const boardCommand = vi.fn(async () => ({ task: "t2" }));
+    render(() => (
+      <TaskFormSheet
+        mode="edit"
+        group={targetBoard}
+        account={account}
+        task={boardTask}
+        tasks={[boardTask]}
+        titles={{ "m-t2": "Board work" }}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: boardCommand } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+
+    const boardSelect = document.querySelector<HTMLSelectElement>('select[name="task_assignee"]');
+    if (!boardSelect) throw new Error("no Board assignee picker");
+    expect([...boardSelect.options].map((option) => option.value)).toEqual(["", "bot-1"]);
+    flush(() => fireEvent.change(boardSelect, { target: { value: "" } }));
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Task form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(boardCommand).toHaveBeenCalledWith("task_update", {
+        task: "t2",
+        clear_assignee: true,
+      }),
+    );
+  });
+
   it("offers the standard quiet Button when promotion has no writable Board", () => {
     const onClose = vi.fn();
     const onCreateBoard = vi.fn();

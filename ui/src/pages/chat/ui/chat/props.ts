@@ -54,6 +54,9 @@ export interface ChatViewProps {
   conversationLoaded: boolean;
   // Whether older Messages exist before the oldest loaded Message in this view.
   hasEarlierMessages?: boolean;
+  // Messages a deep link prepended ahead of the loaded page; single-Chat
+  // document grouping stays broken after them until another Conversation opens.
+  detachedMessageIds?: readonly string[];
   // True while an older page of Messages is loading.
   loadingEarlierMessages?: boolean;
   // Fetches and prepends the next older page of Messages.

@@ -10,7 +10,7 @@ use super::{
     PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RetiredField, RunAccess,
     RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded,
     SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
-    TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -1653,7 +1653,6 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     assert!(fit.validate().is_ok());
 
@@ -1762,6 +1761,27 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
 }
 
 #[test]
+fn a_historical_task_card_replays_as_an_unknown_kind() {
+    // No build writes a `task` Card any more: a Task is work state on a Thread
+    // Root, not a Card. A record that still holds one replays, and its kind
+    // reaches the reader so a client shows the unknown-kind placeholder.
+    let EventData::MessageAdded(data) = EventKind::MessageAdded
+        .decode(&serde_json::json!({
+            "message": Id::new(),
+            "chat": Id::new(),
+            "text": "Ship the release",
+            "card": {"kind": "task", "task": Id::new()},
+        }))
+        .expect("a historical task Card replays")
+    else {
+        panic!("expected a Message");
+    };
+    let card = data.card.as_ref().expect("the Message keeps its Card");
+    assert_eq!(card.kind, "task");
+    assert!(card.validate().is_ok());
+}
+
+#[test]
 fn an_app_card_names_a_server_and_supported_permissions() {
     let file = Id::new();
     let server = Id::new();
@@ -1803,18 +1823,6 @@ fn an_app_card_names_a_server_and_supported_permissions() {
         server: None,
         permissions: None,
         question: None,
-        task: None,
-    };
-    let task = CardData {
-        kind: TASK_CARD_KIND.to_owned(),
-        file: None,
-        input: None,
-        result: None,
-        csp: None,
-        server: None,
-        permissions: None,
-        question: None,
-        task: Some(Id::new()),
     };
     let question = CardData {
         kind: QUESTION_CARD_KIND.to_owned(),
@@ -1828,9 +1836,8 @@ fn an_app_card_names_a_server_and_supported_permissions() {
         server: None,
         permissions: None,
         question: Some(Id::new()),
-        task: None,
     };
-    for base in [page, task, question] {
+    for base in [page, question] {
         assert!(base.validate().is_ok(), "{base:?}");
         let mut with_server = base.clone();
         with_server.server = Some(server);
@@ -1858,7 +1865,6 @@ fn an_app_card_names_a_server_and_supported_permissions() {
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     assert!(future.validate().is_ok());
     future.server = Some(server);
@@ -1875,7 +1881,6 @@ fn an_app_card_names_a_server_and_supported_permissions() {
         server: Some(server),
         permissions,
         question: None,
-        task: None,
     };
     assert!(app(None).validate().is_ok());
     assert!(

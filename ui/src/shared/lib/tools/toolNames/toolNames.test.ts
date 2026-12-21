@@ -58,6 +58,7 @@ describe("built-in tool names", () => {
       remember: "Remember",
       forget: "Forget",
       task_create: "Create task",
+      task_plan: "Plan tasks",
       task_list: "List tasks",
       task_release: "Release task",
       task_fail: "Fail task",

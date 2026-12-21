@@ -25,7 +25,7 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::model::ToolSpec;
@@ -129,6 +129,8 @@ pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
 pub const HANDOFF_TO_BOT: &str = "handoff_to_bot";
 /// The Board tool that creates a Task.
 pub const TASK_CREATE: &str = "task_create";
+/// The Board tool that creates several dependent Tasks at once.
+pub const TASK_PLAN: &str = "task_plan";
 /// The Board tool that returns its Task to ready.
 pub const TASK_RELEASE: &str = "task_release";
 /// The Board tool that marks its Task failed.
@@ -193,7 +195,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 79] = [
+pub const NAMES: [&str; 80] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -202,6 +204,7 @@ pub const NAMES: [&str; 79] = [
     RUN_SKILL_SCRIPT,
     HANDOFF_TO_BOT,
     TASK_CREATE,
+    TASK_PLAN,
     TASK_LIST,
     TASK_RELEASE,
     TASK_FAIL,
@@ -277,7 +280,10 @@ pub const NAMES: [&str; 79] = [
 
 /// Whether a built-in name is a Board Task operation.
 pub fn is_task(name: &str) -> bool {
-    matches!(name, TASK_CREATE | TASK_LIST | TASK_RELEASE | TASK_FAIL)
+    matches!(
+        name,
+        TASK_CREATE | TASK_PLAN | TASK_LIST | TASK_RELEASE | TASK_FAIL
+    )
 }
 
 /// The Record tools, which the loop answers itself without a Computer action.
@@ -459,6 +465,14 @@ fn summary_schema() -> serde_json::Value {
     })
 }
 
+/// The optional `assignee` property of the Task tools.
+fn task_assignee_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "description": "The id of a Bot in this Group or Board that works the Task; it may be you. A refusal lists the Bots you can name."
+    })
+}
+
 /// Returns the tools every Bot has, tailored to the Run's shell family.
 #[must_use]
 pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
@@ -610,16 +624,60 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_CREATE.to_owned(),
-            description: "Create a Task in the current Group. Its Thread is the work log."
+            description: "Create a Task in the current Group or Board. Its Thread is the work \
+                          log. In a Group, name the Bot that works it as assignee. On a Board, \
+                          leave assignee out to let the Board's claimants pick it up. To create \
+                          several dependent Tasks, use task_plan."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
                     "tags": {"type": "array", "items": {"type": "string"}},
-                    "needs": {"type": "array", "items": {"type": "string"}}
+                    "needs": {"type": "array", "items": {"type": "string"}},
+                    "assignee": task_assignee_schema()
                 },
                 "required": ["text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_PLAN.to_owned(),
+            description: format!(
+                "Create 1 to {MAX_TASK_PLAN_TASKS} Tasks with their dependencies in the \
+                 current Group or Board in one step: either every Task is created or none is. \
+                 A Task whose needs are all complete starts ready; the others wait. Each Task \
+                 follows the task_create rules for assignee."
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_TASK_PLAN_TASKS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": {
+                                    "type": "string",
+                                    "description": "A short name other Tasks in this plan use in needs."
+                                },
+                                "text": {"type": "string"},
+                                "tags": {"type": "array", "items": {"type": "string"}},
+                                "needs": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "Keys of Tasks in this plan, before or after this one, or ids of Tasks already here."
+                                },
+                                "assignee": task_assignee_schema()
+                            },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["tasks"],
                 "additionalProperties": false
             }),
         },
@@ -1793,6 +1851,20 @@ pub enum Call {
     Question(QuestionInput),
 }
 
+impl Call {
+    /// Binds the Model's identifier for this call to a call whose one write
+    /// it keys.
+    ///
+    /// A `task_plan` writes once per call: a resumed step that replays the
+    /// same call replays its first answer instead of planning twice. Every
+    /// other call ignores the identifier.
+    pub fn bind_call_id(&mut self, id: &str) {
+        if let Self::Space(SpaceCall::Task(TaskCall::Plan { call, .. })) = self {
+            id.clone_into(call);
+        }
+    }
+}
+
 /// What one Vault tool call asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VaultCall {
@@ -2036,6 +2108,9 @@ pub const DEFAULT_HISTORY_RESULT_BYTES: usize = 16 * 1024;
 
 /// The longest tool-call identifier `read_history` accepts.
 pub const MAX_HISTORY_CALL_ID_BYTES: usize = 256;
+
+/// The most Tasks one `task_plan` call creates.
+pub const MAX_TASK_PLAN_TASKS: usize = 50;
 
 /// The most Group Threads one `group_read` call lists.
 pub const MAX_GROUP_THREADS: usize = 50;
@@ -2445,7 +2520,7 @@ pub struct TransferFileCall {
 /// One Board tool operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskCall {
-    /// Creates a Task in the current Group.
+    /// Creates a Task in the current Group or Board.
     Create {
         /// The Task's first Message.
         text: String,
@@ -2453,6 +2528,18 @@ pub enum TaskCall {
         tags: Vec<String>,
         /// Tasks that must complete first.
         needs: Vec<Id>,
+        /// The Bot that works it, when the call names one.
+        assignee: Option<Id>,
+    },
+    /// Creates several dependent Tasks in the current Group or Board at once.
+    Plan {
+        /// The Model's identifier for this call, which keys its one write.
+        ///
+        /// Parsing leaves it empty; the loop binds it with
+        /// [`Call::bind_call_id`] before the Space serves the call.
+        call: String,
+        /// The Tasks, in the order the Model wrote them.
+        tasks: Vec<PlannedTask>,
     },
     /// Lists the current Group's Tasks.
     List,
@@ -2598,6 +2685,38 @@ struct TaskCreateArguments {
     tags: Vec<String>,
     #[serde(default)]
     needs: Vec<Id>,
+    #[serde(default)]
+    assignee: Option<Id>,
+}
+
+/// One Task of a `task_plan` call, as the Model wrote it.
+///
+/// A field the schema does not name refuses the whole plan before the Space
+/// sees any of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedTask {
+    /// The name other Tasks of the same plan use to need this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The Task's first Message.
+    pub text: String,
+    /// Its labels.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Plan keys or existing Task ids that must complete first.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// The Bot that works it, when the plan names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Id>,
+}
+
+/// Parses the arguments of a `task_plan` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskPlanArguments {
+    tasks: Vec<PlannedTask>,
 }
 
 /// Parses the arguments of a `task_release` or `task_fail` call.
@@ -2821,6 +2940,15 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 text: arguments.text,
                 tags: arguments.tags,
                 needs: arguments.needs,
+                assignee: arguments.assignee,
+            })))
+        }
+        TASK_PLAN => {
+            let arguments: TaskPlanArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Plan {
+                call: String::new(),
+                tasks: arguments.tasks,
             })))
         }
         TASK_LIST => {
@@ -4208,8 +4336,8 @@ mod tests {
         PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
         REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
-        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TRANSFER_FILE, VaultCall,
+        WRITE_FILE, action, granted_output, is_automation, is_builtin, is_computer, is_credential,
         is_load_tools, is_memory, is_plan, is_present_action, is_present_card, is_question,
         is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
         multi_computer_specs, observes_screen, observes_screen_result, parse, plan_output,
@@ -4276,6 +4404,7 @@ mod tests {
                         | RUN_SKILL_SCRIPT
                         | HANDOFF_TO_BOT
                         | TASK_CREATE
+                        | TASK_PLAN
                         | TASK_LIST
                         | TASK_RELEASE
                         | TASK_FAIL
@@ -4553,7 +4682,7 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         use super::{ShellTarget, specs_for};
 
-        assert_eq!(specs().len(), 37);
+        assert_eq!(specs().len(), 38);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
         let present = present_action_spec();
@@ -4587,7 +4716,7 @@ mod tests {
             ShellTarget::Mixed,
         ] {
             let declared = specs_for(target);
-            assert_eq!(declared.len(), 37);
+            assert_eq!(declared.len(), 38);
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
@@ -5421,11 +5550,53 @@ mod tests {
     }
 
     #[test]
+    fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
+        let bot = neha::id::Id::new();
+        let mut parsed = parse(
+            TASK_PLAN,
+            &serde_json::json!({"tasks": [
+                {"key": "draft", "text": "Draft", "assignee": bot},
+                {"text": "Review", "needs": ["draft"], "tags": ["review"]},
+            ]})
+            .to_string(),
+        )
+        .expect("a well-formed plan parses");
+        parsed.bind_call_id("call-7");
+        let Call::Space(SpaceCall::Task(super::TaskCall::Plan { call, tasks })) = parsed else {
+            panic!("task_plan is a Task call");
+        };
+        assert_eq!(call, "call-7", "the loop binds the Model's call identity");
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].assignee, Some(bot));
+        assert_eq!(tasks[1].needs, vec!["draft".to_owned()]);
+
+        // A field the schema does not name refuses the whole plan, even when it
+        // sits on one Task among valid ones.
+        for arguments in [
+            serde_json::json!({"tasks": [{"text": "a"}, {"text": "b", "owner": "x"}]}),
+            serde_json::json!({"tasks": [{"text": "a"}], "board": "x"}),
+        ] {
+            assert!(
+                parse(TASK_PLAN, &arguments.to_string()).is_err(),
+                "{arguments} is refused"
+            );
+        }
+
+        let Ok(Call::Space(SpaceCall::Task(super::TaskCall::Create { assignee, .. }))) = parse(
+            TASK_CREATE,
+            &serde_json::json!({"text": "Ship", "assignee": bot}).to_string(),
+        ) else {
+            panic!("task_create parses with an assignee");
+        };
+        assert_eq!(assignee, Some(bot));
+    }
+
+    #[test]
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            79,
-            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, and library_search leaves 79 built-in slots after delete_credential is retired"
+            80,
+            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, library_search, and task_plan leaves 80 built-in slots after delete_credential is retired"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {

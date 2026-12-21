@@ -10,7 +10,7 @@ To run a published build instead of building here, follow [Install Neha](install
 
 ## Build from source
 
-- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.94.
+- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.95.
 - `just` for the verification recipes.
 - Node 24 and pnpm 11 for the browser client.
 - A Provider that speaks OpenAI Chat Completions, or a compatible local server.

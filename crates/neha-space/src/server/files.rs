@@ -1943,7 +1943,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         });
         let (messages, truncated) = cap_bot_messages(vec![newest]);
         assert!(truncated, "the oversized Message is reported truncated");

@@ -934,6 +934,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       groupWaitingOn: chatState.activeGroup ? groupWaitingOn(chatState.activeGroup) : undefined,
       computer: chatState.activeComputer,
       messages: [...chatState.messages],
+      detachedMessageIds: [...chatState.detachedMessageIds],
       // The same File index object: replacing its identity would tell every
       // Card's own effect that its File changed, and a Card would reset the
       // state it is closing.

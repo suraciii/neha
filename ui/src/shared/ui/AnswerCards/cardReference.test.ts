@@ -139,7 +139,6 @@ describe("invitationCardReference", () => {
       invitationCardReference({ ...invitationCard(), permissions: ["clipboard-write"] }),
     ).toBeNull();
     expect(invitationCardReference({ ...invitationCard(), question: "q1" })).toBeNull();
-    expect(invitationCardReference({ ...invitationCard(), task: "t1" })).toBeNull();
   });
 });
 

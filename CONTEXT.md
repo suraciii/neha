@@ -11,7 +11,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Working directory, credential, Local and SSH execution policy, Computer MCP servers), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
-| Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
+| Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; the Board context schedules every Task, including Tasks on Group Threads |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (durable state and Event stream), File bytes |
 | Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Account invitation, Space invitation, Session, Membership, Local ticket, Pairing code |
 | Library | Supporting | Keeping and reading reference Files and produced Pages for a Bot or Board | Library: Page (versions); a Bot's Library and a Board's Library list Pages and Space-held Files |
@@ -456,7 +456,7 @@ A Bot's Library groups the Pages a reader can open and the Files they can downlo
 _Avoid_: library item, file manager, knowledge base, Space library, Board Outputs
 
 **Card**:
-Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Credential request, an Invitation Card, an Action Card, a View Card, or an App. It is the first of three shapes a Bot's output takes: a Card sits in the Message stream for a glance, a Page or File is the durable deliverable a Library keeps, and a Canvas is the shared document a Group or Board writes together.
+Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Page Card, a Credential request, an Invitation Card, an Action Card, a View Card, or an App. It is the first of three shapes a Bot's output takes: a Card sits in the Message stream for a glance, a Page or File is the durable deliverable a Library keeps, and a Canvas is the shared document a Group or Board writes together.
 _Avoid_: block, widget, embed, canvas, Dashboard
 
 **View Card**:
@@ -468,7 +468,7 @@ A Card a Bot shows with `present_action`: one action bar whose button only opens
 _Avoid_: deep link, button card, navigation card
 
 **Task**:
-A Card on a Board Thread Root with a state, an owner, an optional assignee, and optional tags and dependencies. Its Thread is the work log, and promoting a Group Thread Root creates a Task seeded from that Root. A Task tracks work that runs in parallel, hands off, or waits.
+Work state bound to a Board or Group Thread Root: a state, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. Promoting a Group Thread Root either moves the work to a Board as a Task seeded from that Root or makes the Root a Task in place in the Group; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:
@@ -476,7 +476,7 @@ A Bot giving work to another Bot in the open: a Message in a Group or Board Thre
 _Avoid_: pass, relay, delegation (as the term)
 
 **Board**:
-An on-demand solo or shared workboard for a multi-track or long-horizon undertaking, opened when conversation alone is not enough. A Board owns its Grants, Canvas, Tasks, Library view, claimant Bots, and active or archived lifecycle, and owns Task scheduling.
+An on-demand solo or shared workboard for a multi-track or long-horizon undertaking, opened when conversation alone is not enough. A Board owns its Grants, Canvas, Tasks, Library view, claimant Bots, and active or archived lifecycle. The Board context schedules every Task, including Tasks on Group Threads.
 _Avoid_: project, kanban, workspace (as a board)
 
 **Board Owner**:

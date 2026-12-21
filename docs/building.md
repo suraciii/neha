@@ -4,7 +4,7 @@ The Command surface protocol is version 43 (the Space serves versions 33 through
 
 ## Requirements
 
-- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.94.
+- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.95.
 - `just` for the recipes in [Justfile](../Justfile).
 - `cargo-deny` for the dependency policy check, installed with `cargo install cargo-deny --locked`.
 - Python 3.11 or newer for the documentation and hygiene checks in `scripts/`.
@@ -12,7 +12,7 @@ The Command surface protocol is version 43 (the Space serves versions 33 through
   rendered Cluster manifest audit. `just test-deploy` prints an explicit skip
   when they are absent; CI installs them and enforces the audit.
 - Node 24 and pnpm 11 for the browser client under `ui/`.
-- JDK 21 and Android SDK Platform 36 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
+- JDK 21 and Android SDK Platform 37 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
 - Docker, for the local S3 test store and the PostgreSQL suite.
 - `cargo nextest`, for the tests the gate runs; `just test` also runs the doc tests.
 - `bubblewrap` on Linux, for the sandbox that runs a process-local Hosted Computer's shell commands.

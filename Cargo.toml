@@ -35,7 +35,7 @@ members = [
 [workspace.package]
 version = "2026.12.1"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "GPL-3.0-only"
 publish = false
 

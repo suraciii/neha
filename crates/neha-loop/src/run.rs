@@ -1414,11 +1414,14 @@ where
                     .as_ref()
                     .unwrap_or(&call.recorded.arguments)
                     .clone();
-                let effective_parsed = if dispatched.effective_arguments.is_some() {
+                let mut effective_parsed = if dispatched.effective_arguments.is_some() {
                     tools::parse(&call.recorded.tool, &effective_arguments.to_string())
                 } else {
                     call.parsed.clone()
                 };
+                if let Ok(parsed) = effective_parsed.as_mut() {
+                    parsed.bind_call_id(&call.recorded.call);
+                }
                 recorder
                     .action_started(
                         step,

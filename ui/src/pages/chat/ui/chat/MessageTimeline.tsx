@@ -25,7 +25,13 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import { isAudienceApproval, viewCardPlainText } from "@/shared/lib/chat";
+import {
+  createFoldController,
+  type FoldController,
+  isAudienceApproval,
+  type MessageDocumentGroup,
+  viewCardPlainText,
+} from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
@@ -65,6 +71,7 @@ import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
+import { groupDocumentMessages } from "./fileGroups";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -97,6 +104,7 @@ type MessageTimelineProps = Pick<
   | "questions"
   | "answerableQuestions"
   | "messages"
+  | "detachedMessageIds"
   | "decidingQuestion"
   | "answering"
   | "deciding"
@@ -145,6 +153,10 @@ type MessageTimelineProps = Pick<
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
   justConnected?: boolean;
+  // The reader's fold store, shared with a caller that locates a hidden row
+  // (for example the Library return flow). The timeline creates one when the
+  // caller does not provide it.
+  fold?: FoldController;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -852,6 +864,85 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return held;
   });
 
+  // The single Chat's fold state for image and document groups. Keys carry
+  // the Conversation and the group's own Message/File identity, so a refresh
+  // or a server update keeps the reader's choice and another Chat never
+  // inherits it.
+  const localFoldController = createFoldController();
+  const foldController = () => props.fold ?? localFoldController;
+
+  // Document groups for the single Chat: consecutive ordinary documents inside
+  // one Message, and pure-document Bot Messages from one Run continuing that
+  // group only when no time group, Card, activity row, compaction mark, or
+  // deep-link history gap separates them.
+  const documentGroups = createMemo<{
+    groups: MessageDocumentGroup[];
+    byMessage: Map<string, MessageDocumentGroup[]>;
+  }>(() => {
+    if (props.group) return { groups: [], byMessage: new Map() };
+    const rows = props.timeline.rows();
+    const messages = rows.map((row) => row.message);
+    const detached = new Set(props.detachedMessageIds ?? []);
+    const currentLocale = locale();
+    const items = messages.map((message, index) => {
+      const before = index > 0 ? messages[index - 1] : undefined;
+      const breakBefore =
+        !before ||
+        startsTimeGroup(before, message, currentLocale) ||
+        cardsBefore(index).length > 0 ||
+        (heldAnchorId() === message.id && anchoredHeld() !== null) ||
+        before.compacted === true ||
+        // A deep-linked Message prepended ahead of the loaded page cannot
+        // prove continuity with what follows it for this Conversation.
+        detached.has(before.id);
+      return { message, fileIds: messageFiles(message), breakBefore };
+    });
+    return groupDocumentMessages(items, props.files, props.conversationId);
+  });
+
+  // When loading an earlier page extends a document group backward, its key
+  // moves from the old first Message to the earlier one. Move the remembered
+  // open/auto state to the new identity before a reader's manual choice could
+  // be misread as an automatic opening of the active row.
+  createEffect(
+    () => {
+      if (props.group) return [];
+      const groups = documentGroups().groups;
+      if (groups.length === 0) return [];
+      const snapshot = foldController().snapshot();
+      const currentKeys = new Set(groups.map((group) => group.key));
+      const plans: [string, string][] = [];
+      for (const group of groups) {
+        let found: string | null = null;
+        for (const part of group.parts) {
+          for (const fileId of part.fileIds) {
+            const candidate = `doc:${group.chatId}:${part.messageId}:${fileId}`;
+            if (candidate === group.key || currentKeys.has(candidate)) continue;
+            if (!(candidate in snapshot)) continue;
+            found = candidate;
+            break;
+          }
+          if (found !== null) break;
+        }
+        if (found !== null) plans.push([found, group.key]);
+      }
+      return plans;
+    },
+    (plans) => {
+      for (const [from, to] of plans) foldController().adoptState(from, to);
+    },
+  );
+
+  // A Message whose only Files are rows of an earlier Message's document sheet
+  // keeps its article but no longer needs a row box of its own: `display:
+  // contents` removes the row gap around the hidden continuation.
+  const docContinuation = (messageId: string) =>
+    !props.group &&
+    (documentGroups()
+      .byMessage.get(messageId)
+      ?.some((group) => group.firstMessageId !== messageId) ??
+      false);
+
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
@@ -1384,6 +1475,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
               if (props.group && props.activeThread === message.id)
                 parts.push("chat-row--thread-active");
+              if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
               if (hidden()) parts.push("chat-row--closing");
               return parts.join(" ");
             };
@@ -1538,7 +1630,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </For>
                       <Show when={messageFiles(message).length > 0}>
-                        <MessageFiles ids={messageFiles(message)} files={props.files} />
+                        <MessageFiles
+                          ids={messageFiles(message)}
+                          files={props.files}
+                          enhanced={!props.group}
+                          messageId={message.id}
+                          chatId={props.conversationId}
+                          fold={foldController()}
+                          documentGroups={documentGroups().byMessage.get(message.id)}
+                        />
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
@@ -1583,7 +1683,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 onOpen={props.onOpenPage}
                               />
                             </Match>
-                            <Match when={card().kind === "task"}>{null}</Match>
                             <Match when={card().kind === INVITATION_CARD_KIND}>
                               <InvitationCard
                                 card={card()}

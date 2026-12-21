@@ -1774,7 +1774,6 @@ fn only_a_page_card_yields_a_page_reference() {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         }),
         app_context: Vec::new(),
         at: Timestamp::UNIX_EPOCH,
@@ -2114,7 +2113,6 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     let msg = |seq: i64, run_id: Id, card: neha::record::CardData| MessageView {
         id: Id::new(),

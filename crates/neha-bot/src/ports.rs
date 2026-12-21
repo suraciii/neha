@@ -374,6 +374,9 @@ pub trait BotHost: Send + Sync {
     ) -> BoxFuture<'a, Result<(), crate::error::BotError>>;
     /// Claims the ready Board Tasks one Container settlement unlocks.
     fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
+    /// Offers one Bot with nothing left to run the Ready Tasks it may claim
+    /// in any container.
+    fn schedule_for_bot<'a>(&'a self, bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
     /// Returns whether one Computer's Workspace is resetting, or the host
     /// cannot tell; a host that cannot read its runtime keeps Runs off the
     /// Computer.

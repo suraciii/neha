@@ -2815,9 +2815,6 @@ pub const APP_CARD_KIND: &str = "app";
 /// The kind of Card that asks the acting User a Question.
 pub const QUESTION_CARD_KIND: &str = "question";
 
-/// The kind of Card that shows a Task.
-pub const TASK_CARD_KIND: &str = "task";
-
 /// The largest JSON a Card carries for its input or its result.
 pub const MAX_CARD_VALUE_BYTES: usize = 64 * 1024;
 
@@ -2945,9 +2942,6 @@ pub struct CardData {
     /// The Question a `question` Card asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Id>,
-    /// The Task a `task` Card shows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<Id>,
 }
 
 impl CardData {
@@ -3008,7 +3002,6 @@ impl CardData {
                 || self.result.is_some()
                 || self.csp.is_some()
                 || self.question.is_some()
-                || self.task.is_some()
             {
                 return Err(EventDataError::Data(
                     "an invitation Card carries only its input".to_owned(),
@@ -3025,7 +3018,6 @@ impl CardData {
                 || self.result.is_some()
                 || self.csp.is_some()
                 || self.question.is_some()
-                || self.task.is_some()
             {
                 return Err(EventDataError::Data(
                     "an action Card carries only its input".to_owned(),
@@ -3042,7 +3034,6 @@ impl CardData {
                 || self.result.is_some()
                 || self.csp.is_some()
                 || self.question.is_some()
-                || self.task.is_some()
             {
                 return Err(EventDataError::Data(
                     "a view Card carries only its input".to_owned(),
@@ -3096,21 +3087,6 @@ impl CardData {
             let input: QuestionInput = serde_json::from_value(input.clone())
                 .map_err(|error| EventDataError::Data(error.to_string()))?;
             input.validate()?;
-        } else if self.kind == TASK_CARD_KIND {
-            if self.file.is_some()
-                || self.result.is_some()
-                || self.csp.is_some()
-                || self.question.is_some()
-            {
-                return Err(EventDataError::Data(
-                    "a task Card carries only its Task reference".to_owned(),
-                ));
-            }
-            if self.task.is_none() {
-                return Err(EventDataError::Data(
-                    "a task Card must name its Task".to_owned(),
-                ));
-            }
         } else if self.question.is_some() {
             return Err(EventDataError::Data(
                 "only a question Card names a Question".to_owned(),

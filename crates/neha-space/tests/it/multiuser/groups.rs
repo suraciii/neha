@@ -1240,8 +1240,9 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
 /// another account.
 #[tokio::test(flavor = "multi_thread")]
 async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let (mut fixture, _outsider) = group_fixture(&["Scout", "Helper"], Vec::new()).await;
     let bot = fixture.bots[0];
+    let other_bot = fixture.bots[1];
 
     // Promotion from a Message appends one addressed assignment reply.
     let sent = group_send(
@@ -1301,7 +1302,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskCreate {
             group: fixture.group,
             text: "reassign this Task".to_owned(),
-            assignee: None,
+            assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
         },
@@ -1369,17 +1370,21 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
     assert_eq!(projected["assignee"], json!(bot));
     assert_eq!(projected["tags"], json!(["urgent"]));
 
-    command(
-        &mut fixture.owner,
-        CommandCall::TaskUpdate {
-            task,
-            clear_assignee: Some(true),
-            assignee: None,
-            tags: None,
-            needs: None,
-        },
-    )
-    .await;
+    // A plain Group Task cannot clear its assignee.
+    assert!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::TaskUpdate {
+                task,
+                clear_assignee: Some(true),
+                assignee: None,
+                tags: None,
+                needs: None,
+            },
+        )
+        .await
+        .is_err()
+    );
     let listed = command(
         &mut fixture.owner,
         CommandCall::TaskList {
@@ -1397,13 +1402,13 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         .find(|row| row["task"] == json!(task))
         .unwrap()
         .clone();
-    assert_eq!(projected["assignee"], serde_json::Value::Null);
+    assert_eq!(projected["assignee"], json!(bot));
     let assignments = group_history(&mut fixture)
         .await
         .iter()
         .filter(|message| message["text"] == "Assigned to the Bot.")
         .count();
-    assert_eq!(assignments, assignments_before + 1);
+    assert_eq!(assignments, assignments_before + 2);
 
     // Concurrent promotions of one Message create one Task.
     let sent = group_send(
@@ -1419,7 +1424,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             CommandCall::TaskPromote {
                 message: root,
                 board: None,
-                assignee: None,
+                assignee: Some(other_bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
             },
@@ -1429,7 +1434,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             CommandCall::TaskPromote {
                 message: root,
                 board: None,
-                assignee: None,
+                assignee: Some(other_bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
             },
@@ -1464,7 +1469,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskCreate {
             group: fixture.group,
             text: "existing Task".to_owned(),
-            assignee: None,
+            assignee: Some(other_bot),
             tags: Vec::new(),
             needs: Vec::new(),
         },
@@ -1560,7 +1565,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         .iter()
         .find(|row| row["task"] == json!(existing))
         .unwrap();
-    assert!(existing_row["assignee"].is_null());
+    assert_eq!(existing_row["assignee"], json!(other_bot));
     fixture.close().await;
 }
 

@@ -1080,6 +1080,13 @@
     pointer-events: none;
   }
 
+  /* A Message whose Files were folded into an earlier Message's single
+     document sheet keeps its article but contributes no row box of its own:
+     the continuation adds no gap between the sheet and the following rows. */
+  .chat-row--doc-continuation {
+    display: contents;
+  }
+
   /* A Chat with no Messages starts the conversation at the composer: the Bot's
    picture, welcome line, and starting prompts stack on the reading column's
    centre and sit just above the field that carries the first Message. The

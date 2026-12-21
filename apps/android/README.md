@@ -1,6 +1,6 @@
 # Neha for Android
 
-The Android shell of Neha. It is a Capacitor 8 project outside the core Rust
+The Android shell of Neha. It is a Capacitor 9 project outside the core Rust
 workspace. The shell loads a Space's own origin in a WebView, so the browser
 client, its sign-in, and its session cookie stay in the Space; the app only adds
 the Space chooser, the Back action, downloads, external links, and the offline
@@ -78,9 +78,9 @@ Space's session and a provider sign-in still work.
 - Node 24 and pnpm 11.
 - JDK 21. Gradle and the Android Gradle Plugin do not support a newer JDK yet.
   Set `JAVA_HOME` to it.
-- Android SDK Platform 36 and Build-Tools 36.0.0. Set `ANDROID_HOME` to the SDK;
+- Android SDK Platform 37 and Build-Tools 36.0.0. Set `ANDROID_HOME` to the SDK;
   a `local.properties` with `sdk.dir` also works.
-- The Gradle wrapper downloads Gradle 8.14.3 on the first build.
+- The Gradle wrapper downloads Gradle 9.8.2 on the first build.
 
 ## Commands
 

@@ -86,9 +86,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [titleError, setTitleError] = createSignal<string | null>(null);
   const [creatingBoard, setCreatingBoard] = createSignal(false);
+  const [assigneeError, setAssigneeError] = createSignal<string | null>(null);
   let textInput: HTMLTextAreaElement | undefined;
   let boardSelect: HTMLSelectElement | undefined;
   let tagsInput: HTMLInputElement | undefined;
+  let assigneeSelect: HTMLSelectElement | undefined;
   // A create starts on the name; promotion starts on the target Board; an edit
   // has no name field, so the first editable value takes the keyboard.
   onSettled(() => {
@@ -115,6 +117,14 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     if (board !== null) return board.board;
     const group = props.group;
     return group !== undefined && "id" in group ? group.id : "";
+  };
+  // A Task in a plain Group runs only through its assignee: no Board's
+  // claimants will ever pick it up, so the form offers no Unassigned choice
+  // and an edit never clears the Bot. A Board target keeps Unassigned.
+  const needsAssignee = () => {
+    if (chooseBoard()) return false;
+    const group = props.group;
+    return group !== undefined && !("board" in group) && !group.board_id;
   };
   // The form reads no Computers, so same-named Bots are told apart by ID tail.
   const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
@@ -250,9 +260,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       textInput?.focus();
       return;
     }
+    if (props.mode === "create" && needsAssignee() && chosenAssignee === null) {
+      setAssigneeError(t("task.create.assigneeRequired"));
+      assigneeSelect?.focus();
+      return;
+    }
     const targetBoard = selectedBoard();
     if (chooseBoard() && targetBoard === null) return;
     setTitleError(null);
+    setAssigneeError(null);
     setBusy(true);
     setError(null);
     try {
@@ -296,7 +312,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         }
         if (chosenAssignee && chosenAssignee !== props.task.assignee) {
           patch.assignee = chosenAssignee;
-        } else if (!chosenAssignee && props.task.assignee) {
+        } else if (!chosenAssignee && props.task.assignee && !needsAssignee()) {
           patch.clear_assignee = true;
         }
         if (Object.keys(patch).length > 1) {
@@ -337,7 +353,10 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: busy() },
           confirm: {
             label: confirmLabel(),
-            disabled: busy() || (chooseBoard() && selectedBoard() === null),
+            disabled:
+              busy() ||
+              (chooseBoard() && selectedBoard() === null) ||
+              (props.mode === "create" && needsAssignee() && bots().length === 0),
           },
         }}
       >
@@ -416,13 +435,46 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             <span class="field__label">{t("task.create.assignee")}</span>
             <select
               class="input"
+              ref={assigneeSelect}
               name="task_assignee"
               value={assignee()}
-              onChange={(event) => setAssignee(event.currentTarget.value)}
+              aria-invalid={assigneeError() === null ? "false" : "true"}
+              aria-describedby={needsAssignee() ? "task-form-assignee-note" : undefined}
+              onChange={(event) => {
+                setAssigneeError(null);
+                setAssignee(event.currentTarget.value);
+              }}
             >
-              <option value="">{t("task.unassigned")}</option>
+              <Show
+                when={needsAssignee()}
+                fallback={<option value="">{t("task.unassigned")}</option>}
+              >
+                <Show when={assignee() === ""}>
+                  <option value="" disabled>
+                    {t("task.create.chooseAssignee")}
+                  </option>
+                </Show>
+              </Show>
               <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
             </select>
+            <Show when={needsAssignee()}>
+              <Show
+                when={assigneeError()}
+                fallback={
+                  <p class="field__hint" id="task-form-assignee-note">
+                    {bots().length === 0
+                      ? t("task.create.noAssignee")
+                      : t("task.create.assigneeHint")}
+                  </p>
+                }
+              >
+                {(said) => (
+                  <p class="field__error" id="task-form-assignee-note" role="alert">
+                    {said()}
+                  </p>
+                )}
+              </Show>
+            </Show>
           </label>
           <label class="field">
             <span class="field__label">{t("task.tags")}</span>
