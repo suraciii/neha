@@ -28,7 +28,7 @@ use neha_bot::ports::{
     BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotFlagsPort, BotHost,
     BotLinksPort, BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort,
     BotRunExecutor, BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall,
-    ResolvedRunModel,
+    ResolvedRunModel, RunOriginCheck, RunOriginMessage,
 };
 use neha_bot::run::RunDeps;
 use neha_bot::run::auto_review::{
@@ -263,16 +263,39 @@ impl BotHost for WeakPlaneHost {
         })
     }
 
-    fn board_delivery<'a>(
+    fn delivery_decision<'a>(
         &'a self,
         bot: Id,
         child: &'a neha_record::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
         Box::pin(async move {
             let Some(plane) = self.0.upgrade() else {
-                return Ok(BotDeliveryDecision::Ordinary);
+                return Ok(BotDeliveryDecision::Ordinary {
+                    excluded_runs: Vec::new(),
+                });
             };
-            BotHost::board_delivery(plane.as_ref(), bot, child).await
+            BotHost::delivery_decision(plane.as_ref(), bot, child).await
+        })
+    }
+
+    fn has_pending_claim_work<'a>(&'a self, run: Id) -> BoxFuture<'a, Result<bool, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(false);
+            };
+            BotHost::has_pending_claim_work(plane.as_ref(), run).await
+        })
+    }
+
+    fn verify_run_origin_message<'a>(
+        &'a self,
+        check: RunOriginCheck,
+    ) -> BoxFuture<'a, Result<RunOriginMessage, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(RunOriginMessage::Unverifiable);
+            };
+            BotHost::verify_run_origin_message(plane.as_ref(), check).await
         })
     }
 
@@ -377,18 +400,20 @@ impl BotHost for CommandPlane {
         })
     }
 
-    fn board_delivery<'a>(
+    fn delivery_decision<'a>(
         &'a self,
         bot: Id,
         child: &'a neha_record::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
         Box::pin(async move {
             let decision = self
-                .board_delivery_locked(bot, child)
+                .delivery_decision_locked(bot, child)
                 .await
                 .map_err(bot_error)?;
             Ok(match decision {
-                crate::commands::DeliveryDecision::Ordinary => BotDeliveryDecision::Ordinary,
+                crate::commands::DeliveryDecision::Ordinary { excluded_runs } => {
+                    BotDeliveryDecision::Ordinary { excluded_runs }
+                }
                 crate::commands::DeliveryDecision::Continue { parent } => {
                     BotDeliveryDecision::Continue { parent }
                 }
@@ -397,6 +422,25 @@ impl BotHost for CommandPlane {
                     BotDeliveryDecision::Settled { chat }
                 }
             })
+        })
+    }
+
+    fn has_pending_claim_work<'a>(&'a self, run: Id) -> BoxFuture<'a, Result<bool, BotError>> {
+        Box::pin(async move {
+            crate::commands::board::has_pending_claim_work_locked(self, run)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn verify_run_origin_message<'a>(
+        &'a self,
+        check: RunOriginCheck,
+    ) -> BoxFuture<'a, Result<RunOriginMessage, BotError>> {
+        Box::pin(async move {
+            crate::commands::board::verify_run_origin_message(self, check)
+                .await
+                .map_err(bot_error)
         })
     }
 

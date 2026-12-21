@@ -37,8 +37,10 @@ use neha::surface::ProviderProtocol;
 use neha_loop::LoopError;
 use serde_json::Value;
 
+use crate::ports::{BotHost, RunOriginCheck, RunOriginMessage};
 use crate::run::RunDeps;
 use crate::run::journal::{ReasoningRedactor, RunLog};
+use futures_util::future::BoxFuture;
 use neha_record::state::{MessageView, ModelView, ProviderView, RunView, State};
 use neha_record::store::read::SteerMessages;
 
@@ -813,71 +815,25 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         None
     };
     let reader = log.store().reader();
-    // A solo Board Task carries the Bot-authored Task root Message; its real
-    // User request is `TaskCreated.origin_message` when the Task was created
-    // from one, or the root Message when the User created the Task directly on
-    // the Board. A `ProcessEvent` wake bound to that solo Board Task inherits
-    // the same verified User origin; an unbound `ProcessEvent` (e.g. a 1:1
-    // Chat wake) falls through to the ordinary anchoring Message check below.
-    // A shared Board never verifies a Board Task request here.
-    let board_task = if origin == RunOrigin::BoardTask && standing_prompt.is_none() {
-        if !solo {
-            return None;
-        }
-        let task = reader.task_for_active_run(run_id).await.ok().flatten()?;
-        // The Run must still be anchored at this Task's own root Message; a
-        // stale or moved binding never authorizes the Task's text.
-        if task.group != chat || task.root_message != message {
-            return None;
-        }
-        let origin_message = reader
-            .task_created_origin(task.task)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|origin| origin.origin_message);
-        Some((origin_message, task.root_message))
-    } else if origin == RunOrigin::ProcessEvent && standing_prompt.is_none() && solo {
-        let task_thread = thread_id.unwrap_or(message);
-        let task = match reader.task_for_active_run(run_id).await.ok().flatten() {
-            Some(task) => Some(task),
-            None => match subagent_parent {
-                Some(parent) => reader.task_for_active_run(parent).await.ok().flatten(),
-                None => None,
-            },
-        };
-        match task {
-            Some(task)
-                if neha_record::state::task_chain::is_bound(task.state)
-                    && task.group == chat
-                    && task.thread == task_thread =>
-            {
-                let origin_message = reader
-                    .task_created_origin(task.task)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|origin| origin.origin_message);
-                Some((origin_message, task.root_message))
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
     let mut base_message = None;
     let mut base_origin_text = None;
     if standing_prompt.is_none() {
-        match board_task {
-            Some((Some(origin_id), _)) => {
-                // The verified origin Message can live in the source Chat or
-                // Group a Bot routed the Task from, outside the Board itself.
-                // It is read by id and must still be the Acting User's own.
-                let source = reader.message_by_id(origin_id).await.ok().flatten()?;
-                base_origin_text = Some(verified_origin_text(&source, acting)?);
-            }
-            Some((None, root_message)) => base_message = Some(root_message),
-            None => base_message = Some(message),
+        let reader_ref = &reader;
+        let check = RunOriginCheck {
+            run: run_id,
+            origin,
+            parent_run: subagent_parent,
+            chat,
+            thread: thread_id.unwrap_or(message),
+            anchor_message: message,
+        };
+        match resolve_base_request(log.host(), check, acting, solo, |origin_id| {
+            Box::pin(async move { reader_ref.message_by_id(origin_id).await.ok().flatten() })
+        })
+        .await?
+        {
+            BaseRequest::InChatMessage(id) => base_message = Some(id),
+            BaseRequest::VerifiedText(text) => base_origin_text = Some(text),
         }
     }
     let mut ids = Vec::new();
@@ -906,6 +862,84 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     };
     let follow_ups = verified_follow_ups(&views, chat, acting, &steer_ids, &answer_ids);
     Some((combine_review_text(&base, &follow_ups), bot_name, bot_role))
+}
+
+/// How the non-Standing-Work base request of one Auto review is resolved.
+#[derive(Debug, PartialEq, Eq)]
+enum BaseRequest {
+    /// Load and verify this Message inside the Run's own Conversation.
+    InChatMessage(Id),
+    /// Already verified acting-User text from an external origin Message.
+    VerifiedText(String),
+}
+
+/// Resolves the authorizing base request for a non-Standing-Work Run.
+///
+/// - For a `BoardTask` Run in a solo owner container, delegates binding and
+///   origin verification to [`BotHost::verify_run_origin_message`]:
+///   - [`RunOriginMessage::Unverifiable`] or host failure fails closed (`None`).
+///   - [`RunOriginMessage::Override`] loads the external origin Message by ID
+///     and verifies the acting User authored it.
+///   - [`RunOriginMessage::Direct`] verifies the returned Message ID inside
+///     the Run's own Conversation.
+/// - For a `BoardTask` Run in a shared container (`!solo`), always fails
+///   closed (`None`).
+/// - For a `ProcessEvent` wake in a solo owner container, delegates to
+///   [`BotHost::verify_run_origin_message`] so a wake bound to a solo Board
+///   Task inherits the Task's verified origin, while an unbound wake (e.g. a
+///   1:1 Chat wake) or host-unverified wake falls back to
+///   `BaseRequest::InChatMessage(check.anchor_message)` for the ordinary
+///   same-Conversation User author check.
+/// - All other origins use `check.anchor_message` directly.
+async fn resolve_base_request<'a, F>(
+    host: &'a dyn BotHost,
+    check: RunOriginCheck,
+    acting: Id,
+    solo: bool,
+    load_message: F,
+) -> Option<BaseRequest>
+where
+    F: FnOnce(Id) -> BoxFuture<'a, Option<MessageView>>,
+{
+    match check.origin {
+        RunOrigin::BoardTask => {
+            // A shared Board never verifies a Board Task request here.
+            if !solo {
+                return None;
+            }
+            match host.verify_run_origin_message(check).await.ok()? {
+                RunOriginMessage::Override(origin_id) => {
+                    // The verified origin Message can live in the source Chat
+                    // or Group a Bot routed the Task from, outside the Board
+                    // itself. It is read by id and must still be the Acting
+                    // User's own.
+                    let source = load_message(origin_id).await?;
+                    Some(BaseRequest::VerifiedText(verified_origin_text(
+                        &source, acting,
+                    )?))
+                }
+                RunOriginMessage::Direct(root_message) => {
+                    Some(BaseRequest::InChatMessage(root_message))
+                }
+                RunOriginMessage::Unverifiable => None,
+            }
+        }
+        RunOrigin::ProcessEvent if solo => match host.verify_run_origin_message(check).await {
+            Ok(RunOriginMessage::Override(origin_id)) => {
+                let source = load_message(origin_id).await?;
+                Some(BaseRequest::VerifiedText(verified_origin_text(
+                    &source, acting,
+                )?))
+            }
+            Ok(RunOriginMessage::Direct(message_id)) => {
+                Some(BaseRequest::InChatMessage(message_id))
+            }
+            Ok(RunOriginMessage::Unverifiable) | Err(_) => {
+                Some(BaseRequest::InChatMessage(check.anchor_message))
+            }
+        },
+        _ => Some(BaseRequest::InChatMessage(check.anchor_message)),
+    }
 }
 
 /// Returns one Message's text only when the acting User wrote it in `chat`.
@@ -1349,22 +1383,26 @@ fn clip_tail_chars(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::future::BoxFuture;
     use neha::id::Id;
-    use neha::record::{Author, ComputerSharing, RuleEffect};
+    use neha::record::{Author, ComputerSharing, RuleEffect, RunOrigin};
     use neha::seq::Seq;
     use neha::time::Timestamp;
-    use neha_record::state::{ApprovalExceptionView, ComputerView, MessageView, State};
+    use neha_record::state::{ApprovalExceptionView, ComputerView, MessageView, RunView, State};
     use neha_record::store::read::SteerMessages;
     use serde_json::json;
 
+    use crate::ports::{BotHost, RunOriginCheck, RunOriginMessage};
+
     use super::{
-        MAX_ACTION_CHARS, MAX_REASON_CHARS, MAX_USER_MESSAGE_CHARS, ReviewDecision,
+        BaseRequest, MAX_ACTION_CHARS, MAX_REASON_CHARS, MAX_USER_MESSAGE_CHARS, ReviewDecision,
         ReviewExceptions, SYSTEM_PROMPT, action_taints, clip_action, clip_tail_chars,
         combine_review_text, external_read_taints, is_external_web_tool, mask_sensitive,
         may_name_a_target, merge_cold_deliveries, outside_read_text, outside_targets_after_scrub,
         own_computer_read, parse_verdict, reads_library_page, request_text,
-        request_text_with_exceptions, review_exceptions, review_exceptions_body,
-        subagent_detail_taint, verified_follow_ups, verified_origin_text, verified_user_text,
+        request_text_with_exceptions, resolve_base_request, review_exceptions,
+        review_exceptions_body, subagent_detail_taint, verified_follow_ups, verified_origin_text,
+        verified_user_text,
     };
 
     fn computer_view(id: Id, kind: &str) -> ComputerView {
@@ -1595,6 +1633,234 @@ mod tests {
         // unverifiable origin fails closed.
         let forged_origin = message_view(chat, Author::Bot(bot), Some(acting), "forged origin", 6);
         assert_eq!(verified_origin_text(&forged_origin, acting), None);
+    }
+
+    struct StubOriginHost {
+        result: Result<RunOriginMessage, String>,
+    }
+
+    impl BotHost for StubOriginHost {
+        fn publish(&self, _events: &[neha::record::Event]) {}
+        fn store_error(&self, _operation: &str) {}
+        fn tool_failure(
+            &self,
+            _tool: &str,
+            _server: bool,
+            _status: crate::ports::BotToolFailureStatus,
+        ) {
+        }
+        fn resume_if_free<'a>(&'a self, _run: Id) -> BoxFuture<'a, Vec<Id>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn delivery_decision<'a>(
+            &'a self,
+            _bot: Id,
+            _child: &'a RunView,
+        ) -> BoxFuture<'a, Result<crate::ports::BotDeliveryDecision, crate::error::BotError>>
+        {
+            Box::pin(async {
+                Ok(crate::ports::BotDeliveryDecision::Ordinary {
+                    excluded_runs: Vec::new(),
+                })
+            })
+        }
+        fn has_pending_claim_work<'a>(
+            &'a self,
+            _run: Id,
+        ) -> BoxFuture<'a, Result<bool, crate::error::BotError>> {
+            Box::pin(async { Ok(false) })
+        }
+        fn verify_run_origin_message<'a>(
+            &'a self,
+            _check: RunOriginCheck,
+        ) -> BoxFuture<'a, Result<RunOriginMessage, crate::error::BotError>> {
+            let outcome = self.result.clone();
+            Box::pin(async move { outcome.map_err(crate::error::BotError::internal) })
+        }
+        fn delegated_member_active<'a>(
+            &'a self,
+            _account: Id,
+        ) -> BoxFuture<'a, Result<bool, crate::error::BotError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn admit_write<'a>(
+            &'a self,
+            _acting: Id,
+            _write: bool,
+            _check_member: bool,
+        ) -> BoxFuture<'a, Result<(), crate::error::BotError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn schedule_container<'a>(&'a self, _chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn schedule_for_bot<'a>(&'a self, _bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn computer_resetting(&self, _computer: Id) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn board_task_and_process_event_origin_resolution_preserve_fail_closed_and_fallback() {
+        let acting = Id::new();
+        let bot = Id::new();
+        let board_chat = Id::new();
+        let source_chat = Id::new();
+        let run_id = Id::new();
+        let parent_run = Id::new();
+        let anchor = Id::new();
+        let task_root = Id::new();
+
+        let board_check = RunOriginCheck {
+            run: run_id,
+            origin: RunOrigin::BoardTask,
+            parent_run: None,
+            chat: board_chat,
+            thread: anchor,
+            anchor_message: anchor,
+        };
+
+        // Missing or moved BoardTask returns Unverifiable -> fail closed (None),
+        // never falling back to the anchor Message.
+        let unverifiable = StubOriginHost {
+            result: Ok(RunOriginMessage::Unverifiable),
+        };
+        assert_eq!(
+            resolve_base_request(&unverifiable, board_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            None
+        );
+
+        // Host verification failure on BoardTask also fails closed.
+        let errored = StubOriginHost {
+            result: Err("store unavailable".to_owned()),
+        };
+        assert_eq!(
+            resolve_base_request(&errored, board_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            None
+        );
+
+        // Shared Board (solo = false) fails closed even if host would verify Direct.
+        let direct = StubOriginHost {
+            result: Ok(RunOriginMessage::Direct(anchor)),
+        };
+        assert_eq!(
+            resolve_base_request(&direct, board_check, acting, false, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            None
+        );
+        assert_eq!(
+            resolve_base_request(&direct, board_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            Some(BaseRequest::InChatMessage(anchor))
+        );
+
+        // Override reads the external origin Message by ID and checks the User author.
+        let origin_msg = message_view(
+            source_chat,
+            Author::User(acting),
+            None,
+            "Deploy the staging build",
+            10,
+        );
+        let override_host = StubOriginHost {
+            result: Ok(RunOriginMessage::Override(origin_msg.id)),
+        };
+        let loaded = origin_msg.clone();
+        assert_eq!(
+            resolve_base_request(&override_host, board_check, acting, true, move |_| {
+                Box::pin(async move { Some(loaded) })
+            })
+            .await,
+            Some(BaseRequest::VerifiedText(
+                "Deploy the staging build".to_owned()
+            ))
+        );
+
+        // A Bot-authored Override message still fails closed.
+        let forged_override = message_view(
+            source_chat,
+            Author::Bot(bot),
+            Some(acting),
+            "Bot forged instruction",
+            11,
+        );
+        let forged_host = StubOriginHost {
+            result: Ok(RunOriginMessage::Override(forged_override.id)),
+        };
+        assert_eq!(
+            resolve_base_request(&forged_host, board_check, acting, true, move |_| {
+                Box::pin(async move { Some(forged_override) })
+            })
+            .await,
+            None
+        );
+
+        // ProcessEvent wakes: bound solo Task inherits Override or Direct(task_root),
+        // while unbound/Unverifiable/error/non-solo falls back to anchor_message.
+        let wake_check = RunOriginCheck {
+            run: run_id,
+            origin: RunOrigin::ProcessEvent,
+            parent_run: Some(parent_run),
+            chat: board_chat,
+            thread: task_root,
+            anchor_message: anchor,
+        };
+        let wake_loaded = origin_msg.clone();
+        assert_eq!(
+            resolve_base_request(&override_host, wake_check, acting, true, move |_| {
+                Box::pin(async move { Some(wake_loaded) })
+            })
+            .await,
+            Some(BaseRequest::VerifiedText(
+                "Deploy the staging build".to_owned()
+            ))
+        );
+        let direct_task_root = StubOriginHost {
+            result: Ok(RunOriginMessage::Direct(task_root)),
+        };
+        assert_eq!(
+            resolve_base_request(&direct_task_root, wake_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            Some(BaseRequest::InChatMessage(task_root))
+        );
+        assert_eq!(
+            resolve_base_request(&unverifiable, wake_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            Some(BaseRequest::InChatMessage(anchor)),
+            "unbound or unverifiable ProcessEvent falls back to anchor_message"
+        );
+        assert_eq!(
+            resolve_base_request(&errored, wake_check, acting, true, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            Some(BaseRequest::InChatMessage(anchor)),
+            "host lookup error on ProcessEvent falls back to anchor_message"
+        );
+        assert_eq!(
+            resolve_base_request(&override_host, wake_check, acting, false, |_| {
+                Box::pin(async { None })
+            })
+            .await,
+            Some(BaseRequest::InChatMessage(anchor)),
+            "non-solo ProcessEvent never inherits a Board Task origin"
+        );
     }
 
     #[test]

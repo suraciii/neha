@@ -4184,6 +4184,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
             error: None,
         },
         &space.plane.runs,
+        space.plane.as_ref(),
         None,
         None,
     )

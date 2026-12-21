@@ -134,7 +134,7 @@ impl RedactingRuntime<'_> {
                     .is_some_and(|view| log.links().offers_apps(view, self.acting))
             })
         });
-        (!offered).then_some("Local app control requires the Computer owner and a ready driver")
+        (!offered).then_some(neha::computer::LOCAL_APP_CONTROL_REFUSAL)
     }
 
     pub(super) fn grant_denial(&self, target: Id) -> Option<String> {

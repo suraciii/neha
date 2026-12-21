@@ -76,11 +76,43 @@ pub(crate) async fn resolve_claim(
 /// unread - and a parent the record cannot name may belong to a cancelled
 /// claim, so neither wakes as ordinary work. A child of an ordinary Run wakes
 /// like any Chat or Group result, whatever Task lives beside it.
-fn delivery_for_orphan(parent_is_claim: Option<bool>) -> DeliveryDecision {
+fn delivery_for_orphan(parent_is_claim: Option<bool>, excluded_runs: Vec<Id>) -> DeliveryDecision {
     match parent_is_claim {
-        Some(false) => DeliveryDecision::Ordinary,
+        Some(false) => DeliveryDecision::Ordinary { excluded_runs },
         Some(true) | None => DeliveryDecision::Wait,
     }
+}
+
+/// Returns active main Runs in `(bot, child.chat, child.acting, thread)` that
+/// belong to `chain` or a `BoardTask` origin, so ordinary delivery on a mixed
+/// Thread never lets claim-lane work suppress an ordinary child's wake-up.
+fn excluded_claim_runs(
+    state: &neha_record::state::State,
+    bot: Id,
+    child: &neha_record::state::RunView,
+    chain: &neha_record::state::task_chain::TaskChain,
+) -> Vec<Id> {
+    let thread = state.run_thread_id(child);
+    let mut excluded: Vec<Id> = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.subagent.is_none()
+                && run.status.is_active()
+                && state.run_thread_id(run) == thread
+                && (run.origin == neha::record::RunOrigin::BoardTask
+                    || chain.is_claim(run.id)
+                    || run
+                        .subagent_parent
+                        .is_some_and(|parent| chain.is_claim(parent)))
+        })
+        .map(|run| run.id)
+        .collect();
+    excluded.sort_unstable();
+    excluded
 }
 
 /// What the delivery queue does for one finished Subagent.
@@ -89,10 +121,11 @@ fn delivery_for_orphan(parent_is_claim: Option<bool>) -> DeliveryDecision {
 /// that records it see the same record. The reply names no Run or Message the
 /// caller has to assemble: a `Continue` names the binding Run the next delivery
 /// Run continues.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryDecision {
-    /// The child's Thread is not a live Board Task claim: use the ordinary rule.
-    Ordinary,
+    /// The child's Thread is not a live Board Task claim: use the ordinary rule,
+    /// ignoring any active Runs in `excluded_runs` that belong to a Task claim.
+    Ordinary { excluded_runs: Vec<Id> },
     /// Queue one delivery Run continuing this binding Run.
     Continue { parent: Id },
     /// Nothing to queue now: the claim is not ready, or this result is stale.
@@ -3434,7 +3467,9 @@ pub(crate) async fn delivery_decision_locked(
         .await
         .map_err(store_error)?;
     let Some(task) = task else {
-        return Ok(DeliveryDecision::Ordinary);
+        return Ok(DeliveryDecision::Ordinary {
+            excluded_runs: Vec::new(),
+        });
     };
     // A Task that no longer owns a claim leaves its old results alone, but the
     // Thread is ordinary again: a Child an ordinary Run spawned reads like any
@@ -3442,11 +3477,20 @@ pub(crate) async fn delivery_decision_locked(
     // becomes a new delivery.
     if !crate::board::is_bound(task.state) {
         let parent = child_parent(plane, child).await?;
-        return Ok(delivery_for_orphan(
-            parent
-                .as_ref()
-                .map(neha_record::state::task_chain::is_claim_run),
-        ));
+        let parent_is_claim = parent
+            .as_ref()
+            .map(neha_record::state::task_chain::is_claim_run);
+        let excluded_runs = if parent_is_claim == Some(false) {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let chain = state.task_chain(&task);
+            excluded_claim_runs(&state, bot, child, &chain)
+        } else {
+            Vec::new()
+        };
+        return Ok(delivery_for_orphan(parent_is_claim, excluded_runs));
     }
     let chain = neha_record::state::task_chain::resolve(&plane.store.reader(), &plane.state, &task)
         .await
@@ -3471,11 +3515,19 @@ pub(crate) async fn delivery_decision_locked(
         // beside it: it follows its own scope, not the Task's acting User, and
         // its own delivery wakes it without touching the Task's binding.
         let parent = child_parent(plane, child).await?;
-        return Ok(delivery_for_orphan(
-            parent
-                .as_ref()
-                .map(neha_record::state::task_chain::is_claim_run),
-        ));
+        let parent_is_claim = parent
+            .as_ref()
+            .map(neha_record::state::task_chain::is_claim_run);
+        let excluded_runs = if parent_is_claim == Some(false) {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            excluded_claim_runs(&state, bot, child, &chain)
+        } else {
+            Vec::new()
+        };
+        return Ok(delivery_for_orphan(parent_is_claim, excluded_runs));
     }
     // The claim's own child must work this Task: its Thread and the User the
     // claim acts for.
@@ -3606,22 +3658,185 @@ pub(crate) async fn delivery_decision_locked(
     Ok(DeliveryDecision::Continue { parent: binding })
 }
 
+/// Decides whether an ending main Run bound to a Board Task still has an
+/// active claim child or an undelivered claim child result.
+///
+/// The caller holds the Bot's `gate`, so this takes no `admit` or `gate` lock.
+pub(crate) async fn has_pending_claim_work_locked(
+    plane: &crate::commands::plane::CommandPlane,
+    run: Id,
+) -> Result<bool, ApiError> {
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some(view) = state.runs.get(&run) else {
+            return Ok(false);
+        };
+        if view.subagent.is_some() {
+            return Ok(false);
+        }
+    }
+    let Some(task) = plane
+        .store
+        .reader()
+        .task_for_active_run(run)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(false);
+    };
+    let chain = neha_record::state::task_chain::resolve(&plane.store.reader(), &plane.state, &task)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if chain.children.iter().any(|child| {
+            state
+                .runs
+                .get(child)
+                .is_some_and(|child| child.status.is_active())
+        }) {
+            return Ok(true);
+        }
+    }
+    let (Some(bot), Some(acting)) = (task.claimed_by, chain.acting()) else {
+        return Ok(false);
+    };
+    let pending = plane
+        .store
+        .reader()
+        .pending_deliveries(neha_record::store::read::PendingDeliveryQuery {
+            bot,
+            chat: Some(task.group),
+            acting: Some(acting),
+            cancelled: false,
+        })
+        .await
+        .map_err(store_error)?;
+    Ok(pending.iter().any(|child| {
+        !child.delivered
+            && child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+    }))
+}
+
+/// Verifies where a Run's authorizing User request Message lives.
+///
+/// - For `BoardTask`: fails closed with
+///   [`neha_bot::ports::RunOriginMessage::Unverifiable`] whenever the bound
+///   Task is missing or its group/root no longer matches
+///   `(check.chat, check.anchor_message)`.
+/// - For `ProcessEvent`: checks the Run's active Task (falling back to
+///   `check.parent_run`) and inherits its verified origin when the Task is
+///   bound in `(check.chat, check.thread)`; otherwise returns
+///   [`neha_bot::ports::RunOriginMessage::Direct`] with `check.anchor_message`
+///   so unbound wakes (such as 1:1 Chat wakes) fall through to the ordinary
+///   Message author check.
+pub(crate) async fn verify_run_origin_message(
+    plane: &crate::commands::plane::CommandPlane,
+    check: neha_bot::ports::RunOriginCheck,
+) -> Result<neha_bot::ports::RunOriginMessage, ApiError> {
+    let reader = plane.store.reader();
+    match check.origin {
+        neha::record::RunOrigin::BoardTask => {
+            let Some(task) = reader
+                .task_for_active_run(check.run)
+                .await
+                .map_err(store_error)?
+            else {
+                return Ok(neha_bot::ports::RunOriginMessage::Unverifiable);
+            };
+            // The Run must still be anchored at this Task's own root Message; a
+            // stale or moved binding never authorizes the Task's text.
+            if task.group != check.chat || task.root_message != check.anchor_message {
+                return Ok(neha_bot::ports::RunOriginMessage::Unverifiable);
+            }
+            let origin_message = reader
+                .task_created_origin(task.task)
+                .await
+                .map_err(store_error)?
+                .and_then(|origin| origin.origin_message);
+            Ok(match origin_message {
+                Some(origin_id) => neha_bot::ports::RunOriginMessage::Override(origin_id),
+                None => neha_bot::ports::RunOriginMessage::Direct(task.root_message),
+            })
+        }
+        neha::record::RunOrigin::ProcessEvent => {
+            let task = match reader
+                .task_for_active_run(check.run)
+                .await
+                .map_err(store_error)?
+            {
+                Some(task) => Some(task),
+                None => match check.parent_run {
+                    Some(parent) => reader
+                        .task_for_active_run(parent)
+                        .await
+                        .map_err(store_error)?,
+                    None => None,
+                },
+            };
+            match task {
+                Some(task)
+                    if neha_record::state::task_chain::is_bound(task.state)
+                        && task.group == check.chat
+                        && task.thread == check.thread =>
+                {
+                    let origin_message = reader
+                        .task_created_origin(task.task)
+                        .await
+                        .map_err(store_error)?
+                        .and_then(|origin| origin.origin_message);
+                    Ok(match origin_message {
+                        Some(origin_id) => neha_bot::ports::RunOriginMessage::Override(origin_id),
+                        None => neha_bot::ports::RunOriginMessage::Direct(task.root_message),
+                    })
+                }
+                _ => Ok(neha_bot::ports::RunOriginMessage::Direct(
+                    check.anchor_message,
+                )),
+            }
+        }
+        _ => Ok(neha_bot::ports::RunOriginMessage::Direct(
+            check.anchor_message,
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use neha::id::Id;
+
     use super::{DeliveryDecision, delivery_for_orphan};
 
     #[test]
     fn a_result_whose_parent_the_record_lost_never_reads_as_ordinary() {
+        let excluded = vec![Id::new()];
         // A child whose parent row is gone may belong to a cancelled claim, so
         // the ended Task neither wakes nor queues it.
-        assert!(matches!(delivery_for_orphan(None), DeliveryDecision::Wait));
+        assert!(matches!(
+            delivery_for_orphan(None, excluded.clone()),
+            DeliveryDecision::Wait
+        ));
         assert!(
-            matches!(delivery_for_orphan(Some(true)), DeliveryDecision::Wait),
+            matches!(
+                delivery_for_orphan(Some(true), excluded.clone()),
+                DeliveryDecision::Wait
+            ),
             "a child of the claim stays unread"
         );
-        assert!(
-            matches!(delivery_for_orphan(Some(false)), DeliveryDecision::Ordinary),
-            "a child of an ordinary Run wakes like any result"
+        assert_eq!(
+            delivery_for_orphan(Some(false), excluded.clone()),
+            DeliveryDecision::Ordinary {
+                excluded_runs: excluded
+            },
+            "a child of an ordinary Run wakes like any result while keeping excluded claim runs"
         );
     }
 }
