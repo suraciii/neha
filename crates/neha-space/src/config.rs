@@ -921,10 +921,8 @@ impl Config {
         // Keep test lookups isolated from the developer's process environment:
         // collect only the known flag env keys from the injected closure.
         let mut env_pairs = Vec::new();
-        for name in ["NEHA_FEATURES"] {
-            if let Some(value) = env(name) {
-                env_pairs.push((std::ffi::OsString::from(name), value));
-            }
+        if let Some(value) = env("NEHA_FEATURES") {
+            env_pairs.push((std::ffi::OsString::from("NEHA_FEATURES"), value));
         }
         Self::load_with_storage_at_env(root, storage, from_env, env, env_pairs, true)
     }
