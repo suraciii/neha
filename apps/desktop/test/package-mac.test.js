@@ -336,7 +336,8 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
       {},
     ),
   );
-  // A macOS release is Stable-only; a Beta is packaged but never published here.
+  // A Beta release may publish on the Beta channel, never on the Stable channel,
+  // and a Stable version never publishes on the Beta channel.
   assert.throws(() =>
     mac.assertPublishable(
       "always",
@@ -344,6 +345,15 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
       "2026.12.0-beta.1",
       "2026.12.0-beta.1",
       {},
+    ),
+  );
+  assert.doesNotThrow(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: true },
+      "2026.12.0-beta.1",
+      "2026.12.0-beta.1",
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
     ),
   );
   assert.throws(() =>
@@ -532,4 +542,50 @@ test("refuses to package macOS artifacts on another host", () => {
   assert.doesNotThrow(() => mac.assertMacOS("darwin"));
   assert.throws(() => mac.assertMacOS("linux"));
   assert.throws(() => mac.assertMacOS("win32"));
+});
+
+test("enforces fail-closed macOS signing credential gating and verifies full extraResources", () => {
+  assert.deepEqual(mac.assertMacSigningPolicy({}), { signed: false, notarize: false });
+  assert.throws(() => mac.assertMacSigningPolicy({ CSC_LINK: "cert.p12" }));
+  assert.throws(() => mac.assertMacSigningPolicy({ CSC_KEY_PASSWORD: "secret" }));
+  assert.throws(() =>
+    mac.assertMacSigningPolicy({
+      CSC_LINK: "cert.p12",
+      CSC_KEY_PASSWORD: "secret",
+      APPLE_API_KEY: "key.p8",
+    }),
+  );
+  assert.throws(() =>
+    mac.assertMacSigningPolicy({
+      APPLE_API_KEY: "key.p8",
+      APPLE_API_KEY_ID: "KEY1",
+      APPLE_API_ISSUER: "ISSUER",
+    }),
+  );
+  assert.throws(() => mac.assertMacSigningPolicy({ REQUIRE_MAC_SIGNING: "true" }));
+  assert.deepEqual(
+    mac.assertMacSigningPolicy({
+      CSC_LINK: "cert.p12",
+      CSC_KEY_PASSWORD: "secret",
+      APPLE_API_KEY: "key.p8",
+      APPLE_API_KEY_ID: "KEY1",
+      APPLE_API_ISSUER: "ISSUER",
+      REQUIRE_MAC_SIGNING: "true",
+    }),
+    { signed: true, notarize: true },
+  );
+
+  const expected = mac.expectedMacResources();
+  for (const name of [
+    "neha",
+    "app-update.yml",
+    "checksums-v1.4.0.txt",
+    "manifest-v0.3.0-rc.3.json",
+    "manifest-v1.json",
+    "icon.png",
+    "trayTemplate.png",
+    "trayTemplate@2x.png",
+  ]) {
+    assert.ok(expected.includes(name), `missing expected macOS resource: ${name}`);
+  }
 });

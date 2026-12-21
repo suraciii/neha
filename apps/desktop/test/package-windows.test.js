@@ -1,0 +1,113 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { before, test } = require("node:test");
+
+let win;
+
+before(async () => {
+  win = await import("../scripts/package-windows.mjs");
+});
+
+test("allows unsigned Windows builds when no signing secrets are set", () => {
+  assert.deepEqual(win.windowsSigningConfiguration({}), { signed: false });
+  assert.deepEqual(
+    win.windowsSigningConfiguration({ WIN_CSC_LINK: "  ", WIN_CSC_KEY_PASSWORD: "" }),
+    { signed: false },
+  );
+});
+
+test("fails closed on half-configured Windows signing secrets or REQUIRE_WIN_SIGNING=true", () => {
+  assert.throws(
+    () => win.windowsSigningConfiguration({ WIN_CSC_LINK: "cert.pfx" }),
+    /WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD/,
+  );
+  assert.throws(
+    () => win.windowsSigningConfiguration({ WIN_CSC_KEY_PASSWORD: "secret" }),
+    /WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD/,
+  );
+  assert.throws(
+    () => win.windowsSigningConfiguration({ REQUIRE_WIN_SIGNING: "true" }),
+    /REQUIRE_WIN_SIGNING=true/,
+  );
+  assert.deepEqual(
+    win.windowsSigningConfiguration({
+      WIN_CSC_LINK: "base64-pfx",
+      WIN_CSC_KEY_PASSWORD: "secret",
+      REQUIRE_WIN_SIGNING: "true",
+    }),
+    { signed: true },
+  );
+});
+
+test("sets CSC_IDENTITY_AUTO_DISCOVERY=false only for unsigned Windows builds", () => {
+  const unsignedEnv = win.packagingEnvironment(
+    {
+      PATH: "C:\\Windows",
+      WIN_CSC_LINK: "",
+      WIN_CSC_KEY_PASSWORD: "",
+      CSC_LINK: "ambient",
+      CSC_KEY_PASSWORD: "ambient-pw",
+    },
+    { signed: false },
+  );
+  assert.equal(unsignedEnv.CSC_IDENTITY_AUTO_DISCOVERY, "false");
+  assert.equal(Object.hasOwn(unsignedEnv, "WIN_CSC_LINK"), false);
+  assert.equal(Object.hasOwn(unsignedEnv, "WIN_CSC_KEY_PASSWORD"), false);
+  assert.equal(Object.hasOwn(unsignedEnv, "CSC_LINK"), false);
+  assert.equal(Object.hasOwn(unsignedEnv, "CSC_KEY_PASSWORD"), false);
+
+  const signedEnv = win.packagingEnvironment(
+    {
+      PATH: "C:\\Windows",
+      CSC_IDENTITY_AUTO_DISCOVERY: "false",
+      WIN_CSC_LINK: "  cert-data  ",
+      WIN_CSC_KEY_PASSWORD: "  pass  ",
+    },
+    { signed: true },
+  );
+  assert.equal(Object.hasOwn(signedEnv, "CSC_IDENTITY_AUTO_DISCOVERY"), false);
+  assert.equal(signedEnv.WIN_CSC_LINK, "cert-data");
+  assert.equal(signedEnv.WIN_CSC_KEY_PASSWORD, "pass");
+});
+
+test("enables forceCodeSigning, signAndEditExecutable, and verifyUpdateCodeSignature only when signed", () => {
+  const base = [
+    "--win",
+    "nsis",
+    "--x64",
+    "--publish",
+    "never",
+    "--config.extraMetadata.version=2026.12.1",
+  ];
+  assert.deepEqual(win.electronBuilderArgs("2026.12.1", { signed: false }), base);
+  assert.deepEqual(win.electronBuilderArgs("2026.12.1", { signed: true }), [
+    ...base,
+    "--config.win.forceCodeSigning=true",
+    "--config.win.signAndEditExecutable=true",
+    "--config.win.verifyUpdateCodeSignature=true",
+  ]);
+});
+
+test("checks all three signed Windows binaries and validates latest.yml version", () => {
+  const dir = path.join("apps", "desktop", "dist");
+  assert.deepEqual(win.signedBinaryPaths(dir, "2026.12.1"), [
+    path.join(dir, "win-unpacked", "resources", "neha.exe"),
+    path.join(dir, "win-unpacked", "Neha.exe"),
+    path.join(dir, "Neha-Setup-2026.12.1.exe"),
+  ]);
+
+  assert.doesNotThrow(() =>
+    win.assertWindowsUpdateManifest(
+      "version: 2026.12.1\npath: Neha-Setup-2026.12.1.exe\n",
+      "2026.12.1",
+    ),
+  );
+  assert.doesNotThrow(() =>
+    win.assertWindowsUpdateManifest("version: '2026.12.0-beta.1'\n", "2026.12.0-beta.1"),
+  );
+  assert.throws(() => win.assertWindowsUpdateManifest("version: 2026.12.2\n", "2026.12.1"));
+
+  const cmd = win.authenticodeVerificationCommand("C:\\Users\\O'Brien\\Neha.exe");
+  assert.ok(cmd.includes("Get-AuthenticodeSignature -LiteralPath 'C:\\Users\\O''Brien\\Neha.exe'"));
+  assert.ok(cmd.includes("$sig.Status -ne 'Valid'"));
+});

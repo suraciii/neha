@@ -570,12 +570,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "  containers:\n",
             "  android:\n",
             "  windows:\n",
+            "  macos-arm64:\n",
+            "  macos-x64:\n",
         ):
             self.assertIn(job, self.workflow)
         self.assertIn(
-            "needs: [validate, windows, linux, linux-arm64, android, containers]",
+            "needs: [validate, windows, macos-arm64, macos-x64, linux, linux-arm64, android, containers]",
             self.workflow,
         )
+        self.assertIn("merge-mac-manifest.mjs", self.workflow)
+        self.assertIn('f"Neha-{version}-mac-arm64.dmg"', self.workflow)
+        self.assertIn('f"Neha-{version}-mac-x64.dmg"', self.workflow)
+        self.assertIn('"latest-mac.yml"', self.workflow)
         # The smoke drives the tarball that will be uploaded, unpacked from
         # dist/, never the source tree's target/release binary.
         self.assertIn('tar -C "$install_root" -xzf "dist/${artifact}"', self.workflow)
