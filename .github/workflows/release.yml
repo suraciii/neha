@@ -160,7 +160,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,6 +190,9 @@ jobs:
         run: pnpm --dir apps/desktop package:win
         env:
           NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          REQUIRE_WIN_SIGNING: ${{ vars.REQUIRE_WIN_SIGNING }}
 
       - name: Verify the Windows release assets
         shell: pwsh
@@ -415,6 +417,351 @@ jobs:
           )
           gh release upload "$env:TAG" $assets --repo "$env:GH_REPO" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos-arm64:
+    name: macOS Apple Silicon installer
+    needs: validate
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Install the desktop shell
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        run: pnpm --dir apps/desktop test
+
+      - name: Prepare macOS signing and notarization credentials
+        id: mac_signing
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
+        run: |
+          set -euo pipefail
+          if { [ -n "$CSC_LINK" ] && [ -z "$CSC_KEY_PASSWORD" ]; } || { [ -z "$CSC_LINK" ] && [ -n "$CSC_KEY_PASSWORD" ]; }; then
+            echo "::error::Set CSC_LINK and CSC_KEY_PASSWORD together for macOS signing."
+            exit 1
+          fi
+          notary_count=0
+          if [ -n "$NOTARY_KEY" ]; then notary_count=$((notary_count + 1)); fi
+          if [ -n "$APPLE_API_KEY_ID" ]; then notary_count=$((notary_count + 1)); fi
+          if [ -n "$APPLE_API_ISSUER" ]; then notary_count=$((notary_count + 1)); fi
+          if [ "$notary_count" -gt 0 ] && [ "$notary_count" -lt 3 ]; then
+            echo "::error::Set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together."
+            exit 1
+          fi
+          if [ "$notary_count" -eq 3 ] && [ -z "$CSC_LINK" ]; then
+            echo "::error::macOS notarization requires CSC_LINK and CSC_KEY_PASSWORD."
+            exit 1
+          fi
+          if [ -z "$CSC_LINK" ] && [ "$notary_count" -eq 0 ]; then
+            if [ "$REQUIRE_MAC_SIGNING" = "true" ]; then
+              echo "::error::REQUIRE_MAC_SIGNING=true requires CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER."
+              exit 1
+            fi
+            echo "::warning::No Apple signing/notarization secrets configured; building an unsigned macOS arm64 release package."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$REQUIRE_MAC_SIGNING" = "true" ] && [ "$notary_count" -ne 3 ]; then
+            echo "::error::REQUIRE_MAC_SIGNING=true requires complete notarization credentials."
+            exit 1
+          fi
+          if [ "$notary_count" -eq 3 ]; then
+            key="$RUNNER_TEMP/AuthKey.p8"
+            umask 077
+            printf '%s' "$NOTARY_KEY" | tr -d '\r' > "$key"
+            test -s "$key"
+            {
+              echo "APPLE_API_KEY=$key"
+              echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            } >> "$GITHUB_ENV"
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the macOS arm64 installer
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
+          NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+        run: pnpm --dir apps/desktop package:mac -- --arch arm64 --version "$VERSION"
+
+      - name: Verify the macOS arm64 release assets
+        env:
+          NOTARIZED: ${{ steps.mac_signing.outputs.notarized }}
+        run: |
+          set -euo pipefail
+          dmg="apps/desktop/dist/Neha-${VERSION}-mac-arm64.dmg"
+          zip="apps/desktop/dist/Neha-${VERSION}-mac-arm64.zip"
+          test -f "$dmg"
+          test -f "$zip"
+          test -f "${zip}.blockmap"
+          test -f apps/desktop/dist/latest-mac.yml
+          mountpoint="$RUNNER_TEMP/neha-dmg-arm64"
+          app="$RUNNER_TEMP/Neha-arm64.app"
+          rm -rf "$mountpoint" "$app"
+          mkdir -p "$mountpoint"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint"
+          cleanup_mount() {
+            hdiutil detach "$mountpoint" >/dev/null 2>&1 || true
+          }
+          trap cleanup_mount EXIT
+          cp -R "$mountpoint/Neha.app" "$app"
+          hdiutil detach "$mountpoint"
+          trap - EXIT
+          sidecar="$app/Contents/Resources/neha"
+          sidecar_version="$("$sidecar" --version)"
+          if [ "$sidecar_version" != "neha $VERSION" ]; then
+            echo "the sidecar reports '$sidecar_version', not neha $VERSION" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict "$app"
+          if [ "$NOTARIZED" = "true" ]; then
+            spctl --assess --type execute --verbose=4 "$app"
+            xcrun stapler validate "$app"
+          fi
+
+      - name: Attest macOS arm64 release DMG provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-arm64.dmg
+
+      - name: Attest macOS arm64 release ZIP provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-arm64.zip
+
+      - name: Upload the macOS arm64 release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-arm64.dmg" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-arm64.zip" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-arm64.zip.blockmap" \
+            --repo "$GH_REPO" \
+            --clobber
+
+      - name: Upload the macOS arm64 updater manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-macos-manifest-arm64
+          path: apps/desktop/dist/latest-mac.yml
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Remove the notarization key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+  macos-x64:
+    name: macOS Intel installer
+    needs: validate
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install the Intel Rust target
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Install the desktop shell
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        run: pnpm --dir apps/desktop test
+
+      - name: Prepare macOS signing and notarization credentials
+        id: mac_signing
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
+        run: |
+          set -euo pipefail
+          if { [ -n "$CSC_LINK" ] && [ -z "$CSC_KEY_PASSWORD" ]; } || { [ -z "$CSC_LINK" ] && [ -n "$CSC_KEY_PASSWORD" ]; }; then
+            echo "::error::Set CSC_LINK and CSC_KEY_PASSWORD together for macOS signing."
+            exit 1
+          fi
+          notary_count=0
+          if [ -n "$NOTARY_KEY" ]; then notary_count=$((notary_count + 1)); fi
+          if [ -n "$APPLE_API_KEY_ID" ]; then notary_count=$((notary_count + 1)); fi
+          if [ -n "$APPLE_API_ISSUER" ]; then notary_count=$((notary_count + 1)); fi
+          if [ "$notary_count" -gt 0 ] && [ "$notary_count" -lt 3 ]; then
+            echo "::error::Set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together."
+            exit 1
+          fi
+          if [ "$notary_count" -eq 3 ] && [ -z "$CSC_LINK" ]; then
+            echo "::error::macOS notarization requires CSC_LINK and CSC_KEY_PASSWORD."
+            exit 1
+          fi
+          if [ -z "$CSC_LINK" ] && [ "$notary_count" -eq 0 ]; then
+            if [ "$REQUIRE_MAC_SIGNING" = "true" ]; then
+              echo "::error::REQUIRE_MAC_SIGNING=true requires CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER."
+              exit 1
+            fi
+            echo "::warning::No Apple signing/notarization secrets configured; building an unsigned macOS x64 release package."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$REQUIRE_MAC_SIGNING" = "true" ] && [ "$notary_count" -ne 3 ]; then
+            echo "::error::REQUIRE_MAC_SIGNING=true requires complete notarization credentials."
+            exit 1
+          fi
+          if [ "$notary_count" -eq 3 ]; then
+            key="$RUNNER_TEMP/AuthKey.p8"
+            umask 077
+            printf '%s' "$NOTARY_KEY" | tr -d '\r' > "$key"
+            test -s "$key"
+            {
+              echo "APPLE_API_KEY=$key"
+              echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            } >> "$GITHUB_ENV"
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the macOS x64 installer
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
+          NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+        run: pnpm --dir apps/desktop package:mac -- --arch x64 --version "$VERSION"
+
+      - name: Verify the macOS x64 release assets
+        env:
+          NOTARIZED: ${{ steps.mac_signing.outputs.notarized }}
+        run: |
+          set -euo pipefail
+          dmg="apps/desktop/dist/Neha-${VERSION}-mac-x64.dmg"
+          zip="apps/desktop/dist/Neha-${VERSION}-mac-x64.zip"
+          test -f "$dmg"
+          test -f "$zip"
+          test -f "${zip}.blockmap"
+          test -f apps/desktop/dist/latest-mac.yml
+          mountpoint="$RUNNER_TEMP/neha-dmg-x64"
+          app="$RUNNER_TEMP/Neha-x64.app"
+          rm -rf "$mountpoint" "$app"
+          mkdir -p "$mountpoint"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint"
+          cleanup_mount() {
+            hdiutil detach "$mountpoint" >/dev/null 2>&1 || true
+          }
+          trap cleanup_mount EXIT
+          cp -R "$mountpoint/Neha.app" "$app"
+          hdiutil detach "$mountpoint"
+          trap - EXIT
+          codesign --verify --deep --strict "$app"
+          if [ "$NOTARIZED" = "true" ]; then
+            spctl --assess --type execute --verbose=4 "$app"
+            xcrun stapler validate "$app"
+          fi
+
+      - name: Attest macOS x64 release DMG provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-x64.dmg
+
+      - name: Attest macOS x64 release ZIP provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-x64.zip
+
+      - name: Upload the macOS x64 release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-x64.dmg" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-x64.zip" \
+            "apps/desktop/dist/Neha-${VERSION}-mac-x64.zip.blockmap" \
+            --repo "$GH_REPO" \
+            --clobber
+
+      - name: Upload the macOS x64 updater manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-macos-manifest-x64
+          path: apps/desktop/dist/latest-mac.yml
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Remove the notarization key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
   linux:
     name: Linux x86_64 binaries, browser smoke, and tarballs
@@ -931,11 +1278,12 @@ jobs:
 
   publish:
     name: Publish the complete release
-    needs: [validate, windows, linux, linux-arm64, android, containers]
+    needs: [validate, windows, macos-arm64, macos-x64, linux, linux-arm64, android, containers]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -947,6 +1295,30 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
           persist-credentials: false
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Merge and upload the dual-architecture macOS updater manifest
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/mac-manifests"
+          mkdir -p "$RUNNER_TEMP/mac-manifests/arm64" "$RUNNER_TEMP/mac-manifests/x64"
+          gh run download "$RUN_ID" --repo "$GH_REPO" \
+            -n neha-macos-manifest-arm64 -D "$RUNNER_TEMP/mac-manifests/arm64"
+          gh run download "$RUN_ID" --repo "$GH_REPO" \
+            -n neha-macos-manifest-x64 -D "$RUNNER_TEMP/mac-manifests/x64"
+          node apps/desktop/scripts/merge-mac-manifest.mjs \
+            --arm64 "$RUNNER_TEMP/mac-manifests/arm64/latest-mac.yml" \
+            --x64 "$RUNNER_TEMP/mac-manifests/x64/latest-mac.yml" \
+            --version "$VERSION" \
+            --output "$RUNNER_TEMP/latest-mac.yml"
+          gh release upload "$TAG" "$RUNNER_TEMP/latest-mac.yml" --repo "$GH_REPO" --clobber
 
       - name: Verify every draft asset and publish
         run: |
@@ -972,6 +1344,13 @@ jobs:
               f"Neha-Setup-{version}.exe",
               f"Neha-Setup-{version}.exe.blockmap",
               "latest.yml",
+              f"Neha-{version}-mac-arm64.dmg",
+              f"Neha-{version}-mac-arm64.zip",
+              f"Neha-{version}-mac-arm64.zip.blockmap",
+              f"Neha-{version}-mac-x64.dmg",
+              f"Neha-{version}-mac-x64.zip",
+              f"Neha-{version}-mac-x64.zip.blockmap",
+              "latest-mac.yml",
               f"Neha-{version}-release.apk",
               "android-latest.json",
               f"neha-v{version}-linux-x86_64.tar.gz",

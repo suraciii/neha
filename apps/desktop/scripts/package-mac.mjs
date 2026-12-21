@@ -108,6 +108,40 @@ export function signingConfiguration(env) {
 }
 
 /**
+ * Enforces fail-closed credential gating for macOS signing & notarization.
+ *
+ * - Half-configured signing (`CSC_LINK` xor `CSC_KEY_PASSWORD`) always fails.
+ * - Half-configured notarization (partial `APPLE_API_*` or notarization without
+ *   signing) always fails.
+ * - When `REQUIRE_MAC_SIGNING=true`, complete signing + notarization is mandatory.
+ * - When completely unconfigured and `REQUIRE_MAC_SIGNING !== "true"`, unsigned
+ *   fallback is allowed so pipelines without Apple secrets are not blocked.
+ */
+export function assertMacSigningPolicy(env) {
+  const hasLink = Boolean(env.CSC_LINK);
+  const hasPassword = Boolean(env.CSC_KEY_PASSWORD);
+  if (hasLink !== hasPassword) {
+    throw new Error("set CSC_LINK and CSC_KEY_PASSWORD together for macOS code signing");
+  }
+  const presentNotary = notarizationVariables.filter((name) => Boolean(env[name]));
+  if (presentNotary.length > 0 && presentNotary.length < notarizationVariables.length) {
+    throw new Error(
+      "set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together for macOS notarization",
+    );
+  }
+  if (presentNotary.length > 0 && !hasLink) {
+    throw new Error("macOS notarization requires CSC_LINK and CSC_KEY_PASSWORD");
+  }
+  const signing = signingConfiguration(env);
+  if (env.REQUIRE_MAC_SIGNING === "true" && !(signing.signed && signing.notarize)) {
+    throw new Error(
+      "REQUIRE_MAC_SIGNING=true requires CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER",
+    );
+  }
+  return signing;
+}
+
+/**
  * The environment electron-builder receives for this build.
  *
  * pnpm and GitHub pass an unset secret as an empty string, and electron-builder
@@ -214,14 +248,14 @@ export function assertMacUpdateManifest(manifest, version, arch) {
 }
 
 /**
- * A published Stable package must be signed, notarized, and named for the
- * workspace CalVer version that the shell, sidecar, and release tag share.
+ * A published Stable or Beta package must be signed, notarized, and named for
+ * the workspace CalVer version that the shell, sidecar, and release tag share.
  */
 export function assertPublishable(publish, signing, version, workspaceVersion, env = process.env) {
   const channel = releaseChannel(env);
   if (publish !== "always") return;
-  if (channel !== "stable") {
-    throw new Error("publishing a macOS release requires the Stable desktop channel");
+  if (channel !== "stable" && channel !== "beta") {
+    throw new Error("publishing a macOS release requires the Stable or Beta desktop channel");
   }
   if (!(signing.signed && signing.notarize)) {
     throw new Error("publishing a macOS release requires signing and notarization credentials");
@@ -231,12 +265,17 @@ export function assertPublishable(publish, signing, version, workspaceVersion, e
     parseCalVer(version, "published version");
   } catch {
     throw new Error(
-      `publishing a macOS release requires Stable YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
+      `publishing a macOS release requires CalVer YYYY.M.N or YYYY.M.N-beta.K versions, got ${version} for workspace ${workspaceVersion}`,
     );
   }
-  if (isPrerelease(version) || isPrerelease(workspaceVersion)) {
+  if (channel === "stable" && (isPrerelease(version) || isPrerelease(workspaceVersion))) {
     throw new Error(
-      `publishing a macOS release requires Stable YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
+      `publishing a Stable macOS release requires YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
+    );
+  }
+  if (channel === "beta" && (!isPrerelease(version) || !isPrerelease(workspaceVersion))) {
+    throw new Error(
+      `publishing a Beta macOS release requires YYYY.M.N-beta.K versions, got ${version} for workspace ${workspaceVersion}`,
     );
   }
   if (version !== workspaceVersion) {
@@ -244,6 +283,21 @@ export function assertPublishable(publish, signing, version, workspaceVersion, e
       `publishing a macOS release requires the packaged version ${version} to match the workspace version ${workspaceVersion}`,
     );
   }
+}
+
+/** The extraResources and update manifest every packaged macOS app must carry. */
+export function expectedMacResources() {
+  return [
+    "neha",
+    "app-update.yml",
+    "checksums-v1.4.0.txt",
+    "manifest-v0.3.0-rc.3.json",
+    "manifest-v1.json",
+    "icon.png",
+    "trayTemplate.png",
+    "trayTemplate@2x.png",
+    ...uiEntries.map((entry) => path.join("ui", entry)),
+  ];
 }
 
 export function appOutputDirectories() {
@@ -342,14 +396,7 @@ function verifyPackage(arch, version, signing) {
   const appResources = path.join(app, "Contents", "Resources");
   const sidecar = path.join(appResources, "neha");
   requireFile(desktopBinary);
-  for (const entry of [
-    "neha",
-    "checksums-v1.4.0.txt",
-    "icon.png",
-    "trayTemplate.png",
-    "trayTemplate@2x.png",
-    ...uiEntries.map((entry) => path.join("ui", entry)),
-  ]) {
+  for (const entry of expectedMacResources()) {
     requireFile(path.join(appResources, entry));
   }
   for (const [binary, label] of [
@@ -399,7 +446,7 @@ function publishRelease(version, arch) {
 function main() {
   assertMacOS(process.platform);
   const options = parseArgs(process.argv.slice(2));
-  const signing = signingConfiguration(process.env);
+  const signing = assertMacSigningPolicy(process.env);
   const workspaceVersion = parseWorkspaceVersion(
     fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"),
   );

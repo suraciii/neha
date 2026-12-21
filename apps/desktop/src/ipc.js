@@ -969,6 +969,52 @@ function createIpc({ ctx, electron, lib }) {
     }
   }
 
+  /**
+   * Shows one native OS notification for a Space, shared between resident Space
+   * pages (`desktop:space-notify`) and the lightweight non-resident Space
+   * monitor (`space-monitor.js`). Both paths share the same rate-limit table,
+   * live notification retention cap, and click-to-open navigation handler.
+   *
+   * @param {string} key
+   * @param {unknown} payload
+   */
+  function showSpaceNotification(key, payload) {
+    if (typeof Notification !== "function" || !Notification.isSupported()) return false;
+    const parsed = notificationFrom(payload);
+    if (parsed === null) return false;
+    const { title, body, chat, message } = parsed;
+    if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return false;
+    const notification = new Notification({ title, body });
+    liveNotifications.add(notification);
+    while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+      const oldest = liveNotifications.values().next().value;
+      if (oldest === undefined) break;
+      liveNotifications.delete(oldest);
+    }
+    const forget = () => liveNotifications.delete(notification);
+    notification.on("close", forget);
+    notification.on("failed", forget);
+    notification.on("click", async () => {
+      forget();
+      ctx.showMainWindow();
+      try {
+        // A recycled Space is recreated here; never read the old entry.
+        await ctx.showSpace(key);
+      } catch (error) {
+        ctx.logLoadError("cannot open that Space", key, error);
+      }
+      if (ctx.rootActive) return;
+      const view = ctx.spaces.get(key)?.view;
+      if (view && !view.webContents.isDestroyed()) {
+        view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+      }
+    });
+    // Constructing a Notification only prepares it; the operating system shows
+    // nothing until this call.
+    notification.show();
+    return true;
+  }
+
   function registerIpc() {
     ipcMain.handle(CHANNELS.hostedRoot, async (/** @type {IpcInvokeEvent} */ event) => {
       return ctx.rootForSender(event.sender)?.root ?? null;
@@ -1296,39 +1342,7 @@ function createIpc({ ctx, electron, lib }) {
       (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ payload) => {
         const key = ctx.keyOf(event.sender);
         if (key === null) return;
-        if (typeof Notification !== "function" || !Notification.isSupported()) return;
-        const parsed = notificationFrom(payload);
-        if (parsed === null) return;
-        const { title, body, chat, message } = parsed;
-        if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return;
-        const notification = new Notification({ title, body });
-        liveNotifications.add(notification);
-        while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
-          const oldest = liveNotifications.values().next().value;
-          if (oldest === undefined) break;
-          liveNotifications.delete(oldest);
-        }
-        const forget = () => liveNotifications.delete(notification);
-        notification.on("close", forget);
-        notification.on("failed", forget);
-        notification.on("click", async () => {
-          forget();
-          ctx.showMainWindow();
-          try {
-            // A recycled Space is recreated here; never read the old entry.
-            await ctx.showSpace(key);
-          } catch (error) {
-            ctx.logLoadError("cannot open that Space", key, error);
-          }
-          if (ctx.rootActive) return;
-          const view = ctx.spaces.get(key)?.view;
-          if (view && !view.webContents.isDestroyed()) {
-            view.webContents.send(CHANNELS.notificationOpen, { chat, message });
-          }
-        });
-        // Constructing a Notification only prepares it; the operating system shows
-        // nothing until this call.
-        notification.show();
+        showSpaceNotification(key, payload);
       },
     );
 
@@ -1865,6 +1879,7 @@ function createIpc({ ctx, electron, lib }) {
     pickerRoot,
     registerIpc,
     rootForSender,
+    showSpaceNotification,
     workspaceMountProblem,
   };
 }

@@ -267,6 +267,10 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     // background. A window is recreated when it was closed, so its focus handler
     // is registered here rather than once for the process.
     window.on("focus", () => ctx.refreshSystemLocale?.());
+    window.on("show", () => ctx.spaceMonitor?.setForeground(true));
+    window.on("restore", () => ctx.spaceMonitor?.setForeground(true));
+    window.on("hide", () => ctx.spaceMonitor?.setForeground(false));
+    window.on("minimize", () => ctx.spaceMonitor?.setForeground(false));
     window.on("resize", () => ctx.layout());
     window.on("close", (/** @type {{ preventDefault(): void }} */ event) => {
       if (
@@ -1331,6 +1335,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       entry.view = ctx.createView(entry.url, entry, "space", knownRoot);
       ctx.watchTitle(entry);
       ctx.spaces.set(key, entry);
+      ctx.spaceMonitor?.onResident(key);
       fresh = true;
     } else if (handoff !== null) {
       entry.url = handoff;
@@ -1478,20 +1483,41 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     );
   }
 
-  /** Tells the active Space how much work waits in the others. */
+  /** Safely updates the OS dock/taskbar badge count with total waiting Bots. */
+  /** @param {number} total */
+  function updateBadgeCount(total) {
+    if (typeof app.setBadgeCount !== "function") return;
+    try {
+      app.setBadgeCount(Math.max(0, Math.floor(total)));
+    } catch {
+      // Desktop environments without badge support must not break attention updates.
+    }
+  }
+
+  /** Tells the active Space how much work waits in the others, and updates the OS badge. */
   function pushAttention() {
+    let totalWaiting = 0;
+    let otherWaiting = 0;
+    for (const [key, entry] of ctx.spaces) {
+      totalWaiting += entry.waiting;
+      if (key !== ctx.activeKey) otherWaiting += entry.waiting;
+    }
+    if (ctx.spaceMonitor) {
+      for (const [key, monitored] of ctx.spaceMonitor.allStates()) {
+        if (ctx.spaces.has(key)) continue;
+        totalWaiting += monitored.waiting;
+        if (key !== ctx.activeKey) otherWaiting += monitored.waiting;
+      }
+    }
+    updateBadgeCount(totalWaiting);
     const activeKey = ctx.activeKey;
     if (activeKey === null) return;
     const entry = ctx.spaces.get(activeKey);
     if (!entry || !entry.view || !ctx.mainWindow) return;
-    let waiting = 0;
-    for (const [key, other] of ctx.spaces) {
-      if (key !== ctx.activeKey) waiting += other.waiting;
-    }
     // The label rides along: a User who renames the Space on screen sees the chip
     // and the window title change without the page reloading.
     entry.view.webContents.send(CHANNELS.spaceAttention, {
-      waiting,
+      waiting: otherWaiting,
       label: ctx.labelFor(activeKey),
     });
   }
@@ -1511,19 +1537,26 @@ module.exports = function createWindows({ ctx, electron, lib }) {
 
   /** Update state belongs only to the two trusted `neha:` pages. */
   function evictBeyondCap() {
+    let evicted = false;
     while (ctx.spaces.size > ctx.MAX_RESIDENT) {
       const live = [...ctx.spaces.values()].map((entry) => ({
         key: entry.key,
         lastUsed: entry.lastUsed,
       }));
       const key = selection.evictionVictim(live, ctx.activeKey);
-      if (key === null) return;
+      if (key === null) break;
       const entry = ctx.spaces.get(key);
-      if (!entry) return;
+      if (!entry) break;
       ctx.log(`dropping the saved view for ${key}`);
+      // Seed the lightweight background monitor with the last known waiting
+      // count before dropping the live view so the first poll baselines active
+      // IDs without re-showing OS notifications that the page already showed.
+      ctx.spaceMonitor?.seedEvicted(key, entry.waiting);
       ctx.spaces.delete(key);
       entry.view?.webContents.close();
+      evicted = true;
     }
+    if (evicted) ctx.spaceMonitor?.sync();
   }
 
   /**
@@ -1556,6 +1589,12 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const waiting = {};
     /** @type {Record<string, any>} */
     const online = {};
+    if (ctx.spaceMonitor) {
+      for (const [key, monitored] of ctx.spaceMonitor.allStates()) {
+        waiting[key] = monitored.waiting;
+        online[key] = monitored.online;
+      }
+    }
     for (const entry of ctx.spaces.values()) {
       waiting[entry.key] = entry.waiting;
       online[entry.key] = entry.online;
