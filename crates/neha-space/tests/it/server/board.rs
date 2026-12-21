@@ -1927,6 +1927,193 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
     running.shutdown().await;
 }
 
+/// Creates an unassigned Task and checks the Board could not claim it yet.
+async fn ready_task(socket: &mut Socket, board: Id, text: &str) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: text.to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    assert_eq!(
+        task_show(socket, task).await["state"],
+        "ready",
+        "the Board's only claimant is busy, so the Task waits"
+    );
+    task
+}
+
+/// Returns the Bots that claimed one Task, in record order.
+async fn claimers(running: &Running, task: Id) -> Vec<Value> {
+    task_state_events(running, task)
+        .await
+        .iter()
+        .filter(|event| event.data["state"] == json!("claimed"))
+        .map(|event| event.data["bot"].clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
+    #[derive(Debug)]
+    enum Busy {
+        ChatAnswers,
+        ChatStopped,
+        OtherBoard,
+    }
+    for busy in [Busy::ChatAnswers, Busy::ChatStopped, Busy::OtherBoard] {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, _owner) = admin(&running, &invite).await;
+        let (base, provider, gates, _) =
+            gated_provider(vec![hold("elsewhere done"), text("board work done")]).await;
+        let (bot, chat, _) = tool_bot(&mut socket, base).await;
+        let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+        // The Bot's other Run lives in its Chat or on another Board; nothing
+        // that happens there touches `board`.
+        let elsewhere = match busy {
+            Busy::ChatAnswers | Busy::ChatStopped => {
+                run_of(&submit(&mut socket, chat, "hello", None).await)
+            }
+            Busy::OtherBoard => {
+                let other = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+                create_task_claimed(&mut socket, other, None, "first")
+                    .await
+                    .2
+            }
+        };
+        wait_status(&mut socket, elsewhere, "running").await;
+        let task = ready_task(&mut socket, board, "second").await;
+        match busy {
+            Busy::ChatStopped => {
+                command(
+                    &mut socket,
+                    Id::new(),
+                    CommandCall::RunStop { run: elsewhere },
+                )
+                .await;
+            }
+            Busy::ChatAnswers | Busy::OtherBoard => {
+                gates[0].open();
+                wait_status(&mut socket, elsewhere, "succeeded").await;
+            }
+        }
+        wait_task_state(&mut socket, task, "completed").await;
+        assert_eq!(
+            claimers(&running, task).await,
+            [json!(bot)],
+            "{busy:?}: the freed claimant takes the Task without another Board event"
+        );
+        provider.abort();
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_claims_a_ready_task_for_an_idle_claimant() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) = scripted_provider(vec![text("board work done")]).await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], Vec::new(), Vec::new()).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "report".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    // The claimant joins, but the crash takes the scheduling pass with it.
+    neha_space::test_support::commands::fail_board_schedule_for_test(board);
+    let added = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
+            board,
+            name: None,
+            claimants: Some(vec![bot]),
+            tags: None,
+        },
+    )
+    .await;
+    assert!(added.is_err(), "the claimant update commits unscheduled");
+    let shown = task_show(&mut socket, task).await;
+    assert_eq!(shown["state"], "ready");
+    assert_eq!(shown["active_run"], json!(null));
+
+    let (running, mut socket) = restart_board_space(running, socket).await;
+    wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(claimers(&running, task).await, [json!(bot)]);
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_task_goes_to_an_idle_claimant_while_its_run_continues() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, _recorded, script) = gated_provider_with_script(vec![
+        hold_tool(neha_loop::tools::TASK_LIST, json!({})),
+        text("replaced by the release below"),
+        hold("the releasing Run keeps working"),
+        text("the other claimant finished"),
+    ])
+    .await;
+    let (first, _, _) = tool_bot(&mut socket, base).await;
+    let (second, _, _) = hosted_bot(&mut socket).await;
+    let board = standalone_board(
+        &mut socket,
+        vec![first, second],
+        vec![first, second],
+        Vec::new(),
+    )
+    .await;
+    let (task, _root, run) = create_task_claimed(&mut socket, board, None, "report").await;
+    let holder = task_show(&mut socket, task).await["claimed_by"].clone();
+    let other = if holder == json!(first) {
+        second
+    } else {
+        first
+    };
+    script.lock().unwrap()[1] = ScriptedReply::Tool {
+        name: neha_loop::tools::TASK_RELEASE.to_owned(),
+        arguments: json!({"task": task}),
+    };
+    gates[0].open();
+    wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(
+        claimers(&running, task).await,
+        [holder, json!(other)],
+        "the idle claimant takes the released Task at once"
+    );
+    assert_eq!(
+        show_run(&mut socket, run).await["status"],
+        "running",
+        "the releasing Run is still working"
+    );
+    gates[1].open();
+    wait_status(&mut socket, run, "succeeded").await;
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
     let (_dir, running, invite) = running().await;

@@ -321,10 +321,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             )
                             .await
                             {
-                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
-                                    serde_json::to_string(&value)
-                                        .unwrap_or_else(|_| "{}".to_owned()),
-                                ))),
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.plane.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
                             }
                         }

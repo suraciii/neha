@@ -2309,6 +2309,138 @@ pub(crate) async fn schedule_container(
     schedule_container_locked(store, state, runs, group).await
 }
 
+/// Offers one Bot the Ready Tasks it may claim once nothing else holds it.
+///
+/// A Task can turn Ready while its Bot works in a Chat or another container;
+/// no later event in the Task's own container wakes it. This pass visits the
+/// containers where the Bot is a Ready Task's assignee or a claimant, oldest
+/// Ready Task first, and stops at the first claim of this Bot. Each container
+/// is scheduled under its own lock, never two at once.
+pub(crate) async fn schedule_for_bot(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    groups: &crate::commands::GroupLocks,
+    runs: &neha_bot::run::RunQueue,
+    bot: Id,
+) -> Result<Vec<Id>, ApiError> {
+    let containers = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if !state.bots.contains_key(&bot) {
+            return Ok(Vec::new());
+        }
+        open_containers(&state, |id| {
+            state
+                .bot_container_role(id, bot)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        })
+    };
+    if containers.is_empty()
+        || store
+            .reader()
+            .active_run_count(bot)
+            .await
+            .map_err(store_error)?
+            != 0
+    {
+        return Ok(Vec::new());
+    }
+    let ready = store
+        .reader()
+        .tasks_for_groups(&containers, true)
+        .await
+        .map_err(store_error)?;
+    let targets = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let mut targets = Vec::new();
+        for task in &ready {
+            let candidate = match task.assignee {
+                Some(assignee) => assignee == bot,
+                None => container_board(&state, task.group)
+                    .is_some_and(|board| board.claimants.contains(&bot)),
+            };
+            if candidate && !targets.contains(&task.group) {
+                targets.push(task.group);
+            }
+        }
+        targets
+    };
+    let mut queued = Vec::new();
+    for container in targets {
+        let claimed = schedule_container(store, state, groups, runs, container).await?;
+        let mine = claimed.contains(&bot);
+        queued.extend(claimed);
+        if mine {
+            break;
+        }
+    }
+    Ok(queued)
+}
+
+/// Schedules every open container that holds a Ready, unbound Task.
+///
+/// A restart loses the passes that were due when the Space stopped; this one
+/// sweep after start-up reconciliation puts those Tasks back in reach.
+pub(crate) async fn schedule_ready_containers(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    groups: &crate::commands::GroupLocks,
+    runs: &neha_bot::run::RunQueue,
+) -> Result<Vec<Id>, ApiError> {
+    let containers = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        open_containers(&state, |_| true)
+    };
+    if containers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ready = store
+        .reader()
+        .tasks_for_groups(&containers, true)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|task| task.group)
+        .collect::<Vec<_>>();
+    ready.sort_unstable();
+    ready.dedup();
+    let mut queued = Vec::new();
+    for container in ready {
+        queued.extend(schedule_container(store, state, groups, runs, container).await?);
+    }
+    Ok(queued)
+}
+
+/// The unarchived Groups and standalone Boards `keep` admits.
+fn open_containers(state: &State, keep: impl Fn(Id) -> bool) -> Vec<Id> {
+    state
+        .groups
+        .keys()
+        .copied()
+        .chain(
+            state
+                .boards
+                .values()
+                .filter(|board| board.standalone && !board.archived)
+                .map(|board| board.board),
+        )
+        .filter(|id| keep(*id))
+        .collect()
+}
+
+/// The Board whose claimants a container's unassigned Tasks wait for: a
+/// standalone Board itself, or a Group's legacy attached Board.
+fn container_board(state: &State, container: Id) -> Option<&BoardView> {
+    match state.container_kind(container)? {
+        neha_record::state::ContainerKind::Board => state.boards.get(&container),
+        neha_record::state::ContainerKind::Group => state
+            .groups
+            .get(&container)?
+            .board_id
+            .and_then(|board| state.boards.get(&board)),
+        neha_record::state::ContainerKind::Chat => None,
+    }
+}
+
 /// The one Board whose next scheduling pass a test makes fail.
 #[cfg(feature = "test-support")]
 static FAILED_SCHEDULE: std::sync::Mutex<Option<Id>> = std::sync::Mutex::new(None);
@@ -2682,22 +2814,26 @@ pub(crate) async fn list_from_bot(
 }
 
 /// Settles the Task one Bot Run owns.
+///
+/// A released Task is Ready again while the releasing Run keeps working, so
+/// the container is scheduled once the write lands: an idle claimant takes it
+/// at once. Returns the result and the Bots whose pumps the pass queued.
 pub(crate) async fn settle_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     task_id: Id,
     target: TaskState,
     reason: Option<String>,
-) -> Result<serde_json::Value, ApiError> {
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
         state,
+        groups,
         runs,
         plane,
-        ..
     } = write;
     let BoardRun { bot, run, acting } = run;
-    let _gate = runs.gate(bot).await;
+    let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let live = state
@@ -2785,7 +2921,13 @@ pub(crate) async fn settle_from_bot(
     if !appended.existing {
         super::runs::release_ended_executions(&context, &appended.events);
     }
-    Ok(result)
+    drop(gate);
+    let queued = if target == TaskState::Ready {
+        schedule_container(store, state, groups, runs, view.group).await?
+    } else {
+        Vec::new()
+    };
+    Ok((result, queued))
 }
 
 /// Returns where the Run that spawned one Child came from.

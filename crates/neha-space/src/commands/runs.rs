@@ -236,7 +236,7 @@ pub(crate) async fn run_stop(
     // The status read and the end it writes are one step under the Bot's gate:
     // a second stop sees the first end, and the run's own writer cannot land
     // an event after it.
-    let _gate = context.runs.gate(target.bot).await;
+    let gate = context.runs.gate(target.bot).await;
     let (target, status) = stop_target(context, account, run, true).await?;
     let result = json!({"run": run, "status": RunStatus::Cancelled});
     match status {
@@ -333,10 +333,25 @@ pub(crate) async fn run_stop(
                 return crate::commands::recorded_outcome(context.store, command_id).await;
             }
             release_ended_executions(context, &appended.events);
+            let mut queued = vec![target.bot];
+            if status == RunStatus::Queued && active.subagent.is_none() {
+                drop(gate);
+                if let Ok(extra) = crate::commands::schedule_for_bot(
+                    context.store,
+                    context.state,
+                    context.locks.groups(),
+                    context.runs,
+                    target.bot,
+                )
+                .await
+                {
+                    queued.extend(extra);
+                }
+            }
             Ok(Outcome {
                 committed: Some(appended.last_seq),
                 result,
-                queued: vec![target.bot],
+                queued,
                 events: appended.events,
             })
         }

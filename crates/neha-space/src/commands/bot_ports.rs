@@ -298,6 +298,15 @@ impl BotHost for WeakPlaneHost {
         })
     }
 
+    fn schedule_for_bot<'a>(&'a self, bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(Vec::new());
+            };
+            BotHost::schedule_for_bot(plane.as_ref(), bot).await
+        })
+    }
+
     fn computer_resetting(&self, computer: Id) -> bool {
         let Some(plane) = self.0.upgrade() else {
             return true;
@@ -399,6 +408,20 @@ impl BotHost for CommandPlane {
                 self.locks.groups(),
                 &self.runs,
                 chat,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn schedule_for_bot<'a>(&'a self, bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            crate::commands::board::schedule_for_bot(
+                &self.store,
+                &self.state,
+                self.locks.groups(),
+                &self.runs,
+                bot,
             )
             .await
             .map_err(|error| error.to_string())
