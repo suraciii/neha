@@ -9,8 +9,8 @@ use neha::surface::ModelSource;
 use neha::surface::{
     CatalogSearch, CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet,
     ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol,
-    ProviderTest, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput,
-    ThinkingOption, ThinkingOverride,
+    ProviderTest, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
 use neha_record::state::{ModelView, ProviderView};
@@ -63,21 +63,6 @@ pub(super) enum ProviderCommand {
             conflicts_with = "select"
         )]
         enable_models: Vec<String>,
-        /// The Model's context window in tokens (deprecated; prefers catalog metadata).
-        #[arg(long)]
-        context_limit: Option<u32>,
-        /// The Model's largest reply in tokens (deprecated; prefers catalog metadata).
-        #[arg(long)]
-        max_output: Option<u32>,
-        /// The Model does not read images (deprecated; prefers catalog metadata).
-        #[arg(long)]
-        no_images: bool,
-        /// The Model cannot call tools (deprecated; prefers catalog metadata).
-        #[arg(long)]
-        no_tools: bool,
-        /// The Model can think before it answers (deprecated; prefers catalog metadata).
-        #[arg(long)]
-        thinks: bool,
         /// The Space's default thinking level: off, minimal, low, medium, high, or max.
         #[arg(long, value_parser = parse_thinking)]
         thinking: Option<ThinkingLevel>,
@@ -391,29 +376,16 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             default_model,
             select,
             enable_models,
-            context_limit,
-            max_output,
-            no_images,
-            no_tools,
-            thinks,
             thinking,
             discover,
             personal,
         } => {
             let api_key = provider_key()?;
-            let overrides = provider_add_overrides(
-                protocol,
-                context_limit,
-                max_output,
-                no_images,
-                no_tools,
-                thinks,
-            );
             let declarations = models
                 .into_iter()
                 .map(|name| ModelDeclaration {
                     name,
-                    overrides: overrides.clone(),
+                    overrides: ModelOverrides::default(),
                 })
                 .collect();
             let result: ProviderWriteResult = client::command_typed(
@@ -574,9 +546,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
         } => {
             let provider = resolve_provider(&credential, &provider).await?;
             let api_key = read_provider_key(api_key_stdin, api_key_file.as_deref())?;
-            let result: ProviderKeyResult = client::command_typed(
+            let result: ProviderEditResult = client::command_typed(
                 &credential,
-                CommandCall::ProviderUpdate(ProviderUpdate { provider, api_key }),
+                CommandCall::ProviderEdit(provider_key_edit(provider, api_key)),
             )
             .await?;
             println!("Updated API key for Provider {}.", result.provider);
@@ -622,9 +594,9 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             }
             if wants_key {
                 let api_key = read_provider_key(api_key_stdin, api_key_file.as_deref())?;
-                let result: ProviderKeyResult = client::command_typed(
+                let result: ProviderEditResult = client::command_typed(
                     &credential,
-                    CommandCall::ProviderUpdate(ProviderUpdate { provider, api_key }),
+                    CommandCall::ProviderEdit(provider_key_edit(provider, api_key)),
                 )
                 .await?;
                 println!("Updated API key for Provider {}.", result.provider);
@@ -1010,9 +982,59 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 ModelThinkingCommand::Reset { model } => (model, None),
             };
             let model = resolve_model(&credential, &reference).await?;
+            let call = match levels {
+                Some(levels) => {
+                    let protocol = model_protocol(&credential, model).await?;
+                    let options = levels
+                        .into_iter()
+                        .map(|input| {
+                            Ok(ThinkingOption {
+                                level: input.level,
+                                api: thinking_api_value(protocol, input.api)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    CommandCall::ModelSet(ModelSet {
+                        model,
+                        overrides: ModelOverrides {
+                            thinking: Some(ThinkingOverride::Mapping(Thinking { levels: options })),
+                            ..ModelOverrides::default()
+                        },
+                    })
+                }
+                None => {
+                    let view = model_list(&credential)
+                        .await?
+                        .into_iter()
+                        .find(|view| view.id == model)
+                        .context("no such Model")?;
+                    let catalog_backed = matches!(view.source, Some(ModelSource::Catalog { .. }));
+                    if catalog_backed || view.thinking.is_none() {
+                        // A catalog Model reads its mapping from the catalog
+                        // again; a Model that never had one has nothing to
+                        // restore.
+                        CommandCall::ModelReset {
+                            model,
+                            fields: vec![ModelOverrideField::Thinking],
+                        }
+                    } else {
+                        // A manual Model's mapping restores the defaults of
+                        // its protocol rather than clearing the override.
+                        let protocol = model_protocol(&credential, model).await?;
+                        CommandCall::ModelSet(ModelSet {
+                            model,
+                            overrides: ModelOverrides {
+                                thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(
+                                    protocol,
+                                ))),
+                                ..ModelOverrides::default()
+                            },
+                        })
+                    }
+                }
+            };
             let result: ProviderModelsUpdatedResult =
-                client::command_typed(&credential, CommandCall::ModelThinkingSet { model, levels })
-                    .await?;
+                client::command_typed(&credential, call).await?;
             let selected = result
                 .models
                 .iter()
@@ -1481,23 +1503,18 @@ fn thinking_level_text(level: ThinkingLevel) -> &'static str {
     }
 }
 
-/// Builds the sparse overrides of a custom Provider declaration.
-fn provider_add_overrides(
-    protocol: ProviderProtocol,
-    context_limit: Option<u32>,
-    max_output: Option<u32>,
-    no_images: bool,
-    no_tools: bool,
-    thinks: bool,
-) -> ModelOverrides {
-    ModelOverrides {
-        context_limit,
-        max_output,
-        reads_images: no_images.then_some(false),
-        tools: no_tools.then_some(false),
-        thinking: thinks.then(|| ThinkingOverride::Mapping(Thinking::defaults(protocol))),
-        pricing: None,
+/// The `provider_edit` parameters that replace only a Provider's API key.
+fn provider_key_edit(provider: Id, api_key: String) -> ProviderEdit {
+    ProviderEdit {
+        provider,
+        api_key: Some(api_key),
+        name: None,
         enabled: None,
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
     }
 }
 
@@ -1708,12 +1725,11 @@ fn provider_key_optional() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::parse_override_field;
-    use super::provider_add_overrides;
     use super::{
         model_default_line, model_markers, provider_edit, provider_row, provider_state_edit,
     };
     use neha::id::Id;
-    use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol, ThinkingOverride};
+    use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol};
     use neha::usage::ProviderScope;
     use neha_record::state::{ModelView, ProviderView};
     use neha_space::commands::responses::{ModelDefaultResult, RecordedModel};
@@ -1764,39 +1780,6 @@ mod tests {
             "{}",
             provider_row(&paused)
         );
-    }
-
-    #[test]
-    fn a_provider_declaration_without_capability_flags_inherits_everything() {
-        let overrides = provider_add_overrides(
-            ProviderProtocol::ChatCompletions,
-            None,
-            None,
-            false,
-            false,
-            false,
-        );
-        assert!(overrides.is_empty(), "{overrides:?}");
-    }
-
-    #[test]
-    fn old_provider_capability_flags_become_explicit_sparse_overrides() {
-        let overrides = provider_add_overrides(
-            ProviderProtocol::ChatCompletions,
-            Some(64_000),
-            Some(1_234),
-            true,
-            true,
-            true,
-        );
-        assert_eq!(overrides.context_limit, Some(64_000));
-        assert_eq!(overrides.max_output, Some(1_234));
-        assert_eq!(overrides.reads_images, Some(false));
-        assert_eq!(overrides.tools, Some(false));
-        assert!(matches!(
-            overrides.thinking,
-            Some(ThinkingOverride::Mapping(_))
-        ));
     }
 
     #[test]

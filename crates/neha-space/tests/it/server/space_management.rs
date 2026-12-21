@@ -164,7 +164,7 @@ impl Fixture {
     }
 
     async fn reply_summary(&mut self, run: Id) -> Value {
-        let history = command(
+        let history = read_messages(
             &mut self.socket,
             Id::new(),
             CommandCall::ChatRead {
@@ -227,7 +227,6 @@ impl Fixture {
                 reset_model: false,
                 reset_thinking: false,
                 response_mode: None,
-                manage_bots: None,
 
                 instructions: None,
                 clear_instructions: false,
@@ -676,87 +675,6 @@ async fn a_historical_primary_pointer_moves_the_management_offer_and_authority()
     );
     assert!(action_output(&fixture.events().await, run, SPACE_CREATE_BOT).contains("not offered"));
     member.close(None).await.unwrap();
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_primary_switch_waits_for_an_in_flight_management_write() {
-    let mut fixture = Fixture::new(vec![
-        tool(SPACE_CREATE_BOARD, json!({"name": "Launch"})),
-        text("done"),
-    ])
-    .await;
-    let next = fixture.add_owned_bot().await;
-    let (reached, release) =
-        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
-    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
-    reached.notified().await;
-
-    // The write is in flight with the management lock held. A switch request
-    // queued now must wait for it and then be refused without moving the slot.
-    let mut switching = Box::pin(try_command(
-        &mut fixture.socket,
-        Id::new(),
-        user_primary_bot_set(next),
-    ));
-    let waited = tokio::time::timeout(std::time::Duration::from_millis(300), &mut switching).await;
-    assert!(
-        waited.is_err(),
-        "the Primary switch waits for the in-flight management write"
-    );
-    let recorded = fixture
-        .running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    assert!(
-        recorded.iter().all(|event| {
-            event.kind != EventKind::UserPrimaryBotSet || event.data["bot"] != json!(next)
-        }),
-        "the switch is not recorded while the management write holds the lock"
-    );
-
-    release.notify_one();
-    let refused = switching.await.unwrap_err();
-    assert_eq!(refused.0, neha::error::ErrorCode::InvalidArgument);
-    assert_eq!(refused.1, "Primary Bot cannot be changed");
-    assert_eq!(
-        wait_run(&mut fixture.socket, run).await["status"],
-        "succeeded"
-    );
-    let events = fixture.events().await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == EventKind::BoardCreated)
-            .count(),
-        1,
-        "the management write created its Board"
-    );
-    assert!(
-        events.iter().all(|event| {
-            event.kind != EventKind::UserPrimaryBotSet || event.data["bot"] != json!(next)
-        }),
-        "the refused switch records no pointer event"
-    );
-    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
-    let row = bots
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|bot| bot["id"] == json!(next))
-        .unwrap();
-    assert_eq!(row["primary"], json!(false));
-    let old = bots
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|bot| bot["id"] == json!(fixture.bot))
-        .unwrap();
-    assert_eq!(old["primary"], json!(true));
     fixture.shutdown().await;
 }
 
@@ -3203,7 +3121,6 @@ fn bot_update_call(bot: Id, description: Option<&str>) -> CommandCall {
         reset_model: false,
         reset_thinking: false,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,

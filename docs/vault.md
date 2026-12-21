@@ -314,8 +314,6 @@ target/debug/neha vault set archive-key \
 
 A secret value never comes from an argument. A single-value entry reads `NEHA_VAULT_VALUE`, and every secret field reads a `--secret-file` or a prompt. The CLI asks for a single-line secret at a prompt that hides it, and for a multiline secret it asks for a visible file path and reads the value from that file. `--secret-file` remains the scripted path. The command prints no secret value.
 
-The legacy form `neha vault set secret <name>` saves the same single-value entry.
-
 ## Reuse an entry
 
 The Card's second mode answers a request with an entry you already hold, for one Run or from now on. From the CLI, `--grant-entry` answers the same way: `--ephemeral` keeps the grant for the Run, and the default keeps it until you revoke it.

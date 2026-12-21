@@ -46,7 +46,7 @@ async fn a_bot_keeps_one_plan_for_its_run() {
     assert_eq!(plan[2]["state"], "pending");
 
     // The record holds both writes, oldest first.
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::PLAN_CAPABILITY]).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let writes: Vec<&neha::record::Event> = events
         .iter()
@@ -93,7 +93,7 @@ async fn a_bot_keeps_one_plan_for_its_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn plan_events_reach_only_a_caller_that_names_the_capability() {
+async fn plan_events_reach_a_reader_without_a_special_capability() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, _recorded) = gated_provider(vec![
@@ -108,32 +108,17 @@ async fn plan_events_reach_only_a_caller_that_names_the_capability() {
     let sent = send(&mut socket, chat, "do the work").await;
     assert_eq!(sent["status"], "succeeded", "{sent}");
 
-    // A reader that names no capability reads no plan event.
-    let mut old = open_socket(&running, &token).await;
-    let (_cursor, old_events) = snapshot_events(&mut old).await;
-    assert!(
-        !old_events
-            .iter()
-            .any(|event| event.kind == neha::record::EventKind::RunPlanned),
-        "an old reader skips the plan event: {:?}",
-        old_events
-            .iter()
-            .map(|event| event.kind)
-            .collect::<Vec<_>>()
-    );
-
-    // A capable reader reads it.
-    let mut capable = open_socket_with(&running, &token, &[neha::surface::PLAN_CAPABILITY]).await;
-    let (_cursor, events) = snapshot_events(&mut capable).await;
+    // Any reader of the current protocol reads the plan event.
+    let mut reader = open_socket(&running, &token).await;
+    let (_cursor, events) = snapshot_events(&mut reader).await;
     assert!(
         events
             .iter()
             .any(|event| event.kind == neha::record::EventKind::RunPlanned),
-        "a capable reader reads the plan"
+        "the reader reads the plan"
     );
 
-    old.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

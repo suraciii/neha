@@ -47,10 +47,7 @@ struct SharedBotPageFixture {
 
 async fn shared_bot_page_fixture() -> SharedBotPageFixture {
     let (directory, running) = running_with_public_pages().await;
-    let capabilities = &[
-        neha::surface::PAGE_CAPABILITY,
-        neha::surface::MESSAGE_FILES_CAPABILITY,
-    ];
+    let capabilities = &[];
     let owner_session = join(&running, "", "Ada", "correct horse battery").await;
     let owner_token = owner_session["token"].as_str().unwrap().to_owned();
     let owner_socket = open_socket_with(&running, &owner_token, capabilities).await;
@@ -220,10 +217,7 @@ async fn assert_public_link_assets_gone(running: &Running, page: Id, token_hash:
 #[tokio::test(flavor = "multi_thread")]
 async fn a_departing_members_shared_page_loses_its_public_link_before_transfer() {
     let (_directory, running) = running_with_public_pages().await;
-    let capabilities = &[
-        neha::surface::PAGE_CAPABILITY,
-        neha::surface::MESSAGE_FILES_CAPABILITY,
-    ];
+    let capabilities = &[];
     let owner_session = join(&running, "", "Ada", "correct horse battery").await;
     let owner_token = owner_session["token"].as_str().unwrap().to_owned();
     let mut owner_socket = open_socket_with(&running, &owner_token, capabilities).await;

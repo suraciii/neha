@@ -516,11 +516,10 @@ async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A protocol-v3 client that names no capability skips the screen control
-// kinds, in a snapshot and in the live stream, and reads the later events; a
-// client that names `screen` reads them.
+// A reader that names no special capability reads the screen control kinds,
+// in a snapshot and in the live stream, and the later events.
 #[tokio::test(flavor = "multi_thread")]
-async fn screen_events_reach_only_a_caller_that_names_the_capability() {
+async fn screen_events_reach_a_reader_that_names_no_special_capability() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
@@ -555,43 +554,30 @@ async fn screen_events_reach_only_a_caller_that_names_the_capability() {
     let run = run_of(&submit(&mut socket, chat, "sign in", None).await);
     wait_status(&mut socket, run, "waiting").await;
 
-    // The reader that names nothing and the reader that names `screen` open
-    // after those events: the snapshot is where the old one first meets them.
-    let mut old = open_socket_with(&running, &owner, &[]).await;
-    let mut capable = open_socket_with(&running, &owner, &[neha::surface::SCREEN_CAPABILITY]).await;
-    let (_, old_events) = snapshot_events(&mut old).await;
+    // A reader that names no special capability opens after those events and
+    // still reads the screen kinds and the later events.
+    let mut reader = open_socket_with(&running, &owner, &[]).await;
+    let (_, events) = snapshot_events(&mut reader).await;
     assert!(
-        old_events
+        events
             .iter()
             .any(|event| event.kind == EventKind::MessageAdded),
-        "an old reader still reads the Messages"
+        "the reader reads the Messages"
     );
     assert!(
-        !old_events
-            .iter()
-            .any(|event| matches!(event.kind, EventKind::ScreenControl | EventKind::RunWaiting)),
-        "an old reader skips the screen kinds: {:?}",
-        old_events
-            .iter()
-            .map(|event| event.kind)
-            .collect::<Vec<_>>()
-    );
-    let (_, capable_events) = snapshot_events(&mut capable).await;
-    assert!(
-        capable_events
+        events
             .iter()
             .any(|event| event.kind == EventKind::ScreenControl),
-        "a capable reader reads who holds the screen"
+        "the reader reads who holds the screen"
     );
     assert!(
-        capable_events
+        events
             .iter()
             .any(|event| event.kind == EventKind::RunWaiting),
-        "a capable reader reads why the run stands aside"
+        "the reader reads why the run stands aside"
     );
 
-    // Not now ends the request and lets the run finish. The old reader still
-    // advances past the wait's resume to the run's end.
+    // Not now ends the request and lets the run finish.
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     let request: Id = serde_json::from_value(shown["waiting"]["request"].clone())
         .expect("the request names its identity");
@@ -606,26 +592,17 @@ async fn screen_events_reach_only_a_caller_that_names_the_capability() {
     )
     .await;
     assert_eq!(answered["status"], "declined", "{answered}");
-    let old_live = event_kinds_until_run_finished(&mut old).await;
+    let live = event_kinds_until_run_finished(&mut reader).await;
     assert!(
-        !old_live.iter().any(|kind| matches!(
-            kind,
-            EventKind::ScreenControl | EventKind::RunWaiting | EventKind::RunResumed
-        )),
-        "the old reader receives no screen event live: {old_live:?}"
+        live.contains(&EventKind::RunResumed),
+        "the reader receives the resume live: {live:?}"
     );
     assert!(
-        old_live.contains(&EventKind::RunFinished),
-        "a later event still reaches the old reader: {old_live:?}"
-    );
-    let capable_live = event_kinds_until_run_finished(&mut capable).await;
-    assert!(
-        capable_live.contains(&EventKind::RunResumed),
-        "the capable reader receives the resume live: {capable_live:?}"
+        live.contains(&EventKind::RunFinished),
+        "the reader receives the run end live: {live:?}"
     );
 
-    old.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
@@ -1988,8 +1965,7 @@ async fn a_wait_recorded_after_the_move_resumes_on_the_runs_own_computer() {
 }
 
 // A held Bot that moves publishes the move and the control it ends in record
-// order: a subscriber that names no screen capability still reads the move,
-// and a capable one reads both in sequence order.
+// order: a subscriber reads both in sequence order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_move_publishes_its_events_in_record_order() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
@@ -2007,12 +1983,9 @@ async fn a_move_publishes_its_events_in_record_order() {
     }
     expect_control_state(&mut viewer, true).await;
 
-    // Two live readers open after the claim: one names no capability, one
-    // names the screen capability.
-    let mut old = open_socket_with(&running, &owner, &[]).await;
-    let _ = snapshot_events(&mut old).await;
-    let mut capable = open_socket_with(&running, &owner, &[neha::surface::SCREEN_CAPABILITY]).await;
-    let _ = snapshot_events(&mut capable).await;
+    // A live reader opens after the claim.
+    let mut reader = open_socket_with(&running, &owner, &[]).await;
+    let _ = snapshot_events(&mut reader).await;
 
     // The move records the move, then the control change it caused.
     let created = command(
@@ -2035,67 +2008,41 @@ async fn a_move_publishes_its_events_in_record_order() {
     )
     .await;
 
-    // A later visible event proves both readers advanced past the whole
-    // batch instead of stopping on a skipped one.
+    // A later visible event proves the reader advanced past the whole batch.
     command(&mut socket, Id::new(), add_bot("After", None)).await;
 
-    let old_live = tokio::time::timeout(
+    let live = tokio::time::timeout(
         Duration::from_secs(5),
-        live_event_kinds_until(&mut old, |kind| kind == EventKind::BotCreated),
+        live_event_kinds_until(&mut reader, |kind| kind == EventKind::BotCreated),
     )
     .await
-    .expect("the old reader reaches the later event");
-    assert!(
-        old_live
-            .iter()
-            .any(|(kind, _)| *kind == EventKind::BotMoved),
-        "a reader that skips screen events still reads the move: {old_live:?}"
-    );
-    assert!(
-        !old_live
-            .iter()
-            .any(|(kind, _)| *kind == EventKind::ScreenControl),
-        "the old reader skips the control events: {old_live:?}"
-    );
-    assert!(
-        old_live.windows(2).all(|pair| pair[0].1 < pair[1].1),
-        "the old reader's events arrive in record order: {old_live:?}"
-    );
-
-    let capable_live = tokio::time::timeout(
-        Duration::from_secs(5),
-        live_event_kinds_until(&mut capable, |kind| kind == EventKind::BotCreated),
-    )
-    .await
-    .expect("the capable reader reaches the later event");
-    let moved = capable_live
+    .expect("the reader reaches the later event");
+    let moved = live
         .iter()
         .position(|(kind, _)| *kind == EventKind::BotMoved)
-        .expect("the capable reader reads the move");
-    let control = capable_live
+        .expect("the reader reads the move");
+    let control = live
         .iter()
         .position(|(kind, _)| *kind == EventKind::ScreenControl)
-        .expect("the capable reader reads the control the move ended");
+        .expect("the reader reads the control the move ended");
     assert!(
         moved < control,
-        "the move is published before the control it caused: {capable_live:?}"
+        "the move is published before the control it caused: {live:?}"
     );
     assert!(
-        capable_live.windows(2).all(|pair| pair[0].1 < pair[1].1),
-        "the capable reader's events arrive in record order: {capable_live:?}"
+        live.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "the reader's events arrive in record order: {live:?}"
     );
 
     viewer.close(None).await.ok();
-    old.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A reader that names no screen capability skips a control event that is
-// broadcast before an earlier event it can see: the skipped event must not
-// advance its cursor past the earlier one.
+// A control event broadcast before an earlier event it can see must not
+// hide the earlier event from the reader.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_skipped_event_never_hides_an_earlier_visible_one() {
+async fn a_reordered_control_event_never_hides_an_earlier_event() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let owner = *running
@@ -2110,8 +2057,8 @@ async fn a_skipped_event_never_hides_an_earlier_visible_one() {
     let mut reader = open_socket_with(&running, &token, &[]).await;
     let _ = snapshot_events(&mut reader).await;
 
-    // The record holds an earlier event the reader can see and a later screen
-    // control it names no capability for; the later one is broadcast first.
+    // The record holds an earlier event and a later screen control; the later
+    // one is broadcast first.
     let computer = Id::new();
     let bot = Id::new();
     let appended = running
@@ -2170,8 +2117,8 @@ async fn a_skipped_event_never_hides_an_earlier_visible_one() {
     .await
     .expect("the reader catches up to the earlier event");
     assert!(
-        !seen.contains(&EventKind::ScreenControl),
-        "the reader skips the kind it cannot read: {seen:?}"
+        seen.contains(&EventKind::ScreenControl),
+        "the reader reads the control event too: {seen:?}"
     );
 
     reader.close(None).await.unwrap();

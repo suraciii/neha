@@ -9,9 +9,8 @@ use neha::id::Id;
 use neha::record::{BotAccess, StandingOutcome, StandingSkipReason, TaskState};
 use neha::surface::{
     BotCreate, BotSharing, BotUpdate, CommandCall, GroupCreate, MemberQuotaMode, ModelDeclaration,
-    ModelOverrides, ModelSet, ProviderAdd, ProviderProtocol, ProviderUpdate,
-    STANDING_WORK_CAPABILITY, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, UsagePeriod,
-    UsageQueryScope, UsageSummaryRequest,
+    ModelOverrides, ModelSet, ProviderAdd, ProviderEdit, ProviderProtocol, SpaceQuotaDefaultSet,
+    SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest,
 };
 use neha::usage::{ModelPricing, ProviderScope};
 use neha_space::test_support::expiry::{Clock as _, ManualClock};
@@ -346,9 +345,16 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     .unwrap_err();
     assert_eq!(code, ErrorCode::Forbidden);
     for blocked_call in [
-        CommandCall::ProviderUpdate(ProviderUpdate {
+        CommandCall::ProviderEdit(ProviderEdit {
             provider: personal_provider_id,
-            api_key: "sk-updated-secret".to_owned(),
+            api_key: Some("sk-updated-secret".to_owned()),
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
         }),
         CommandCall::ProviderRefresh {
             provider: personal_provider_id,
@@ -363,10 +369,6 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         CommandCall::ModelReset {
             model: personal_model_id,
             fields: Vec::new(),
-        },
-        CommandCall::ModelThinkingSet {
-            model: personal_model_id,
-            levels: None,
         },
     ] {
         let (code, _) = try_command(&mut member_ws, Id::new(), blocked_call)
@@ -1015,8 +1017,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     );
     let requests_before = recorded.lock().unwrap().len();
 
-    let mut standing_ws =
-        open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
+    let mut standing_ws = open_socket_with(&running, &local.token, &[]).await;
     let works = command(
         &mut standing_ws,
         Id::new(),

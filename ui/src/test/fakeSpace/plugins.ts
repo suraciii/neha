@@ -529,34 +529,6 @@ export function pluginsCommand(ctx: FakeContext, name: string, args: unknown): u
         truncated: false,
       } satisfies CommandResultMap["public_directory_search"];
     }
-    case "plugin_install": {
-      const asked = args as { source: string };
-      space.sent.push(asked);
-      const added: InstalledPackage = {
-        plugin: `g${space.packages.length + 1}`,
-        name: "installed",
-        version: null,
-        commit: null,
-        digest: "sha256:0",
-        source: asked.source,
-        enabled: true,
-        servers: [],
-        skills: [],
-      };
-      space.packages = [...space.packages, added];
-      return {
-        plugin: added.plugin,
-        name: added.name,
-        version: added.version,
-        digest: added.digest,
-        commit: added.commit,
-        source: added.source,
-        servers: [],
-        skills: [],
-        skipped: [],
-        user: account.id,
-      } satisfies CommandResultMap["plugin_install"];
-    }
     case "plugin_enable":
     case "plugin_disable": {
       const asked = args as { plugin: string };

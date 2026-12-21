@@ -12,9 +12,7 @@ use neha::cluster::GatewaySignature;
 use neha::id::Id;
 use neha::record::Event;
 use neha::seq::Seq;
-use neha::surface::{
-    ClientFrame, CommandCall, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
-};
+use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -413,7 +411,7 @@ impl CommandClient {
             .send(Message::Text(
                 serde_json::to_string(&ClientFrame::Hello {
                     version: PROTOCOL_VERSION,
-                    capabilities: vec![STANDING_WORK_CAPABILITY.to_owned()],
+                    capabilities: Vec::new(),
                     time_zone: Some("UTC".to_owned()),
                     release: None,
                 })?

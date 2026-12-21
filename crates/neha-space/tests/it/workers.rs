@@ -13,8 +13,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::surface::{
-    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION,
-    STANDING_WORK_CAPABILITY, ServerFrame,
+    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -6066,7 +6065,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
         .unwrap();
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
-    let mut socket = open_socket_with(&running.url(), &token, &[STANDING_WORK_CAPABILITY]).await;
+    let mut socket = open_socket_with(&running.url(), &token, &[]).await;
 
     let watch_command = "printf baseline";
     let (provider, _provider_task) = fake_scripted_provider(vec![

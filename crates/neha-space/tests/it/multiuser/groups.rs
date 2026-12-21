@@ -14,7 +14,7 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
     .await;
     assert_eq!(sent["status"], "sent");
     let owner_history = group_history(&mut fixture).await;
-    let member_history = command(
+    let member_history = read_messages(
         &mut fixture.member,
         CommandCall::ConversationRead {
             conversation: fixture.group,
@@ -67,7 +67,7 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
         },
     )
     .await;
-    let late_history = command(
+    let late_history = read_messages(
         &mut late,
         CommandCall::ConversationRead {
             conversation: fixture.group,
@@ -81,7 +81,7 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
     )
     .await;
     assert_eq!(late_history, json!(owner_history));
-    let member_history = command(
+    let member_history = read_messages(
         &mut fixture.member,
         CommandCall::ConversationRead {
             conversation: fixture.group,
@@ -241,7 +241,7 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
     assert_eq!(shown["everyone"], "read");
     assert_eq!(shown["members"].as_array().unwrap().len(), 3);
     assert!(
-        command(
+        read_messages(
             &mut outsider,
             CommandCall::ConversationRead {
                 conversation: group,
@@ -301,7 +301,7 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
         CommandCall::MessageSend(group_message(group, "@Mallory hello")),
     )
     .await;
-    let history = command(
+    let history = read_messages(
         &mut fixture.owner,
         CommandCall::ConversationRead {
             conversation: group,
@@ -328,7 +328,7 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
         CommandCall::MessageSend(group_message(group, "@all standup")),
     )
     .await;
-    let history = command(
+    let history = read_messages(
         &mut fixture.owner,
         CommandCall::ConversationRead {
             conversation: group,
@@ -488,7 +488,7 @@ async fn a_group_thread_keeps_every_reply_under_its_root() {
     let second = group_send(&mut fixture.owner, group_message(fixture.group, "second")).await;
     let second: Id = serde_json::from_value(second["message"].clone()).unwrap();
 
-    let thread = command(
+    let thread = read_messages(
         &mut fixture.member,
         CommandCall::ConversationRead {
             conversation: fixture.group,
@@ -2033,7 +2033,7 @@ async fn downgrading_a_user_stops_that_users_runs_and_keeps_read_access() {
     .await;
     group_run(&mut fixture.member, run, "cancelled").await;
     assert!(
-        command(
+        read_messages(
             &mut fixture.member,
             CommandCall::ConversationRead {
                 conversation: fixture.group,

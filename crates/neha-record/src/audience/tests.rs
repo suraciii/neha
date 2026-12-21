@@ -567,14 +567,9 @@ fn full_view(state: &dyn AudienceState, account: Id, event: &Event) -> Visibilit
     )
 }
 
-fn full_projection(
-    state: &dyn AudienceState,
-    account: Id,
-    event: Event,
-    capabilities: &HashSet<String>,
-) -> Option<Event> {
+fn full_projection(state: &dyn AudienceState, account: Id, event: Event) -> Option<Event> {
     let view = full_view(state, account, &event);
-    project_for_viewer(account, event, &view, capabilities)
+    project_for_viewer(account, event, &view)
 }
 
 fn candidates(viewer: Id, audience: &Audience) -> bool {
@@ -583,48 +578,6 @@ fn candidates(viewer: Id, audience: &Audience) -> bool {
         Audience::Accounts(accounts) => accounts.contains(&viewer),
         Audience::Nobody => false,
     }
-}
-
-fn all_capabilities() -> HashSet<String> {
-    [
-        neha::surface::APPROVAL_MODE_CAPABILITY,
-        neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY,
-        neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-        neha::surface::BOT_MANAGEMENT_CAPABILITY,
-        neha::surface::BOT_PICTURE_CAPABILITY,
-        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
-        neha::surface::BOT_RESPONSE_CAPABILITY,
-        neha::surface::BOT_WORKSPACE_DIR_CAPABILITY,
-        neha::surface::COMPACTION_CAPABILITY,
-        neha::surface::COMPUTER_WORKSPACE_CAPABILITY,
-        neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
-        neha::surface::EXPIRY_CAPABILITY,
-        neha::surface::IN_FLIGHT_MODE_CAPABILITY,
-        neha::surface::LABS_CAPABILITY,
-        neha::surface::MEMORY_CAPABILITY,
-        neha::surface::MODEL_METADATA_CAPABILITY,
-        neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
-        neha::surface::MODEL_PRICING_CAPABILITY,
-        neha::surface::NOTIFICATION_MUTE_CAPABILITY,
-        neha::surface::OUTGOING_DRAFT_CAPABILITY,
-        neha::surface::PACKAGE_REPORT_CAPABILITY,
-        neha::surface::PAGE_CAPABILITY,
-        neha::surface::PLAN_CAPABILITY,
-        neha::surface::PRIMARY_BOT_CAPABILITY,
-        neha::surface::PROVIDER_MANAGEMENT_CAPABILITY,
-        neha::surface::QUESTION_CAPABILITY,
-        neha::surface::SCREEN_CAPABILITY,
-        neha::surface::STANDING_WORK_CAPABILITY,
-        neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY,
-        neha::surface::THINKING_CAPABILITY,
-        neha::surface::VAULT_CAPABILITY,
-        neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
-        neha::surface::VAULT_STRUCTURED_CAPABILITY,
-        neha::surface::VAULT_UPDATE_CAPABILITY,
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
 }
 
 /// The test-only reference table every kind is checked against.
@@ -771,13 +724,8 @@ fn every_event_kind_has_one_reference_rule() {
 }
 
 #[test]
-fn labs_flag_set_follows_scope_and_capability() {
+fn labs_flag_set_follows_scope() {
     let fixture = fixture();
-    let baseline = HashSet::new();
-    let capable = HashSet::from([neha::surface::LABS_CAPABILITY.to_owned()]);
-    assert!(!admits(&baseline, EventKind::LabsFlagSet));
-    assert!(admits(&capable, EventKind::LabsFlagSet));
-
     let space_event = event(
         EventKind::LabsFlagSet,
         Author::User(fixture.admin),
@@ -788,27 +736,11 @@ fn labs_flag_set_follows_scope_and_capability() {
         }),
     );
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            space_event.clone(),
-            &baseline
-        )
-        .is_none(),
-        "an older client without the labs capability never receives LabsFlagSet"
-    );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            space_event.clone(),
-            &capable
-        )
-        .is_some(),
+        full_projection(&fixture.state, fixture.member, space_event.clone()).is_some(),
         "every Space member receives a Space-scoped LabsFlagSet"
     );
     assert!(
-        full_projection(&fixture.state, fixture.admin, space_event, &capable).is_some(),
+        full_projection(&fixture.state, fixture.admin, space_event).is_some(),
         "admins receive a Space-scoped LabsFlagSet"
     );
 
@@ -823,15 +755,15 @@ fn labs_flag_set_follows_scope_and_capability() {
         }),
     );
     assert!(
-        full_projection(&fixture.state, fixture.member, user_event.clone(), &capable).is_some(),
+        full_projection(&fixture.state, fixture.member, user_event.clone()).is_some(),
         "the author receives their own User-scoped LabsFlagSet"
     );
     assert!(
-        full_projection(&fixture.state, fixture.admin, user_event.clone(), &capable).is_none(),
+        full_projection(&fixture.state, fixture.admin, user_event.clone()).is_none(),
         "another member (even an Admin) never receives someone else's User-scoped LabsFlagSet"
     );
     assert!(
-        full_projection(&fixture.state, fixture.owner, user_event, &capable).is_none(),
+        full_projection(&fixture.state, fixture.owner, user_event).is_none(),
         "the Owner never receives someone else's User-scoped LabsFlagSet"
     );
 }
@@ -941,7 +873,6 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
         fixture.member,
         fixture.stranger,
     ];
-    let capabilities = [HashSet::new(), all_capabilities()];
     for base in [private_data(&fixture), public_data(&fixture)] {
         for kind in EventKind::ALL {
             for (author, acting) in [
@@ -965,23 +896,19 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
                             Visibility::for_events(context, account, std::slice::from_ref(&event))
                         })
                         .collect::<Vec<_>>();
-                    for capabilities in &capabilities {
-                        let expected =
-                            project_for_viewer(account, event.clone(), &views[0], capabilities);
-                        for (index, view) in views.iter().enumerate().skip(1) {
-                            let actual =
-                                project_for_viewer(account, event.clone(), view, capabilities);
-                            assert_eq!(
-                                actual, expected,
-                                "context {index} differs for {kind:?}, account {account}"
-                            );
-                        }
-                        if expected.is_some() {
-                            assert!(
-                                candidates(account, &candidate),
-                                "candidate audience misses {kind:?} for account {account}"
-                            );
-                        }
+                    let expected = project_for_viewer(account, event.clone(), &views[0]);
+                    for (index, view) in views.iter().enumerate().skip(1) {
+                        let actual = project_for_viewer(account, event.clone(), view);
+                        assert_eq!(
+                            actual, expected,
+                            "context {index} differs for {kind:?}, account {account}"
+                        );
+                    }
+                    if expected.is_some() {
+                        assert!(
+                            candidates(account, &candidate),
+                            "candidate audience misses {kind:?} for account {account}"
+                        );
                     }
                 }
             }
@@ -1033,7 +960,6 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
             authority: Some(&authority),
         },
     ];
-    let capabilities = all_capabilities();
     let cases: Vec<(Event, Option<Id>, Vec<Id>)> = vec![
         (
             event(
@@ -1147,14 +1073,14 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
     for (mut event, acting, viewers) in cases {
         event.acting = acting;
         for &viewer in &viewers {
-            let expected = full_projection(&full, viewer, event.clone(), &capabilities);
+            let expected = full_projection(&full, viewer, event.clone());
             assert!(
                 expected.is_some(),
                 "the full State still reads {event:?} for {viewer}"
             );
             for (index, context) in contexts.iter().enumerate().skip(1) {
                 let view = Visibility::for_events(context, viewer, std::slice::from_ref(&event));
-                let actual = project_for_viewer(viewer, event.clone(), &view, &capabilities);
+                let actual = project_for_viewer(viewer, event.clone(), &view);
                 assert_eq!(
                     actual, expected,
                     "evicted context {index} lost {event:?} for {viewer}"
@@ -1208,32 +1134,18 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
         ),
     ] {
         assert!(
-            full_projection(&hot, viewer, event.clone(), &capabilities).is_some(),
+            full_projection(&hot, viewer, event.clone()).is_some(),
             "FullState over the evicted State still reads {event:?}"
         );
     }
 }
 
 #[test]
-fn provider_management_follows_the_readers_capability() {
+fn provider_edits_reach_members_and_personal_edits_stay_with_their_owner() {
     let admin = Id::new();
     let member = Id::new();
     let provider = Id::new();
     let model = Id::new();
-    // A client that predates Provider management still knows the Model
-    // metadata fields, so the `overrides` object reaches it.
-    let baseline: HashSet<String> = [
-        neha::surface::MODEL_METADATA_CAPABILITY.to_owned(),
-        neha::surface::MODEL_METADATA_FIELDS_CAPABILITY.to_owned(),
-    ]
-    .into_iter()
-    .collect();
-    let capable: HashSet<String> = baseline
-        .iter()
-        .cloned()
-        .chain([neha::surface::PROVIDER_MANAGEMENT_CAPABILITY.to_owned()])
-        .collect();
-
     let models = json!([{
         "id": model,
         "name": "atlas",
@@ -1257,42 +1169,28 @@ fn provider_management_follows_the_readers_capability() {
             data.as_object_mut().unwrap().remove("protocol");
             data.as_object_mut().unwrap().remove("base_url");
         }
-        let projected = project_event(event(kind, Author::User(admin), data.clone()), &baseline);
-        let overrides = &projected.data["models"][0]["overrides"];
-        assert!(
-            overrides.get("enabled").is_none(),
-            "{kind:?} hides the enabled override from a reader without the capability"
-        );
-        assert_eq!(
-            overrides["context_limit"],
-            json!(4_096),
-            "{kind:?} keeps the other overrides"
-        );
-
-        let projected = project_event(event(kind, Author::User(admin), data), &capable);
+        let projected = project_event(event(kind, Author::User(admin), data));
         assert_eq!(
             projected.data["models"][0]["overrides"]["enabled"],
             json!(false),
-            "{kind:?} delivers the enabled override to a capable reader"
+            "{kind:?} keeps the enabled override"
+        );
+        assert_eq!(
+            projected.data["models"][0]["overrides"]["context_limit"],
+            json!(4_096),
+            "{kind:?} keeps the other overrides"
         );
     }
 
-    // A Space Provider edit is every member's, and only a reader that
-    // named the capability receives it.
+    // A Space Provider edit reaches every member.
     let space = event(
         EventKind::ProviderUpdated,
         Author::User(admin),
         json!({"provider": provider, "name": "Atlas", "enabled": false}),
     );
-    assert!(!admits(&baseline, EventKind::ProviderUpdated));
-    assert!(admits(&capable, EventKind::ProviderUpdated));
     let view = empty_view();
-    assert!(
-        project_for_viewer(member, space.clone(), &view, &baseline).is_none(),
-        "an older reader never receives a Provider edit"
-    );
-    let delivered = project_for_viewer(member, space, &view, &capable)
-        .expect("every member reads a Space Provider edit");
+    let delivered =
+        project_for_viewer(member, space, &view).expect("every member reads a Space Provider edit");
     assert_eq!(delivered.data["name"], json!("Atlas"));
     assert_eq!(delivered.data["enabled"], json!(false));
 
@@ -1303,23 +1201,18 @@ fn provider_management_follows_the_readers_capability() {
         json!({"provider": provider, "owner": admin, "enabled": false}),
     );
     assert!(
-        project_for_viewer(member, personal.clone(), &view, &capable).is_none(),
+        project_for_viewer(member, personal.clone(), &view).is_none(),
         "another member never learns a Personal Provider edit"
     );
     assert!(
-        project_for_viewer(admin, personal, &view, &capable).is_some(),
+        project_for_viewer(admin, personal, &view).is_some(),
         "the owner reads their Personal Provider edit"
     );
 }
 
 #[test]
-fn a_description_follows_the_readers_capability() {
+fn a_description_stays_on_the_recorded_event() {
     let owner = Id::new();
-    let baseline = HashSet::new();
-    let capable = HashSet::from([neha::surface::ENTITY_DESCRIPTION_CAPABILITY.to_owned()]);
-
-    // An older reader keeps the create shape it knows; the field is an index
-    // it can pull later.
     let created = event(
         EventKind::BotCreated,
         Author::User(owner),
@@ -1332,33 +1225,18 @@ fn a_description_follows_the_readers_capability() {
             "description": "Owns the parser.",
         }),
     );
-    assert!(
-        project_event(created.clone(), &baseline)
-            .data
-            .get("description")
-            .is_none()
-    );
     assert_eq!(
-        project_event(created, &capable).data["description"],
+        project_event(created).data["description"],
         json!("Owns the parser.")
     );
 
-    // The kind itself is a later one: only a capable caller receives it.
     let updated = event(
         EventKind::GroupUpdated,
         Author::User(owner),
         json!({"group": Id::new(), "description": "Sources."}),
     );
-    assert!(!admits(&baseline, EventKind::GroupUpdated));
-    assert!(admits(&capable, EventKind::GroupUpdated));
-    assert!(
-        project_event(updated.clone(), &baseline)
-            .data
-            .get("description")
-            .is_none()
-    );
     assert_eq!(
-        project_event(updated, &capable).data["description"],
+        project_event(updated).data["description"],
         json!("Sources.")
     );
 }
@@ -1403,7 +1281,7 @@ fn run_access_names_no_client_even_its_acting_user() {
     let mut view = empty_view();
     view.readable_runs.insert(run);
     assert!(!visible_to(account, &access, &view));
-    assert!(full_projection(&State::default(), account, access, &all_capabilities()).is_none());
+    assert!(full_projection(&State::default(), account, access).is_none());
 }
 
 #[test]
@@ -1444,13 +1322,8 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
         }),
     );
     requested.acting = Some(fixture.member);
-    let member = full_projection(
-        &fixture.state,
-        fixture.admin,
-        requested.clone(),
-        &HashSet::new(),
-    )
-    .expect("a Group member reads the Approval projection");
+    let member = full_projection(&fixture.state, fixture.admin, requested.clone())
+        .expect("a Group member reads the Approval projection");
     assert_eq!(member.data["conversation"], json!(fixture.group));
     assert_eq!(member.data["waiting_on"], json!(fixture.member));
     assert_eq!(member.data["can_answer"], json!(true));
@@ -1463,20 +1336,14 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
 
     let mut read_only = full_view(&fixture.state, fixture.admin, &requested);
     read_only.posting_groups.clear();
-    let read_only = project_for_viewer(
-        fixture.admin,
-        requested.clone(),
-        &read_only,
-        &HashSet::new(),
-    )
-    .expect("a Read-only Group reader still sees the Approval");
+    let read_only = project_for_viewer(fixture.admin, requested.clone(), &read_only)
+        .expect("a Read-only Group reader still sees the Approval");
     assert_eq!(read_only.data["can_answer"], json!(false));
 
     let changelog = project_for_viewer(
         fixture.member,
         requested.clone(),
         &full_view(&fixture.state, fixture.member, &requested),
-        &HashSet::new(),
     )
     .expect("the Acting User reads the complete Approval");
     assert_eq!(
@@ -1507,7 +1374,6 @@ fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
         }),
     );
     requested.acting = Some(fixture.member);
-    let capabilities = HashSet::new();
     let live = |state: &State| {
         Visibility::for_events(
             &AudienceContext::Live {
@@ -1530,21 +1396,11 @@ fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
     };
 
     // A Post member sees the answer while the Bot holds the Group grant.
-    let shown = project_for_viewer(
-        fixture.admin,
-        requested.clone(),
-        &live(&fixture.state),
-        &capabilities,
-    )
-    .expect("a Group member reads the Approval");
+    let shown = project_for_viewer(fixture.admin, requested.clone(), &live(&fixture.state))
+        .expect("a Group member reads the Approval");
     assert_eq!(shown.data["can_answer"], json!(true));
-    let shown = project_for_viewer(
-        fixture.admin,
-        requested.clone(),
-        &catch_up(&fixture.state),
-        &capabilities,
-    )
-    .expect("catch-up reads the same Approval");
+    let shown = project_for_viewer(fixture.admin, requested.clone(), &catch_up(&fixture.state))
+        .expect("catch-up reads the same Approval");
     assert_eq!(shown.data["can_answer"], json!(true));
 
     // Removing the Bot's grant closes the answer in both projections, exactly
@@ -1557,7 +1413,7 @@ fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
         .members
         .retain(|member| !matches!(member.member, neha::record::GroupMemberRef::Bot { .. }));
     for view in [live(&revoked), catch_up(&revoked)] {
-        let shown = project_for_viewer(fixture.admin, requested.clone(), &view, &capabilities)
+        let shown = project_for_viewer(fixture.admin, requested.clone(), &view)
             .expect("a Group reader still reads the bounded Approval");
         assert_eq!(shown.data["can_answer"], json!(false));
     }
@@ -1571,324 +1427,12 @@ fn an_expired_group_approval_reaches_members_as_terminal_and_redacted() {
         Author::Bot(fixture.bot),
         json!({"approval": fixture.approval, "run": fixture.group_run}),
     );
-    let capabilities = HashSet::from([neha::surface::EXPIRY_CAPABILITY.to_owned()]);
-    let shown = full_projection(&fixture.state, fixture.admin, expired, &capabilities)
+    let shown = full_projection(&fixture.state, fixture.admin, expired)
         .expect("a Group member reads the expiry");
     assert_eq!(shown.data["conversation"], json!(fixture.group));
     assert_eq!(shown.data["expired"], json!(true));
     assert_eq!(shown.data["can_answer"], json!(false));
     assert!(shown.data.get("arguments").is_none());
-}
-
-#[test]
-fn an_outgoing_draft_reaches_only_a_client_that_declared_its_capability() {
-    let fixture = fixture();
-    let draft = json!({
-        "source": "email",
-        "kind": "email",
-        "values": {"to": "ada@example.com", "subject": "Hi", "body": "Hello"},
-        "binding": {"flags": {"to": "--to", "subject": "--subject", "body": "--body"}}
-    });
-    let mut requested = event(
-        EventKind::ApprovalRequested,
-        Author::Bot(fixture.bot),
-        json!({"approval": fixture.approval, "outgoing_draft": draft}),
-    );
-    requested.version = 2;
-    let baseline = HashSet::new();
-    let old = project_event(requested.clone(), &baseline);
-    assert!(old.data.get("outgoing_draft").is_none());
-    assert_eq!(old.version, 1);
-    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
-    let new = project_event(requested, &capable);
-    assert!(new.data.get("outgoing_draft").is_some());
-    assert_eq!(new.version, 2);
-
-    let mut decided = event(
-        EventKind::ApprovalDecided,
-        Author::User(fixture.owner),
-        json!({
-            "approval": fixture.approval,
-            "outgoing_draft": {"to": "new@example.com", "subject": "New", "body": "Edited"}
-        }),
-    );
-    decided.version = 2;
-    let old = project_event(decided.clone(), &baseline);
-    assert!(old.data.get("outgoing_draft").is_none());
-    assert_eq!(old.version, 1);
-    let new = project_event(decided, &capable);
-    assert_eq!(new.data["outgoing_draft"]["to"], json!("new@example.com"));
-    assert_eq!(new.version, 2);
-}
-
-#[test]
-fn a_workdays_schedule_reaches_only_a_client_that_declared_its_capability() {
-    let fixture = fixture();
-    let workdays = json!({
-        "kind": "schedule",
-        "workdays": {"calendar": "CN", "time": "07:30"}
-    });
-    let mut added = event(
-        EventKind::StandingWorkAdded,
-        Author::Bot(fixture.bot),
-        json!({
-            "work": fixture.standing_work,
-            "bot": fixture.bot,
-            "conversation": fixture.chat,
-            "creator": fixture.owner,
-            "name": "Morning lessons",
-            "trigger": workdays,
-            "prompt": "Prepare the lesson plan.",
-            "time_zone": "Asia/Shanghai",
-        }),
-    );
-    added.version = 2;
-    added.acting = Some(fixture.owner);
-
-    // An older reader reads the same local time as a daily schedule at the
-    // version published before workdays existed, and the projected event is a
-    // valid strict v1 event.
-    let baseline = HashSet::new();
-    let old = project_event(added.clone(), &baseline);
-    assert_eq!(
-        old.data["trigger"],
-        json!({"kind": "schedule", "daily": {"time": "07:30"}})
-    );
-    assert_eq!(old.version, 1);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded event keeps a valid version");
-    let decoded = old
-        .kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded trigger");
-    assert!(matches!(
-        decoded,
-        neha::record::EventData::StandingWorkAdded(data)
-            if matches!(
-                &data.trigger,
-                neha::record::StandingTrigger::Schedule(schedule)
-                    if schedule.workdays.is_none()
-                        && schedule
-                            .daily
-                            .as_ref()
-                            .is_some_and(|daily| daily.time == "07:30")
-            )
-    ));
-
-    let capable = HashSet::from([neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()]);
-    let new = project_event(added, &capable);
-    assert_eq!(
-        new.data["trigger"],
-        json!({
-            "kind": "schedule",
-            "workdays": {"calendar": "CN", "time": "07:30"}
-        })
-    );
-    assert_eq!(new.version, 2);
-
-    // The update event carries the same trigger projection.
-    let mut updated = event(
-        EventKind::StandingWorkUpdated,
-        Author::Bot(fixture.bot),
-        json!({
-            "work": fixture.standing_work,
-            "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "08:00"}},
-        }),
-    );
-    updated.version = 2;
-    updated.acting = Some(fixture.owner);
-    let old = project_event(updated.clone(), &baseline);
-    assert_eq!(
-        old.data["trigger"],
-        json!({"kind": "schedule", "daily": {"time": "08:00"}})
-    );
-    assert_eq!(old.version, 1);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded update keeps a valid version");
-    old.kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded update");
-    let new = project_event(updated, &capable);
-    assert_eq!(new.data["trigger"]["workdays"]["time"], json!("08:00"));
-    assert_eq!(new.version, 2);
-
-    // A version 2 update with no trigger (a pause or rename) keeps its
-    // payload and still lowers the version for an older reader.
-    let mut paused = event(
-        EventKind::StandingWorkUpdated,
-        Author::Bot(fixture.bot),
-        json!({"work": fixture.standing_work, "paused": true}),
-    );
-    paused.version = 2;
-    paused.acting = Some(fixture.owner);
-    let old = project_event(paused, &baseline);
-    assert!(old.data.get("trigger").is_none());
-    assert_eq!(old.version, 1);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded update stays valid");
-}
-
-#[test]
-fn a_client_without_outgoing_drafts_reads_pre_outgoing_package_skill_and_mcp_shapes() {
-    let fixture = fixture();
-    let author = Author::User(fixture.owner);
-    let baseline = HashSet::new();
-    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
-    let sha = "a".repeat(64);
-
-    let plugin = json!({
-        "plugin": Id::new(),
-        "name": "fastmail",
-        "version": "1.0.1",
-        "digest": "b".repeat(64),
-        "source": "builtin://official",
-        "servers": [],
-        "skills": [],
-        "mcp_outgoing_drafts": {
-            "send_email": {
-                "source": "fastmail",
-                "kind": "email",
-                "keys": {"to": "to", "subject": "subject", "body": "body"}
-            }
-        },
-        "mcp_outgoing_drafts_forced": true
-    });
-    for kind in [EventKind::PluginInstalled, EventKind::PluginUpdated] {
-        let mut recorded = event(kind, author, plugin.clone());
-        recorded.version = 2;
-        let old = project_event(recorded.clone(), &baseline);
-        assert_eq!(old.version, 1, "{kind:?}");
-        assert!(old.data.get("mcp_outgoing_drafts").is_none(), "{kind:?}");
-        assert!(
-            old.data.get("mcp_outgoing_drafts_forced").is_none(),
-            "{kind:?}"
-        );
-        old.kind
-            .check_version(old.version, &old.data)
-            .expect("the downgraded package event keeps a valid version");
-        old.kind
-            .decode(&old.data)
-            .expect("an older package reader decodes the downgraded event");
-        let current = project_event(recorded, &capable);
-        assert_eq!(current.version, 2, "{kind:?}");
-        assert!(current.data.get("mcp_outgoing_drafts").is_some());
-        assert_eq!(current.data["mcp_outgoing_drafts_forced"], json!(true));
-    }
-
-    let mut added = event(
-        EventKind::McpServerAdded,
-        author,
-        json!({
-            "server": Id::new(),
-            "name": "fastmail",
-            "url": "https://mcp.example.com/fastmail",
-            "scope": "space",
-            "by": fixture.owner,
-        }),
-    );
-    added.version = 2;
-    let old = project_event(added.clone(), &baseline);
-    assert_eq!(old.version, 1);
-    assert_eq!(old.data, added.data);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded MCP addition keeps a valid version");
-    old.kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded MCP addition");
-    assert_eq!(project_event(added, &capable).version, 2);
-
-    let server = Id::new();
-    let mut updated = event(
-        EventKind::McpServerUpdated,
-        author,
-        json!({
-            "server": server,
-            "url": "https://mcp.example.com/fastmail",
-            "credential": false,
-            "by": fixture.owner,
-        }),
-    );
-    updated.version = 2;
-    let old = project_event(updated.clone(), &baseline);
-    assert_eq!(old.version, 1);
-    assert_eq!(old.data, updated.data);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded MCP update keeps a valid version");
-    old.kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded MCP update");
-    assert_eq!(project_event(updated, &capable).version, 2);
-
-    let skill = json!({
-        "skill": Id::new(),
-        "library": "space",
-        "name": "weekly-report",
-        "description": "Write the weekly report.",
-        "body": "Collect and summarize.",
-        "scripts": [{
-            "name": "mail-send.sh",
-            "sha256": sha,
-            "external_read": true,
-            "always_ask": true,
-            "outgoing_draft": {
-                "source": "email",
-                "kind": "email",
-                "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
-            }
-        }],
-        "references": [{"name": "guide.md", "sha256": sha}],
-        "assets": [{"name": "logo.png", "sha256": sha}]
-    });
-    let script_only = json!({"name": "mail-send.sh", "sha256": sha});
-    let mut added = event(EventKind::SkillAdded, author, skill.clone());
-    added.version = 3;
-    let old = project_event(added.clone(), &baseline);
-    assert_eq!(old.version, 1);
-    assert_eq!(old.data["scripts"], json!([script_only]));
-    assert!(
-        old.data.get("references").is_none(),
-        "SkillAdded v1 predates references"
-    );
-    assert!(
-        old.data.get("assets").is_none(),
-        "SkillAdded v1 predates assets"
-    );
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded skill addition keeps a valid version");
-    old.kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded skill addition");
-    let current = project_event(added, &capable);
-    assert_eq!(current.version, 3);
-    assert_eq!(current.data["scripts"], skill["scripts"]);
-    assert_eq!(current.data["references"], skill["references"]);
-    assert_eq!(current.data["assets"], skill["assets"]);
-
-    let mut updated = event(EventKind::SkillUpdated, author, skill.clone());
-    updated.version = 3;
-    let old = project_event(updated.clone(), &baseline);
-    assert_eq!(old.version, 1);
-    assert_eq!(old.data["scripts"], json!([script_only]));
-    assert_eq!(
-        old.data["references"], skill["references"],
-        "SkillUpdated v1 already carried references"
-    );
-    assert_eq!(old.data["assets"], skill["assets"]);
-    old.kind
-        .check_version(old.version, &old.data)
-        .expect("the downgraded skill update keeps a valid version");
-    old.kind
-        .decode(&old.data)
-        .expect("an older reader decodes the downgraded skill update");
-    let current = project_event(updated, &capable);
-    assert_eq!(current.version, 3);
-    assert_eq!(current.data["scripts"], skill["scripts"]);
 }
 
 #[test]
@@ -1919,14 +1463,9 @@ fn a_group_audience_projection_keeps_the_draft_and_its_final_values() {
     );
     requested.version = 2;
     requested.acting = Some(fixture.member);
-    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
-    let shown = full_projection(&fixture.state, fixture.admin, requested.clone(), &capable)
+    let shown = full_projection(&fixture.state, fixture.admin, requested)
         .expect("a Group member reads the bounded Approval");
     assert_eq!(shown.data["outgoing_draft"], draft);
-    let old = full_projection(&fixture.state, fixture.admin, requested, &HashSet::new())
-        .expect("a member without the capability still reads the Approval");
-    assert!(old.data.get("outgoing_draft").is_none());
-    assert_eq!(old.version, 1);
 
     let mut decided = event(
         EventKind::ApprovalDecided,
@@ -1940,7 +1479,7 @@ fn a_group_audience_projection_keeps_the_draft_and_its_final_values() {
         }),
     );
     decided.version = 2;
-    let shown = full_projection(&fixture.state, fixture.admin, decided, &capable)
+    let shown = full_projection(&fixture.state, fixture.admin, decided)
         .expect("a Group member reads the bounded decision");
     assert_eq!(shown.data["outgoing_draft"]["to"], json!("new@example.com"));
 }
@@ -1953,18 +1492,10 @@ fn a_group_creation_reaches_only_its_author() {
         Author::User(fixture.member),
         json!({"group": fixture.group, "owner": fixture.member, "name": "Private"}),
     );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            created.clone(),
-            &HashSet::new()
-        )
-        .is_some()
-    );
+    assert!(full_projection(&fixture.state, fixture.member, created.clone()).is_some());
     for reader in [fixture.owner, fixture.admin] {
         assert!(
-            full_projection(&fixture.state, reader, created.clone(), &HashSet::new()).is_none(),
+            full_projection(&fixture.state, reader, created.clone()).is_none(),
             "only the Group's author reads its creation"
         );
     }
@@ -1983,13 +1514,8 @@ fn a_group_reader_follows_a_run_as_an_aggregate_state_change() {
         json!({"run": fixture.group_run, "status": "succeeded"}),
     );
     finished.acting = Some(fixture.member);
-    let aggregate = full_projection(
-        &fixture.state,
-        fixture.admin,
-        finished.clone(),
-        &HashSet::new(),
-    )
-    .expect("a Group member receives an aggregate state change");
+    let aggregate = full_projection(&fixture.state, fixture.admin, finished.clone())
+        .expect("a Group member receives an aggregate state change");
     assert_eq!(aggregate.kind, EventKind::GroupStateChanged);
     assert_eq!(aggregate.data, json!({"group": fixture.group}));
     assert!(
@@ -1998,22 +1524,16 @@ fn a_group_reader_follows_a_run_as_an_aggregate_state_change() {
             .to_string()
             .contains(&fixture.group_run.to_string())
     );
-    let own = full_projection(
-        &fixture.state,
-        fixture.member,
-        finished.clone(),
-        &HashSet::new(),
-    )
-    .expect("the Acting User keeps the real Run event");
+    let own = full_projection(&fixture.state, fixture.member, finished.clone())
+        .expect("the Acting User keeps the real Run event");
     assert_eq!(own.kind, EventKind::RunFinished);
     assert_eq!(own.data["run"], json!(fixture.group_run));
-    assert!(full_projection(&fixture.state, fixture.stranger, finished, &HashSet::new()).is_none());
+    assert!(full_projection(&fixture.state, fixture.stranger, finished).is_none());
 }
 
 #[test]
 fn a_page_event_follows_page_access_not_the_chat() {
     let fixture = fixture();
-    let capabilities = HashSet::from([neha::surface::PAGE_CAPABILITY.to_owned()]);
     let created = event(
         EventKind::PageCreated,
         Author::Bot(fixture.bot),
@@ -2026,27 +1546,15 @@ fn a_page_event_follows_page_access_not_the_chat() {
         }),
     );
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.owner,
-            created.clone(),
-            &capabilities
-        )
-        .is_some(),
+        full_projection(&fixture.state, fixture.owner, created.clone()).is_some(),
         "the Page's owner reads it without the source Chat"
     );
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            created.clone(),
-            &capabilities
-        )
-        .is_some(),
+        full_projection(&fixture.state, fixture.member, created.clone()).is_some(),
         "a Page shared with a person is readable"
     );
     assert!(
-        full_projection(&fixture.state, fixture.stranger, created, &capabilities).is_none(),
+        full_projection(&fixture.state, fixture.stranger, created).is_none(),
         "the source Chat and the Bot's access grant no Page access"
     );
 
@@ -2059,7 +1567,7 @@ fn a_page_event_follows_page_access_not_the_chat() {
             "access": {"kind": "space"},
         }),
     );
-    assert!(full_projection(&fixture.state, fixture.stranger, shared, &capabilities).is_some());
+    assert!(full_projection(&fixture.state, fixture.stranger, shared).is_some());
     let revoked = event(
         EventKind::PageAccessChanged,
         Author::User(fixture.owner),
@@ -2070,7 +1578,7 @@ fn a_page_event_follows_page_access_not_the_chat() {
         }),
     );
     assert!(
-        full_projection(&fixture.state, fixture.stranger, revoked, &capabilities).is_some(),
+        full_projection(&fixture.state, fixture.stranger, revoked).is_some(),
         "a revoked reader learns to drop the Page"
     );
     let deleted = event(
@@ -2078,20 +1586,14 @@ fn a_page_event_follows_page_access_not_the_chat() {
         Author::User(fixture.owner),
         json!({"page": fixture.page, "access": {"kind": "space"}}),
     );
-    assert!(full_projection(&fixture.state, fixture.stranger, deleted, &capabilities).is_some());
+    assert!(full_projection(&fixture.state, fixture.stranger, deleted).is_some());
     let private_deleted = event(
         EventKind::PageDeleted,
         Author::User(fixture.owner),
         json!({"page": fixture.page, "access": {"kind": "owner_only"}}),
     );
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            private_deleted,
-            &capabilities
-        )
-        .is_none(),
+        full_projection(&fixture.state, fixture.member, private_deleted).is_none(),
         "a private Page's deletion stays with its owner"
     );
 }
@@ -2253,19 +1755,12 @@ fn a_revoked_bot_hides_its_memory_from_its_users() {
         json!({"bot": fixture.bot, "memory": Id::new(), "text": "remember"}),
     );
     memory.acting = Some(fixture.member);
-    let capabilities = HashSet::from([neha::surface::MEMORY_CAPABILITY.to_owned()]);
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            memory.clone(),
-            &capabilities
-        )
-        .is_some(),
+        full_projection(&fixture.state, fixture.member, memory.clone()).is_some(),
         "a User of the Bot reads its memory"
     );
     assert!(
-        full_projection(&fixture.state, fixture.stranger, memory, &capabilities).is_none(),
+        full_projection(&fixture.state, fixture.stranger, memory).is_none(),
         "a User who never had the Bot reads nothing"
     );
 
@@ -2278,7 +1773,7 @@ fn a_revoked_bot_hides_its_memory_from_its_users() {
     );
     event.acting = Some(fixture.member);
     assert!(
-        full_projection(&revoked, fixture.member, event, &capabilities).is_none(),
+        full_projection(&revoked, fixture.member, event).is_none(),
         "a revoked User no longer receives the Bot's memory"
     );
 }
@@ -2296,14 +1791,8 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
             "instructions": "private",
         }),
     );
-    let capabilities = all_capabilities();
-    let shared = full_projection(
-        &fixture.state,
-        fixture.member,
-        update.clone(),
-        &capabilities,
-    )
-    .expect("a shared User learns the picture changed");
+    let shared = full_projection(&fixture.state, fixture.member, update.clone())
+        .expect("a shared User learns the picture changed");
     assert_eq!(
         shared.data,
         json!({
@@ -2311,20 +1800,15 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
             "picture": {"engine": "dice", "colour": "cyan", "value": 1},
         })
     );
-    let owner = full_projection(&fixture.state, fixture.owner, update.clone(), &capabilities)
+    let owner = full_projection(&fixture.state, fixture.owner, update.clone())
         .expect("the owner keeps the full update");
     assert_eq!(owner.data["manage_bots"], json!(true));
     assert_eq!(owner.data["instructions"], json!("private"));
-    assert!(
-        full_projection(&fixture.state, fixture.member, update, &HashSet::new()).is_none(),
-        "an older Reader has no field to apply and receives no empty refresh"
-    );
 }
 
 #[test]
 fn a_bot_description_update_reaches_users_without_private_fields() {
     let fixture = fixture();
-    let capabilities = all_capabilities();
     let described = event(
         EventKind::BotUpdated,
         Author::User(fixture.owner),
@@ -2342,26 +1826,16 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
         candidates(fixture.member, &candidate_accounts(&described, &context)),
         "a User of the Bot is a delivery candidate"
     );
-    let shared = full_projection(
-        &fixture.state,
-        fixture.member,
-        described.clone(),
-        &capabilities,
-    )
-    .expect("a User of the Bot learns the description changed");
+    let shared = full_projection(&fixture.state, fixture.member, described.clone())
+        .expect("a User of the Bot learns the description changed");
     assert_eq!(
         shared.data,
         json!({"bot": fixture.bot, "description": "Owns the parser."})
     );
 
     // The owner still receives the private settings that share the record.
-    let owner = full_projection(
-        &fixture.state,
-        fixture.owner,
-        described.clone(),
-        &capabilities,
-    )
-    .expect("the owner keeps the full update");
+    let owner = full_projection(&fixture.state, fixture.owner, described.clone())
+        .expect("the owner keeps the full update");
     assert_eq!(owner.data["instructions"], json!("private"));
     assert_eq!(owner.data["manage_bots"], json!(true));
     assert_eq!(owner.data["full_access"], json!(true));
@@ -2377,33 +1851,12 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
             "read_grants": ["/data/secret"],
         }),
     );
-    let shared = full_projection(
-        &fixture.state,
-        fixture.member,
-        cleared.clone(),
-        &capabilities,
-    )
-    .expect("a User of the Bot learns the description was cleared");
+    let shared = full_projection(&fixture.state, fixture.member, cleared.clone())
+        .expect("a User of the Bot learns the description was cleared");
     assert_eq!(
         shared.data,
         json!({"bot": fixture.bot, "clear_description": true})
     );
-
-    // A reader from before the capability has no field it can apply; the
-    // projection yields nothing rather than an empty `{bot}` refresh.
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            described.clone(),
-            &HashSet::new(),
-        )
-        .is_none()
-    );
-    assert!(full_projection(&fixture.state, fixture.member, cleared, &HashSet::new()).is_none());
-    // A kind that only the capability admits is still refused outright.
-    assert!(!admits(&HashSet::new(), EventKind::GroupUpdated));
-    assert!(admits(&capabilities, EventKind::GroupUpdated));
 
     // An update that changes no shared field stays with the owner, and a User
     // who may not use the Bot reads no update at all.
@@ -2413,17 +1866,11 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
         json!({"bot": fixture.bot, "instructions": "private"}),
     );
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            private.clone(),
-            &capabilities
-        )
-        .is_none(),
+        full_projection(&fixture.state, fixture.member, private.clone()).is_none(),
         "a User of the Bot reads no owner-only update"
     );
     assert!(
-        full_projection(&fixture.state, fixture.owner, private, &capabilities).is_some(),
+        full_projection(&fixture.state, fixture.owner, private).is_some(),
         "the owner keeps the owner-only update"
     );
     let not_cleared = event(
@@ -2432,11 +1879,11 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
         json!({"bot": fixture.bot, "clear_description": false}),
     );
     assert!(
-        full_projection(&fixture.state, fixture.member, not_cleared, &capabilities).is_none(),
+        full_projection(&fixture.state, fixture.member, not_cleared).is_none(),
         "an explicit false is not a clear and leaves no shared field"
     );
     assert!(
-        full_projection(&fixture.state, fixture.stranger, described, &capabilities).is_none(),
+        full_projection(&fixture.state, fixture.stranger, described).is_none(),
         "a User who may not use the Bot reads no update"
     );
 }
@@ -2468,16 +1915,8 @@ fn only_board_readers_and_revoked_principals_receive_board_access_changes() {
         let audience = candidate_accounts(&change, &context);
         assert!(candidates(fixture.member, &audience));
         assert!(!candidates(fixture.admin, &audience));
-        assert!(
-            full_projection(
-                &fixture.state,
-                fixture.member,
-                change.clone(),
-                &HashSet::new()
-            )
-            .is_some()
-        );
-        assert!(full_projection(&fixture.state, fixture.admin, change, &HashSet::new()).is_none());
+        assert!(full_projection(&fixture.state, fixture.member, change.clone()).is_some());
+        assert!(full_projection(&fixture.state, fixture.admin, change).is_none());
     }
     let mut revoked = event(
         EventKind::BoardGrantRevoked,
@@ -2490,27 +1929,11 @@ fn only_board_readers_and_revoked_principals_receive_board_access_changes() {
         fixture.owner,
         &candidate_accounts(&revoked, &context)
     ));
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.owner,
-            revoked.clone(),
-            &HashSet::new()
-        )
-        .is_some()
-    );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.admin,
-            revoked.clone(),
-            &HashSet::new()
-        )
-        .is_none()
-    );
+    assert!(full_projection(&fixture.state, fixture.owner, revoked.clone()).is_some());
+    assert!(full_projection(&fixture.state, fixture.admin, revoked.clone()).is_none());
     revoked.data["principal"] = json!({"kind": "everyone"});
     assert_eq!(candidate_accounts(&revoked, &context), Audience::Everyone);
-    assert!(full_projection(&fixture.state, fixture.admin, revoked, &HashSet::new()).is_some());
+    assert!(full_projection(&fixture.state, fixture.admin, revoked).is_some());
 }
 
 #[test]
@@ -2529,15 +1952,12 @@ fn board_deletion_uses_its_recorded_readers_before_redacting_the_snapshot() {
     let audience = candidate_accounts(&deleted, &context);
     for account in [fixture.stranger, fixture.member] {
         assert!(candidates(account, &audience));
-        let projected =
-            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).unwrap();
+        let projected = full_projection(&fixture.state, account, deleted.clone()).unwrap();
         assert_eq!(projected.data, json!({"board": fixture.board}));
     }
     for account in [fixture.owner, fixture.admin] {
         assert!(!candidates(account, &audience));
-        assert!(
-            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).is_none()
-        );
+        assert!(full_projection(&fixture.state, account, deleted.clone()).is_none());
     }
     deleted.data["was_public"] = json!(true);
     assert_eq!(candidate_accounts(&deleted, &context), Audience::Everyone);
@@ -2547,9 +1967,7 @@ fn board_deletion_uses_its_recorded_readers_before_redacting_the_snapshot() {
         fixture.stranger,
         fixture.owner,
     ] {
-        assert!(
-            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).is_some()
-        );
+        assert!(full_projection(&fixture.state, account, deleted.clone()).is_some());
     }
 }
 
@@ -2565,25 +1983,9 @@ fn an_old_board_deletion_reaches_its_author_and_admins() {
             "groups": [fixture.group],
         }),
     );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.admin,
-            deleted.clone(),
-            &HashSet::new()
-        )
-        .is_some()
-    );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.member,
-            deleted.clone(),
-            &HashSet::new()
-        )
-        .is_some()
-    );
-    assert!(full_projection(&fixture.state, fixture.stranger, deleted, &HashSet::new()).is_none());
+    assert!(full_projection(&fixture.state, fixture.admin, deleted.clone()).is_some());
+    assert!(full_projection(&fixture.state, fixture.member, deleted.clone()).is_some());
+    assert!(full_projection(&fixture.state, fixture.stranger, deleted).is_none());
 
     let legacy = event(
         EventKind::BoardDeleted,
@@ -2594,8 +1996,7 @@ fn an_old_board_deletion_reaches_its_author_and_admins() {
         }),
     );
     for account in [fixture.admin, fixture.member] {
-        let projected =
-            full_projection(&fixture.state, account, legacy.clone(), &HashSet::new()).unwrap();
+        let projected = full_projection(&fixture.state, account, legacy.clone()).unwrap();
         assert_eq!(projected.data, json!({"board": fixture.board}));
     }
 }
@@ -2623,7 +2024,7 @@ fn a_chat_message_cannot_expose_a_run_the_reader_cannot_read() {
         "the Chat is readable, but the Run's stream is not"
     );
     assert!(
-        project_for_viewer(account, message.clone(), &view, &HashSet::new()).is_none(),
+        project_for_viewer(account, message.clone(), &view).is_none(),
         "a catch-up page cannot leak the Run through the Chat"
     );
     let mut readable = view.clone();
@@ -2632,47 +2033,8 @@ fn a_chat_message_cannot_expose_a_run_the_reader_cannot_read() {
 }
 
 #[test]
-fn a_run_state_change_needs_its_capability_before_the_group_rewrite() {
+fn a_compaction_reaches_every_conversation_reader() {
     let fixture = fixture();
-    let mut waiting = event(
-        EventKind::RunWaiting,
-        Author::Bot(fixture.bot),
-        json!({"run": fixture.group_run, "chat": fixture.group, "reason": "control"}),
-    );
-    waiting.acting = Some(fixture.member);
-    let admitted = all_capabilities();
-    let without_screen = admitted
-        .iter()
-        .filter(|capability| *capability != neha::surface::SCREEN_CAPABILITY)
-        .cloned()
-        .collect::<HashSet<_>>();
-
-    let aggregate = full_projection(&fixture.state, fixture.admin, waiting.clone(), &admitted)
-        .expect("a Group reader with the screen capability gets the aggregate state change");
-    assert_eq!(aggregate.kind, EventKind::GroupStateChanged);
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.admin,
-            waiting.clone(),
-            &without_screen
-        )
-        .is_none(),
-        "the live queue drops RunWaiting without the screen capability; catch-up must too"
-    );
-    let own = full_projection(&fixture.state, fixture.member, waiting.clone(), &admitted)
-        .expect("the Acting User reads their Run");
-    assert_eq!(own.kind, EventKind::RunWaiting);
-    assert!(
-        full_projection(&fixture.state, fixture.member, waiting, &without_screen).is_none(),
-        "an older Acting User does not receive a screen Run event"
-    );
-}
-
-#[test]
-fn a_compaction_reaches_every_conversation_reader_with_its_capability() {
-    let fixture = fixture();
-    let compaction = HashSet::from([neha::surface::COMPACTION_CAPABILITY.to_owned()]);
     let mut group_span = event(
         EventKind::ChatCompacted,
         Author::Bot(fixture.bot),
@@ -2687,29 +2049,13 @@ fn a_compaction_reaches_every_conversation_reader_with_its_capability() {
     group_span.acting = Some(fixture.member);
     for reader in [fixture.member, fixture.admin, fixture.owner] {
         assert!(
-            full_projection(&fixture.state, reader, group_span.clone(), &compaction).is_some(),
-            "every Group reader with compaction reads the span"
+            full_projection(&fixture.state, reader, group_span.clone()).is_some(),
+            "every Group reader reads the span"
         );
     }
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.stranger,
-            group_span.clone(),
-            &compaction
-        )
-        .is_none(),
+        full_projection(&fixture.state, fixture.stranger, group_span).is_none(),
         "a non-member never reads the Group's span"
-    );
-    assert!(
-        full_projection(
-            &fixture.state,
-            fixture.admin,
-            group_span.clone(),
-            &HashSet::new()
-        )
-        .is_none(),
-        "the compaction capability admits the span"
     );
 
     let mut chat_span = event(
@@ -2719,17 +2065,11 @@ fn a_compaction_reaches_every_conversation_reader_with_its_capability() {
     );
     chat_span.acting = Some(fixture.owner);
     assert!(
-        full_projection(
-            &fixture.state,
-            fixture.owner,
-            chat_span.clone(),
-            &compaction
-        )
-        .is_some(),
+        full_projection(&fixture.state, fixture.owner, chat_span.clone()).is_some(),
         "the Chat's owner reads its span"
     );
     assert!(
-        full_projection(&fixture.state, fixture.member, chat_span, &compaction).is_none(),
+        full_projection(&fixture.state, fixture.member, chat_span).is_none(),
         "a User who cannot read the Chat reads no span"
     );
 }
@@ -2817,7 +2157,7 @@ fn a_missing_resource_widens_the_candidate_but_never_the_viewer() {
         "a missing Conversation keeps the queue candidate conservative"
     );
     assert!(
-        full_projection(&fixture.state, fixture.member, missing, &HashSet::new()).is_none(),
+        full_projection(&fixture.state, fixture.member, missing).is_none(),
         "the projection still decides exactly"
     );
 }
@@ -2883,24 +2223,9 @@ fn page_change_candidates_include_both_sides_of_the_audience() {
 }
 
 #[test]
-fn an_old_reader_skips_a_paused_entry_that_its_rules_refuse() {
+fn a_paused_entry_reaches_its_owner() {
     let viewer = Id::new();
-    let baseline: HashSet<String> = [
-        neha::surface::VAULT_CAPABILITY.to_owned(),
-        neha::surface::VAULT_UPDATE_CAPABILITY.to_owned(),
-    ]
-    .into_iter()
-    .collect();
-    let capable: HashSet<String> = baseline
-        .iter()
-        .cloned()
-        .chain([neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned()])
-        .collect();
     let view = empty_view();
-
-    // A new Space may pause every Bot. A reader from before schemas refuses an
-    // empty chosen list, so this presentation event is skipped for it; the
-    // capable reader keeps the pause and the entry.
     let saved = Event {
         acting: Some(viewer),
         ..event(
@@ -2920,12 +2245,8 @@ fn an_old_reader_skips_a_paused_entry_that_its_rules_refuse() {
             }),
         )
     };
-    assert!(
-        project_for_viewer(viewer, saved.clone(), &view, &baseline).is_none(),
-        "an old reader skips a save it cannot validate"
-    );
-    let delivered = project_for_viewer(viewer, saved, &view, &capable)
-        .expect("a schema-aware reader keeps the paused entry");
+    let delivered =
+        project_for_viewer(viewer, saved, &view).expect("the owner keeps the paused entry");
     assert_eq!(delivered.data["bots"]["chosen"], json!([]));
 
     // Revoking the last Bot is the same state through an update.
@@ -2944,8 +2265,7 @@ fn an_old_reader_skips_a_paused_entry_that_its_rules_refuse() {
             }),
         )
     };
-    assert!(project_for_viewer(viewer, updated.clone(), &view, &baseline).is_none());
-    assert!(project_for_viewer(viewer, updated, &view, &capable).is_some());
+    assert!(project_for_viewer(viewer, updated, &view).is_some());
 }
 
 #[test]
@@ -2970,7 +2290,7 @@ fn a_group_management_card_is_answerable_only_by_its_actor_or_the_bot_owner() {
     );
     requested.acting = Some(fixture.member);
     let can_answer = |viewer: Id| {
-        full_projection(&fixture.state, viewer, requested.clone(), &HashSet::new())
+        full_projection(&fixture.state, viewer, requested.clone())
             .expect("the Group reader sees the management card")
             .data["can_answer"]
             .clone()
@@ -2985,122 +2305,6 @@ fn a_group_management_card_is_answerable_only_by_its_actor_or_the_bot_owner() {
         "the actor reads the complete card without the can_answer hint"
     );
     assert_eq!(can_answer(fixture.owner), json!(true));
-}
-
-#[test]
-fn vault_secure_forms_projection_strips_ephemeral_only_and_degrades_one_time_code() {
-    let viewer = Id::new();
-    let structured_only: HashSet<String> = [
-        neha::surface::VAULT_CAPABILITY.to_owned(),
-        neha::surface::VAULT_STRUCTURED_CAPABILITY.to_owned(),
-    ]
-    .into_iter()
-    .collect();
-    let secure_forms: HashSet<String> = structured_only
-        .iter()
-        .cloned()
-        .chain([neha::surface::VAULT_SECURE_FORMS_CAPABILITY.to_owned()])
-        .collect();
-    let run = Id::new();
-    let chat = Id::new();
-    let mut view = empty_view();
-    view.readable_chats.insert(chat);
-    view.readable_runs.insert(run);
-
-    let requested = Event {
-        acting: Some(viewer),
-        version: 2,
-        ..event(
-            EventKind::VaultRequested,
-            Author::Bot(Id::new()),
-            json!({
-                "request": Id::new(),
-                "run": run,
-                "chat": chat,
-                "bot": Id::new(),
-                "acting": viewer,
-                "kind": "secret",
-                "name": "once-1234567890ab",
-                "label": "Amazon verification code",
-                "purpose": "Enter the SMS code.",
-                "ephemeral_only": true,
-                "schema": {
-                    "type": "object",
-                    "fields": [{
-                        "key": "code",
-                        "title": "Verification code",
-                        "type": "string",
-                        "format": "one_time_code",
-                        "x-secret": true
-                    }],
-                    "required": ["code"]
-                }
-            }),
-        )
-    };
-
-    let older = project_for_viewer(viewer, requested.clone(), &view, &structured_only)
-        .expect("vault_structured reader receives projected request");
-    assert!(
-        older.data.get("ephemeral_only").is_none(),
-        "ephemeral_only is stripped for callers without vault_secure_forms: {}",
-        older.data
-    );
-    assert!(
-        older.data["schema"]["fields"][0].get("format").is_none(),
-        "one_time_code is degraded to plain secret string for callers without vault_secure_forms: {}",
-        older.data
-    );
-    let newer = project_for_viewer(viewer, requested, &view, &secure_forms)
-        .expect("vault_secure_forms reader keeps full request");
-    assert_eq!(newer.data["ephemeral_only"], json!(true));
-    assert_eq!(
-        newer.data["schema"]["fields"][0]["format"],
-        json!("one_time_code")
-    );
-
-    let saved = Event {
-        acting: Some(viewer),
-        version: 2,
-        ..event(
-            EventKind::VaultSaved,
-            Author::User(viewer),
-            json!({
-                "entry": Id::new(),
-                "owner": viewer,
-                "kind": "secret",
-                "name": "once-1234567890ab",
-                "label": "Amazon verification code",
-                "hint": "",
-                "bots": {"chosen": [Id::new()]},
-                "ephemeral_run": Id::new(),
-                "schema": {
-                    "type": "object",
-                    "fields": [{
-                        "key": "code",
-                        "title": "Verification code",
-                        "type": "string",
-                        "format": "one_time_code",
-                        "x-secret": true
-                    }],
-                    "required": ["code"]
-                }
-            }),
-        )
-    };
-    let older_saved = project_for_viewer(viewer, saved.clone(), &view, &structured_only)
-        .expect("vault_structured reader receives projected save");
-    assert!(
-        older_saved.data["schema"]["fields"][0]
-            .get("format")
-            .is_none()
-    );
-    let newer_saved = project_for_viewer(viewer, saved, &view, &secure_forms)
-        .expect("vault_secure_forms reader keeps one_time_code on save");
-    assert_eq!(
-        newer_saved.data["schema"]["fields"][0]["format"],
-        json!("one_time_code")
-    );
 }
 
 #[test]
@@ -3140,186 +2344,13 @@ fn bot_deleted_preserves_readable_standalone_boards_and_strips_unreadable_ones()
             "groups": [readable_board, private_board],
         }),
     );
-    let projected = full_projection(&state, reader, deleted, &HashSet::new())
-        .expect("a Space member receives BotDeleted");
+    let projected =
+        full_projection(&state, reader, deleted).expect("a Space member receives BotDeleted");
     assert_eq!(
         projected.data["groups"],
         json!([readable_board]),
         "readable standalone Board stays in BotDeleted.groups while unreadable Board is stripped"
     );
-}
-
-#[test]
-fn a_process_wake_reads_as_delivery_without_the_capability() {
-    // A closed `RunOrigin` in an older client has no `process_event` value, so
-    // the projection hands it the older vocabulary's unattended Run. A client
-    // that named the capability reads the real origin.
-    let data = json!({"run": Id::new(), "chat": Id::new(), "origin": "process_event"});
-    let recorded = event(EventKind::RunQueued, Author::Bot(Id::new()), data);
-    let older = HashSet::new();
-    let projected = project_event(recorded.clone(), &older);
-    assert_eq!(projected.data["origin"], json!("subagent_delivery"));
-    let capable = HashSet::from([neha::surface::PROCESS_EVENTS_CAPABILITY.to_owned()]);
-    let projected = project_event(recorded, &capable);
-    assert_eq!(projected.data["origin"], json!("process_event"));
-}
-
-#[test]
-fn a_gummy_bot_picture_degrades_to_dice_without_the_capability() {
-    let owner = Id::new();
-    let bot = Id::new();
-    let legacy = HashSet::from([
-        neha::surface::BOT_PICTURE_CAPABILITY.to_owned(),
-        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY.to_owned(),
-    ]);
-    let capable = HashSet::from([
-        neha::surface::BOT_PICTURE_CAPABILITY.to_owned(),
-        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY.to_owned(),
-        neha::surface::BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
-    ]);
-
-    for (material, expected_colour) in [
-        ("raspberry", "red"),
-        ("sea_salt", "blue"),
-        ("galaxy", "violet"),
-        ("lime", "green"),
-        ("amber", "orange"),
-        ("peach", "magenta"),
-    ] {
-        let created = event(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({
-                "bot": bot,
-                "owner": owner,
-                "name": "Neha",
-                "computer": Id::new(),
-                "chat": Id::new(),
-                "picture": {"engine": "gummy", "material": material},
-            }),
-        );
-        assert_eq!(
-            project_event(created.clone(), &legacy).data["picture"],
-            json!({"engine": "dice", "colour": expected_colour, "value": 1})
-        );
-        assert_eq!(
-            project_event(created, &capable).data["picture"],
-            json!({"engine": "gummy", "material": material})
-        );
-
-        let updated = event(
-            EventKind::BotUpdated,
-            Author::User(owner),
-            json!({
-                "bot": bot,
-                "picture": {"engine": "gummy", "material": material},
-            }),
-        );
-        assert_eq!(
-            project_event(updated.clone(), &legacy).data["picture"],
-            json!({"engine": "dice", "colour": expected_colour, "value": 1})
-        );
-        assert_eq!(
-            project_event(updated, &capable).data["picture"],
-            json!({"engine": "gummy", "material": material})
-        );
-    }
-}
-
-#[test]
-fn locked_bot_folders_and_local_workspaces_follow_the_readers_capability() {
-    let owner = Id::new();
-    let baseline = HashSet::new();
-    let workspace_capable = HashSet::from([
-        neha::surface::BOT_WORKSPACE_DIR_CAPABILITY.to_owned(),
-        neha::surface::COMPUTER_WORKSPACE_CAPABILITY.to_owned(),
-    ]);
-    let run_capable = HashSet::from([neha::surface::RUN_WORKING_DIR_CAPABILITY.to_owned()]);
-
-    let created = event(
-        EventKind::BotCreated,
-        Author::User(owner),
-        json!({
-            "bot": Id::new(),
-            "owner": owner,
-            "name": "Scout",
-            "computer": Id::new(),
-            "chat": Id::new(),
-            "workspace_dir": "Scout",
-        }),
-    );
-    assert!(
-        project_event(created.clone(), &baseline)
-            .data
-            .get("workspace_dir")
-            .is_none(),
-        "a reader without the capability reads the create shape written before names were locked"
-    );
-    assert_eq!(
-        project_event(created, &workspace_capable).data["workspace_dir"],
-        json!("Scout"),
-        "a capable reader reads the locked Bot folder"
-    );
-
-    let mut computer = event(
-        EventKind::ComputerUpdated,
-        Author::User(owner),
-        json!({
-            "computer": Id::new(),
-            "sharing": "shared",
-            "workspace": "/home/ada/project",
-        }),
-    );
-    computer.version = 2;
-    assert!(
-        project_event(computer.clone(), &baseline)
-            .data
-            .get("workspace")
-            .is_none(),
-        "a reader without the capability reads the update shape before Local roots moved"
-    );
-    assert_eq!(
-        project_event(computer, &workspace_capable).data["workspace"],
-        json!("/home/ada/project"),
-        "a capable reader reads the Local Computer working directory"
-    );
-
-    // A version 1 SSH default directory was already part of the published
-    // shape, so a reader without the capability still reads it.
-    let ssh = event(
-        EventKind::ComputerUpdated,
-        Author::User(owner),
-        json!({
-            "computer": Id::new(),
-            "sharing": "shared",
-            "workspace": "/srv/build",
-        }),
-    );
-    assert_eq!(
-        project_event(ssh, &baseline).data["workspace"],
-        json!("/srv/build"),
-        "the SSH default directory keeps its published shape"
-    );
-
-    let mut context = event(
-        EventKind::RunContext,
-        Author::Bot(Id::new()),
-        json!({
-            "run": Id::new(),
-            "working_dir": "/home/ada/project",
-            "configured": true,
-        }),
-    );
-    context.version = 2;
-    let projected = project_event(context.clone(), &baseline);
-    assert!(
-        projected.data.get("configured").is_none(),
-        "an older reader receives the version 1 shape"
-    );
-    assert_eq!(projected.version, 1);
-    let projected = project_event(context, &run_capable);
-    assert_eq!(projected.data["configured"], json!(true));
-    assert_eq!(projected.version, 2);
 }
 
 #[test]
@@ -3385,20 +2416,14 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
         }),
     );
     requested.acting = Some(fixture.member);
-    let capabilities = HashSet::new();
     let hidden_summary = "write_file: notes.txt";
     let stored_summary = "write_file: /home/ada/private/notes.txt (in /home/ada/private)";
 
     // The Acting User reads the complete card, but the machine's directory is
     // not part of what another User receives, in the directory or in the
     // summary derived from it.
-    let actor = full_projection(
-        &fixture.state,
-        fixture.member,
-        requested.clone(),
-        &capabilities,
-    )
-    .expect("the Acting User reads the card");
+    let actor = full_projection(&fixture.state, fixture.member, requested.clone())
+        .expect("the Acting User reads the card");
     assert_eq!(actor.data["cwd"], Value::Null);
     assert_eq!(actor.data["summary"], json!(hidden_summary));
     assert_eq!(actor.data["lasting_scope"], Value::Null);
@@ -3412,13 +2437,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     );
 
     // A Group reader who is not the machine owner cannot answer it.
-    let other = full_projection(
-        &fixture.state,
-        fixture.admin,
-        requested.clone(),
-        &capabilities,
-    )
-    .expect("a Group writer still reads the bounded card");
+    let other = full_projection(&fixture.state, fixture.admin, requested.clone())
+        .expect("a Group writer still reads the bounded card");
     assert_eq!(other.data["can_answer"], json!(false));
     assert_eq!(other.data["cwd"], Value::Null);
     assert_eq!(other.data["summary"], json!(hidden_summary));
@@ -3426,13 +2446,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert!(!other.data.to_string().contains("/home/ada/private"));
 
     // The Local Computer's owner may answer and sees the directory.
-    let owner = full_projection(
-        &fixture.state,
-        fixture.owner,
-        requested.clone(),
-        &capabilities,
-    )
-    .expect("the machine owner reads the card");
+    let owner = full_projection(&fixture.state, fixture.owner, requested.clone())
+        .expect("the machine owner reads the card");
     assert_eq!(owner.data["can_answer"], json!(true));
     assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
     assert_eq!(owner.data["summary"], json!(stored_summary));
@@ -3443,13 +2458,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     // Once the Local Computer is gone, the recorded Computer is unknown: the
     // historical directory fails closed for everyone but the Bot's owner.
     fixture.state.computers.remove(&local);
-    let actor = full_projection(
-        &fixture.state,
-        fixture.member,
-        requested.clone(),
-        &capabilities,
-    )
-    .expect("the Acting User still reads the card");
+    let actor = full_projection(&fixture.state, fixture.member, requested.clone())
+        .expect("the Acting User still reads the card");
     assert_eq!(
         actor.data["cwd"],
         Value::Null,
@@ -3459,18 +2469,13 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert_eq!(actor.data["lasting_scope"], Value::Null);
     assert_eq!(actor.data["grant_folder"], Value::Null);
     assert!(!actor.data.to_string().contains("/home/ada/private"));
-    let other = full_projection(
-        &fixture.state,
-        fixture.admin,
-        requested.clone(),
-        &capabilities,
-    )
-    .expect("a Group writer still reads the bounded card");
+    let other = full_projection(&fixture.state, fixture.admin, requested.clone())
+        .expect("a Group writer still reads the bounded card");
     assert_eq!(other.data["cwd"], Value::Null);
     assert_eq!(other.data["summary"], json!(hidden_summary));
     assert_eq!(other.data["lasting_scope"], Value::Null);
     assert!(!other.data.to_string().contains("/home/ada/private"));
-    let owner = full_projection(&fixture.state, fixture.owner, requested, &capabilities)
+    let owner = full_projection(&fixture.state, fixture.owner, requested)
         .expect("the Bot owner still reads the card");
     assert_eq!(
         owner.data["cwd"],
@@ -3526,13 +2531,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
         }),
     );
     hosted_request.acting = Some(fixture.member);
-    let shown = full_projection(
-        &fixture.state,
-        fixture.member,
-        hosted_request,
-        &capabilities,
-    )
-    .expect("the Acting User reads the Hosted card");
+    let shown = full_projection(&fixture.state, fixture.member, hosted_request)
+        .expect("the Acting User reads the Hosted card");
     assert_eq!(shown.data["cwd"], json!("/home/ada/private"));
     assert_eq!(shown.data["summary"], json!(stored_summary));
 }
@@ -3574,7 +2574,6 @@ fn a_local_run_context_hides_its_directory_from_another_user() {
     own_view.chat = fixture.chat;
     own_view.acting = fixture.owner;
     fixture.state.runs.insert(own_run, own_view);
-    let capabilities = HashSet::new();
 
     // The non-owner acting through the shared Bot reads the event without the
     // host directory.
@@ -3588,7 +2587,7 @@ fn a_local_run_context_hides_its_directory_from_another_user() {
         }),
     );
     shared.acting = Some(fixture.member);
-    let shown = full_projection(&fixture.state, fixture.member, shared, &capabilities)
+    let shown = full_projection(&fixture.state, fixture.member, shared)
         .expect("the acting User reads its RunContext");
     assert!(shown.data.get("working_dir").is_none());
 
@@ -3603,7 +2602,7 @@ fn a_local_run_context_hides_its_directory_from_another_user() {
         }),
     );
     own.acting = Some(fixture.owner);
-    let shown = full_projection(&fixture.state, fixture.owner, own, &capabilities)
+    let shown = full_projection(&fixture.state, fixture.owner, own)
         .expect("the owner reads its own RunContext");
     assert_eq!(shown.data["working_dir"], json!("/home/ada/private"));
 }
@@ -3681,7 +2680,6 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
             authority: Some(&authority),
         },
     ];
-    let capabilities = HashSet::new();
 
     let mut shared = event(
         EventKind::RunContext,
@@ -3705,7 +2703,7 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
     own.acting = Some(fixture.owner);
     for context in &contexts {
         let view = Visibility::for_events(context, fixture.member, std::slice::from_ref(&shared));
-        let shown = project_for_viewer(fixture.member, shared.clone(), &view, &capabilities)
+        let shown = project_for_viewer(fixture.member, shared.clone(), &view)
             .expect("the acting User reads its RunContext after eviction");
         assert!(
             shown.data.get("working_dir").is_none(),
@@ -3713,7 +2711,7 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
         );
 
         let view = Visibility::for_events(context, fixture.owner, std::slice::from_ref(&own));
-        let shown = project_for_viewer(fixture.owner, own.clone(), &view, &capabilities)
+        let shown = project_for_viewer(fixture.owner, own.clone(), &view)
             .expect("the owner reads its own RunContext after eviction");
         assert_eq!(
             shown.data["working_dir"],

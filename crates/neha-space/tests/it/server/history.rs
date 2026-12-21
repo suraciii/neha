@@ -125,7 +125,6 @@ fn bot_model_update(bot: Id, model: Id) -> CommandCall {
         model: Some(model),
         thinking: None,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -309,8 +308,7 @@ async fn a_restart_replays_a_recorded_history_answer() {
     let shown = wait_run(&mut socket, run).await;
     assert_eq!(shown["status"], "succeeded", "{shown}");
 
-    let mut reader =
-        open_socket_with(&restarted, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&restarted, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let answered: Vec<&neha::record::Event> = events
         .iter()
@@ -450,7 +448,7 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
     wait_status(&mut socket, child, "succeeded").await;
     wait_status(&mut socket, parent, "succeeded").await;
 
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let answered: Vec<&neha::record::Event> = events
         .iter()

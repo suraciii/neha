@@ -217,7 +217,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
         reset_model: false,
         reset_thinking: false,
         response_mode: None,
-        manage_bots: None,
 
         instructions: None,
         clear_instructions: false,
@@ -447,7 +446,6 @@ async fn recorded_commands_replay_only_to_their_owner() {
         reset_model: false,
         reset_thinking: false,
         response_mode: None,
-        manage_bots: None,
 
         instructions: None,
         clear_instructions: false,

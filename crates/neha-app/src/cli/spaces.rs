@@ -384,7 +384,7 @@ async fn review_model(command: Option<SpaceReviewModelCommand>) -> Result<()> {
 
 /// Chooses the Model the Space's Auto review calls and prints the choice.
 ///
-/// `neha space review-model` and its `neha preference review-model` alias
+/// `neha space review-model`
 /// share this one write.
 pub(super) async fn set_review_model(credential: &Credential, model: Option<Id>) -> Result<()> {
     let result: SpaceReviewModelSetResult =

@@ -101,7 +101,7 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
     for path in [
         "/api/host/admin/accounts",
         "/api/host/admin/spaces",
-        "/api/host/admin/invitations",
+        "/api/host/invitations",
     ] {
         let refused = fixture.get(path, DOMAIN, Some(&member_cookie)).await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
@@ -164,17 +164,19 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
     );
     assert!(accounts.iter().all(|account| account["status"] == "active"));
 
-    fixture.create_invitation(&root_cookie, 3).await;
-    let admin_invitations = fixture
-        .get("/api/host/admin/invitations", DOMAIN, Some(&root_cookie))
-        .await
-        .json::<Value>()
-        .await
-        .expect("admin invitations");
+    let created = fixture.create_invitation(&root_cookie, 3).await;
+    let invitations = fixture.list_invitations(&root_cookie).await;
     assert_eq!(
-        admin_invitations,
-        fixture.list_invitations(&root_cookie).await
+        invitations["invitations"][0]["id"], created["invitation"]["id"],
+        "the Operator lists the invitation they created"
     );
+    assert_eq!(invitations["invitations"][0]["quota"], json!(3));
+    // The former duplicate admin path is gone; the canonical route above is
+    // the one listing.
+    let removed = fixture
+        .get("/api/host/admin/invitations", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 
     let self_disable = fixture
         .patch(

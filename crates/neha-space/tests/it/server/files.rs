@@ -858,7 +858,7 @@ async fn a_file_is_sent_with_a_message_and_downloaded() {
     command(&mut socket, Id::new(), provider_add(base)).await;
     let sent = send_file(&mut socket, chat, file).await;
     assert_eq!(sent["status"], "succeeded");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1395,7 +1395,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let shown = command(&mut socket, Id::new(), CommandCall::PageShow { page }).await;
     assert_eq!(shown["title"], "Q3 report");
     assert_eq!(shown["current_version"], 1);
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1647,7 +1647,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     }
 
     // The Chat read the Web client follows carries the same binding.
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1708,7 +1708,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
     let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {

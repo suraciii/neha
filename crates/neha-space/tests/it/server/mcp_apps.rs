@@ -380,7 +380,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
     }
 
     // The client reads the Card on the Chat's Message.
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -446,7 +446,7 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
             "no empty assistant turn is sent"
         );
     }
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -621,7 +621,7 @@ async fn an_mcp_app_with_a_wrong_media_type_records_no_card() {
         "the presentation failure is reported separately: {}",
         action["error"]
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -777,7 +777,7 @@ async fn an_mcp_app_is_not_staged_when_the_answer_is_refused() {
         "{}",
         action["output"]
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -876,7 +876,7 @@ async fn an_mcp_resource_blob_that_hides_the_credential_records_nothing() {
         "{}",
         action["output"]
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -989,7 +989,7 @@ async fn an_mcp_audio_block_that_hides_the_credential_records_nothing() {
         );
         assert!(body.contains("carried its credential"), "{body}");
     }
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1360,7 +1360,7 @@ async fn an_mcp_image_that_hides_a_vault_value_records_nothing() {
         assert!(!body.contains(&image), "the image never reaches the Model");
         assert!(body.contains("carried a Vault value"), "{body}");
     }
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1475,7 +1475,7 @@ async fn an_mcp_resource_blob_that_hides_a_vault_value_records_nothing() {
         assert!(!body.contains(&blob), "the blob never reaches the Model");
         assert!(body.contains("carried a Vault value"), "{body}");
     }
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {

@@ -177,7 +177,6 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route("/api/host/admin/mail/test", post(admin_test_mail))
         .route("/api/host/admin/system", get(admin_system))
-        .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api/host/admin/catalog", get(admin_billing_catalog))
         .route(
             "/api/host/admin/providers",

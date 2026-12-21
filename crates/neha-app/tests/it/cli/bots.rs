@@ -111,20 +111,14 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
         run(&home, &credential, &["bot", "primary"]).trim(),
         format!("Primary Bot: {neha} (Neha)")
     );
-    // The Primary Bot is built in: a change is refused here, before the
-    // Space is asked, and the refusal says why.
+    // The retired `bot primary set` subcommand is refused by the parser
+    // before the Space is asked.
     let refused = cli(
         &home,
         &credential,
         &["bot", "primary", "set", &scout.to_string()],
     );
     assert!(!refused.status.success(), "a Primary Bot change is refused");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("the Primary Bot is built in and cannot be changed"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("`neha bot primary`"), "{stderr}");
 
     // A rename sends the raw name and prints the recorded one.
     let renamed = run(
@@ -181,12 +175,6 @@ async fn bot_list_rename_primary_and_retired_flags_through_the_cli() {
         renamed.collect::<Vec<_>>(),
         vec![Some("  Pathfinder  "), Some("   ")],
         "only the two rename commands reached the Space: {commands:?}"
-    );
-    assert!(
-        !commands
-            .iter()
-            .any(|command| matches!(command, CommandCall::UserPrimaryBotSet { .. })),
-        "the refused Primary Bot change never reached the Space: {commands:?}"
     );
     assert_eq!(
         commands

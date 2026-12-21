@@ -91,15 +91,9 @@ async fn mutate_lab(
     space_flag: bool,
     json: bool,
 ) -> Result<()> {
-    // Open one socket and verify the Space advertises `labs` upfront so an N-1
-    // Space fails fast before prompting for `--space` or issuing extra reads.
-    let (mut socket, capabilities) = client::connect_with_capabilities(credential).await?;
-    let probe = CommandCall::LabsSet(LabsSet {
-        key: key.clone(),
-        enabled: desired,
-    });
-    client::check_feature_flags_capability(&probe, &capabilities)?;
-    client::check_feature_flags_capability(&CommandCall::FeatureFlags, &capabilities)?;
+    // Open one socket and read the current flag metadata before mutating so
+    // the Space answers every step over the same session.
+    let mut socket = client::connect(credential).await?;
 
     // Inspect the current flag metadata before mutating so we can enforce the
     // multi-member `--space` safeguard and avoid creating redundant `Some(false)`

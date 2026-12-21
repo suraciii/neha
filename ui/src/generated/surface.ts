@@ -258,14 +258,6 @@ reset_thinking?: boolean,
  */
 response_mode?: BotResponseMode | null,
 /**
- * The retired per-Bot management flag.
- *
- * Space management belongs to the User's Primary Bot now; the Space
- * refuses an update that names this field. It stays on the wire so an old
- * client's request still deserializes.
- */
-manage_bots?: boolean | null,
-/**
  * Its new instructions; absent leaves them unchanged.
  */
 instructions?: string | null,
@@ -402,11 +394,7 @@ enabled: boolean, } } | { "name": "space_review_model_set", "args": {
  * The Space or Deployment Model to review with, or `None` to follow
  * the Space's default resolution.
  */
-model: string | null, } } | { "name": "user_primary_bot_set", "args": {
-/**
- * The Bot the caller names, which must be the current Primary Bot.
- */
-bot: string | null, } } | { "name": "presence_report", "args": {
+model: string | null, } } | { "name": "presence_report", "args": {
 /**
  * Whether the client is visible and focused.
  */
@@ -439,7 +427,7 @@ limit?: number | null, } } | { "name": "provider_add", "args": ProviderAdd } | {
 /**
  * The Provider to refresh.
  */
-provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_edit", "args": ProviderEdit } | { "name": "provider_remove", "args": {
+provider: string, } } | { "name": "provider_edit", "args": ProviderEdit } | { "name": "provider_remove", "args": {
 /**
  * The Provider to remove.
  */
@@ -455,18 +443,7 @@ protocol?: ProviderProtocol | null, } } | { "name": "catalog_search", "args": Ca
 /**
  * The Model the Space uses by default from now on.
  */
-model: string, } } | { "name": "model_thinking_set", "args": {
-/**
- * The Model to change.
- */
-model: string,
-/**
- * One entry per accepted level, or absent to reset the Model.
- *
- * A reset restores the defaults of the Model's protocol for a Model
- * that has a mapping, and leaves a Model that has none untouched.
- */
-levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": {
+model: string, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": {
 /**
  * The Model to reset.
  */
@@ -1257,11 +1234,7 @@ bot: string,
 /**
  * The server.
  */
-server: string, } } | { "name": "plugin_install", "args": {
-/**
- * The source: a repository URL pinned to a commit, or a directory.
- */
-source: string, } } | { "name": "plugin_install_pinned", "args": {
+server: string, } } | { "name": "plugin_install_pinned", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.
  */
@@ -3155,19 +3128,6 @@ api_key?: string,
  * A Model name to look for in the listing.
  */
 model?: string | null, };
-
-/**
- * The parameters of `provider_update`.
- */
-export type ProviderUpdate = {
-/**
- * The Provider whose key is replaced.
- */
-provider: string,
-/**
- * The API key, which the Space stores encrypted.
- */
-api_key: string, };
 
 /**
  * A successful creation can be followed by a separate instructions write.

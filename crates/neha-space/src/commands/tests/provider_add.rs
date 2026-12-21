@@ -65,7 +65,7 @@ fn an_empty_model_add_accepts_the_shape_that_omitted_models() {
 async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     use super::test_support::*;
     use neha::surface::{
-        MemberQuotaMode, ModelSpec, ProviderUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
+        MemberQuotaMode, ModelSpec, ProviderEdit, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
     };
     use neha_record::billing::StoredQuotaPolicy;
 
@@ -186,14 +186,21 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .store
         .refuse_next_append_before_commit_for_test("provider-update:rollback");
     assert!(
-        super::super::provider_update(
+        super::super::provider_edit(
             &context,
             &owner,
             Id::new(),
             "provider-update:rollback".to_owned(),
-            ProviderUpdate {
+            ProviderEdit {
                 provider,
-                api_key: "sk-failed-update".to_owned(),
+                api_key: Some("sk-failed-update".to_owned()),
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
             },
         )
         .await
@@ -207,14 +214,21 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
 
     space.corrupt_secret(&format!("provider:{provider}")).await;
     assert!(space.plane.secrets.provider_key(provider).await.is_err());
-    super::super::provider_update(
+    super::super::provider_edit(
         &context,
         &owner,
         Id::new(),
         "provider-update:heal".to_owned(),
-        ProviderUpdate {
+        ProviderEdit {
             provider,
-            api_key: "sk-healed".to_owned(),
+            api_key: Some("sk-healed".to_owned()),
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
         },
     )
     .await

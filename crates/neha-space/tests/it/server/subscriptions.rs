@@ -96,9 +96,8 @@ async fn a_subscription_returns_the_record() {
     match frame {
         ServerFrame::Snapshot { events, .. } => {
             // Joining records UserJoined plus the initial Primary Bot (Space
-            // Computer, BotCreated, ChatCreated; UserPrimaryBotSet is gated on
-            // the primary-bot capability not advertised by this raw socket).
-            assert_eq!(events.len(), 4);
+            // Computer, BotCreated, ChatCreated, UserPrimaryBotSet).
+            assert_eq!(events.len(), 5);
             assert_eq!(events[0].kind, neha::record::EventKind::UserJoined);
         }
         other => panic!("expected a snapshot, got {other:?}"),
@@ -236,8 +235,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
     let last = running.test_fields().store.last_seq().await.unwrap();
     let allowed = neha::seq::Seq::from_i64(last.as_i64() - 2000).unwrap();
     let expired = neha::seq::Seq::from_i64(last.as_i64() - 2001).unwrap();
-    let mut capable =
-        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    let mut capable = open_socket_with(&running, &token, &[]).await;
 
     capable
         .send(Message::Text(
@@ -309,28 +307,9 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
     assert!(events.is_empty());
     assert_eq!(cursor, last);
 
-    let mut legacy = open_socket(&running, &token).await;
-    legacy
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Subscribe {
-                id: Id::new(),
-                cursor: Some(expired),
-                tail: false,
-                limit: Some(256),
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy, None).await else {
-        panic!("the legacy client receives a tail snapshot");
-    };
-    assert!(events.is_empty());
-    assert_eq!(cursor, last);
-
+    let mut other = open_socket(&running, &token).await;
     let future = neha::seq::Seq::from_i64(last.as_i64() + 10).unwrap();
-    legacy
+    other
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
@@ -343,7 +322,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy, None).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut other, None).await else {
         panic!("a future cursor starts at the current tail");
     };
     assert!(events.is_empty());
@@ -366,10 +345,10 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     assert!(next_live_bot_created(&mut capable, bot).await.seq > last);
-    assert!(next_live_bot_created(&mut legacy, bot).await.seq > last);
+    assert!(next_live_bot_created(&mut other, bot).await.seq > last);
 
     capable.close(None).await.unwrap();
-    legacy.close(None).await.unwrap();
+    other.close(None).await.unwrap();
     writer.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -389,8 +368,7 @@ async fn the_socket_checks_the_protocol_window() {
         ServerFrame::ProtocolError { .. }
     ));
 
-    // Version 31 introduced closed Board variants. Both an older reader and
-    // a future reader are outside the supported window.
+    // An older reader and a future reader are outside the supported window.
     for unsupported in [
         neha::surface::MIN_PROTOCOL_VERSION - 1,
         PROTOCOL_VERSION + 1,
@@ -522,7 +500,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
     else {
         panic!("expected a snapshot");
     };
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 7);
 
     socket
         .send(Message::Text(
@@ -639,7 +617,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
     };
     // The Provider write offered the Owner the initial Bot, and the create
     // added Scout with its Chat.
-    assert_eq!(events.len(), 7);
+    assert_eq!(events.len(), 8);
     assert_eq!(cursor, events.last().unwrap().seq);
 
     socket
@@ -912,15 +890,14 @@ async fn a_long_history_streams_in_pages_without_gaps() {
     let expected: Vec<i64> = recorded
         .iter()
         .filter(|event| {
-            event.kind != EventKind::UserPrimaryBotSet
-                && (matches!(event.author, Author::User(author) if author == admin)
-                    || event.acting == Some(admin)
-                    || matches!(
-                        event.kind,
-                        EventKind::UserJoined
-                            | EventKind::ProviderAdded
-                            | EventKind::ProviderModelsUpdated
-                    ))
+            (matches!(event.author, Author::User(author) if author == admin)
+                || event.acting == Some(admin)
+                || matches!(
+                    event.kind,
+                    EventKind::UserJoined
+                        | EventKind::ProviderAdded
+                        | EventKind::ProviderModelsUpdated
+                ))
         })
         .map(|event| event.seq.as_i64())
         .collect();
@@ -970,16 +947,7 @@ async fn an_event_larger_than_one_frame_is_reported() {
     let reader = store.reader();
     let (out, mut frames) = tokio::sync::mpsc::channel(8);
 
-    let result = catch_up(
-        &reader,
-        &out,
-        neha::seq::Seq::ZERO,
-        None,
-        user,
-        &std::collections::HashSet::new(),
-        true,
-    )
-    .await;
+    let result = catch_up(&reader, &out, neha::seq::Seq::ZERO, None, user, true).await;
 
     assert!(matches!(result, Err(CatchUpError::Oversized(_))));
     assert!(matches!(
@@ -1090,414 +1058,6 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn event_payloads_follow_the_readers_capabilities() {
-    let (_dir, running, invite) = running().await;
-    let (mut admin_socket, token) = admin(&running, &invite).await;
-    let before = running.test_fields().store.last_seq().await.unwrap();
-
-    // Two readers subscribe from the same cursor: one names the thinking
-    // capability and reads the recorded payload, the other does not and reads
-    // the shape written before mappings and `off` existed. Both catch up from
-    // the same cursor afterwards.
-    let mut legacy = open_socket(&running, &token).await;
-    let mut current = open_socket_with(
-        &running,
-        &token,
-        &[
-            neha::surface::THINKING_CAPABILITY,
-            neha::surface::BOT_PICTURE_CAPABILITY,
-            neha::surface::BOT_MANAGEMENT_CAPABILITY,
-            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-        ],
-    )
-    .await;
-    assert!(subscribe_events(&mut legacy, before).await.is_empty());
-    assert!(subscribe_events(&mut current, before).await.is_empty());
-    let mut legacy_live: Vec<neha::record::Event> = Vec::new();
-    let mut current_live: Vec<neha::record::Event> = Vec::new();
-
-    let added = command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::ProviderAdd(ProviderAdd {
-            name: None,
-            selected_models: Vec::new(),
-            enabled_models: Vec::new(),
-            declarations: Vec::new(),
-            metadata_vendor: None,
-            protocol: ProviderProtocol::ChatCompletions,
-            base_url: "http://127.0.0.1:9/v1".to_owned(),
-            api_key: "sk-test".to_owned(),
-            models: vec![
-                model_spec("thinker", true, true, Vec::new()),
-                mapped_model(
-                    "restricted",
-                    vec![
-                        (ThinkingLevel::Off, None),
-                        (
-                            ThinkingLevel::Low,
-                            Some(ThinkingApi::Text("low".to_owned())),
-                        ),
-                        (
-                            ThinkingLevel::High,
-                            Some(ThinkingApi::Text("high".to_owned())),
-                        ),
-                    ],
-                ),
-            ],
-            default_model: Some("thinker".to_owned()),
-            // The Space default is a level the older vocabulary cannot name.
-            thinking: Some(ThinkingLevel::Off),
-            vendor: None,
-            discover: false,
-            personal: false,
-        }),
-    )
-    .await;
-    let model_of = |added: &Value, name: &str| -> Id {
-        serde_json::from_value(
-            added["models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|model| model["name"] == name)
-                .unwrap()["id"]
-                .clone(),
-        )
-        .unwrap()
-    };
-    let thinker = model_of(&added, "thinker");
-    let restricted = model_of(&added, "restricted");
-
-    // A Provider add: the legacy reader's strict decoder rejects any mapping
-    // left on a Model entry, and sees no `off` Space default.
-    let event = next_live_event(&mut legacy, neha::record::EventKind::ProviderAdded).await;
-    let legacy_added: LegacyProviderAdded = legacy_data(&event);
-    assert_eq!(
-        legacy_added.thinking, None,
-        "the Off Space default is absent for a reader without the capability"
-    );
-    assert_eq!(
-        legacy_added
-            .models
-            .iter()
-            .find(|model| model.name == "restricted")
-            .unwrap()
-            .thinking_levels,
-        vec![LegacyThinkingLevel::Low, LegacyThinkingLevel::High],
-        "the accepted-level list stays"
-    );
-    legacy_live.push(event);
-    // The current reader receives the recorded payload.
-    let event = next_live_event(&mut current, neha::record::EventKind::ProviderAdded).await;
-    assert_eq!(event.data["thinking"], json!("off"));
-    let recorded = event.data["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["name"] == "restricted")
-        .unwrap();
-    assert_eq!(
-        thinking_levels_of(recorded),
-        vec![
-            ("off".to_owned(), None),
-            ("low".to_owned(), Some("low".to_owned())),
-            ("high".to_owned(), Some("high".to_owned())),
-        ],
-        "the current reader decodes the mapping it can represent"
-    );
-    current_live.push(event);
-
-    // A Bot created at High: the older vocabulary names that level, so the
-    // field stays for the legacy reader.
-    let created = command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: Some(ThinkingLevel::High),
-            model: Some(thinker),
-            picture: Some(neha::surface::BotPicture::Dice {
-                colour: neha::surface::BotPictureColour::Violet,
-                value: 20,
-            }),
-
-            instructions: Some("Keep answers short.".to_owned()),
-        }),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let event = next_live_bot_created(&mut legacy, bot).await;
-    let legacy_bot: LegacyBotCreated = legacy_data(&event);
-    assert_eq!(legacy_bot.thinking, Some(LegacyThinkingLevel::High));
-    assert!(
-        event.data.get("picture").is_none(),
-        "the legacy shape has no picture"
-    );
-    legacy_live.push(event);
-    let event = next_live_bot_created(&mut current, bot).await;
-    assert_eq!(event.data["thinking"], json!("high"));
-    assert_eq!(
-        event.data["picture"],
-        json!({"engine": "dice", "colour": "violet", "value": 20})
-    );
-    assert_eq!(event.data["manage_bots"], false);
-    assert_eq!(event.data["instructions"], "Keep answers short.");
-    current_live.push(event);
-
-    // The Admin sets the Bot to Off: the legacy reader must see the clear its
-    // vocabulary has, or it would keep High.
-    command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: Some(ThinkingLevel::Off),
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
-    let legacy_update: LegacyBotUpdated = legacy_data(&event);
-    assert_eq!(
-        legacy_update.thinking, None,
-        "an Off level is absent for a reader without the capability"
-    );
-    assert!(
-        legacy_update.reset_thinking,
-        "the older vocabulary clears the level with reset_thinking"
-    );
-    legacy_live.push(event);
-    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
-    assert_eq!(
-        event.data["thinking"],
-        json!("off"),
-        "the current reader receives the recorded level"
-    );
-    current_live.push(event);
-
-    // Instructions follow the same capability: the legacy reader sees the
-    // shape it published, and the current reader sees the text.
-    command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-            instructions: Some("Keep answers very short.".to_owned()),
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert!(event.data.get("instructions").is_none());
-    legacy_live.push(event);
-    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
-    assert_eq!(event.data["instructions"], "Keep answers very short.");
-    current_live.push(event);
-
-    command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: true,
-            computer: None,
-        }),
-    )
-    .await;
-    let event = next_live_event(&mut legacy, neha::record::EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert!(event.data.get("clear_instructions").is_none());
-    legacy_live.push(event);
-    let event = next_live_event(&mut current, neha::record::EventKind::BotUpdated).await;
-    assert_eq!(event.data["clear_instructions"], true);
-    assert!(event.data.get("instructions").is_none());
-    current_live.push(event);
-
-    // The Admin changes High to xhigh: the legacy reader sees no mapping on
-    // the edited Model entries, the current reader sees the new value.
-    command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::ModelThinkingSet {
-            model: restricted,
-            levels: Some(vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("xhigh".to_owned()),
-                },
-            ]),
-        },
-    )
-    .await;
-    let event = next_live_event(&mut legacy, neha::record::EventKind::ProviderModelsUpdated).await;
-    let legacy_updated: LegacyProviderModelsUpdated = legacy_data(&event);
-    assert_eq!(
-        legacy_updated
-            .models
-            .iter()
-            .find(|model| model.name == "restricted")
-            .unwrap()
-            .thinking_levels,
-        vec![LegacyThinkingLevel::High],
-        "the projected accepted-level list follows the edit"
-    );
-    legacy_live.push(event);
-    let event = next_live_event(&mut current, neha::record::EventKind::ProviderModelsUpdated).await;
-    let edited = event.data["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["name"] == "restricted")
-        .unwrap();
-    assert_eq!(
-        thinking_levels_of(edited),
-        vec![
-            ("off".to_owned(), None),
-            ("high".to_owned(), Some("xhigh".to_owned())),
-        ],
-        "the current reader receives the recorded mapping"
-    );
-    current_live.push(event);
-
-    // A catch-up snapshot from before the writes carries the same payloads as
-    // the live frames, for each reader.
-    let mut late_legacy = open_socket(&running, &token).await;
-    let legacy_snapshot = subscribe_events(&mut late_legacy, before).await;
-    for event in &legacy_live {
-        let delivered = legacy_snapshot
-            .iter()
-            .find(|other| other.seq == event.seq)
-            .expect("the snapshot holds the live event");
-        assert_eq!(
-            delivered.data, event.data,
-            "the legacy snapshot's {:?} matches the live one",
-            event.kind
-        );
-    }
-    let legacy_added: LegacyProviderAdded = legacy_data(
-        legacy_snapshot
-            .iter()
-            .find(|event| event.kind == neha::record::EventKind::ProviderAdded)
-            .unwrap(),
-    );
-    assert_eq!(legacy_added.thinking, None);
-    let legacy_update: LegacyBotUpdated = legacy_data(
-        legacy_snapshot
-            .iter()
-            .find(|event| event.kind == neha::record::EventKind::BotUpdated)
-            .unwrap(),
-    );
-    assert_eq!(legacy_update.thinking, None);
-    assert!(legacy_update.reset_thinking);
-    let mut late_current = open_socket_with(
-        &running,
-        &token,
-        &[
-            neha::surface::THINKING_CAPABILITY,
-            neha::surface::BOT_PICTURE_CAPABILITY,
-            neha::surface::BOT_MANAGEMENT_CAPABILITY,
-            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-        ],
-    )
-    .await;
-    let current_snapshot = subscribe_events(&mut late_current, before).await;
-    for event in &current_live {
-        let delivered = current_snapshot
-            .iter()
-            .find(|other| other.seq == event.seq)
-            .expect("the snapshot holds the live event");
-        assert_eq!(
-            delivered.data, event.data,
-            "the current snapshot's {:?} matches the live one",
-            event.kind
-        );
-    }
-    let current_added = current_snapshot
-        .iter()
-        .find(|event| event.kind == neha::record::EventKind::ProviderAdded)
-        .unwrap();
-    assert_eq!(current_added.data["thinking"], json!("off"));
-    let current_update = current_snapshot
-        .iter()
-        .find(|event| event.kind == neha::record::EventKind::BotUpdated)
-        .unwrap();
-    assert_eq!(current_update.data["thinking"], json!("off"));
-
-    admin_socket.close(None).await.unwrap();
-    legacy.close(None).await.unwrap();
-    current.close(None).await.unwrap();
-    late_legacy.close(None).await.unwrap();
-    late_current.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
@@ -1528,30 +1088,8 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     .await;
     let member = add_joined_account(&running, "Eve").await;
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let mut legacy = open_socket(&running, &member).await;
-    let mut current = open_socket_with(
-        &running,
-        &member,
-        &[
-            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
-            neha::surface::BOT_RESPONSE_CAPABILITY,
-            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
-            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-        ],
-    )
-    .await;
-    let mut owner_events = open_socket_with(
-        &running,
-        &token,
-        &[
-            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
-            neha::surface::BOT_RESPONSE_CAPABILITY,
-            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
-            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-        ],
-    )
-    .await;
-    assert!(subscribe_events(&mut legacy, before).await.is_empty());
+    let mut current = open_socket_with(&running, &member, &[]).await;
+    let mut owner_events = open_socket_with(&running, &token, &[]).await;
     assert!(subscribe_events(&mut current, before).await.is_empty());
     assert!(subscribe_events(&mut owner_events, before).await.is_empty());
 
@@ -1578,7 +1116,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
             reset_model: false,
             reset_thinking: false,
             response_mode,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -1587,7 +1124,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     };
     command(&mut owner, Id::new(), update(8, None)).await;
 
-    assert_no_live_event(&mut legacy).await;
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
@@ -1605,7 +1141,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         update(9, Some(neha::surface::BotResponseMode::All)),
     )
     .await;
-    assert_no_live_event(&mut legacy).await;
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
@@ -1643,7 +1178,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
             reset_model: false,
             reset_thinking: false,
             response_mode: None,
-            manage_bots: None,
 
             instructions,
             clear_instructions: false,
@@ -1676,7 +1210,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         }),
         "the owner keeps the instructions that share the record"
     );
-    assert_no_live_event(&mut legacy).await;
 
     // A clear reaches them the same way.
     command(&mut owner, Id::new(), describe(None, true, None)).await;
@@ -1684,70 +1217,10 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
-    assert_no_live_event(&mut legacy).await;
 
     owner.close(None).await.unwrap();
-    legacy.close(None).await.unwrap();
     current.close(None).await.unwrap();
     owner_events.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn provider_metadata_follows_the_readers_capability() {
-    let (_dir, running, invite) = running().await;
-    let (mut admin_socket, token) = admin(&running, &invite).await;
-    let before = running.test_fields().store.last_seq().await.unwrap();
-
-    let mut legacy = open_socket(&running, &token).await;
-    let mut current = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::MODEL_METADATA_CAPABILITY],
-    )
-    .await;
-    assert!(subscribe_events(&mut legacy, before).await.is_empty());
-    assert!(subscribe_events(&mut current, before).await.is_empty());
-
-    command(
-        &mut admin_socket,
-        Id::new(),
-        CommandCall::ProviderConnect(ProviderConnect {
-            name: None,
-            vendor: "openai".to_owned(),
-            api_key: "sk-test".to_owned(),
-            base_url: None,
-            protocol: None,
-            thinking: None,
-            discover: false,
-            enabled_models: Vec::new(),
-            default_model: None,
-            personal: false,
-        }),
-    )
-    .await;
-
-    let legacy_event = next_live_event(&mut legacy, neha::record::EventKind::ProviderAdded).await;
-    assert!(
-        legacy_event.data.get("discovery_mode").is_none(),
-        "an older reader does not see the new Provider field"
-    );
-    assert!(
-        legacy_event.data["models"][0].get("source").is_none(),
-        "an older reader does not see the new Model fields"
-    );
-
-    let current_event = next_live_event(&mut current, neha::record::EventKind::ProviderAdded).await;
-    assert_eq!(current_event.data["discovery_mode"], "catalog");
-    assert_eq!(current_event.data["models"][0]["source"]["kind"], "catalog");
-    assert!(
-        current_event.data["models"][0]["overrides"].is_null(),
-        "a catalog-only Model states no override"
-    );
-
-    admin_socket.close(None).await.unwrap();
-    legacy.close(None).await.unwrap();
-    current.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -1837,16 +1310,7 @@ async fn a_long_record_of_large_events_catches_up_across_frames() {
     let (out, mut frames) = tokio::sync::mpsc::channel(64);
     // The account is the one the record's events act for; the whole
     // record is visible to it.
-    let result = catch_up(
-        &reader,
-        &out,
-        neha::seq::Seq::ZERO,
-        None,
-        user,
-        &std::collections::HashSet::new(),
-        true,
-    )
-    .await;
+    let result = catch_up(&reader, &out, neha::seq::Seq::ZERO, None, user, true).await;
     assert!(result.is_ok());
     drop(out);
     let mut seen = std::collections::BTreeSet::new();
@@ -1881,8 +1345,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         .id;
     let before = running.test_fields().store.last_seq().await.unwrap();
     let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
-    let mut subscriber =
-        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    let mut subscriber = open_socket_with(&running, &token, &[]).await;
     subscriber
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
@@ -2159,8 +1622,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     let session = authenticated.session.id;
     let (live_reached, live_release) =
         neha_space::test_support::server::pause_live_for_test(account);
-    let mut socket =
-        open_socket_with(&running, token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    let mut socket = open_socket_with(&running, token, &[]).await;
     let cursor = running.test_fields().store.last_seq().await.unwrap();
     assert!(subscribe_events(&mut socket, cursor).await.is_empty());
     tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
@@ -2262,7 +1724,7 @@ async fn skipped_gap_recovery_revocation_sends_no_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cursor_none_non_tail_subscription_uses_bounded_recovery() {
+async fn cursor_none_non_tail_subscription_reports_an_expired_cursor() {
     let (_dir, running, invite) = running().await;
     let (mut writer, token) = admin(&running, &invite).await;
     let bot = command(
@@ -2300,12 +1762,9 @@ async fn cursor_none_non_tail_subscription_uses_bounded_recovery() {
         .append_for_test(AppendRequest::new(Id::new(), "seed-gap", drafts))
         .await
         .unwrap();
-    let last = running.test_fields().store.last_seq().await.unwrap();
 
-    // 1) Client declaring `cursor_expiry` receives `CursorExpired` instead of unbounded seq=0 replay.
-    let mut capable =
-        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
-    capable
+    let mut socket = open_socket(&running, &token).await;
+    socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
                 id: Id::new(),
@@ -2319,7 +1778,7 @@ async fn cursor_none_non_tail_subscription_uses_bounded_recovery() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut capable, None).await,
+        next_frame(&mut socket, None).await,
         ServerFrame::Error {
             id: None,
             code: ErrorCode::CursorExpired,
@@ -2327,34 +1786,7 @@ async fn cursor_none_non_tail_subscription_uses_bounded_recovery() {
         }
     ));
 
-    // 2) Legacy client without `cursor_expiry` degrades to an empty tail snapshot at `last_seq`.
-    let mut legacy = open_socket(&running, &token).await;
-    legacy
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Subscribe {
-                id: Id::new(),
-                cursor: None,
-                tail: false,
-                limit: Some(256),
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    match next_frame(&mut legacy, None).await {
-        ServerFrame::Snapshot { cursor, events } => {
-            assert_eq!(cursor, last);
-            assert!(
-                events.is_empty(),
-                "legacy cursor:None should tail instead of replaying >2000 events"
-            );
-        }
-        other => panic!("expected tail snapshot fallback, got {other:?}"),
-    }
-
     writer.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
-    legacy.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

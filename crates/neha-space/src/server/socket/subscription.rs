@@ -4,14 +4,13 @@
 //! [`neha_record::audience`]; this module owns the record page, the cursor,
 //! and the two-phase routing read that feeds them.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::surface::{CURSOR_EXPIRY_CAPABILITY, MAX_FRAME_BYTES, ServerFrame};
+use neha::surface::{MAX_FRAME_BYTES, ServerFrame};
 use rand::RngExt as _;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -45,7 +44,8 @@ static RECOVERY_CALLS: std::sync::Mutex<Option<std::collections::HashMap<Id, usi
     std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
-static READ_FAILURES: std::sync::Mutex<Option<HashSet<Id>>> = std::sync::Mutex::new(None);
+static READ_FAILURES: std::sync::Mutex<Option<std::collections::HashSet<Id>>> =
+    std::sync::Mutex::new(None);
 
 /// Makes the next subscription record read for one Account fail, once.
 #[cfg(all(test, feature = "test-support"))]
@@ -53,7 +53,7 @@ pub(crate) fn fail_next_subscription_read_for_test(account: Id) {
     READ_FAILURES
         .lock()
         .expect("subscription read failures")
-        .get_or_insert_with(HashSet::new)
+        .get_or_insert_with(std::collections::HashSet::new)
         .insert(account);
 }
 
@@ -181,7 +181,6 @@ struct CatchUp<'a> {
     session: &'a crate::identity::Session,
     limit: Option<usize>,
     account: Id,
-    capabilities: &'a HashSet<String>,
     visibility: VisibilitySource<'a>,
 }
 
@@ -231,9 +230,7 @@ pub(super) fn spawn_forwarder(
     out: mpsc::Sender<ServerFrame>,
     request: SubscriptionRequest,
     (account, session): (Id, crate::identity::Session),
-    capabilities: HashSet<String>,
 ) -> JoinHandle<ForwarderEnd> {
-    let capabilities = Arc::new(capabilities);
     tokio::spawn(async move {
         let SubscriptionRequest {
             cursor,
@@ -256,7 +253,6 @@ pub(super) fn spawn_forwarder(
             session: &session,
             limit,
             account,
-            capabilities: &capabilities,
             visibility: VisibilitySource::Hot(&server.state),
         };
         let mut cursor = match start_subscription(
@@ -274,7 +270,7 @@ pub(super) fn spawn_forwarder(
                 let _ = out.send(oversized_event_frame(event)).await;
                 return ForwarderEnd::Completed;
             }
-            Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+            Err(StreamError::Closed | StreamError::CursorExpired) => {
                 return ForwarderEnd::Completed;
             }
             Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
@@ -303,7 +299,7 @@ pub(super) fn spawn_forwarder(
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                    Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                    Err(StreamError::Closed | StreamError::CursorExpired) => {
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
@@ -326,7 +322,7 @@ pub(super) fn spawn_forwarder(
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                    Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                    Err(StreamError::Closed | StreamError::CursorExpired) => {
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
@@ -398,7 +394,7 @@ pub(super) fn spawn_forwarder(
                                 return ForwarderEnd::Completed;
                             }
                             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                            Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                            Err(StreamError::Closed | StreamError::CursorExpired) => {
                                 return ForwarderEnd::Completed;
                             }
                             Err(StreamError::SessionGone) => {
@@ -418,10 +414,9 @@ pub(super) fn spawn_forwarder(
                         Ok(updated) => updated,
                         Err(_) => return ForwarderEnd::StoreFailed,
                     };
-                    // A client sees its own events and the Space-wide ones,
-                    // and a later kind only when it named the capability that
-                    // admits it. A skipped event still advances the cursor, so
-                    // a later reconnect neither repeats nor misses it.
+                    // A client sees its own events and the Space-wide ones;
+                    // a skipped event still advances the cursor, so a later
+                    // reconnect neither repeats nor misses it.
                     let view = match server.state.read() {
                         Ok(state) => Visibility::for_events(
                             &AudienceContext::Live {
@@ -435,9 +430,7 @@ pub(super) fn spawn_forwarder(
                         // Space; this connection must not keep judging events.
                         Err(_) => return ForwarderEnd::Failed,
                     };
-                    let Some(event) =
-                        project_for_viewer(account, (*event).clone(), &view, &capabilities)
-                    else {
+                    let Some(event) = project_for_viewer(account, (*event).clone(), &view) else {
                         cursor = seq;
                         continue;
                     };
@@ -509,22 +502,14 @@ enum Recovery {
     Expired,
 }
 
-fn recovery(
-    cursor: neha::seq::Seq,
-    last_seq: neha::seq::Seq,
-    capabilities: &HashSet<String>,
-) -> Recovery {
+fn recovery(cursor: neha::seq::Seq, last_seq: neha::seq::Seq) -> Recovery {
     if cursor > last_seq {
         return Recovery::Tail(last_seq);
     }
     if last_seq.as_i64().saturating_sub(cursor.as_i64()) <= MAX_CATCHUP {
         return Recovery::History;
     }
-    if capabilities.contains(CURSOR_EXPIRY_CAPABILITY) {
-        Recovery::Expired
-    } else {
-        Recovery::Tail(last_seq)
-    }
+    Recovery::Expired
 }
 
 async fn record_last_seq(
@@ -671,14 +656,13 @@ async fn recover_at(
     last_seq: neha::seq::Seq,
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
-    match recovery(cursor, last_seq, context.capabilities) {
+    match recovery(cursor, last_seq) {
         Recovery::History => match catch_up_checked(
             context.reader,
             context.out,
             cursor,
             context.limit,
             context.account,
-            context.capabilities,
             context.visibility,
             Some((context.server, context.account, context.session)),
             revocations,
@@ -686,29 +670,19 @@ async fn recover_at(
         .await
         {
             Ok(next) => Ok(Some(next)),
-            Err(StreamError::CursorExpired(floor_seq)) => {
-                if context.capabilities.contains(CURSOR_EXPIRY_CAPABILITY) {
-                    send_checked(
-                        context.out,
-                        ServerFrame::Error {
-                            id: None,
-                            code: ErrorCode::CursorExpired,
-                            message: "the subscription cursor was pruned; resync from snapshot"
-                                .to_owned(),
-                        },
-                        Some((context.server, context.account, context.session)),
-                    )
-                    .await?;
-                    Ok(None)
-                } else {
-                    send_tail(
-                        context.out,
-                        last_seq.max(floor_seq),
-                        Some((context.server, context.account, context.session)),
-                    )
-                    .await
-                    .map(Some)
-                }
+            Err(StreamError::CursorExpired) => {
+                send_checked(
+                    context.out,
+                    ServerFrame::Error {
+                        id: None,
+                        code: ErrorCode::CursorExpired,
+                        message: "the subscription cursor was pruned; resync from snapshot"
+                            .to_owned(),
+                    },
+                    Some((context.server, context.account, context.session)),
+                )
+                .await?;
+                Ok(None)
             }
             Err(error) => Err(error),
         },
@@ -810,7 +784,7 @@ async fn recover_subscription(
 #[derive(Debug)]
 pub(crate) enum StreamError {
     Store,
-    CursorExpired(neha::seq::Seq),
+    CursorExpired,
     Oversized(neha::seq::Seq),
     Closed,
     SessionGone,
@@ -837,7 +811,6 @@ pub(crate) async fn catch_up(
     cursor: neha::seq::Seq,
     limit: Option<usize>,
     account: Id,
-    capabilities: &HashSet<String>,
     visibility: &(dyn Fn() -> Visibility + Send + Sync),
 ) -> Result<neha::seq::Seq, StreamError> {
     catch_up_checked(
@@ -846,7 +819,6 @@ pub(crate) async fn catch_up(
         cursor,
         limit,
         account,
-        capabilities,
         VisibilitySource::Hook(visibility),
         None,
         None,
@@ -863,7 +835,6 @@ pub(crate) async fn catch_up_with_state(
     cursor: neha::seq::Seq,
     limit: Option<usize>,
     account: Id,
-    capabilities: &HashSet<String>,
     state: &SharedState,
 ) -> Result<neha::seq::Seq, StreamError> {
     catch_up_checked(
@@ -872,7 +843,6 @@ pub(crate) async fn catch_up_with_state(
         cursor,
         limit,
         account,
-        capabilities,
         VisibilitySource::Hot(state),
         None,
         None,
@@ -888,7 +858,6 @@ async fn catch_up_checked(
     cursor: neha::seq::Seq,
     limit: Option<usize>,
     account: Id,
-    capabilities: &HashSet<String>,
     visibility: VisibilitySource<'_>,
     live: Option<LiveSession<'_>>,
     mut revocations: Option<&mut broadcast::Receiver<Id>>,
@@ -919,8 +888,8 @@ async fn catch_up_checked(
                     .events_from(cursor, page_size)
                     .await
                     .map_err(|error| match error {
-                        neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. } => {
-                            StreamError::CursorExpired(floor_seq)
+                        neha_record_sql::store::StoreError::CursorExpired { .. } => {
+                            StreamError::CursorExpired
                         }
                         error => {
                             crate::metrics::install().store_error("subscription_read");
@@ -962,8 +931,7 @@ async fn catch_up_checked(
         let first = page.events[0].seq;
         let page_next = page.next;
         // Only the account's own events and the Space-wide ones go into a
-        // snapshot, and a later kind only to a caller that named its
-        // capability; a filtered event still counts as scanned, so the cursor
+        // snapshot; a filtered event still counts as scanned, so the cursor
         // never repeats it. A sharing change rebuilds the snapshot before the
         // events after it, so a revocation in this page already hides what
         // comes next.
@@ -973,7 +941,7 @@ async fn catch_up_checked(
             if audience::changes_audience(event.kind) {
                 view = visibility.view(account, &page.events, routing.as_ref())?;
             }
-            if let Some(event) = project_for_viewer(account, event.clone(), &view, capabilities) {
+            if let Some(event) = project_for_viewer(account, event.clone(), &view) {
                 events.push(event);
             }
         }
@@ -1133,7 +1101,6 @@ impl VisibilitySource<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -1188,52 +1155,9 @@ mod tests {
         state: &dyn neha_record::audience::AudienceState,
         account: Id,
         event: Event,
-        capabilities: &HashSet<String>,
     ) -> Option<Event> {
         let view = full_view(state, account, &event);
-        project_for_viewer(account, event, &view, capabilities)
-    }
-
-    fn all_capabilities() -> HashSet<String> {
-        [
-            neha::surface::APPROVAL_MODE_CAPABILITY,
-            neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY,
-            neha::surface::LABS_CAPABILITY,
-            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
-            neha::surface::BOT_MANAGEMENT_CAPABILITY,
-            neha::surface::BOT_PICTURE_CAPABILITY,
-            neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
-            neha::surface::BOT_RESPONSE_CAPABILITY,
-            neha::surface::BOT_WORKSPACE_DIR_CAPABILITY,
-            neha::surface::COMPACTION_CAPABILITY,
-            neha::surface::COMPUTER_WORKSPACE_CAPABILITY,
-            neha::surface::RUN_WORKING_DIR_CAPABILITY,
-            neha::surface::CURSOR_EXPIRY_CAPABILITY,
-            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
-            neha::surface::EXPIRY_CAPABILITY,
-            neha::surface::IN_FLIGHT_MODE_CAPABILITY,
-            neha::surface::MEMORY_CAPABILITY,
-            neha::surface::MODEL_METADATA_CAPABILITY,
-            neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
-            neha::surface::MODEL_PRICING_CAPABILITY,
-            neha::surface::NOTIFICATION_MUTE_CAPABILITY,
-            neha::surface::PACKAGE_REPORT_CAPABILITY,
-            neha::surface::PAGE_CAPABILITY,
-            neha::surface::PLAN_CAPABILITY,
-            neha::surface::PRIMARY_BOT_CAPABILITY,
-            neha::surface::PROVIDER_MANAGEMENT_CAPABILITY,
-            neha::surface::QUESTION_CAPABILITY,
-            neha::surface::SCREEN_CAPABILITY,
-            neha::surface::STANDING_WORK_CAPABILITY,
-            neha::surface::THINKING_CAPABILITY,
-            neha::surface::VAULT_CAPABILITY,
-            neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
-            neha::surface::VAULT_STRUCTURED_CAPABILITY,
-            neha::surface::VAULT_UPDATE_CAPABILITY,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+        project_for_viewer(account, event, &view)
     }
 
     fn every_event_kind() -> &'static [EventKind] {
@@ -1889,20 +1813,18 @@ mod tests {
     }
 
     /// The event a real live connection finally receives, through queue
-    /// admission, capability filtering, and the viewer projection.
+    /// admission and the viewer projection.
     fn live_delivery(
         state: &SharedState,
         event: &Event,
         account: Id,
-        capabilities: &HashSet<String>,
         routing: Option<&Arc<CommitRoutingMeta>>,
     ) -> Option<Event> {
         let router = FanoutRouter::default();
         let connection = ConnectionId::new();
-        let advertised = Arc::new(capabilities.clone());
-        router.register(connection, account, Id::new(), Arc::clone(&advertised));
+        router.register(connection, account, Id::new());
         let mut queue = router
-            .subscribe(connection, advertised)
+            .subscribe(connection)
             .expect("a registered connection subscribes");
         let (internal, _) = tokio::sync::broadcast::channel(8);
         publish_with_routing(
@@ -1925,7 +1847,7 @@ mod tests {
                         std::slice::from_ref(&event),
                     )
                 };
-                project_for_viewer(account, (*event).clone(), &view, capabilities)
+                project_for_viewer(account, (*event).clone(), &view)
             }
             Err(mpsc::error::TryRecvError::Empty) => None,
             Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -1940,10 +1862,9 @@ mod tests {
         fixture: &Fixture,
         event: Event,
         account: Id,
-        capabilities: &HashSet<String>,
     ) -> Option<Event> {
         let (reader, _) = routed_reader(vec![event], fixture_routing(fixture), false);
-        let (_, events) = captured_events(state, &reader, account, capabilities).await;
+        let (_, events) = captured_events(state, &reader, account).await;
         events.into_iter().next()
     }
 
@@ -2022,20 +1943,11 @@ mod tests {
         state: &SharedState,
         reader: &StoreReader,
         account: Id,
-        capabilities: &HashSet<String>,
     ) -> (Seq, Vec<Event>) {
         let (out, mut frames) = mpsc::channel(64);
-        let cursor = catch_up_with_state(
-            reader,
-            &out,
-            Seq::ZERO,
-            Some(256),
-            account,
-            capabilities,
-            state,
-        )
-        .await
-        .unwrap();
+        let cursor = catch_up_with_state(reader, &out, Seq::ZERO, Some(256), account, state)
+            .await
+            .unwrap();
         drop(out);
         let mut events = Vec::new();
         while let Ok(ServerFrame::Snapshot { events: page, .. }) = frames.try_recv() {
@@ -2090,7 +2002,6 @@ mod tests {
             fixture.member,
             fixture.stranger,
         ];
-        let capability_sets = [HashSet::new(), all_capabilities()];
         let private_data = json!({
             "bot": fixture.bot,
             "chat": fixture.chat,
@@ -2153,30 +2064,24 @@ mod tests {
                 let last = events.last().unwrap().seq;
                 for account in accounts {
                     let full = full_visibility(&fixture.state, account);
-                    for capabilities in &capability_sets {
-                        let expected = events
-                            .iter()
-                            .filter_map(|event| {
-                                project_for_viewer(account, event.clone(), &full, capabilities)
-                            })
-                            .collect::<Vec<_>>();
-                        let (reader, backend) =
-                            routed_reader(events.clone(), routing.clone(), false);
-                        let (cursor, actual) =
-                            captured_events(&state, &reader, account, capabilities).await;
-                        assert_eq!(cursor, last);
-                        assert_eq!(
-                            backend
-                                .routing_calls
-                                .load(std::sync::atomic::Ordering::SeqCst),
-                            1,
-                            "one page shares one routing read"
-                        );
-                        assert_eq!(
-                            actual, expected,
-                            "catch-up differs for account {account}, author {author:?}"
-                        );
-                    }
+                    let expected = events
+                        .iter()
+                        .filter_map(|event| project_for_viewer(account, event.clone(), &full))
+                        .collect::<Vec<_>>();
+                    let (reader, backend) = routed_reader(events.clone(), routing.clone(), false);
+                    let (cursor, actual) = captured_events(&state, &reader, account).await;
+                    assert_eq!(cursor, last);
+                    assert_eq!(
+                        backend
+                            .routing_calls
+                            .load(std::sync::atomic::Ordering::SeqCst),
+                        1,
+                        "one page shares one routing read"
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "catch-up differs for account {account}, author {author:?}"
+                    );
                 }
             }
         }
@@ -2187,17 +2092,6 @@ mod tests {
         let fixture = fixture();
         let state = SharedState::from_state(fixture.state.hot().clone());
         let meta = Arc::new(commit_routing(&fixture.state));
-        let full = all_capabilities();
-        let without_screen = full
-            .iter()
-            .filter(|capability| *capability != neha::surface::SCREEN_CAPABILITY)
-            .cloned()
-            .collect::<HashSet<_>>();
-        let without_compaction = full
-            .iter()
-            .filter(|capability| *capability != neha::surface::COMPACTION_CAPABILITY)
-            .cloned()
-            .collect::<HashSet<_>>();
         let data = json!({
             "bot": fixture.bot,
             "chat": fixture.chat,
@@ -2239,8 +2133,8 @@ mod tests {
                     | EventKind::QuestionExpired
             )
         };
-        // A non-acting Group reader: this is where queue admission, the capability
-        // filter, and the aggregate rewrite must agree with the catch-up page.
+        // A non-acting Group reader: this is where queue admission and the
+        // aggregate rewrite must agree with the catch-up page.
         for kind in EventKind::ALL {
             let mut data = data.clone();
             if without_chat(*kind) {
@@ -2251,19 +2145,12 @@ mod tests {
             let mut event = event(*kind, Author::Bot(fixture.bot), data);
             event.seq = Seq::from_i64(1).unwrap();
             event.acting = Some(fixture.member);
-            for capabilities in [&full, &without_screen, &without_compaction] {
-                let live = live_delivery(&state, &event, fixture.admin, capabilities, Some(&meta));
-                let catch_up =
-                    catch_up_delivery(&state, &fixture, event.clone(), fixture.admin, capabilities)
-                        .await;
-                assert_eq!(
-                    live, catch_up,
-                    "live and catch-up differ for {kind:?} with {capabilities:?}"
-                );
-            }
+            let live = live_delivery(&state, &event, fixture.admin, Some(&meta));
+            let catch_up = catch_up_delivery(&state, &fixture, event.clone(), fixture.admin).await;
+            assert_eq!(live, catch_up, "live and catch-up differ for {kind:?}");
         }
         // The Acting User on the kinds that can be rewritten to an aggregate state
-        // change: capability admission must precede the rewrite on both paths.
+        // change: the rewrite must agree on both paths.
         for kind in [
             EventKind::RunQueued,
             EventKind::RunStarted,
@@ -2274,46 +2161,31 @@ mod tests {
             let mut event = event(kind, Author::Bot(fixture.bot), data.clone());
             event.seq = Seq::from_i64(1).unwrap();
             event.acting = Some(fixture.member);
-            for capabilities in [&full, &without_screen] {
-                let live = live_delivery(&state, &event, fixture.member, capabilities, Some(&meta));
-                let catch_up = catch_up_delivery(
-                    &state,
-                    &fixture,
-                    event.clone(),
-                    fixture.member,
-                    capabilities,
-                )
-                .await;
-                assert_eq!(
-                    live, catch_up,
-                    "live and catch-up differ for acting {kind:?}"
-                );
-            }
+            let live = live_delivery(&state, &event, fixture.member, Some(&meta));
+            let catch_up = catch_up_delivery(&state, &fixture, event.clone(), fixture.member).await;
+            assert_eq!(
+                live, catch_up,
+                "live and catch-up differ for acting {kind:?}"
+            );
         }
     }
 
     #[test]
-    fn recovery_observes_the_cursor_window_and_expiry_capability() {
+    fn recovery_observes_the_cursor_window() {
         let last = Seq::from_i64(5000).unwrap();
-        let capable = HashSet::from([CURSOR_EXPIRY_CAPABILITY.to_owned()]);
-        let legacy = HashSet::new();
 
         assert_eq!(
-            recovery(Seq::from_i64(5001).unwrap(), last, &capable),
+            recovery(Seq::from_i64(5001).unwrap(), last),
             Recovery::Tail(last)
         );
-        assert_eq!(recovery(last, last, &capable), Recovery::History);
+        assert_eq!(recovery(last, last), Recovery::History);
         assert_eq!(
-            recovery(Seq::from_i64(3000).unwrap(), last, &capable),
+            recovery(Seq::from_i64(3000).unwrap(), last),
             Recovery::History
         );
         assert_eq!(
-            recovery(Seq::from_i64(2999).unwrap(), last, &capable),
+            recovery(Seq::from_i64(2999).unwrap(), last),
             Recovery::Expired
-        );
-        assert_eq!(
-            recovery(Seq::from_i64(2999).unwrap(), last, &legacy),
-            Recovery::Tail(last)
         );
     }
 
@@ -2386,8 +2258,7 @@ mod tests {
         let last = events.last().unwrap().seq;
         let (reader, backend) = routed_reader(events, Routing::default(), false);
         let state = SharedState::from_state(fixture.state.hot().clone());
-        let (cursor, actual) =
-            captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
+        let (cursor, actual) = captured_events(&state, &reader, fixture.member).await;
         assert_eq!(cursor, last);
         assert!(
             actual.is_empty(),
@@ -2454,14 +2325,7 @@ mod tests {
         let expected = events
             .iter()
             .filter(|event| event.kind != EventKind::PageSaved)
-            .filter_map(|event| {
-                full_projection(
-                    &fixture.state,
-                    fixture.admin,
-                    event.clone(),
-                    &all_capabilities(),
-                )
-            })
+            .filter_map(|event| full_projection(&fixture.state, fixture.admin, event.clone()))
             .collect::<Vec<_>>();
         assert_eq!(expected.len(), events.len() - 1, "{expected:?}");
 
@@ -2474,8 +2338,7 @@ mod tests {
         // Page has no row in `routing.pages`.
         routing.pages.remove(&page);
         let (reader, backend) = routed_reader(events, routing, false);
-        let (cursor, actual) =
-            captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
+        let (cursor, actual) = captured_events(&state, &reader, fixture.admin).await;
         assert_eq!(cursor, last);
         assert_eq!(actual, expected);
         assert_eq!(
@@ -2543,8 +2406,7 @@ mod tests {
             state.runs.remove(&run);
         });
         let (reader, backend) = routed_reader_after(events, routing, false, Some(after_routing));
-        let (cursor, actual) =
-            captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
+        let (cursor, actual) = captured_events(&state, &reader, fixture.member).await;
         assert_eq!(cursor, last);
         assert!(
             actual.is_empty(),
@@ -2633,7 +2495,7 @@ mod tests {
             .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
         let state = SharedState::from_state(fixture.state.hot().clone());
         let (reader, _) = routed_reader(events, routing, false);
-        let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
+        let (cursor, actual) = captured_events(&state, &reader, admin).await;
         assert_eq!(cursor, last);
         assert_eq!(
             actual.iter().map(|event| event.kind).collect::<Vec<_>>(),
@@ -2658,16 +2520,8 @@ mod tests {
         let (reader, backend) = routed_reader(vec![event], Routing::default(), true);
         let state = SharedState::from_state(fixture.state.hot().clone());
         let (out, mut frames) = mpsc::channel(8);
-        let result = catch_up_with_state(
-            &reader,
-            &out,
-            Seq::ZERO,
-            Some(256),
-            fixture.admin,
-            &all_capabilities(),
-            &state,
-        )
-        .await;
+        let result =
+            catch_up_with_state(&reader, &out, Seq::ZERO, Some(256), fixture.admin, &state).await;
         assert!(matches!(result, Err(StreamError::Store)));
         assert!(frames.try_recv().is_err(), "the failed page sends nothing");
         assert_eq!(
@@ -2718,8 +2572,7 @@ mod tests {
             }
             let state = SharedState::from_state(state.hot().clone());
             let (reader, _) = routed_reader(group_events.clone(), Routing::default(), false);
-            let (_, actual) =
-                captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
+            let (_, actual) = captured_events(&state, &reader, fixture.admin).await;
             let kinds = actual.iter().map(|event| event.kind).collect::<Vec<_>>();
             if removed {
                 assert_eq!(kinds, vec![EventKind::GroupMemberRemoved]);
@@ -2766,8 +2619,7 @@ mod tests {
             }
             let state = SharedState::from_state(state.hot().clone());
             let (reader, backend) = routed_reader(page_events.clone(), routing, false);
-            let (_, actual) =
-                captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
+            let (_, actual) = captured_events(&state, &reader, fixture.member).await;
             let kinds = actual.iter().map(|event| event.kind).collect::<Vec<_>>();
             if revoked {
                 assert_eq!(kinds, vec![EventKind::PageAccessChanged]);
@@ -2828,10 +2680,7 @@ mod tests {
             std::slice::from_ref(&saved),
         );
         assert!(!view.readable_pages.contains(&fixture.page));
-        assert!(
-            project_for_viewer(fixture.member, (*saved).clone(), &view, &all_capabilities())
-                .is_none()
-        );
+        assert!(project_for_viewer(fixture.member, (*saved).clone(), &view).is_none());
     }
 
     #[cfg(feature = "test-support")]
@@ -2881,7 +2730,6 @@ mod tests {
         let last = running.server.store.last_seq().await.unwrap();
         let reader = running.server.store.reader();
         let (out, mut frames) = mpsc::channel(8);
-        let capabilities = HashSet::new();
         let allows = || {
             let state = running.server.state.read().unwrap();
             Visibility::for_events(&AudienceContext::FullState(&*state), account.id, &[])
@@ -2893,7 +2741,6 @@ mod tests {
             session: &session,
             limit: Some(256),
             account: account.id,
-            capabilities: &capabilities,
             visibility: VisibilitySource::Hook(&allows),
         };
         crate::server::test_support::revoke_session(&running, session.id, false).await;
@@ -2939,17 +2786,11 @@ mod tests {
         );
 
         let connection = crate::fanout::ConnectionId::new();
-        running.server.fanout.register(
-            connection,
-            account.id,
-            session.id,
-            Arc::new(HashSet::new()),
-        );
-        let queue = running
+        running
             .server
             .fanout
-            .subscribe(connection, Arc::new(HashSet::new()))
-            .unwrap();
+            .register(connection, account.id, session.id);
+        let queue = running.server.fanout.subscribe(connection).unwrap();
         let (out, mut frames) = mpsc::channel(1_024);
         let (live_reached, live_release) = pause_live_for_test(account.id);
         let forwarder = spawn_forwarder(
@@ -2962,7 +2803,6 @@ mod tests {
                 limit: Some(256),
             },
             (account.id, session.clone()),
-            HashSet::new(),
         );
         tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
             .await
@@ -3245,17 +3085,11 @@ mod tests {
 
         let conn_b = ConnectionId::new();
         let session_b_id = session_b.id;
-        running.server.fanout.register(
-            conn_b,
-            account_b.id,
-            session_b_id,
-            Arc::new(HashSet::new()),
-        );
-        let queue_b = running
+        running
             .server
             .fanout
-            .subscribe(conn_b, Arc::new(HashSet::new()))
-            .unwrap();
+            .register(conn_b, account_b.id, session_b_id);
+        let queue_b = running.server.fanout.subscribe(conn_b).unwrap();
         let (out, mut frames) = mpsc::channel(16);
         let forwarder = spawn_forwarder(
             queue_b,
@@ -3267,7 +3101,6 @@ mod tests {
                 limit: Some(256),
             },
             (account_b.id, session_b),
-            HashSet::new(),
         );
         let initial = tokio::time::timeout(Duration::from_secs(5), frames.recv())
             .await
@@ -3378,7 +3211,6 @@ mod tests {
         let server = Arc::clone(&running.server);
         let task = tokio::spawn(async move {
             let reader = server.store.reader();
-            let capabilities = HashSet::new();
             let context = CatchUp {
                 reader: &reader,
                 out: &out,
@@ -3386,7 +3218,6 @@ mod tests {
                 session: &session,
                 limit: Some(256),
                 account: account.id,
-                capabilities: &capabilities,
                 visibility: VisibilitySource::Hot(&server.state),
             };
             let mut revocations = server.revocations.subscribe();
@@ -3482,10 +3313,9 @@ mod tests {
         assert!(report.deleted_events >= 2);
         let expired_cursor = Seq::from_i64(report.floor_seq.as_i64() - 1).unwrap();
 
-        // Client with `cursor_expiry` receives ErrorCode::CursorExpired and ends cleanly.
+        // A pruned cursor receives ErrorCode::CursorExpired and ends cleanly.
         let (out, mut frames) = mpsc::channel(8);
         let reader = running.server.store.reader();
-        let caps_with_expiry: HashSet<String> = [CURSOR_EXPIRY_CAPABILITY.to_owned()].into();
         let context = CatchUp {
             reader: &reader,
             out: &out,
@@ -3493,7 +3323,6 @@ mod tests {
             session: &session,
             limit: Some(256),
             account: account.id,
-            capabilities: &caps_with_expiry,
             visibility: VisibilitySource::Hot(&running.server.state),
         };
         let mut revocations = running.server.revocations.subscribe();
@@ -3519,36 +3348,6 @@ mod tests {
             "expected CursorExpired frame, got {frame:?}"
         );
 
-        // Legacy client without `cursor_expiry` falls back to a tail Snapshot.
-        let (out, mut frames) = mpsc::channel(8);
-        let empty_caps = HashSet::new();
-        let context = CatchUp {
-            reader: &reader,
-            out: &out,
-            server: &running.server,
-            session: &session,
-            limit: Some(256),
-            account: account.id,
-            capabilities: &empty_caps,
-            visibility: VisibilitySource::Hot(&running.server.state),
-        };
-        let mut revocations = running.server.revocations.subscribe();
-        let outcome = start_subscription(
-            running.server.store.as_ref(),
-            &context,
-            &mut revocations,
-            Some(expired_cursor),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            outcome,
-            Some(running.server.store.last_seq().await.unwrap())
-        );
-        let frame = frames.recv().await.expect("tail snapshot frame");
-        assert!(matches!(frame, ServerFrame::Snapshot { .. }), "{frame:?}");
-
         // Exact `cursor == floor_seq` succeeds and catches up the retained tail.
         let (out, mut frames) = mpsc::channel(8);
         let context = CatchUp {
@@ -3558,7 +3357,6 @@ mod tests {
             session: &session,
             limit: Some(256),
             account: account.id,
-            capabilities: &caps_with_expiry,
             visibility: VisibilitySource::Hot(&running.server.state),
         };
         let mut revocations = running.server.revocations.subscribe();
@@ -3726,8 +3524,7 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(member, saved_event.clone(), &view, &all_capabilities())
-                    .is_some(),
+                project_for_viewer(member, saved_event.clone(), &view).is_some(),
                 "member sees PageSaved while People ACL includes them"
             );
         }
@@ -3767,8 +3564,7 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(member, saved_event.clone(), &view, &all_capabilities())
-                    .is_none(),
+                project_for_viewer(member, saved_event.clone(), &view).is_none(),
                 "revoked PageSaved must be dropped at live dequeue by re-checking SQL pages"
             );
         }
@@ -3811,8 +3607,7 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(owner, saved_event.clone(), &view, &all_capabilities())
-                    .is_none(),
+                project_for_viewer(owner, saved_event.clone(), &view).is_none(),
                 "deleted PageSaved must be dropped even for owner once removed from pages"
             );
         }

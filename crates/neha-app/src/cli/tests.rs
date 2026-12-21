@@ -192,7 +192,7 @@ use super::standing_work::{
 use super::{CleanupStyle, cleanup_notice};
 use neha::record::StandingSkipReason;
 
-use super::bot::{confirm_bot_delete, confirm_full_access};
+use super::bot::confirm_bot_delete;
 
 /// Parses a CLI command line.
 fn parse(args: &[&str]) -> Top {
@@ -485,24 +485,18 @@ fn a_provider_protocol_and_thinking_level_parse() {
         "openai-responses",
         "--model",
         "m",
-        "--thinks",
         "--thinking",
         "high",
     ]);
     let Top::Provider {
-        command:
-            providers::ProviderCommand::Add {
-                protocol,
-                thinks,
-                thinking,
-                ..
-            },
+        command: providers::ProviderCommand::Add {
+            protocol, thinking, ..
+        },
     } = provider
     else {
         panic!("expected provider add");
     };
     assert_eq!(protocol, neha::surface::ProviderProtocol::OpenAiResponses);
-    assert!(thinks);
     assert_eq!(thinking, Some(neha::surface::ThinkingLevel::High));
 
     let bot = parse(&["bot", "create", "Scout", "--thinking", "low"]);
@@ -692,10 +686,14 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
                 trigger,
                 ..
             },
-    } = parse(&["standing-work", "update", &id, "--workdays", "CN:07:30"])
+    } = parse(&["automation", "update", &id, "--workdays", "CN:07:30"])
     else {
-        panic!("the standing-work alias parses");
+        panic!("automation update parses");
     };
+    assert!(
+        Cli::try_parse_from(["neha", "standing-work", "list"]).is_err(),
+        "the retired standing-work alias is refused"
+    );
     assert_eq!(parsed, work);
     assert_eq!(trigger.workdays.as_deref(), Some("CN:07:30"));
     // `automation` is the canonical name and reads the same command line.
@@ -900,40 +898,10 @@ fn question_wait_advice_names_the_conversation_and_both_commands() {
 }
 
 #[test]
-fn review_model_and_all_rules_parse() {
+fn all_rules_parse() {
     use super::approvals::RuleCommand;
-    use super::preferences::PreferenceCommand;
 
     let model = Id::new().to_string();
-    let Top::Preference { command } = parse(&["preference", "review-model", &model]) else {
-        panic!("preference review-model parses");
-    };
-    assert!(matches!(
-        command,
-        PreferenceCommand::ReviewModel {
-            model: Some(_),
-            clear: false
-        }
-    ));
-    let Top::Preference { command } = parse(&["preference", "review-model", "--clear"]) else {
-        panic!("preference review-model --clear parses");
-    };
-    assert!(matches!(
-        command,
-        PreferenceCommand::ReviewModel {
-            model: None,
-            clear: true
-        }
-    ));
-    assert!(
-        Cli::try_parse_from(["neha", "preference", "review-model", "--clear", &model]).is_err(),
-        "--clear and a model id exclude each other"
-    );
-    assert!(
-        Cli::try_parse_from(["neha", "preference", "review-model"]).is_err(),
-        "a bare review-model must name a model or clear the choice"
-    );
-
     let Top::Rule { command } = parse(&["rule", "list", "--all"]) else {
         panic!("rule list --all parses");
     };
@@ -2371,76 +2339,6 @@ fn a_rule_add_reports_the_normalized_prefixes() {
         ),
         format!("Added rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
     );
-}
-
-#[test]
-fn full_access_asks_for_yes_and_refuses_everything_else() {
-    let bot = Id::new();
-    let mut asked = Vec::new();
-    confirm_full_access(
-        bot,
-        false,
-        true,
-        &mut std::io::Cursor::new(b"yes\n".as_slice()),
-        &mut asked,
-    )
-    .unwrap();
-    let asked = String::from_utf8(asked).unwrap();
-    // The risk names the configuration directory the Bot can then read.
-    assert!(asked.contains("~/.config/neha"), "{asked}");
-    assert!(asked.contains("no sandbox"), "{asked}");
-    assert!(asked.contains("Type yes to confirm"), "{asked}");
-
-    for answer in ["no\n", "y\n", "\n", "YES\n", "yes please\n"] {
-        let mut shown = Vec::new();
-        let error = confirm_full_access(
-            bot,
-            false,
-            true,
-            &mut std::io::Cursor::new(answer.as_bytes()),
-            &mut shown,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("answer yes"), "{answer:?}: {error}");
-    }
-
-    // A terminal that closed cannot answer.
-    let error = confirm_full_access(
-        bot,
-        false,
-        true,
-        &mut std::io::Cursor::new(b"".as_slice()),
-        &mut Vec::new(),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("answer yes"), "{error}");
-
-    // `--yes` answers the prompt without asking.
-    let mut shown = Vec::new();
-    confirm_full_access(
-        bot,
-        true,
-        true,
-        &mut std::io::Cursor::new(b"".as_slice()),
-        &mut shown,
-    )
-    .unwrap();
-    let shown = String::from_utf8(shown).unwrap();
-    assert!(!shown.contains("Type yes"), "{shown}");
-
-    // A non-interactive run must say `--yes`.
-    let error = confirm_full_access(
-        bot,
-        false,
-        false,
-        &mut std::io::Cursor::new(b"yes\n".as_slice()),
-        &mut Vec::new(),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("--yes"), "{error}");
 }
 
 #[test]
@@ -4034,7 +3932,6 @@ fn cli_exposes_every_user_facing_command_call() {
             StandingWorkRun { .. },
             StandingWorkHistory { .. },
             ProviderAdd(_),
-            ProviderUpdate(_),
             ProviderConnect(_),
             ProviderRefresh { .. },
             ProviderEdit(_),
@@ -4047,7 +3944,6 @@ fn cli_exposes_every_user_facing_command_call() {
             ProviderList,
             ModelList,
             ModelDefault { .. },
-            ModelThinkingSet { .. },
             ModelSet(_),
             ModelSetEnabled(_),
             ModelReset { .. },
@@ -4209,7 +4105,6 @@ fn cli_exposes_every_user_facing_command_call() {
             UserTransfer { .. },
         ],
         excluded: [
-            UserPrimaryBotSet { .. } => "legacy N-1 compat no-op; every Member keeps a built-in Primary Bot",
             PresenceReport { .. } => "browser/desktop active-conversation lease for suppressing push notifications",
             ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
@@ -4217,7 +4112,6 @@ fn cli_exposes_every_user_facing_command_call() {
             McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
             ComputerMcpConfigGet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
             ComputerMcpConfigSet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
-            PluginInstall { .. } => "legacy unpinned package install superseded by TOCTOU-safe PluginInstallPinned/Index/Url",
         ],
     }
 
@@ -5018,23 +4912,27 @@ fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
         );
     }
 
-    // Retired legacy commands remain parseable for scripts, but are hidden from --help.
+    // Retired legacy commands and aliases are gone from the parser.
     let cmd = Cli::command();
     let bot = cmd.find_subcommand("bot").unwrap();
-    for hidden in ["grant", "revoke", "full-access"] {
+    for removed in ["grant", "revoke", "full-access"] {
         assert!(
-            bot.find_subcommand(hidden).unwrap().is_hide_set(),
-            "`neha bot {hidden}` must be hidden"
+            bot.find_subcommand(removed).is_none(),
+            "`neha bot {removed}` is removed"
         );
     }
     let primary = bot.find_subcommand("primary").unwrap();
     assert!(
-        primary.find_subcommand("set").unwrap().is_hide_set(),
-        "`neha bot primary set` must be hidden"
+        primary.find_subcommand("set").is_none(),
+        "`neha bot primary set` is removed"
     );
     let pref = cmd.find_subcommand("preference").unwrap();
     assert!(
-        pref.find_subcommand("review-model").unwrap().is_hide_set(),
-        "`neha preference review-model` must be hidden"
+        pref.find_subcommand("review-model").is_none(),
+        "`neha preference review-model` is removed"
+    );
+    assert!(
+        cmd.find_subcommand("standing-work").is_none(),
+        "`neha standing-work` alias is removed"
     );
 }

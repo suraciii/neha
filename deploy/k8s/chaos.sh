@@ -2876,29 +2876,74 @@ YAML
   k -n neha-system exec -i "$cli_pod" -- sh -c 'cat > /tmp/http_sampler.py' \
     < "$run_tmp/http_sampler.py"
 
+  local model_provider_id model_id quiet_model_provider_id quiet_model_id
   cli provider add \
     --base-url "http://$model_name.neha-system.svc.cluster.local:8080/v1" \
     --protocol chat-completions --model chaos-model --default-model chaos-model \
-    --context-limit 8192 --max-output 1024 \
     | tee "$evidence/provider-add.txt"
+  model_provider_id=$(python3 - "$evidence/provider-add.txt" <<'PY'
+import re
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r"Connected Provider\s+([0-9a-f-]{36})", text)
+if not match:
+    raise SystemExit("Provider add did not report a Provider")
+print(match.group(1))
+PY
+)
+  cli model list --json | tee "$evidence/model-list.txt"
+  model_id=$(python3 - "$evidence/model-list.txt" "$model_provider_id" <<'PY'
+import json
+import sys
+models = json.load(open(sys.argv[1], encoding="utf-8"))
+provider, name = sys.argv[2], "chaos-model"
+matches = [model["id"] for model in models if model.get("provider") == provider and model.get("name") == name]
+if len(matches) != 1:
+    raise SystemExit(f"expected one {name} Model for Provider {provider}, found {matches}")
+print(matches[0])
+PY
+)
+  cli model set "$model_id" --context-limit 8192 --max-output 1024 \
+    | tee "$evidence/model-set.txt"
   cli preference approval-mode never-ask | tee "$evidence/preference.txt"
 
   local bot_line run
   bot_line=$(create_bot cli "Chaos Foreground")
   read -r bot_foreground chat_foreground computer_foreground <<< "$bot_line"
   [[ -n "$bot_foreground" ]]
-  cli bot full-access "$bot_foreground" true --yes
   cli_quiet provider add \
     --base-url "http://$model_name.neha-system.svc.cluster.local:8080/v1" \
     --protocol chat-completions --model chaos-model --default-model chaos-model \
-    --context-limit 8192 --max-output 1024 \
     | tee "$evidence/provider-add-quiet.txt"
+  quiet_model_provider_id=$(python3 - "$evidence/provider-add-quiet.txt" <<'PY'
+import re
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r"Connected Provider\s+([0-9a-f-]{36})", text)
+if not match:
+    raise SystemExit("Provider add did not report a Provider")
+print(match.group(1))
+PY
+)
+  cli_quiet model list --json | tee "$evidence/model-list-quiet.txt"
+  quiet_model_id=$(python3 - "$evidence/model-list-quiet.txt" "$quiet_model_provider_id" <<'PY'
+import json
+import sys
+models = json.load(open(sys.argv[1], encoding="utf-8"))
+provider, name = sys.argv[2], "chaos-model"
+matches = [model["id"] for model in models if model.get("provider") == provider and model.get("name") == name]
+if len(matches) != 1:
+    raise SystemExit(f"expected one {name} Model for Provider {provider}, found {matches}")
+print(matches[0])
+PY
+)
+  cli_quiet model set "$quiet_model_id" --context-limit 8192 --max-output 1024 \
+    | tee "$evidence/model-set-quiet.txt"
   cli_quiet preference approval-mode never-ask \
     | tee "$evidence/preference-quiet.txt"
   bot_line=$(create_bot cli_quiet "Chaos Unattended")
   read -r bot_unattended chat_unattended computer_unattended <<< "$bot_line"
   [[ -n "$bot_unattended" ]]
-  cli_quiet bot full-access "$bot_unattended" true --yes
 
   run=$(send_run cli "$bot_foreground" "CHAOS_SHELL: echo chaos-warmup-ok")
   wait_run_state cli "$run" "$run_tmp/warmup-foreground.json" done

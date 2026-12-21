@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use neha::record::{EventKind, GroupPrincipal, GroupRole};
-use neha::surface::{QUESTION_CAPABILITY, ServerFrame};
+use neha::surface::ServerFrame;
 
 use super::*;
 
@@ -165,9 +165,9 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     // A second member with Post reads the Group but never the credential, and
     // a Read-only member reads the Group's record without answering its waits.
     let (member, member_token) = add_joined_member(&running, "Grace").await;
-    let mut reader = open_socket_with(&running, &member_token, &[QUESTION_CAPABILITY]).await;
+    let mut reader = open_socket_with(&running, &member_token, &[]).await;
     let (read_only, read_only_token) = add_joined_member(&running, "Reader").await;
-    let mut bystander = open_socket_with(&running, &read_only_token, &[QUESTION_CAPABILITY]).await;
+    let mut bystander = open_socket_with(&running, &read_only_token, &[]).await;
 
     // 1. A Chat Question.
     let question_run = run_of(&submit(&mut owner, chat, "choose", None).await);
@@ -383,7 +383,6 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
 #[tokio::test(flavor = "multi_thread")]
 async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_omits_bodies() {
     use neha::record::NotificationScope;
-    use neha::surface::NOTIFICATION_MUTE_CAPABILITY;
 
     let (_dir, running, invite) = running().await;
     let client = http_client();
@@ -394,9 +393,8 @@ async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_o
     assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     let (mut owner, owner_token) = admin(&running, &invite).await;
-    // Open a socket with notification-mute capability so we can toggle mutes.
-    let mut mute_socket =
-        open_socket_with(&running, &owner_token, &[NOTIFICATION_MUTE_CAPABILITY]).await;
+    // Open the owner's socket so the test can toggle mutes.
+    let mut mute_socket = open_socket_with(&running, &owner_token, &[]).await;
 
     let secret_question = "CONFIDENTIAL_QUESTION_BODY_DO_NOT_LEAK";
     let secret_command = "echo CONFIDENTIAL_SHELL_CMD_DO_NOT_LEAK";

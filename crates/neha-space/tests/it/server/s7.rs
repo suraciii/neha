@@ -503,13 +503,8 @@ async fn a_chat_drives_an_installed_coding_cli_to_build_verify_and_deliver_a_sma
             .into_iter()
             .flatten()
             .find(|item| {
-                // A client without the `process_events` capability sees the
-                // wake as the `subagent_delivery` origin it projects to; the
-                // reply text below proves this really was the process wake.
-                matches!(
-                    item["origin"].as_str(),
-                    Some("process_event" | "subagent_delivery")
-                ) && item["status"] == json!("succeeded")
+                // The reply text below proves this really was the process wake.
+                item["origin"] == json!("process_event") && item["status"] == json!("succeeded")
             })
         {
             break found.clone();

@@ -5,7 +5,6 @@ mod cli_ssh;
 mod diagnostics;
 
 #[cfg(unix)]
-mod cli_grant;
 mod client;
 mod deployment;
 #[cfg(feature = "postgres")]

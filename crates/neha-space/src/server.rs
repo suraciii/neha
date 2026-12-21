@@ -2279,7 +2279,6 @@ pub mod test_support {
         cursor: neha::seq::Seq,
         limit: Option<usize>,
         account: neha::id::Id,
-        capabilities: &std::collections::HashSet<String>,
         administers: bool,
     ) -> Result<neha::seq::Seq, CatchUpError> {
         // The test hook filters by role alone; a test that needs shared Bots
@@ -2293,11 +2292,11 @@ pub mod test_support {
             readable_chats_known: false,
             ..Default::default()
         };
-        super::catch_up(reader, out, cursor, limit, account, capabilities, &allows)
+        super::catch_up(reader, out, cursor, limit, account, &allows)
             .await
             .map_err(|error| match error {
                 StreamError::Store => CatchUpError::Store,
-                StreamError::CursorExpired(_) => CatchUpError::CursorExpired,
+                StreamError::CursorExpired => CatchUpError::CursorExpired,
                 StreamError::Oversized(cursor) => CatchUpError::Oversized(cursor),
                 StreamError::Closed | StreamError::SessionGone => CatchUpError::Closed,
             })

@@ -122,12 +122,12 @@ async fn a_large_skill_detail_keeps_metadata_and_reads_scripts_on_demand() {
     let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
     let (_dir, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
@@ -315,12 +315,12 @@ async fn a_skill_tool_lists_and_reads_exact_references_without_approval() {
     let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
     let (_dir, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();

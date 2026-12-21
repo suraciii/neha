@@ -169,7 +169,6 @@ async fn serve(
                     reset_model: false,
                     reset_thinking: false,
                     response_mode: None,
-                    manage_bots: None,
                     instructions: arguments.instructions,
                     clear_instructions: arguments.clear_instructions,
                 },

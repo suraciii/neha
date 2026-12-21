@@ -248,7 +248,7 @@ async fn a_run_on_a_real_computer_round_trips_an_action() {
         shown["actions"][0]["output"],
         "/home/ada/.neha/workspace/scout"
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -307,7 +307,7 @@ async fn a_disconnected_computer_leaves_its_action_unknown_and_goes_offline() {
         "a pending action is unknown when its Computer leaves: {}",
         shown["actions"][0]["error"]
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1567,7 +1567,7 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
     let shown = wait_run(&mut socket, run).await;
     assert_eq!(shown["status"], "succeeded");
     assert_eq!(shown["actions"][0]["status"], "succeeded");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2315,7 +2315,6 @@ fn bot_access_update(
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -3788,7 +3787,7 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
                 _ => {}
             }
         }
-        let shown = command(
+        let shown = read_messages(
             &mut member,
             Id::new(),
             CommandCall::ConversationRead {

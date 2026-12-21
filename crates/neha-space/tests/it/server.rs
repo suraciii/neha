@@ -142,8 +142,8 @@ use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
     ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSpec, ProviderAdd,
-    ProviderConnect, ProviderPreview, ProviderProtocol, ProviderTest, ProviderUpdate, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VaultSet, VaultUpdate,
+    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingOption, ThinkingOverride, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
@@ -1063,6 +1063,32 @@ async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
     }
 }
 
+/// Runs a `chat_read` or `conversation_read` and returns its MessagePage's
+/// messages, asserting the current page shape.
+async fn read_messages(socket: &mut Socket, id: Id, call: CommandCall) -> Value {
+    let result = command(socket, id, call).await;
+    result
+        .get("messages")
+        .cloned()
+        .unwrap_or_else(|| panic!("a read must answer a MessagePage: {result}"))
+}
+
+/// Previews one package source and returns the digest the install must pin.
+async fn plugin_preview_digest(socket: &mut Socket, source: &str) -> String {
+    let preview = command(
+        socket,
+        Id::new(),
+        CommandCall::PluginPreview {
+            source: source.to_owned(),
+        },
+    )
+    .await;
+    preview["digest"]
+        .as_str()
+        .expect("a package preview states its digest")
+        .to_owned()
+}
+
 /// Sends a command and keeps the event frames that arrive before its answer.
 ///
 /// The server broadcasts a command's events from a task of its own, so a frame
@@ -1758,7 +1784,7 @@ async fn wait_run(socket: &mut Socket, run: Id) -> Value {
 async fn finish(socket: &mut Socket, chat: Id, queued: Value) -> Value {
     let run = run_of(&queued);
     let shown = wait_run(socket, run).await;
-    let messages = command(
+    let messages = read_messages(
         socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1843,7 +1869,7 @@ async fn send(socket: &mut Socket, chat: Id, text: &str) -> Value {
 async fn failed_send(socket: &mut Socket, chat: Id, text: &str, reason: &str) {
     let result = send(socket, chat, text).await;
     assert_eq!(result["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2279,6 +2305,37 @@ fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) ->
     })
 }
 
+/// A `model_set` that replaces one Model's thinking mapping.
+fn model_thinking_set(model: Id, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -> CommandCall {
+    CommandCall::ModelSet(ModelSet {
+        model,
+        overrides: ModelOverrides {
+            thinking: Some(ThinkingOverride::Mapping(Thinking {
+                levels: levels
+                    .into_iter()
+                    .map(|(level, api)| ThinkingOption { level, api })
+                    .collect(),
+            })),
+            ..ModelOverrides::default()
+        },
+    })
+}
+
+/// A `provider_edit` that replaces only one Provider's API key.
+fn provider_key_edit(provider: Id, api_key: &str) -> CommandCall {
+    CommandCall::ProviderEdit(ProviderEdit {
+        provider,
+        api_key: Some(api_key.to_owned()),
+        name: None,
+        enabled: None,
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
+    })
+}
+
 fn provider_add_models(base_url: String, models: Vec<ModelSpec>) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
@@ -2530,116 +2587,6 @@ fn mapped_provider_add(
     })
 }
 
-/// The base vocabulary a client written before a Model carried a thinking
-/// mapping understands.
-///
-/// These decoders are strict on purpose: `deny_unknown_fields` rejects the
-/// newer `thinking` field, and the five-level enum rejects `off`. A frame only
-/// decodes when the Space projected the event onto the base shape, so only the
-/// fields a test reads are marked otherwise.
-#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum LegacyThinkingLevel {
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Max,
-}
-
-fn legacy_tools_default() -> bool {
-    true
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct LegacyModelData {
-    id: String,
-    name: String,
-    context_limit: u32,
-    max_output: u32,
-    reads_images: bool,
-    #[serde(default)]
-    thinks: bool,
-    #[serde(default = "legacy_tools_default")]
-    tools: bool,
-    #[serde(default)]
-    thinking_levels: Vec<LegacyThinkingLevel>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct LegacyProviderAdded {
-    provider: String,
-    #[serde(default)]
-    vendor: Option<String>,
-    protocol: String,
-    base_url: String,
-    models: Vec<LegacyModelData>,
-    #[serde(default)]
-    default_model: Option<String>,
-    #[serde(default)]
-    thinking: Option<LegacyThinkingLevel>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct LegacyProviderModelsUpdated {
-    provider: String,
-    models: Vec<LegacyModelData>,
-    #[serde(default)]
-    default_model: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct LegacyBotCreated {
-    bot: String,
-    owner: String,
-    name: String,
-    computer: String,
-    chat: String,
-    #[serde(default)]
-    thinking: Option<LegacyThinkingLevel>,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct LegacyBotUpdated {
-    bot: String,
-    #[serde(default)]
-    full_access: Option<bool>,
-    #[serde(default)]
-    full_access_version: Option<u16>,
-    #[serde(default)]
-    grants: Option<Vec<String>>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    thinking: Option<LegacyThinkingLevel>,
-    #[serde(default)]
-    reset_model: bool,
-    #[serde(default)]
-    reset_thinking: bool,
-}
-
-/// Decodes one event's data as the strict base decoder would.
-fn legacy_data<T: serde::de::DeserializeOwned>(event: &neha::record::Event) -> T {
-    serde_json::from_value(event.data.clone()).unwrap_or_else(|error| {
-        panic!(
-            "a base client cannot decode the delivered {:?}: {error}",
-            event.kind
-        )
-    })
-}
-
 /// Reads the live subscription until it delivers the named event.
 ///
 /// The deadline is a hang guard, not a latency budget: a loaded nextest run can
@@ -2660,23 +2607,6 @@ async fn next_live_event(
     })
     .await
     .expect("the subscription delivers a live event")
-}
-
-/// Asserts a live socket delivers no event (only heartbeats) for a moment.
-async fn assert_no_live_event(socket: &mut Socket) {
-    let silent = tokio::time::timeout(std::time::Duration::from_millis(300), async {
-        loop {
-            match next_frame(socket, None).await {
-                ServerFrame::Heartbeat { .. } => {}
-                other => return other,
-            }
-        }
-    })
-    .await;
-    assert!(
-        silent.is_err(),
-        "an older reader receives no empty Bot refresh"
-    );
 }
 
 /// Reads the live subscription until it delivers one Bot's create.
@@ -3008,12 +2938,6 @@ fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
 
         instructions: None,
     })
-}
-
-/// Points the acting User's Primary Bot at `bot`, which carries the Space
-/// management capability.
-fn user_primary_bot_set(bot: Id) -> CommandCall {
-    CommandCall::UserPrimaryBotSet { bot: Some(bot) }
 }
 
 /// Returns a distinct machine token so a Space can pair several fakes.
@@ -4010,7 +3934,6 @@ fn bot_update(
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
 
         instructions: None,
         clear_instructions: false,
@@ -4125,7 +4048,7 @@ async fn requested_approvals(running: &Running, run: Id) -> Vec<neha::record::Ev
 }
 
 async fn last_message(socket: &mut Socket, chat: Id) -> Value {
-    let messages = command(
+    let messages = read_messages(
         socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -4376,51 +4299,6 @@ async fn seed_legacy_vault_entry(running: &Running, owner: Id, name: &str) -> Id
         .unwrap();
 
     entry
-}
-
-/// The `VaultSaved` shape a baseline client published, before `sealed`.
-///
-/// It rejects any field it does not name, so a client still running it cannot
-/// decode an event that carries the generation reference.
-// The fields exist so the published decoder can accept the projected
-// event; decoding is the assertion, so none is read afterwards.
-#[allow(dead_code)]
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BaselineVaultSaved {
-    entry: Id,
-    owner: Id,
-    kind: VaultKind,
-    name: String,
-    label: String,
-    hint: String,
-    bots: VaultBots,
-    #[serde(default)]
-    request: Option<Id>,
-    #[serde(default)]
-    replaced: Option<Id>,
-}
-
-/// Waits for the next projected `VaultSaved` of one entry, and whether it came
-/// in a catch-up snapshot or as a live event.
-async fn next_vault_saved(socket: &mut Socket, entry: Id) -> (bool, neha::record::Event) {
-    loop {
-        match next_frame(socket, None).await {
-            ServerFrame::Snapshot { events, .. } => {
-                if let Some(event) = events.into_iter().find(|event| {
-                    event.kind == EventKind::VaultSaved && event.data["entry"] == json!(entry)
-                }) {
-                    return (true, event);
-                }
-            }
-            ServerFrame::Event { event }
-                if event.kind == EventKind::VaultSaved && event.data["entry"] == json!(entry) =>
-            {
-                return (false, event);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Returns the one pending credential request the caller must answer.
@@ -6562,7 +6440,7 @@ async fn run_events(running: &Running, run: Id, kind: EventKind) -> Vec<neha::re
 
 /// The text of the Messages one Chat holds, oldest first.
 async fn chat_texts(socket: &mut Socket, chat: Id) -> Vec<String> {
-    let messages = command(
+    let messages = read_messages(
         socket,
         Id::new(),
         CommandCall::ChatRead {

@@ -901,56 +901,6 @@ fn local_workspace_rollback(
         .then(|| std::path::PathBuf::from(&computer.workspace))
 }
 
-/// Confirms the caller's fixed Primary Bot slot.
-///
-/// The slot always names the caller's built-in Primary Bot: a request naming
-/// the current Primary Bot answers idempotently, while a request to switch to
-/// another Bot or clear the slot is refused. The variant stays for older
-/// clients. A Bot the caller cannot own answers as if it did not exist, like
-/// every other off-limits Bot. The management lock is held with the approvals
-/// lock through the ownership check so the answer sees one stable slot.
-pub(crate) async fn user_primary_bot_set(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    bot: Option<Id>,
-) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-    let _management = context.locks.management().await;
-    let _decisions = context.locks.approvals().await;
-    let current = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if let Some(bot) = bot
-            && state.owned_bot(bot, account.id).is_none()
-        {
-            return Err(ApiError::not_found("no such Bot"));
-        }
-        state.primary_bot(account.id)
-    };
-    if bot.is_none() || bot != current {
-        return Err(ApiError::invalid_argument("Primary Bot cannot be changed"));
-    }
-    let result = json!({"user": account.id, "primary_bot": bot});
-    context
-        .store
-        .record_command_result(command_id, fingerprint, result.clone())
-        .await
-        .map_err(store_error)?;
-
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
-}
-
 /// Moves a Bot to another Computer its owner owns.
 ///
 /// A move only writes the record: the Bot keeps its Chat, Messages, memory,
@@ -2211,19 +2161,9 @@ pub(crate) async fn bot_update(
             .owned_bot(update.bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
     }
-    // `manage_bots` stays on the wire so clients written before the change
-    // still parse, but the per-Bot capability is retired: management belongs
-    // to the owner's Primary Bot. Refuse it before the other checks so an
-    // update carrying only the retired field says why it cannot land rather
-    // than reporting an empty change. A replay already answered above.
-    if update.manage_bots.is_some() {
-        return Err(ApiError::invalid_argument(
-            "Space management belongs to the User's Primary Bot; manage_bots is retired",
-        ));
-    }
     // A management write holds this lock across its authority check and its
     // append. An update that names a Model waits for it so the two cannot
-    // interleave; the retired `manage_bots` field no longer takes it.
+    // interleave.
     let _management = if !context.management_held && update.model.is_some() {
         Some(context.locks.management().await)
     } else {
@@ -3315,7 +3255,6 @@ mod tests {
             reset_model: false,
             reset_thinking: false,
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -3452,208 +3391,6 @@ mod tests {
         let second = bots.pop().expect("the second Bot");
         let first = bots.pop().expect("the first Bot");
         (selections, first, second)
-    }
-
-    #[tokio::test]
-    async fn bot_update_refuses_the_retired_manage_bots_toggle() {
-        let selections = space_with_disabled_selections().await;
-        let created = create_bot(
-            &selections.space,
-            &selections.owner,
-            Some(selections.active),
-            "create:retired-manage",
-        )
-        .await
-        .unwrap();
-        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
-
-        // The field alone names no other change, so the refusal must come
-        // before the empty-update check.
-        let error = bot_update(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "update:retired-manage".to_owned(),
-            BotUpdate {
-                manage_bots: Some(true),
-                ..empty_update(bot)
-            },
-        )
-        .await
-        .err()
-        .expect("the retired toggle is refused");
-        assert_eq!(error.code(), ErrorCode::InvalidArgument);
-        assert!(
-            error
-                .message()
-                .contains("belongs to the User's Primary Bot"),
-            "the refusal points at the Primary Bot instead: {error}"
-        );
-        let state = selections.space.plane.state.read().unwrap();
-        assert!(
-            !state.bots[&bot].manage_bots,
-            "the refused update writes nothing to the Bot"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_primary_bot_cannot_be_switched_or_cleared() {
-        let (selections, first, second) = space_with_two_owned_bots().await;
-        let initial = selections
-            .space
-            .plane
-            .state
-            .read()
-            .unwrap()
-            .primary_bot(selections.owner.id)
-            .expect("an owner with a Bot has a Primary Bot");
-        let other = if initial == first { second } else { first };
-        {
-            let state = selections.space.plane.state.read().unwrap();
-            assert!(state.manages_space(initial, selections.owner.id));
-            assert!(!state.manages_space(other, selections.owner.id));
-        }
-
-        let error = user_primary_bot_set(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "primary:switch".to_owned(),
-            Some(other),
-        )
-        .await
-        .err()
-        .expect("the command is refused");
-        assert_eq!(error.code(), ErrorCode::InvalidArgument);
-        assert_eq!(error.message(), "Primary Bot cannot be changed");
-
-        let error = user_primary_bot_set(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "primary:clear".to_owned(),
-            None,
-        )
-        .await
-        .err()
-        .expect("the command is refused");
-        assert_eq!(error.code(), ErrorCode::InvalidArgument);
-        assert_eq!(error.message(), "Primary Bot cannot be changed");
-
-        let confirmed = user_primary_bot_set(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "primary:confirm".to_owned(),
-            Some(initial),
-        )
-        .await
-        .unwrap();
-        assert_eq!(confirmed.result["user"], json!(selections.owner.id));
-        assert_eq!(confirmed.result["primary_bot"], json!(initial));
-        assert_eq!(confirmed.committed, None);
-        assert!(confirmed.events.is_empty());
-
-        let state = selections.space.plane.state.read().unwrap();
-        assert_eq!(state.primary_bot(selections.owner.id), Some(initial));
-        assert!(state.manages_space(initial, selections.owner.id));
-        assert!(
-            !state.manages_space(other, selections.owner.id),
-            "another Bot never gains management"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_primary_bot_cannot_be_switched_to_an_unknown_or_foreign_bot() {
-        let (selections, first, second) = space_with_two_owned_bots().await;
-        let primary = selections
-            .space
-            .plane
-            .state
-            .read()
-            .unwrap()
-            .primary_bot(selections.owner.id)
-            .expect("an owner with a Bot has a Primary Bot");
-        let other = if primary == first { second } else { first };
-        assert_ne!(primary, other);
-
-        let unknown = user_primary_bot_set(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "primary:unknown".to_owned(),
-            Some(Id::new()),
-        )
-        .await
-        .err()
-        .expect("the command is refused");
-        assert_eq!(unknown.code(), ErrorCode::NotFound);
-        assert_eq!(unknown.message(), "no such Bot");
-
-        let foreign_owner = Id::new();
-        let foreign_computer = Id::new();
-        let foreign_bot = Id::new();
-        selections
-            .space
-            .record(
-                Id::new(),
-                "foreign-bot",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(foreign_owner),
-                        json!({"display_name": "Bo", "is_admin": false}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(foreign_owner),
-                        json!({
-                            "computer": foreign_computer,
-                            "owner": foreign_owner,
-                            "kind": "local",
-                            "workspace": "",
-                            "name": "Laptop",
-                            "sharing": "shared",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(foreign_owner),
-                        json!({
-                            "bot": foreign_bot,
-                            "owner": foreign_owner,
-                            "name": "Foreign",
-                            "computer": foreign_computer,
-                            "chat": Id::new(),
-                        }),
-                    ),
-                ],
-                json!({}),
-            )
-            .await;
-
-        let foreign = user_primary_bot_set(
-            &selections.space.context(),
-            &selections.owner,
-            Id::new(),
-            "primary:foreign".to_owned(),
-            Some(foreign_bot),
-        )
-        .await
-        .err()
-        .expect("the command is refused");
-        assert_eq!(foreign.code(), ErrorCode::NotFound);
-        assert_eq!(foreign.message(), "no such Bot");
-        assert_eq!(
-            selections
-                .space
-                .plane
-                .state
-                .read()
-                .unwrap()
-                .primary_bot(selections.owner.id),
-            Some(primary)
-        );
     }
 
     #[tokio::test]

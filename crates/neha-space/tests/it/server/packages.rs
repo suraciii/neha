@@ -42,12 +42,12 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
     let (_home, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
 
+    let source = format!("{archive}/repo@{commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
@@ -279,12 +279,12 @@ async fn a_package_upgrade_keeps_approved_server_and_skill_rules_effective() {
     let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
     let (_home, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{old_commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{old_commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
@@ -360,12 +360,12 @@ async fn a_package_upgrade_keeps_approved_server_and_skill_rules_effective() {
             .any(|rule| rule["skill"] == json!(skill))
     );
 
+    let source = format!("{archive}/repo@{new_commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let upgraded = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{new_commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     assert_eq!(upgraded["plugin"], json!(plugin));
@@ -431,12 +431,12 @@ async fn a_pending_approval_cannot_outlive_its_removed_server() {
     let config = format!("[plugins]\nsources = [\"{archive}/\"]\n");
     let (_home, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("{archive}/repo@{commit}");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("{archive}/repo@{commit}"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
@@ -590,7 +590,10 @@ async fn the_admin_previews_and_reads_one_package_page() {
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall { source },
+        CommandCall::PluginInstallPinned {
+            source,
+            digest: previewed_digest.clone(),
+        },
     )
     .await;
     let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
@@ -656,11 +659,13 @@ async fn package_restart_case(config: &str, storage: Option<S3Storage>) {
     let (dir, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let source = format!("{archive}/repo@{commit}");
+    let expected_digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
+        CommandCall::PluginInstallPinned {
             source: source.clone(),
+            digest: expected_digest.clone(),
         },
     )
     .await;
@@ -669,7 +674,10 @@ async fn package_restart_case(config: &str, storage: Option<S3Storage>) {
     let reinstalled = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall { source },
+        CommandCall::PluginInstallPinned {
+            source,
+            digest: expected_digest,
+        },
     )
     .await;
     assert_eq!(reinstalled["digest"], json!(digest));
@@ -745,8 +753,9 @@ async fn an_install_from_a_source_the_admin_did_not_allow_is_refused() {
     let error = try_command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
+        CommandCall::PluginInstallPinned {
             source: package.display().to_string(),
+            digest: "0".repeat(64),
         },
     )
     .await
@@ -893,8 +902,9 @@ async fn an_invalid_manifest_rejects_the_package() {
     let error = try_command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
+        CommandCall::PluginInstallPinned {
             source: format!("{archive}/repo@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"),
+            digest: "0".repeat(64),
         },
     )
     .await
@@ -953,12 +963,12 @@ async fn a_repository_package_is_fetched_at_its_commit() {
     let config = format!("[plugins]\nsources = [\"http://{address}/\"]\n");
     let (_home, running, invite) = running_with_config(&config).await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    let source = format!("http://{address}/repo@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b");
+    let digest = plugin_preview_digest(&mut socket, &source).await;
     let installed = command(
         &mut socket,
         Id::new(),
-        CommandCall::PluginInstall {
-            source: format!("http://{address}/repo@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"),
-        },
+        CommandCall::PluginInstallPinned { source, digest },
     )
     .await;
     assert_eq!(
@@ -966,10 +976,17 @@ async fn a_repository_package_is_fetched_at_its_commit() {
         json!("3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b")
     );
     assert_eq!(installed["name"], json!("pinned"));
-    assert_eq!(
-        asked.lock().unwrap().as_slice(),
-        ["3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"]
-    );
+    // The preview and the pinned install each read the archive at the commit.
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(
+            asked.as_slice(),
+            [
+                "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b",
+                "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b"
+            ]
+        );
+    }
     socket.close(None).await.unwrap();
     archive_task.abort();
     running.shutdown().await;
@@ -1297,7 +1314,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_older_handshake_skips_the_install_report_and_reads_on() {
+async fn an_install_report_reaches_a_reader_and_is_followed_by_removal() {
     let (_dir, running, invite) = running().await;
     let (mut owner_socket, token) = admin(&running, &invite).await;
     let fields = running.test_fields();
@@ -1311,13 +1328,10 @@ async fn an_older_handshake_skips_the_install_report_and_reads_on() {
             .expect("the joining account owns the Space")
     };
 
-    // A client that knows the protocol version but not the report kind: the
-    // handshake names no capability, as a handshake written before the kind
-    // does.
-    let mut old_socket = open_socket_with(&running, &token, &[]).await;
-    snapshot_events(&mut old_socket).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
+    snapshot_events(&mut reader).await;
 
-    // The report is followed by a kind every caller of the version reads.
+    // The report is followed by a kind every reader sees.
     let plugin = Id::new();
     let appended = fields
         .store
@@ -1341,28 +1355,28 @@ async fn an_older_handshake_skips_the_install_report_and_reads_on() {
         .unwrap();
     test_support::broadcast(&running, &appended.events);
 
-    let events = live_events(&mut old_socket).await;
+    let events = live_events(&mut reader).await;
     assert!(
         events
             .iter()
-            .all(|event| event.kind != EventKind::PluginReported),
-        "a handshake that names no capability skips the report"
+            .any(|event| event.kind == EventKind::PluginReported),
+        "the reader receives the install report"
     );
     assert!(
         events
             .iter()
             .any(|event| event.kind == EventKind::PluginRemoved),
-        "the next known event arrives after the skipped one"
+        "the next event arrives after the report"
     );
-    // Catch-up follows the same rule.
-    let (_cursor, history) = snapshot_events(&mut old_socket).await;
+    // Catch-up reads the same events.
+    let (_cursor, history) = snapshot_events(&mut reader).await;
     assert!(
         history
             .iter()
-            .all(|event| event.kind != EventKind::PluginReported),
-        "a catch-up read skips the report too"
+            .any(|event| event.kind == EventKind::PluginReported),
+        "a catch-up read includes the report too"
     );
-    // The skipped event advanced the cursor: a later known kind still arrives.
+    // A later event still arrives.
     let later = fields
         .store
         .append(AppendRequest::new(
@@ -1377,7 +1391,7 @@ async fn an_older_handshake_skips_the_install_report_and_reads_on() {
         .await
         .unwrap();
     test_support::broadcast(&running, &later.events);
-    let events = live_events(&mut old_socket).await;
+    let events = live_events(&mut reader).await;
     assert!(
         events
             .iter()
@@ -1385,7 +1399,7 @@ async fn an_older_handshake_skips_the_install_report_and_reads_on() {
         "the cursor moved past the report"
     );
 
-    old_socket.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     owner_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -1420,12 +1434,7 @@ async fn every_admin_sees_a_package_and_a_demoted_admin_stops_seeing_it() {
         .await
         .unwrap();
     test_support::broadcast(&running, &promoted.events);
-    let mut grace_socket = open_socket_with(
-        &running,
-        &grace_token,
-        &[neha::surface::PACKAGE_REPORT_CAPABILITY],
-    )
-    .await;
+    let mut grace_socket = open_socket_with(&running, &grace_token, &[]).await;
     snapshot_events(&mut grace_socket).await;
     snapshot_events(&mut owner_socket).await;
 

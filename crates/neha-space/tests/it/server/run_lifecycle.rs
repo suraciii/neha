@@ -110,7 +110,7 @@ async fn a_stop_ends_a_working_run_and_records_the_stopped_end() {
         2,
         "the stopped run asked the Provider once and the next run once"
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {

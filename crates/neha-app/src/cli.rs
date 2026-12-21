@@ -355,7 +355,7 @@ enum Top {
         command: approvals::QuestionCommand,
     },
     /// List and manage Automations.
-    #[command(name = "automation", visible_alias = "standing-work")]
+    #[command(name = "automation")]
     Automation {
         #[command(subcommand)]
         command: standing_work::StandingWorkCommand,
@@ -1794,20 +1794,3 @@ mod typed_surface {
 
 #[cfg(test)]
 mod tests;
-
-/// What the integration tests need from the CLI module.
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod test_support {
-    use std::path::Path;
-
-    /// Reads the folder a `grant` path argument names.
-    pub fn checked_grant(path: &Path) -> anyhow::Result<String> {
-        super::bot::checked_grant(path)
-    }
-
-    /// Reads the folder a `revoke` path argument names.
-    pub fn revocable_grant(path: &Path, shown: &[String]) -> anyhow::Result<String> {
-        super::bot::revocable_grant(path, shown)
-    }
-}

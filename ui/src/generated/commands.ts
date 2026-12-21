@@ -4345,19 +4345,6 @@ export type TaskUpdateResult = {
 task: string, };
 
 /**
- * The Primary Bot a `user_primary_bot_set` recorded.
- */
-export type UserPrimaryBotSetResult = {
-/**
- * The User whose Primary Bot changed.
- */
-user: string,
-/**
- * The Bot the User now resolves as Primary, or null when cleared.
- */
-primary_bot: string | null, };
-
-/**
  * The Users a role change or transfer read.
  */
 export type UserRoleResult = {
@@ -4658,7 +4645,6 @@ export type CommandResultMap = {
   approval_exception_remove: ApprovalExceptionsResult;
   approval_exception_toggle: ApprovalExceptionsResult;
   space_review_model_set: SpaceReviewModelSetResult;
-  user_primary_bot_set: UserPrimaryBotSetResult;
   presence_report: PresenceReportResult;
   standing_work_list: Array<StandingWorkView>;
   standing_work_create: StandingWorkCreateResult;
@@ -4669,7 +4655,6 @@ export type CommandResultMap = {
   provider_add: ProviderWriteResult;
   provider_connect: ProviderWriteResult;
   provider_refresh: ProviderRefreshResult;
-  provider_update: ProviderKeyResult;
   provider_edit: ProviderEditResult;
   provider_remove: ProviderKeyResult;
   catalog_list: Array<CatalogVendor>;
@@ -4680,7 +4665,6 @@ export type CommandResultMap = {
   provider_list: Array<ProviderView>;
   model_list: Array<ModelView>;
   model_default: ModelDefaultResult;
-  model_thinking_set: ProviderModelsUpdatedResult;
   model_set: ProviderModelsUpdatedResult;
   model_set_enabled: ModelSetEnabledResult;
   model_reset: ProviderModelsUpdatedResult;
@@ -4813,7 +4797,6 @@ export type CommandResultMap = {
   mcp_oauth_info: McpOAuthInfoResult;
   bot_mcp_enable: BotMcpResult;
   bot_mcp_disable: BotMcpResult;
-  plugin_install: PluginInstallResult;
   plugin_install_pinned: PluginInstallResult;
   plugin_detail: PackageView;
   plugin_preview: PackageView;

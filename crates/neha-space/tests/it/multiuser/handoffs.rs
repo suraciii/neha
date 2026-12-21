@@ -236,7 +236,6 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             model: Some(good_model),
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -269,7 +268,6 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
             model: Some(bad_model),
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,

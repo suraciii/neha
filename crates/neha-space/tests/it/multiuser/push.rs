@@ -632,7 +632,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilities() {
+async fn delivery_hello_validates_time_zone_and_commands_need_no_capability() {
     let (dir, running, invite) = running().await;
     let (mut owner, owner_id, token) = owner_socket(&running, &invite).await;
     let mut request = format!("ws://{}/api/socket", running.addr)
@@ -646,7 +646,8 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: vec!["presence".to_owned(), "notification_mute".to_owned()],
+                // The Space tolerates a capability string it does not know.
+                capabilities: vec!["capability_from_a_later_release".to_owned()],
                 time_zone: Some("Asia/Taipei".to_owned()),
                 release: None,
             })
@@ -719,28 +720,18 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         None
     );
     invalid.close(None).await.unwrap();
-    let mut denied = open_socket(&running, &token).await;
-    assert_eq!(
-        try_command(
-            &mut denied,
-            CommandCall::PresenceReport {
-                active: false,
-                conversation: None
-            }
-        )
-        .await
-        .unwrap_err()
-        .0,
-        ErrorCode::Forbidden
-    );
-    assert_eq!(
-        try_command(&mut denied, CommandCall::NotificationList)
-            .await
-            .unwrap_err()
-            .0,
-        ErrorCode::Forbidden
-    );
-    denied.close(None).await.unwrap();
+    // A connection that names no capability still runs every command.
+    let mut open = open_socket(&running, &token).await;
+    command(
+        &mut open,
+        CommandCall::PresenceReport {
+            active: false,
+            conversation: None,
+        },
+    )
+    .await;
+    command(&mut open, CommandCall::NotificationList).await;
+    open.close(None).await.unwrap();
     running.shutdown().await;
     drop(dir);
 }
@@ -1342,7 +1333,7 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
     .expect("the recovered final run finishes");
     owner.close(None).await.unwrap();
     let mut member = open_socket(&restarted, &member_token).await;
-    let history = command(
+    let history = read_messages(
         &mut member,
         CommandCall::ConversationRead {
             conversation: group,

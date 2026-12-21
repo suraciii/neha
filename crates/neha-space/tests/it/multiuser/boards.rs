@@ -66,7 +66,10 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
         },
     )
     .await;
-    assert_eq!(command(&mut fixture.member, read(board)).await, json!([]));
+    assert_eq!(
+        read_messages(&mut fixture.member, read(board)).await,
+        json!([])
+    );
     assert!(
         try_command(
             &mut fixture.member,
@@ -93,7 +96,7 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     let mut reply = group_message(board, "done");
     reply.reply_to = Some(thread);
     group_send(&mut fixture.owner, reply).await;
-    let history = command(&mut fixture.member, read(board)).await;
+    let history = read_messages(&mut fixture.member, read(board)).await;
     assert_eq!(history[0]["thread_id"], json!(thread));
     assert_eq!(history[1]["thread_id"], json!(thread));
     let threads = command(
@@ -156,12 +159,8 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
     assert_eq!(shown["canvas"]["content"], "ready to ship");
     assert_eq!(shown["canvas_present"], true);
     let mute = NotificationScope::Board { board };
-    let mut subscriber = open_socket_with_capabilities(
-        &fixture.running,
-        &fixture.member_token,
-        vec![neha::surface::NOTIFICATION_MUTE_CAPABILITY.to_owned()],
-    )
-    .await;
+    let mut subscriber =
+        open_socket_with_capabilities(&fixture.running, &fixture.member_token, vec![]).await;
     command(
         &mut subscriber,
         CommandCall::NotificationMute {
@@ -208,7 +207,10 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
         .await
         .is_err()
     );
-    assert_eq!(command(&mut fixture.member, read(board)).await, json!([]));
+    assert_eq!(
+        read_messages(&mut fixture.member, read(board)).await,
+        json!([])
+    );
     // An archived Board still lets its manager revoke a Grant and rename it:
     // neither writes Board content, and revoking a leaked Grant is urgent.
     command(
@@ -368,7 +370,7 @@ async fn promoting_to_a_board_writes_a_new_root_and_preserves_the_source_group()
     .await;
     assert_ne!(promoted["message"], json!(message));
     assert_eq!(before, group_history(&mut fixture).await);
-    let history = command(&mut fixture.member, read(board)).await;
+    let history = read_messages(&mut fixture.member, read(board)).await;
     assert_eq!(history[0]["text"], "promotion root");
     assert_eq!(history[0]["card"]["kind"], "promotion");
     assert_eq!(
@@ -448,7 +450,7 @@ async fn a_group_bot_thread_reply_is_not_promoted_to_a_board_task() {
     let sent = group_send(&mut fixture.owner, root).await;
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, run, "succeeded").await;
-    let history = command(&mut fixture.owner, read(fixture.group)).await;
+    let history = read_messages(&mut fixture.owner, read(fixture.group)).await;
     let reply = history
         .as_array()
         .unwrap()
@@ -547,12 +549,8 @@ async fn a_board_reader_learns_a_page_left_the_board_live() {
     fixture.running.finish_run_for_test(page_run);
 
     // The Board Owner follows Page events live.
-    let mut reader = open_socket_with_capabilities(
-        &fixture.running,
-        &fixture.member_token,
-        vec![neha::surface::PAGE_CAPABILITY.to_owned()],
-    )
-    .await;
+    let mut reader =
+        open_socket_with_capabilities(&fixture.running, &fixture.member_token, vec![]).await;
     reader
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {

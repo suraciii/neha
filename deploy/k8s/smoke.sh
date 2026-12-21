@@ -870,14 +870,37 @@ PY
     | tee "$evidence/e2e-preview-product/ids.txt"
 
   echo "==> connect smoke Model Provider"
+  local smoke_provider_id smoke_model_id
   cli provider add \
     --base-url "http://$model_host:8080/v1" \
     --protocol chat-completions \
     --model smoke-model \
     --default-model smoke-model \
-    --context-limit 8192 \
-    --max-output 1024 \
     | tee "$evidence/e2e-preview-product/provider-add.txt"
+  smoke_provider_id=$(python3 - "$evidence/e2e-preview-product/provider-add.txt" <<'PY'
+import re
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r"Connected Provider\s+([0-9a-f-]{36})", text)
+if not match:
+    raise SystemExit("Provider add did not report a Provider")
+print(match.group(1))
+PY
+)
+  cli model list --json | tee "$evidence/e2e-preview-product/model-list.json"
+  smoke_model_id=$(python3 - "$evidence/e2e-preview-product/model-list.json" "$smoke_provider_id" <<'PY'
+import json
+import sys
+models = json.load(open(sys.argv[1], encoding="utf-8"))
+provider, name = sys.argv[2], "smoke-model"
+matches = [model["id"] for model in models if model.get("provider") == provider and model.get("name") == name]
+if len(matches) != 1:
+    raise SystemExit(f"expected one {name} Model for Provider {provider}, found {matches}")
+print(matches[0])
+PY
+)
+  cli model set "$smoke_model_id" --context-limit 8192 --max-output 1024 \
+    | tee "$evidence/e2e-preview-product/model-set.txt"
 
   send_shell() {
     local label=$1

@@ -8,8 +8,7 @@
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    ProviderEdit, ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingOption,
+    ProviderEdit, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption,
 };
 use serde_json::{Value, json};
 
@@ -171,41 +170,6 @@ fn checked_thinking_api(
     }
 }
 
-/// Reads one Admin input value as the value the Provider protocol sends.
-///
-/// An empty value sends no control. An OpenAI protocol takes any text as its
-/// effort value; Anthropic Messages takes a positive token budget of at least
-/// 1024.
-pub(super) fn thinking_api_value(
-    protocol: ProviderProtocol,
-    api: Option<String>,
-) -> Result<Option<ThinkingApi>, ApiError> {
-    let value = api
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    match protocol {
-        ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
-            Ok(Some(ThinkingApi::Text(value)))
-        }
-        ProviderProtocol::AnthropicMessages => {
-            let tokens: u32 = value.parse().map_err(|_| {
-                ApiError::invalid_argument(
-                    "an Anthropic Messages thinking value must be a token budget, such as 2048",
-                )
-            })?;
-            if tokens < 1024 {
-                return Err(ApiError::invalid_argument(
-                    "an Anthropic Messages thinking budget must be at least 1024 tokens",
-                ));
-            }
-            Ok(Some(ThinkingApi::Tokens(tokens)))
-        }
-    }
-}
-
 /// Adds the first-Bot offer to the Provider write that made it possible.
 ///
 /// The Space can run a Bot once it has a default Model, so the write that
@@ -237,86 +201,6 @@ pub(super) async fn with_primary_bot_offer(
         }
     }
     Ok(outcome)
-}
-
-pub(super) async fn provider_update(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    arguments: ProviderUpdate,
-) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
-    }
-    // A key replacement is a Provider write: it waits for the same lock as an
-    // add, refresh, default change, or removal, so no other Provider write
-    // lands between the check below and the event.
-    let _provider_write = context.locks.provider_writes().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
-    }
-    let owner = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let provider = state
-            .providers
-            .get(&arguments.provider)
-            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        require_provider_write_access(
-            &state,
-            provider,
-            account,
-            "replaces a Provider's key",
-            false,
-        )?;
-        provider.owner
-    };
-    // The key keeps its bytes; a value that is only whitespace names no key.
-    if arguments.api_key.trim().is_empty() {
-        return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
-    }
-    let secret_write = context
-        .secrets
-        .seal_provider_key_write(arguments.provider, &arguments.api_key)
-        .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
-    let mut data = json!({"provider": arguments.provider});
-    let mut result = json!({"provider": arguments.provider});
-    if let Some(owner) = owner {
-        data["owner"] = json!(owner);
-        result["owner"] = json!(owner);
-    }
-    let draft = EventDraft::new(
-        EventKind::ProviderKeyReplaced,
-        Author::User(account.id),
-        data,
-    );
-    // Commit the sealed key and its event in one transaction under the commit
-    // lock: a queued Run sees either the old key or the recorded new one.
-    let _commit = context.locks.provider_commit().await;
-    let appended = append_with_secrets(
-        context.store,
-        command_id,
-        fingerprint,
-        vec![draft],
-        Some(result.clone()),
-        vec![secret_write],
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
 }
 
 /// Checks one Admin-entered Provider address as a URL the Space can call.

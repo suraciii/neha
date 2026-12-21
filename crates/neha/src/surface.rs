@@ -31,36 +31,12 @@ pub const PROTOCOL_VERSION: u16 = 44;
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
-/// sends. A release advances it when it removes a field, changes one's
-/// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 33 removes the retired coding-agent CLI login bridge fields from
-/// Bot updates and Computer views; version 34 adds the `process_event` Run
-/// origin, which a client that does not declare
-/// [`PROCESS_EVENTS_CAPABILITY`] reads as `subagent_delivery`; version 35 adds
-/// the background-process commands and {@link BACKGROUND_PROCESSES_CAPABILITY}
-/// change notification; version 36 adds the per-Computer execution policy
-/// command; version 37 adds the Space review Model command and
-/// `neha.space.review_model`; version 38 adds the Local Computer
-/// permission-guide command; version 39 adds paginated message reads behind
-/// [`MESSAGE_PAGINATION_CAPABILITY`] while keeping older callers on bounded
-/// array responses; version 40 adds the read-only `chat_suggestions` command
-/// for an empty Bot Chat, and version 41 adds the digest snapshot and
-/// acknowledgement commands, so a client sends them only to a Space that
-/// serves that version. Version 42 gives `digest_snapshot` an optional `locale`
-/// and `digest_ack` an optional `up_to_seq` cursor; the server still decodes
-/// the version-41 frames that carry no `args` object, and a new client sends
-/// the argument frames only to a Space that serves version 42. A client gates
-/// a new command on the version: an older Space refuses the hello before the
-/// request leaves, so it never sees an unknown command. This build serves
-/// `33..=42`.
-/// Version 43 adds the editable `outgoing_draft` values an approval answer may
-/// carry behind [`OUTGOING_DRAFT_CAPABILITY`]; an older client never sends
-/// them, and the server strips them from events for a client that does not
-/// name the capability. This build serves `33..=43`.
-/// The window widens in a later release once the previous reader is proven to
-/// read the current payloads. An additive server-to-client field does not move
-/// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 33;
+/// sends. Neha has not publicly released yet, so the window is closed:
+/// pre-release readers are no longer maintained, and this build serves only
+/// its own [`PROTOCOL_VERSION`]. A release advances the window when it removes
+/// a field, changes one's meaning, or adds a closed-enum value an earlier
+/// reader cannot decode.
+pub const MIN_PROTOCOL_VERSION: u16 = PROTOCOL_VERSION;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -76,255 +52,49 @@ pub fn protocol_version_supported(version: u16, min: u16, max: u16) -> bool {
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
-/// The capability a caller names to receive the memory event kinds.
-pub const MEMORY_CAPABILITY: &str = "memory";
-
-/// The capability a caller names to receive the compaction event kind.
-pub const COMPACTION_CAPABILITY: &str = "compaction";
-
-/// The capability a caller names to receive the plan event kind.
-pub const PLAN_CAPABILITY: &str = "plan";
-
-/// The capability a caller names to receive a package install's report.
-pub const PACKAGE_REPORT_CAPABILITY: &str = "package_report";
-
-/// The capability a caller names to read a Model's thinking mapping in
-/// Provider event payloads and the `off` thinking level.
+/// The capability a caller names to receive update frames when live channel
+/// observations change the Content it reads.
 ///
-/// A caller that does not name it receives the shape written before those
-/// existed: a Provider event carries no mapping on its Model entries, and a
-/// Bot set to `off` arrives as the level clear an older vocabulary knows.
-pub const THINKING_CAPABILITY: &str = "thinking";
-
-/// The capability a caller names to read the Model metadata added with the
-/// catalog-first configuration: a Model's source, sparse overrides, display
-/// name, lifecycle status, and release date.
-///
-/// A caller that does not name it receives the Provider event shape written
-/// before those fields existed. The recorded event keeps them either way.
-pub const MODEL_METADATA_CAPABILITY: &str = "model_metadata";
-
-/// The capability a caller names to read the fallback and per-field provenance
-/// added after the first Model metadata shape.
-pub const MODEL_METADATA_FIELDS_CAPABILITY: &str = "model_metadata_fields";
-
-/// The capability a caller names to read Model pricing and Personal Provider
-/// ownership fields in Provider event payloads.
-pub const MODEL_PRICING_CAPABILITY: &str = "model_pricing";
-
-/// The capability a caller names to read a Provider's name and enabled state,
-/// and a Model's enabled override.
-///
-/// A caller that does not name it receives the Provider event shape written
-/// before those fields existed: `neha.provider.updated` is not delivered and
-/// the `enabled` key is removed from Model overrides for that reader alone.
-pub const PROVIDER_MANAGEMENT_CAPABILITY: &str = "provider_management";
-
-/// The capability a caller names to read the picture a Bot was created with.
-///
-/// A caller that does not name it receives the create shape written before the
-/// field existed: the event's `picture` key is removed for that reader alone.
-/// The recorded event keeps it either way.
-pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
-
-/// The capability a caller names to read a Bot's changed picture in an update
-/// event. A caller that does not name it receives the update shape written
-/// before the field existed: the event's `picture` key is removed for that
-/// reader alone. The recorded event keeps it either way.
-pub const BOT_PICTURE_UPDATE_CAPABILITY: &str = "bot_picture_update";
-
-/// The capability a caller names to decode the `gummy` variant of [`BotPicture`].
-///
-/// A caller that does not name it receives a compatible `dice` picture on wire
-/// responses and Bot events instead of the closed `gummy` variant. The record
-/// keeps the true gummy material either way.
-pub const BOT_PICTURE_GUMMY_CAPABILITY: &str = "bot_picture_gummy";
-
-pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
-/// The capability a caller names to read a Bot's Space management flag in
-/// Bot event payloads.
-pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
-/// The capability a caller names to read a Bot's instructions in Bot event
-/// payloads.
-///
-/// A caller that does not name it receives the shape written before the field
-/// existed: the event's `instructions` and `clear_instructions` keys are
-/// removed for that reader alone. The recorded event keeps them either way.
-pub const BOT_INSTRUCTIONS_CAPABILITY: &str = "bot_instructions";
-/// The capability a caller names to read the folder a Bot locked inside its
-/// Computer's Workspace in Bot event payloads.
-///
-/// A caller that does not name it receives the create shape written before
-/// names were locked: the event's `workspace_dir` key is removed for that
-/// reader alone. The recorded event keeps it either way.
-pub const BOT_WORKSPACE_DIR_CAPABILITY: &str = "bot_workspace_dir";
-/// The capability a caller names to read a Local Computer's working directory
-/// in Computer update events.
-///
-/// A caller that does not name it receives the shape written before a Local
-/// Computer could change its root: `workspace` is removed from a version 2 or
-/// newer `ComputerUpdated` for that reader alone, while a version 1 SSH
-/// default directory keeps the shape older readers already knew. The recorded
-/// event keeps the field either way.
-pub const COMPUTER_WORKSPACE_CAPABILITY: &str = "computer_workspace";
-/// The capability a caller names to read whether a Run's working directory
-/// came from configuration in `RunContext` event payloads.
-///
-/// A caller that does not name it receives the version 1 shape it published:
-/// the `configured` key is removed and the event version is returned to 1 for
-/// that reader alone. The recorded event keeps both either way.
-pub const RUN_WORKING_DIR_CAPABILITY: &str = "run_working_dir";
-/// The capability a caller names to receive the Vault event kinds.
-pub const VAULT_CAPABILITY: &str = "vault";
-
-/// The capability a caller names to receive the Vault update event kind.
-///
-/// A capability admits only the kinds it was published with, so the update kind
-/// has its own: a client written before an entry could be edited keeps reading
-/// the six `vault` kinds and skips an update it does not know.
-pub const VAULT_UPDATE_CAPABILITY: &str = "vault_update";
-
-/// The capability a caller names to read a schema-shaped Vault entry.
-///
-/// A caller that does not name it receives the shape written before schemas
-/// existed: the schema fields are removed from a request, a save, and an edit,
-/// and the grant event is not delivered at all. The recorded event keeps them.
-pub const VAULT_STRUCTURED_CAPABILITY: &str = "vault_structured";
-
-/// The capability a caller names to read one-off secure-form metadata
-/// (`ephemeral_only` on `VaultRequested`) and `one_time_code` schema fields.
-///
-/// A caller that does not name it has `ephemeral_only` removed and any
-/// `one_time_code` field format degraded to a plain single-line secret string
-/// on events and command listings so older strict decoders keep working during
-/// a rolling upgrade. The recorded event keeps them.
-pub const VAULT_SECURE_FORMS_CAPABILITY: &str = "vault_secure_forms";
-
-/// The capability a caller names to receive the screen control event kinds:
-/// who holds a screen, why a run stands aside for it, and when it works again.
-pub const SCREEN_CAPABILITY: &str = "screen";
-
-/// A client that reloads Computer views when live channel observations change.
+/// The connection names it once in `hello`; a short-lived command socket that
+/// does not name it never receives unsolicited change frames it cannot
+/// decode.
 pub const COMPUTER_CHANGES_CAPABILITY: &str = "computer_changes";
 
-/// The capability a caller names to receive the Page event kinds.
-pub const PAGE_CAPABILITY: &str = "page";
-
-/// The capability a caller names to receive Question event kinds.
-pub const QUESTION_CAPABILITY: &str = "question";
-
-/// The capability a caller names to receive Approval and credential expiry.
-pub const EXPIRY_CAPABILITY: &str = "expiry";
-
-/// The capability a caller names to change its notification mutes.
-pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
-
-/// The capability a caller names to receive the in-flight-mode preference
-/// event.
-pub const IN_FLIGHT_MODE_CAPABILITY: &str = "in_flight_mode";
-
-/// The capability a caller names to receive the approval-mode preference
-/// event.
-pub const APPROVAL_MODE_CAPABILITY: &str = "approval_mode";
-
-/// The capability a caller names to receive approval-exception events.
-pub const APPROVAL_EXCEPTIONS_CAPABILITY: &str = "approval_exceptions";
-
-/// The capability a caller names to receive the Primary Bot event.
-pub const PRIMARY_BOT_CAPABILITY: &str = "primary_bot";
-
-/// The capability a caller names to report its active desktop lease.
-pub const PRESENCE_CAPABILITY: &str = "presence";
-
-/// The capability a caller names to read Standing Work events.
-pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
-
-/// The capability a caller names to read a Standing Work's `workdays`
-/// schedule and change its trigger.
+/// The capability a caller names to receive the background-process projection
+/// and {@link ServerFrame::BackgroundProcessesChanged}.
 ///
-/// A caller that does not name it reads the shape written before workday
-/// schedules existed: a `workdays` trigger arrives as the same local `daily`
-/// time and the event version falls back to 1, while a `StandingWorkUpdate`
-/// carrying `trigger` is refused so an older client never replaces a workday
-/// schedule with a weekday one. The recorded event keeps the workdays trigger
-/// at version 2 either way.
-pub const STANDING_WORK_WORKDAYS_CAPABILITY: &str = "standing_work_workdays";
-
-/// The capability a caller names to read a Run a background process woke.
-///
-/// Such a Run's origin is `process_event`. A caller that does not name the
-/// capability reads it as `subagent_delivery`: that value is an ordinary
-/// unattended Run in the older vocabulary, so an older client lists it and
-/// renders its steps without failing on a value it does not know. A client
-/// that names it reads the real origin.
-pub const PROCESS_EVENTS_CAPABILITY: &str = "process_events";
-
-/// The capability a caller names to read the background-process projection and
-/// receive {@link ServerFrame::BackgroundProcessesChanged}.
-///
-/// The commands are additive and fail with a clear error on an older Space; the
-/// change frame is only sent to a caller that names this capability, so an older
-/// client never decodes a frame kind it does not know.
+/// The change frame is only sent to a caller that names this capability, so a
+/// client that never reads the projection never decodes an unsolicited frame
+/// kind.
 pub const BACKGROUND_PROCESSES_CAPABILITY: &str = "background_processes";
-
-/// The capability a caller names to receive preconfigured MCP OAuth clients.
-///
-/// The kinds are Presentation events: an older reader that never names the
-/// capability reads on without them, and its record replay never stops on a
-/// kind it cannot decode.
-pub const MCP_OAUTH_CLIENT_CAPABILITY: &str = "mcp_oauth_client";
-
-/// The capability a caller names to receive a package's lazy-auth declaration.
-///
-/// The kind is a Presentation event, but an older client's closed `EventKind`
-/// cannot decode it, so only a caller that names this capability receives it.
-pub const MCP_SERVER_AUTH_REQUIRED_CAPABILITY: &str = "mcp_server_auth_required";
 
 /// The capability the Space advertises for subscriptions that start at the
 /// current end of the record.
 pub const SUBSCRIBE_TAIL_CAPABILITY: &str = "subscribe_tail";
 
-/// The capability a caller names to receive an expired-cursor error and
-/// resubscribe from the current end of the record.
-pub const CURSOR_EXPIRY_CAPABILITY: &str = "cursor_expiry";
-
-/// The capability a caller names to read entity discovery descriptions.
-///
-/// The field was added to the Bot, Board, and Group events after the base
-/// vocabulary, and `GroupUpdated` is a kind a client without this capability
-/// cannot decode: only a caller that names it receives either.
-pub const ENTITY_DESCRIPTION_CAPABILITY: &str = "entity_description";
-
-/// The capability a caller names to receive paginated `MessagePage` answers
-/// from `chat_read` and `conversation_read`.
-///
-/// A caller that does not declare this capability receives the legacy bare
-/// `MessageView` array capped to the newest [`MAX_MESSAGE_PAGE_LIMIT`] entries.
-pub const MESSAGE_PAGINATION_CAPABILITY: &str = "message_pagination_v1";
-
-/// The capability a caller names to send several Files in one Message.
-///
-/// A Space advertises it in its hello answer; a client that sees it may send
-/// `MessageSend.files` with more than one File. Without it, a multi-File send
-/// is refused instead of being silently narrowed to its first File.
+/// The capability a Space advertises when one Message may carry several Files.
 pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
+
+/// The capability a Space advertises when an approval answer may carry edited
+/// outgoing draft values.
+pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
+
+/// The capability a Space advertises when a Standing Work trigger may name a
+/// workday schedule.
+pub const STANDING_WORK_WORKDAYS_CAPABILITY: &str = "standing_work_workdays";
 
 /// The capability a Space advertises when it serves voice dictation
 /// (`GET /api/voice/config`, `POST /api/voice/transcribe`).
 ///
 /// It is additive: a client that sees it offers the microphone and asks the
-/// Space which speech-to-text Models are connected; an older Space never
-/// advertises it, so the microphone stays hidden.
+/// Space which speech-to-text Models are connected.
 pub const VOICE_INPUT_CAPABILITY: &str = "voice_input";
 
 /// The capability a Space advertises when it serves on-demand read-aloud
 /// (`POST /api/voice/speech`).
 ///
 /// It is additive: a client that sees it offers the read-aloud action and
-/// reads the speech-synthesis Models from `GET /api/voice/config`; an older
-/// Space never advertises it, so the action stays hidden. A client that does
-/// not name it reads the `speech` usage call kind as the Auto review kind its
-/// closed vocabulary knows.
+/// reads the speech-synthesis Models from `GET /api/voice/config`.
 pub const VOICE_SPEECH_CAPABILITY: &str = "voice_speech";
 
 /// The capability a Space advertises when it serves a realtime voice
@@ -335,29 +105,17 @@ pub const VOICE_SPEECH_CAPABILITY: &str = "voice_speech";
 /// and dictation keeps working as before.
 pub const VOICE_SESSION_CAPABILITY: &str = "voice_session";
 
-/// The capability a caller names to read an approval's editable outgoing
-/// draft and send edited values back.
-///
-/// A caller that does not name it reads the approval shape before the field
-/// existed: `outgoing_draft` is removed and the event version falls back to 1.
-pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
-
 /// The capability a Space advertises in its hello answer to show that it
 /// supports the authenticated `feature_flags` read command.
-///
-/// Clients gate calling `feature_flags` on seeing this capability so an older
-/// N-1 Space never receives an unknown command frame.
 pub const FEATURE_FLAGS_CAPABILITY: &str = "feature_flags";
 
-/// The capability a caller names to receive `neha.labs.set` Presentation
-/// events and that the Space advertises when `CommandCall::LabsSet` is available.
+/// The capability a Space advertises when `CommandCall::LabsSet` is available.
 pub const LABS_CAPABILITY: &str = "labs";
 
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 
-/// Maximum page size for `chat_read` and `conversation_read`, and the tail cap
-/// enforced for legacy clients without [`MESSAGE_PAGINATION_CAPABILITY`].
+/// Maximum page size for `chat_read` and `conversation_read`.
 pub const MAX_MESSAGE_PAGE_LIMIT: usize = 200;
 
 /// Default and maximum number of Files returned by one `file_list` call.
@@ -380,73 +138,6 @@ pub const MAX_SUBAGENT_LIST_LIMIT: usize = 200;
 
 /// Maximum number of Pages or Files returned by one Library listing.
 pub const MAX_LIBRARY_ITEMS: usize = 200;
-
-/// Returns the capability a caller must name to read one event kind the
-/// protocol version does not already carry.
-///
-/// A kind this function does not name is one every caller of the current
-/// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, screen, page, Question, expiry, Standing Work, and Group-update
-/// kinds are the later kinds a capability admits.
-#[must_use]
-pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
-    match kind {
-        crate::record::EventKind::MemoryAdded
-        | crate::record::EventKind::MemoryRemoved
-        | crate::record::EventKind::MemoryAnswered => Some(MEMORY_CAPABILITY),
-        crate::record::EventKind::ChatCompacted => Some(COMPACTION_CAPABILITY),
-        crate::record::EventKind::RunPlanned => Some(PLAN_CAPABILITY),
-        crate::record::EventKind::PluginReported => Some(PACKAGE_REPORT_CAPABILITY),
-        crate::record::EventKind::VaultRequested
-        | crate::record::EventKind::VaultSaved
-        | crate::record::EventKind::VaultAnswered
-        | crate::record::EventKind::VaultDeclined
-        | crate::record::EventKind::VaultRemoved
-        | crate::record::EventKind::VaultUsed => Some(VAULT_CAPABILITY),
-        crate::record::EventKind::VaultUpdated => Some(VAULT_UPDATE_CAPABILITY),
-        crate::record::EventKind::VaultRequestGranted => Some(VAULT_STRUCTURED_CAPABILITY),
-        crate::record::EventKind::ScreenControl
-        | crate::record::EventKind::RunWaiting
-        | crate::record::EventKind::RunResumed => Some(SCREEN_CAPABILITY),
-        crate::record::EventKind::PageCreated
-        | crate::record::EventKind::PageSaved
-        | crate::record::EventKind::PageRenamed
-        | crate::record::EventKind::PageAccessChanged
-        | crate::record::EventKind::PageDeleted
-        | crate::record::EventKind::PagePublicLinkEnabled
-        | crate::record::EventKind::PagePublicLinkRevoked => Some(PAGE_CAPABILITY),
-        crate::record::EventKind::QuestionRequested
-        | crate::record::EventKind::QuestionDecided
-        | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
-        crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
-        crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
-        crate::record::EventKind::UserApprovalMode => Some(APPROVAL_MODE_CAPABILITY),
-        crate::record::EventKind::ApprovalExceptionAdded
-        | crate::record::EventKind::ApprovalExceptionRemoved
-        | crate::record::EventKind::ApprovalExceptionToggled => {
-            Some(APPROVAL_EXCEPTIONS_CAPABILITY)
-        }
-        crate::record::EventKind::LabsFlagSet => Some(LABS_CAPABILITY),
-        crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
-        crate::record::EventKind::ProviderUpdated => Some(PROVIDER_MANAGEMENT_CAPABILITY),
-        crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
-            Some(EXPIRY_CAPABILITY)
-        }
-        crate::record::EventKind::McpOAuthClientSet
-        | crate::record::EventKind::McpOAuthClientCleared => Some(MCP_OAUTH_CLIENT_CAPABILITY),
-        crate::record::EventKind::McpServerAuthRequired => {
-            Some(MCP_SERVER_AUTH_REQUIRED_CAPABILITY)
-        }
-        crate::record::EventKind::StandingWorkAdded
-        | crate::record::EventKind::StandingWorkUpdated
-        | crate::record::EventKind::StandingWorkRemoved
-        | crate::record::EventKind::StandingWorkFired
-        | crate::record::EventKind::StandingWorkFingerprint
-        | crate::record::EventKind::StandingWorkAutoPaused => Some(STANDING_WORK_CAPABILITY),
-        crate::record::EventKind::GroupUpdated => Some(ENTITY_DESCRIPTION_CAPABILITY),
-        _ => None,
-    }
-}
 
 /// A frame a client sends.
 ///
@@ -587,14 +278,6 @@ pub enum CommandCall {
         /// the Space's default resolution.
         model: Option<Id>,
     },
-    /// Confirms the caller's built-in Primary Bot.
-    ///
-    /// Kept for older clients: naming the current Primary Bot answers
-    /// idempotently, while any other Bot or a clear is refused.
-    UserPrimaryBotSet {
-        /// The Bot the caller names, which must be the current Primary Bot.
-        bot: Option<Id>,
-    },
     /// Reports this desktop session's active conversation lease.
     PresenceReport {
         /// Whether the client is visible and focused.
@@ -641,8 +324,6 @@ pub enum CommandCall {
         /// The Provider to refresh.
         provider: Id,
     },
-    /// Replaces a Provider's API key.
-    ProviderUpdate(ProviderUpdate),
     /// Changes a Provider's own fields.
     ProviderEdit(ProviderEdit),
     /// Removes a Provider and the Models it offers.
@@ -674,20 +355,6 @@ pub enum CommandCall {
     ModelDefault {
         /// The Model the Space uses by default from now on.
         model: Id,
-    },
-    /// Replaces the values a manual Model sends for its thinking levels.
-    ///
-    /// Only an Admin changes one, and only for a Model of a manual Provider: a
-    /// catalog vendor's Models keep the values their catalog entry derives.
-    ModelThinkingSet {
-        /// The Model to change.
-        model: Id,
-        /// One entry per accepted level, or absent to reset the Model.
-        ///
-        /// A reset restores the defaults of the Model's protocol for a Model
-        /// that has a mapping, and leaves a Model that has none untouched.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        levels: Option<Vec<ThinkingLevelInput>>,
     },
     /// States fields of one Model, leaving every other field inherited.
     ModelSet(ModelSet),
@@ -1624,11 +1291,6 @@ pub enum CommandCall {
         /// The server.
         server: Id,
     },
-    /// Installs an Agent Plugins package from an allowed source.
-    PluginInstall {
-        /// The source: a repository URL pinned to a commit, or a directory.
-        source: String,
-    },
     /// Installs a package whose bytes were already read and shown.
     ///
     /// The digest is a precondition: a directory source can change between the
@@ -2322,16 +1984,6 @@ pub struct StandingWorkCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub time_zone: Option<String>,
-}
-
-/// The parameters of `provider_update`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct ProviderUpdate {
-    /// The Provider whose key is replaced.
-    pub provider: Id,
-    /// The API key, which the Space stores encrypted.
-    pub api_key: String,
 }
 
 /// The parameters of `provider_edit`.
@@ -3509,13 +3161,6 @@ pub struct BotUpdate {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<BotResponseMode>,
-    /// The retired per-Bot management flag.
-    ///
-    /// Space management belongs to the User's Primary Bot now; the Space
-    /// refuses an update that names this field. It stays on the wire so an old
-    /// client's request still deserializes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manage_bots: Option<bool>,
     /// Its new instructions; absent leaves them unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -5352,12 +4997,12 @@ mod protocol_version_tests {
     use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
 
     #[test]
-    fn this_build_speaks_protocol_forty_two_and_still_serves_thirty_three() {
-        // Bumping the window is a deliberate release step: pin both ends so a
-        // new command or closed-enum value cannot ship without the handshake
-        // gate that protects older Spaces and older clients.
+    fn this_build_speaks_only_the_current_protocol() {
+        // The pre-release window is closed: pin both ends so a new command or
+        // closed-enum value cannot ship without moving the protocol version
+        // and the client's handshake.
         assert_eq!(PROTOCOL_VERSION, 44);
-        assert_eq!(MIN_PROTOCOL_VERSION, 33);
+        assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
     }
 
     #[test]
@@ -5370,8 +5015,7 @@ mod protocol_version_tests {
         assert!(!protocol_version_supported(26, 27, 28));
         assert!(!protocol_version_supported(29, 27, 28));
 
-        // This build ships a closed window: version 30 added the closed
-        // `SshAction` approval reason, so 29 must not be accepted.
+        // This build ships a closed window: only its own version is accepted.
         assert!(protocol_version_supported(
             MIN_PROTOCOL_VERSION,
             MIN_PROTOCOL_VERSION,
