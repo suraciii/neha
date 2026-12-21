@@ -1764,8 +1764,8 @@ pub(super) struct WindowsSpawnSpec {
     pub(super) env_clear: bool,
     pub(super) env_remove: Vec<OsString>,
     pub(super) env: Vec<(OsString, OsString)>,
-    pub(super) _secret_files: SecretFiles,
-    pub(super) _temporary_files: Vec<TemporaryScript>,
+    _secret_files: SecretFiles,
+    _temporary_files: Vec<TemporaryScript>,
 }
 
 /// One spawned managed session: its child, streams, and the guards its command

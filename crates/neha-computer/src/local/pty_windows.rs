@@ -49,8 +49,8 @@ use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::shell::{WindowsSpawnSpec, build_windows_command_line, build_windows_environment_block};
@@ -290,6 +290,11 @@ pub(super) fn spawn(
 
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    // Set `STARTF_USESTDHANDLES` with null standard handles so Windows does not
+    // copy the parent's redirected stdout/stderr/stdin pipes (e.g. under
+    // Electron or `cargo nextest`) into the child PEB, which would bypass the
+    // attached ConPTY.
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.lpAttributeList = attr_list.as_ptr();
 
     let app_wide = to_wide_nul(OsStr::new(&spec.program));
