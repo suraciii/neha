@@ -746,7 +746,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         }
     }
 

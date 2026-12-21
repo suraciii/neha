@@ -2152,7 +2152,6 @@ pub(crate) async fn bot_page_save(
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         drafts.push(
             MessageDraft::bot_card(

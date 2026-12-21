@@ -1747,7 +1747,6 @@ async fn serve_create_invite(
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     card.validate()
         .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -1808,7 +1807,6 @@ pub(crate) async fn present_action(
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     card.validate()
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;

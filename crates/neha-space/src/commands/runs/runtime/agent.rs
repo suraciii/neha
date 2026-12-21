@@ -697,7 +697,6 @@ impl RedactingRuntime<'_> {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         if let Err(error) = card.validate() {
             return ActionResult::failed(error.to_string());

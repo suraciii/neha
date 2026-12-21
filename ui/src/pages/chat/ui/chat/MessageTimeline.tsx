@@ -1579,7 +1579,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 onOpen={props.onOpenPage}
                               />
                             </Match>
-                            <Match when={card().kind === "task"}>{null}</Match>
                             <Match when={card().kind === INVITATION_CARD_KIND}>
                               <InvitationCard
                                 card={card()}

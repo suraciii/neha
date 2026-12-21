@@ -46,7 +46,6 @@ function isBareCard(card: Card): boolean {
     card.csp == null &&
     card.server == null &&
     card.question == null &&
-    card.task == null &&
     (card.permissions == null || card.permissions.length === 0)
   );
 }

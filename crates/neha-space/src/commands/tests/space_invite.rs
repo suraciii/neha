@@ -462,7 +462,6 @@ fn invitation_card_fields_never_accept_a_token_or_url() {
         server: None,
         permissions: None,
         question: None,
-        task: None,
     };
     assert!(card.validate().is_ok());
     let mut with_url = value.clone();

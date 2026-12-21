@@ -695,7 +695,6 @@ pub fn scrubbed_app_card(
         server: Some(server),
         permissions: (!permissions.is_empty()).then(|| permissions.to_vec()),
         question: None,
-        task: None,
     }
 }
 
