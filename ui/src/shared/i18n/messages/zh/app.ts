@@ -1099,6 +1099,7 @@ const app: Record<AppKey, string> = {
   "chat.question.skipped": "已跳过",
   "chat.question.waiting": "等 {name} 回答",
   "chat.question.writeAnswer": "自己回答",
+  "chat.queue.busyElsewhere": "正在其他会话忙，排队中",
   "chat.queue.queued": "排队中",
   "chat.queue.waiting.many": "前面还有 {count} 个请求，排队中",
   "chat.queue.waiting.one": "前面还有 1 个请求，排队中",

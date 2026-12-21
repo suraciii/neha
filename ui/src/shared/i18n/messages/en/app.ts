@@ -1144,6 +1144,7 @@ const app = {
   "chat.question.skipped": "Skipped",
   "chat.question.waiting": "Waiting for {name} to answer",
   "chat.question.writeAnswer": "Write answer",
+  "chat.queue.busyElsewhere": "Busy in other conversations; waiting for a slot",
   "chat.queue.queued": "Waiting in the queue",
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",

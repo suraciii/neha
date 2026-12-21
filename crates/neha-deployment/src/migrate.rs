@@ -2818,9 +2818,7 @@ mod tests {
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "DROP TABLE IF EXISTS channel_delivered_cards".to_owned(),
-            "DROP TABLE IF EXISTS channel_missed_notices".to_owned(),
-            "DROP TABLE IF EXISTS user_locales".to_owned(),
+            "DROP INDEX IF EXISTS runs_active_bot_chat".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -4067,7 +4065,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v60_source_copies_directly_into_v61_and_resumes_on_expanded_60_target() {
+    async fn certified_v61_source_copies_directly_into_v62_and_resumes_on_expanded_61_target() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4075,31 +4073,27 @@ mod tests {
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
 
-        // Rewind the certified SQLite source cleanly to schema 60 (without the
-        // additive schema 61 channel auxiliary and user_locales tables) while
-        // keeping its trust markers certified so migration copies rows directly
-        // without rebuilding projections (exercising the optional schema 61
-        // source tables and SHA-256 checksum parity under `plan.target`).
+        // Rewind the certified SQLite source cleanly to schema 61 (without the
+        // additive schema 62 `runs_active_bot_chat` index) while keeping its
+        // trust markers certified so migration copies rows directly without
+        // rebuilding projections.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        for table in neha_record_sql::schema::V61_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
-                .execute(&mut source)
-                .await
-                .unwrap();
-        }
-        sqlx::query("PRAGMA user_version = 60")
+        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '60' WHERE key = 'min_reader_version'")
+        sqlx::query("PRAGMA user_version = 61")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '61' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 61/61 target
-        //    (verifying owner-routed delete works without `neha.migration_resume`).
+        // 1. Direct copy + atomic `--resume` on a contracted 62/62 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4113,23 +4107,13 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v60 messages must copy into v61 messages");
+        assert!(msg_count > 0, "v61 messages must copy into v62 messages");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v60 runs must copy into v61 runs");
-        let locale_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM user_locales WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(
-            locale_count, 0,
-            "a schema 60 source has no user_locales rows to copy"
-        );
+        assert!(run_count > 0, "v61 runs must copy into v62 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4141,12 +4125,12 @@ mod tests {
                 .unwrap();
         assert_eq!(resumed_contracted_runs, run_count);
 
-        // 2. Direct copy + `--resume` onto an expanded 60/60 PostgreSQL target
-        //    (schema 61 objects present while the physical version and reader
-        //    gate stay at 60).
+        // 2. Direct copy + `--resume` onto an expanded 61/61 PostgreSQL target
+        //    (schema 62 objects present while the physical version and reader
+        //    gate stay at 61).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 60, min_reader_version = 60")
+        sqlx::query("UPDATE neha_schema SET version = 61, min_reader_version = 61")
             .execute(&mut *admin_conn)
             .await
             .unwrap();

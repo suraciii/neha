@@ -323,7 +323,7 @@ pub async fn finish_recovered_final(
         return Ok(Finished::Cancelled);
     };
     if current.status != RunStatus::Running {
-        runs.clear_active_run(run.bot, run.id, run.subagent);
+        runs.clear_active_run(run.bot, run.chat, run.id, run.subagent);
         return Ok(Finished::Cancelled);
     }
     if succeeded {
@@ -402,7 +402,7 @@ pub async fn finish_recovered_final(
         .append(request)
         .await
         .map_err(BotError::from_store_error)?;
-    runs.clear_active_run(run.bot, run.id, run.subagent);
+    runs.clear_active_run(run.bot, run.chat, run.id, run.subagent);
     Ok(Finished::Completed(Vec::new()))
 }
 
@@ -482,19 +482,39 @@ pub async fn finish_completion(
             error,
         } => (text, usage, succeeded, error_code, error),
         RunOutcome::Waiting { .. } => {
-            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            runs.clear_active_run(
+                pending.bot.id,
+                pending.chat.id(),
+                pending.run,
+                pending.subagent,
+            );
             return Ok(Finished::Waiting);
         }
         RunOutcome::StandingAside { .. } => {
-            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            runs.clear_active_run(
+                pending.bot.id,
+                pending.chat.id(),
+                pending.run,
+                pending.subagent,
+            );
             return Ok(Finished::Waiting);
         }
         RunOutcome::Cancelled => {
-            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            runs.clear_active_run(
+                pending.bot.id,
+                pending.chat.id(),
+                pending.run,
+                pending.subagent,
+            );
             return Ok(Finished::Cancelled);
         }
         RunOutcome::Draining => {
-            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            runs.clear_active_run(
+                pending.bot.id,
+                pending.chat.id(),
+                pending.run,
+                pending.subagent,
+            );
             return Ok(Finished::Draining);
         }
     };
@@ -502,7 +522,12 @@ pub async fn finish_completion(
     // first leaves this run nothing to write.
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
-        runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+        runs.clear_active_run(
+            pending.bot.id,
+            pending.chat.id(),
+            pending.run,
+            pending.subagent,
+        );
         return Ok(Finished::Cancelled);
     }
     // The same guard as recovery: a successful answer may end the Run only
@@ -556,7 +581,12 @@ pub async fn finish_completion(
         maybe_settle_legacy_command(pending.settles_command, pending.command, result),
     )
     .await?;
-    runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+    runs.clear_active_run(
+        pending.bot.id,
+        pending.chat.id(),
+        pending.run,
+        pending.subagent,
+    );
 
     Ok(Finished::Completed(completion.events))
 }
@@ -1866,7 +1896,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // already recorded this Run's end and every unfinished Action;
                 // drop the loop as it stands instead of waiting for a timeout.
                 _ = cancel.cancelled() => {
-                    runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                    runs.clear_active_run(pending.bot.id, pending.chat.id(), pending.run, pending.subagent);
                     return Ok(Finished::Cancelled);
                 }
             }
@@ -1875,20 +1905,35 @@ pub async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Waiting);
             }
             // The stop command already recorded the end; the loop wrote
             // nothing after it.
             Ok(RunOutcome::Cancelled) => {
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Cancelled);
             }
             // The Pod is draining: the Model attempt or Action that already
             // ran stays in the record, nothing else starts, and the Run keeps
             // Running for its new owner instead of failing here.
             Ok(RunOutcome::Draining) => {
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Draining);
             }
             Ok(RunOutcome::StandingAside { reason, skipped }) => {
@@ -1901,7 +1946,12 @@ pub async fn execute_run<R: RunActionRuntime>(
                 if !recorder.recorded_takeover_wait {
                     record_standing_aside(store, state, &pending, &reason, &skipped).await?;
                 }
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Waiting);
             }
             Ok(RunOutcome::Reply {
@@ -1920,14 +1970,24 @@ pub async fn execute_run<R: RunActionRuntime>(
             // An append the stop overtook reports the same thing as the
             // check.
             Err(LoopError::Cancelled) => {
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Cancelled);
             }
             // An approval path (Auto review or a first-use claim) saw the Pod
             // draining before the Action started: nothing was recorded, and
             // the Run stays resumable for its new owner.
             Err(LoopError::Draining) => {
-                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                runs.clear_active_run(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    pending.run,
+                    pending.subagent,
+                );
                 return Ok(Finished::Draining);
             }
             Err(error) => RunOutcome::Reply {

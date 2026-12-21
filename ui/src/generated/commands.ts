@@ -3647,9 +3647,14 @@ plan: Array<PlanEntry>,
  */
 waiting?: RunWaitView | null,
 /**
- * The Run's place in its Bot's queue; only a queued Run has one.
+ * The Run's place in its Conversation's queue; only a queued Run has one.
  */
 position?: number,
+/**
+ * Whether this Run is queued at place 1 because the Bot already executes
+ * `max_concurrent_runs_per_bot` Runs in other Conversations.
+ */
+busy_elsewhere?: boolean,
 /**
  * Whether the answer was bounded.
  */

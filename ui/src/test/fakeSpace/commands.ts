@@ -1160,6 +1160,7 @@ export class FakeCommands {
           cwd: null,
           once_grant: null,
           position: known.position,
+          ...(known.busy_elsewhere ? { busy_elsewhere: true } : {}),
           approval: known.status === "waiting" ? (known.approval ?? null) : null,
           reply: null,
           error: known.error ?? null,

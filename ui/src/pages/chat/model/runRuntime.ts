@@ -266,7 +266,13 @@ export function createRunRuntime(deps: RunDeps) {
     return deps.attachRunState ? deps.attachRunState(base) : base;
   }
 
-  function followRun(run: string, step: RunStep, position?: number, at?: string | null) {
+  function followRun(
+    run: string,
+    step: RunStep,
+    position?: number,
+    at?: string | null,
+    busyElsewhere?: boolean,
+  ) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run)) return;
     if (at) deps.noteStartedAt?.(run, at);
@@ -279,7 +285,10 @@ export function createRunRuntime(deps: RunDeps) {
     expectRun(run);
     followed = { run, step };
     deps.setChatState((draft) => {
-      draft.queue = step === "queued" ? { status: "queued", position } : null;
+      draft.queue =
+        step === "queued"
+          ? { status: "queued", position, ...(busyElsewhere ? { busyElsewhere: true } : {}) }
+          : null;
     });
     // The Chat works on this Run now, whatever else it holds.
     const chat = deps.activeConversation();
@@ -299,25 +308,35 @@ export function createRunRuntime(deps: RunDeps) {
     }
   }
 
-  function advanceRun(run: string, step: RunStep, position?: number, at?: string | null) {
+  function advanceRun(
+    run: string,
+    step: RunStep,
+    position?: number,
+    at?: string | null,
+    busyElsewhere?: boolean,
+  ) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run)) return;
     const current = followed;
     if (!current) {
-      followRun(run, step, position, at);
+      followRun(run, step, position, at, busyElsewhere);
       return;
     }
     if (current.run !== run || rank(current.step) > rank(step)) return;
     if (current.step === step) {
       if (at) deps.noteStartedAt?.(run, at);
       // The same wait, a better place.
-      if (step === "queued") deps.updateChat({ queue: { status: "queued", position } });
+      if (step === "queued") {
+        deps.updateChat({
+          queue: { status: "queued", position, ...(busyElsewhere ? { busyElsewhere: true } : {}) },
+        });
+      }
       return;
     }
     // A working Run that starts waiting closes its active segment here: the
     // clock banks it, and the wait itself never counts as thinking time.
     if (step === "waiting" && current.step === "running") deps.noteWaiting?.(run);
-    followRun(run, step, position, at);
+    followRun(run, step, position, at, busyElsewhere);
   }
 
   function attachState(activity: RunActivity): RunActivity {
@@ -471,7 +490,8 @@ export function createRunRuntime(deps: RunDeps) {
       return;
     }
     const adopted = deps.runUsage.adopt(view.id, view.usage_seq, view.usage);
-    if (view.status === "queued") advanceRun(view.id, "queued", view.position);
+    if (view.status === "queued")
+      advanceRun(view.id, "queued", view.position, undefined, view.busy_elsewhere === true);
     else if (view.status === "running") advanceRun(view.id, "running");
     else if (view.status === "waiting") advanceRun(view.id, "waiting");
     else

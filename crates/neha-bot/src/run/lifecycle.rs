@@ -147,11 +147,18 @@ fn run_deadline_at(
     neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
 }
 
+/// Outcome of trying to start a queued Run under the Bot's gate.
+pub enum StartRunOutcome<'a> {
+    /// The Run transitioned to `Running` and now holds its lane's active marker.
+    Started(ActiveRunGuard<'a>),
+    /// The Run was already stopped or moved out of `Queued` before starting.
+    NotQueued,
+    /// The Bot already executes `max_concurrent_runs_per_bot` Main-lane Runs;
+    /// keep this Run queued until another Main-lane Run frees a slot.
+    AtLimit,
+}
+
 /// Records that the Bot starts a queued run and streams the event.
-///
-/// Returns `None` when the Run was stopped before it could start. Otherwise
-/// the returned guard owns the lane's active-Run marker until the pump drops
-/// it after the Run leaves its execution place.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_run<'a>(
     store: &ProjectedStore,
@@ -161,7 +168,7 @@ pub async fn start_run<'a>(
     runs: &'a RunQueue,
     expiry: &Expiry,
     standing: &StandingControl,
-) -> Result<Option<ActiveRunGuard<'a>>, BotError> {
+) -> Result<StartRunOutcome<'a>, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
@@ -173,12 +180,23 @@ pub async fn start_run<'a>(
             .is_some_and(|run| run.status == RunStatus::Queued)
     };
     if !queued {
-        return Ok(None);
+        return Ok(StartRunOutcome::NotQueued);
     }
-    // The Run becomes the Bot's executing Run under the same gate that sees
-    // it start, so a send either queues behind the still-queued Run or steers
-    // this one, never both.
-    let active_run = runs.set_active_run_guarded(pending.bot.id, pending.run, pending.subagent);
+    if pending.subagent.is_none()
+        && runs.executing_main_count(pending.bot.id, Some(pending.run))
+            >= standing.limits.max_concurrent_runs_per_bot as usize
+    {
+        return Ok(StartRunOutcome::AtLimit);
+    }
+    // The Run becomes this Conversation lane's executing Run under the same
+    // gate that sees it start, so a send either queues behind the still-queued
+    // Run or steers this one, never both.
+    let active_run = runs.set_active_run_guarded(
+        pending.bot.id,
+        pending.chat.id(),
+        pending.run,
+        pending.subagent,
+    );
     let now = expiry.clock().now();
     // Only a directory the User named carries a RunContext; the send that
     // queued the Run records it. A new Run never pins configuration, so a
@@ -228,7 +246,7 @@ pub async fn start_run<'a>(
         // Returning drops the guard, which clears the marker this start set.
         Err(error) => return Err(error),
     };
-    Ok(Some(active_run))
+    Ok(StartRunOutcome::Started(active_run))
 }
 
 /// Rebuilds a queued or resumed Run with full Personal/Space/Deployment Model

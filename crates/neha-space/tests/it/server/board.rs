@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> Id {
+pub(super) async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> Id {
     let created = command(
         socket,
         Id::new(),
@@ -1975,26 +1975,47 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
     for busy in [Busy::ChatAnswers, Busy::ChatStopped, Busy::OtherBoard] {
         let (_dir, running, invite) = running().await;
         let (mut socket, _owner) = admin(&running, &invite).await;
-        let (base, provider, gates, recorded) =
-            gated_provider(vec![hold("elsewhere done"), text("board work done")]).await;
+        // Fill all 3 concurrent Main slots (default `max_concurrent_runs_per_bot = 3`)
+        // in other Conversations so the target Board's Task waits at the cap
+        // until one of those Runs finishes or is stopped.
+        let (base, provider, gates, recorded) = gated_provider(vec![
+            hold("slot 1 done"),
+            hold("slot 2 done"),
+            hold("slot 3 done"),
+            text("board work done"),
+        ])
+        .await;
         let (bot, chat, _) = tool_bot(&mut socket, base).await;
         let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
-        // The Bot's other Run lives in its Chat or on another Board; nothing
-        // that happens there touches `board`.
+        let other_a = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+        let other_b = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+        // Start slot 1 (the Run we will finish or stop) in Chat or a third Board.
         let elsewhere = match busy {
             Busy::ChatAnswers | Busy::ChatStopped => {
                 run_of(&submit(&mut socket, chat, "hello", None).await)
             }
             Busy::OtherBoard => {
-                let other = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
-                create_task_claimed(&mut socket, other, None, "first")
+                let other_c = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+                create_task_claimed(&mut socket, other_c, None, "slot 1")
                     .await
                     .2
             }
         };
         wait_status(&mut socket, elsewhere, "running").await;
         wait_for_requests(&recorded, 1).await;
-        let task = ready_task(&mut socket, board, "second").await;
+        // Fill slots 2 and 3 on two other Boards.
+        let slot2 = create_task_claimed(&mut socket, other_a, None, "slot 2")
+            .await
+            .2;
+        wait_status(&mut socket, slot2, "running").await;
+        wait_for_requests(&recorded, 2).await;
+        let slot3 = create_task_claimed(&mut socket, other_b, None, "slot 3")
+            .await
+            .2;
+        wait_status(&mut socket, slot3, "running").await;
+        wait_for_requests(&recorded, 3).await;
+
+        let task = ready_task(&mut socket, board, "fourth").await;
         match busy {
             Busy::ChatStopped => {
                 command(
@@ -2016,6 +2037,8 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
             [json!(bot)],
             "{busy:?}: the freed claimant takes the Task without another Board event"
         );
+        gates[1].open();
+        gates[2].open();
         provider.abort();
         socket.close(None).await.unwrap();
         running.shutdown().await;
@@ -2125,9 +2148,9 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     // Both Bots use the Space's Model, so one scripted Provider answers both.
-    let (base, provider, gates, _recorded) =
+    let (base, provider, gates, recorded) =
         gated_provider(vec![hold("busy"), text("rescued")]).await;
-    let (victim, victim_chat, _) = tool_bot(&mut socket, base).await;
+    let (victim, _victim_chat, _) = tool_bot(&mut socket, base).await;
     let (rescuer, _, _) = hosted_bot(&mut socket).await;
     let board = standalone_board(
         &mut socket,
@@ -2136,9 +2159,11 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
         vec![],
     )
     .await;
-    // A working Bot cannot start its assigned Task, so the Task waits on it.
-    let busy = run_of(&submit(&mut socket, victim_chat, "hold", None).await);
+    // A Bot already working a Task on this Board cannot claim a second Task on
+    // the same Board, so its second assigned Task waits on it.
+    let (_, _, busy) = create_task_claimed(&mut socket, board, Some(victim), "hold").await;
     wait_status(&mut socket, busy, "running").await;
+    wait_for_requests(&recorded, 1).await;
     let created = command(
         &mut socket,
         Id::new(),
@@ -2203,8 +2228,8 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider, gates, recorded) =
         gated_provider(vec![hold("victim"), hold("rescuer"), text("rescued")]).await;
-    let (victim, victim_chat, _) = tool_bot(&mut socket, base).await;
-    let (rescuer, rescuer_chat, _) = hosted_bot(&mut socket).await;
+    let (victim, _victim_chat, _) = tool_bot(&mut socket, base).await;
+    let (rescuer, _rescuer_chat, _) = hosted_bot(&mut socket).await;
     let board = standalone_board(
         &mut socket,
         vec![victim, rescuer],
@@ -2212,12 +2237,15 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
         vec![],
     )
     .await;
-    // Both Bots work, so the assigned Task has no idle Bot and stays ready.
+    // Both Bots already hold a Task on this Board, so a third assigned Task
+    // has no idle Bot on this Board and stays ready.
     // Wait for the victim to take gates[0] before starting the rescuer on gates[1].
-    let victim_run = run_of(&submit(&mut socket, victim_chat, "hold", None).await);
+    let (_, _, victim_run) =
+        create_task_claimed(&mut socket, board, Some(victim), "hold victim").await;
     wait_status(&mut socket, victim_run, "running").await;
     wait_for_requests(&recorded, 1).await;
-    let rescuer_run = run_of(&submit(&mut socket, rescuer_chat, "hold", None).await);
+    let (_, _, rescuer_run) =
+        create_task_claimed(&mut socket, board, Some(rescuer), "hold rescuer").await;
     wait_status(&mut socket, rescuer_run, "running").await;
     wait_for_requests(&recorded, 2).await;
     let created = command(
@@ -5409,6 +5437,111 @@ async fn a_child_of_an_ended_parent_asks_without_an_expiry() {
     );
 
     provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_completes_a_board_task_while_conversing_in_chat() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, recorded) =
+        gated_provider(vec![hold("chat reply"), text("board done")]).await;
+    let (bot, chat, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+
+    // Hold the Bot mid-turn in its 1:1 Chat.
+    let chat_run = run_of(&submit(&mut socket, chat, "chat question", None).await);
+    wait_status(&mut socket, chat_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // While the Chat Run is still held, the same Bot claims and completes a
+    // Ready Task on the standalone Board concurrently.
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "board work".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(claimers(&running, task).await, [json!(bot)]);
+    assert_eq!(
+        show_run(&mut socket, chat_run).await["status"],
+        "running",
+        "the Chat Run stayed in flight while the Board Task finished"
+    );
+
+    gates[0].open();
+    wait_status(&mut socket, chat_run, "succeeded").await;
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, recorded) = gated_provider(vec![
+        hold("bot_a chat"),
+        hold("task 1 on bot_b"),
+        text("task 2 on bot_a"),
+    ])
+    .await;
+    let (bot_a, bot_a_chat, _) = tool_bot(&mut socket, base).await;
+    let (bot_b, _, _) = hosted_bot(&mut socket).await;
+    let board = standalone_board(&mut socket, vec![bot_a, bot_b], vec![bot_a, bot_b], vec![]).await;
+
+    // Give bot_a 1 active Main lane in its 1:1 Chat; bot_b has 0 active lanes.
+    let chat_run = run_of(&submit(&mut socket, bot_a_chat, "busy chat", None).await);
+    wait_status(&mut socket, chat_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // Unassigned Task 1 prefers bot_b because 0 active Main lanes < 1.
+    let (task1, _, run1) = create_task_claimed(&mut socket, board, None, "first task").await;
+    wait_status(&mut socket, run1, "running").await;
+    wait_for_requests(&recorded, 2).await;
+    assert_eq!(
+        claimers(&running, task1).await,
+        [json!(bot_b)],
+        "the claimant with fewer active Main lanes wins the first Ready Task"
+    );
+
+    // While bot_b holds Task 1 on this Board, Task 2 goes to bot_a (still
+    // below its per-Bot concurrency cap and idle on this Board).
+    let created2 = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "second task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task2 = id_of(&created2["task"]);
+    wait_task_state(&mut socket, task2, "completed").await;
+    assert_eq!(
+        claimers(&running, task2).await,
+        [json!(bot_a)],
+        "the second Ready Task spreads to the other available claimant"
+    );
+
+    gates[1].open();
+    wait_task_state(&mut socket, task1, "completed").await;
+    gates[0].open();
+    wait_status(&mut socket, chat_run, "succeeded").await;
+
+    provider.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

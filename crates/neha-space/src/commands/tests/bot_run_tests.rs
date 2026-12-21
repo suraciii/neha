@@ -5936,7 +5936,7 @@ mod lifecycle {
         pending.cwd = Some("/home/ada/project".to_owned());
         pending.cwd_configured = true;
 
-        assert!(
+        assert!(matches!(
             start_run(
                 space.plane.store.as_ref(),
                 &space.plane.state,
@@ -5947,9 +5947,9 @@ mod lifecycle {
                 &space.plane.standing,
             )
             .await
-            .unwrap()
-            .is_some()
-        );
+            .unwrap(),
+            neha_bot::run::StartRunOutcome::Started(_)
+        ));
 
         let run_view = space.state.read().unwrap().runs[&run].clone();
         assert_eq!(run_view.status, RunStatus::Running);

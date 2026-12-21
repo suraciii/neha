@@ -1187,3 +1187,374 @@ async fn browser_act_requires_a_look_and_fills_vault_secrets_without_echoing_the
         result.output.text
     );
 }
+
+#[tokio::test]
+async fn hosted_screen_lease_is_mutually_exclusive_per_bot_and_releases_on_end() {
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _, ScreenCommand};
+
+    let (space, owner, computer, bot, chat, run_a) = protocol_space().await;
+    // Switch the fixture Computer to Hosted so each Bot owns an exclusive
+    // screen keyed by `(computer, bot)`.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .kind = "hosted".to_owned();
+
+    // Add a Group ("Design Review") for a second concurrent Run of the same
+    // Bot, plus a second Bot on the same Hosted Computer.
+    let group = Id::new();
+    let run_b = Id::new();
+    let other_bot = Id::new();
+    let other_chat = Id::new();
+    let other_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "hosted-screen-lease-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Design Review",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot},
+                        "added_by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": other_bot,
+                        "owner": owner,
+                        "name": "Cipher",
+                        "computer": computer,
+                        "chat": other_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": other_chat, "owner": owner, "bot": other_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_b,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_b,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(other_bot),
+                    json!({
+                        "run": other_run,
+                        "chat": other_chat,
+                        "bot": other_bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(other_bot),
+                    json!({
+                        "run": other_run,
+                        "chat": other_chat,
+                        "bot": other_bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let groups = GroupLocks::default();
+    let (inner_a, mut outgoing_a, link_a) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let (inner_b, mut outgoing_b, link_b) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let (inner_other, mut outgoing_other, link_other) =
+        remote_runtime(computer, other_bot, neha_computer::channel::CHANNEL_VERSION);
+    let runtime_a = runtime(
+        &space,
+        (owner, computer, bot, chat, run_a),
+        inner_a,
+        &groups,
+    );
+    let runtime_b = runtime(
+        &space,
+        (owner, computer, bot, group, run_b),
+        inner_b,
+        &groups,
+    );
+    let runtime_other = runtime(
+        &space,
+        (owner, computer, other_bot, other_chat, other_run),
+        inner_other,
+        &groups,
+    );
+
+    // Run B acquires the Hosted screen lease in Group "Design Review".
+    let (first, ()) = tokio::join!(
+        runtime_b.execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing_b.recv().await.expect("Run B reaches the screen")
+            else {
+                panic!("expected an action frame");
+            };
+            link_b.deliver(id, answer("shot-b"));
+        }
+    );
+    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
+
+    // Re-acquiring by the same Run B is idempotent.
+    let (repeat, ()) = tokio::join!(
+        runtime_b.execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } = outgoing_b
+                .recv()
+                .await
+                .expect("Run B repeats on its own lease")
+            else {
+                panic!("expected an action frame");
+            };
+            link_b.deliver(id, answer("shot-b-2"));
+        }
+    );
+    assert_eq!(repeat.status, ActionStatus::Succeeded, "{repeat:?}");
+
+    // Run A (same Bot, same Hosted Computer, different Conversation) is
+    // refused immediately without blocking or sending any frame.
+    let busy = runtime_a
+        .execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        })
+        .await;
+    assert_eq!(busy.status, ActionStatus::Failed, "{busy:?}");
+    assert!(
+        busy.output.text.contains(&run_b.to_string())
+            && busy.output.text.contains("Design Review")
+            && busy.output.text.contains(&group.to_string()),
+        "busy refusal names the holding Run and Group: {}",
+        busy.output.text
+    );
+    assert!(
+        outgoing_a.try_recv().is_err(),
+        "a refused screen action never sends a frame to the Computer"
+    );
+
+    // Another Bot on the same Hosted Computer has its own exclusive screen
+    // lease and is not blocked by Run B.
+    let (other_ok, ()) = tokio::join!(
+        runtime_other.execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } = outgoing_other
+                .recv()
+                .await
+                .expect("other Bot has its own Hosted screen")
+            else {
+                panic!("expected an action frame");
+            };
+            link_other.deliver(id, answer("shot-other"));
+        }
+    );
+    assert_eq!(other_ok.status, ActionStatus::Succeeded, "{other_ok:?}");
+
+    // Once Run B finishes, Run A acquires the Hosted screen lease immediately.
+    let ended = EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        json!({"run": run_b, "status": "succeeded"}),
+    )
+    .acting(owner);
+    space
+        .record(Id::new(), "hosted-run-b-finished", vec![ended], json!({}))
+        .await;
+    let (after_end, ()) = tokio::join!(
+        runtime_a.execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } = outgoing_a
+                .recv()
+                .await
+                .expect("Run A acquires the screen after Run B ends")
+            else {
+                panic!("expected an action frame");
+            };
+            link_a.deliver(id, answer("shot-a"));
+        }
+    );
+    assert_eq!(after_end.status, ActionStatus::Succeeded, "{after_end:?}");
+}
+
+#[tokio::test]
+async fn local_screen_lease_blocks_a_second_bot_on_the_same_computer_without_vault_audit() {
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _, ScreenCommand};
+    use neha_loop::{
+        SpaceCall,
+        tools::{BrowserBatch, BrowserStep},
+    };
+
+    let (space, owner, computer, bot_a, chat_a, run_a) = protocol_space().await;
+    save_environment_credential(&space, owner, "site-login", "local-secret-value").await;
+
+    let bot_b = Id::new();
+    let chat_b = Id::new();
+    let run_b = Id::new();
+    space
+        .record(
+            Id::new(),
+            "local-screen-lease-second-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot_b,
+                        "owner": owner,
+                        "name": "Cipher",
+                        "computer": computer,
+                        "chat": chat_b,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat_b, "owner": owner, "bot": bot_b}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": run_b,
+                        "chat": chat_b,
+                        "bot": bot_b,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": run_b,
+                        "chat": chat_b,
+                        "bot": bot_b,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let groups = GroupLocks::default();
+    let (inner_a, mut outgoing_a, link_a) =
+        remote_runtime(computer, bot_a, neha_computer::channel::CHANNEL_VERSION);
+    let (inner_b, mut outgoing_b, _link_b) =
+        remote_runtime(computer, bot_b, neha_computer::channel::CHANNEL_VERSION);
+    let runtime_a = runtime(
+        &space,
+        (owner, computer, bot_a, chat_a, run_a),
+        inner_a,
+        &groups,
+    );
+    let runtime_b = runtime(
+        &space,
+        (owner, computer, bot_b, chat_b, run_b),
+        inner_b,
+        &groups,
+    );
+
+    // Bot A acquires the shared Local Computer screen lease.
+    let (first, ()) = tokio::join!(
+        runtime_a.execute(Action::Screen {
+            command: ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing_a.recv().await.expect("Bot A reaches the screen")
+            else {
+                panic!("expected an action frame");
+            };
+            link_a.deliver(id, answer("shot-local-a"));
+        }
+    );
+    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
+
+    // Bot B on the SAME Local Computer is refused immediately on a secret
+    // browser fill, with no frame sent and no Vault use recorded.
+    let refused = neha_loop::run::Runtime::serve_on(
+        &runtime_b,
+        None,
+        Id::new(),
+        SpaceCall::BrowserAct(BrowserBatch {
+            actions: vec![BrowserStep::FillSecret {
+                target: "@e1".to_owned(),
+                entry: "site-login".to_owned(),
+                field: None,
+            }],
+        }),
+    )
+    .await
+    .expect("browser_act answers");
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    assert!(
+        refused.output.text.contains(&run_a.to_string())
+            && refused.output.text.contains(&chat_a.to_string()),
+        "busy refusal names Bot A's Run and Chat: {}",
+        refused.output.text
+    );
+    assert!(outgoing_b.try_recv().is_err());
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "a lease-refused secret screen action records no Vault use"
+    );
+}

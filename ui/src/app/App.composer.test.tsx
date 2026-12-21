@@ -338,6 +338,20 @@ describe("App live composer", () => {
     expect(space.decisions).toEqual([]);
   });
 
+  it("explains when a Run at place 1 waits on a Bot busy in other conversations", async () => {
+    space.messages.push(request("m1", "r7", "summarize this"));
+    space.runs.r7 = { status: "queued", position: 1, busy_elsewhere: true };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = "r7";
+    const view = await openChat();
+
+    await waitFor(() =>
+      expect(element(view, ".composer__queue").textContent).toBe(
+        "Busy in other conversations; waiting for a slot",
+      ),
+    );
+  });
+
   it("stops the followed Run and shows the stopped end", async () => {
     space.messages.push(request("m1", "r7"));
     space.runs.r7 = { status: "running" };

@@ -1281,7 +1281,8 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     wait_for_requests(&recorded, 1).await;
     wait_status(&mut socket, first, "running").await;
 
-    // The same User and Bot, but another Conversation: no steer.
+    // The same User and Bot, but another Conversation: no steer, and the
+    // Group lane starts at position 1 concurrently with the Chat Run.
     let from_group = command(
         &mut socket,
         Id::new(),
@@ -1302,10 +1303,13 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     )
     .await;
     assert_eq!(from_group["status"], "queued", "{from_group}");
-    assert_eq!(from_group["position"], 2, "{from_group}");
+    assert_eq!(from_group["position"], 1, "{from_group}");
+    let owner_group_run = run_of(&from_group);
+    wait_for_requests(&recorded, 2).await;
+    wait_status(&mut socket, owner_group_run, "running").await;
 
     // Another User in the same Group: the owner's Run is the Bot's working
-    // Run, but it acts for someone else, so Grace's Message queues.
+    // Run in this Group, acting for someone else, so Grace's Message queues.
     let (grace, grace_token) = add_joined_member(&running, "Grace").await;
     command(
         &mut socket,
@@ -1327,9 +1331,6 @@ async fn a_steer_from_another_conversation_or_user_queues() {
     .await;
     gates[0].open();
     assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
-    wait_for_requests(&recorded, 2).await;
-    let owner_group_run = run_of(&from_group);
-    wait_status(&mut socket, owner_group_run, "running").await;
 
     let mut grace_socket = open_socket(&running, &grace_token).await;
     let from_grace = command(
@@ -2255,4 +2256,213 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
     let replies = replies_of_run(&events, run);
     assert_eq!(replies.len(), 1, "{replies:?}");
     assert_eq!(replies[0].data["consumed_steers"], json!([steer_message]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn per_bot_concurrency_cap_queues_with_busy_elsewhere_and_wakes_on_waiting() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // Slot 1 asks for a shell Approval (transitions from Running to Waiting),
+    // Slots 2 and 3 hold on provider gates, and Slot 4 completes as soon as
+    // Slot 1 enters Waiting (Waiting Runs do not occupy a concurrency slot).
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool("shell", json!({"command": "printf slot1"})),
+        hold("slot 2 done"),
+        hold("slot 3 done"),
+        text("slot 4 done"),
+        text("slot 1 after approval"),
+    ])
+    .await;
+    let (bot, chat, _) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group1 = super::board::create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let group2 = super::board::create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let group3 = super::board::create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let send_group = |chat: Id, text: &str| {
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+
+    // Fill all 3 concurrent Main slots (default cap = 3).
+    let run1 = run_of(&submit(&mut socket, chat, "slot 1", None).await);
+    wait_for_requests(&recorded, 1).await;
+    wait_status(&mut socket, run1, "running").await;
+
+    let run2 = run_of(&command(&mut socket, Id::new(), send_group(group1, "slot 2")).await);
+    wait_for_requests(&recorded, 2).await;
+    wait_status(&mut socket, run2, "running").await;
+
+    let run3 = run_of(&command(&mut socket, Id::new(), send_group(group2, "slot 3")).await);
+    wait_for_requests(&recorded, 3).await;
+    wait_status(&mut socket, run3, "running").await;
+
+    // 4th conversation queues at position 1 with busy_elsewhere = true.
+    let fourth = command_wire(&mut socket, Id::new(), send_group(group3, "slot 4")).await;
+    assert_eq!(fourth["targets"][0]["kind"], "queued", "{fourth}");
+    assert_eq!(fourth["targets"][0]["position"], 1, "{fourth}");
+    assert_eq!(
+        fourth["targets"][0]["busy_elsewhere"],
+        json!(true),
+        "send receipt reports busy_elsewhere when at the per-Bot cap: {fourth}"
+    );
+    let run4 = id_of(&fourth["targets"][0]["run"]);
+    let shown4 = show_run(&mut socket, run4).await;
+    assert_eq!(shown4["status"], "queued", "{shown4}");
+    assert_eq!(shown4["position"], 1, "{shown4}");
+    assert_eq!(
+        shown4["busy_elsewhere"],
+        json!(true),
+        "run_show reports busy_elsewhere while parked at the cap: {shown4}"
+    );
+
+    // Release gate 0 so run1 requests an Approval and enters `waiting`.
+    // Waiting Runs release their concurrency slot, so run4 runs and finishes
+    // while run2 and run3 are still held!
+    gates[0].open();
+    wait_status(&mut socket, run1, "waiting").await;
+    assert_eq!(wait_run(&mut socket, run4).await["status"], "succeeded");
+    assert_eq!(show_run(&mut socket, run2).await["status"], "running");
+    assert_eq!(show_run(&mut socket, run3).await["status"], "running");
+
+    // Clean up remaining Runs.
+    gates[1].open();
+    gates[2].open();
+    assert_eq!(wait_run(&mut socket, run2).await["status"], "succeeded");
+    assert_eq!(wait_run(&mut socket, run3).await["status"], "succeeded");
+    command(&mut socket, Id::new(), CommandCall::RunStop { run: run1 }).await;
+    wait_status(&mut socket, run1, "cancelled").await;
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_delivery_runs_exactly_once_while_bot_runs_concurrent_conversation() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _child_gates, recorded) = subagent_gated_provider(
+        vec![
+            hold("group stays running"),
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Finder", "prompt": "Look up fact"}),
+            ),
+            text("parent done"),
+            text("delivered finding"),
+        ],
+        vec![text("child finding")],
+    )
+    .await;
+    let (bot, chat, _) = tool_bot(&mut socket, base).await;
+    let group = super::board::create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    // Hold a concurrent Main Run in `group` on gates[0].
+    let group_run = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "hold group".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut socket, group_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // Concurrently run in 1:1 Chat, spawning a Subagent whose delivery must
+    // arrive cleanly while `group_run` stays running.
+    let chat_run = run_of(&submit(&mut socket, chat, "spawn helper", None).await);
+    assert_eq!(wait_run(&mut socket, chat_run).await["status"], "succeeded");
+
+    // Wait for the Subagent delivery Run to finish in `chat` while `group_run`
+    // is still held running.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let deliveries: Vec<neha::record::Event> = live_record(&running)
+            .await
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::RunQueued
+                    && event.data["origin"] == json!("subagent_delivery")
+                    && event.data["chat"] == json!(chat)
+            })
+            .collect();
+        if let Some(first) = deliveries.first() {
+            let delivery_run = id_of(&first.data["run"]);
+            assert_eq!(
+                wait_run(&mut socket, delivery_run).await["status"],
+                "succeeded"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "subagent delivery Run was never queued while another container ran"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(show_run(&mut socket, group_run).await["status"], "running");
+    gates[0].open();
+    assert_eq!(
+        wait_run(&mut socket, group_run).await["status"],
+        "succeeded"
+    );
+
+    let delivery_count = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent_delivery")
+        })
+        .count();
+    assert_eq!(
+        delivery_count, 1,
+        "Subagent delivery must run exactly once even with concurrent Main lanes"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

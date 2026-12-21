@@ -1490,6 +1490,7 @@ impl SpaceServer {
             &self.state,
             self.locks.groups(),
             &self.runs,
+            self.standing.limits.max_concurrent_runs_per_bot,
         )
         .await
         {

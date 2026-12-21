@@ -244,7 +244,7 @@ The durable file tree one Computer works in, and the only working directory it h
 _Avoid_: Workspace (as the Computer's file tree), home, volume, sandbox disk, working folder, default working folder
 
 **Run**:
-One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action.
+One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action. A Bot runs at most one active Run in each Chat, Group, or Board, while different conversations may run in parallel up to the Bot's concurrency limit; a waiting Run holds neither its conversation lane nor a concurrency slot, and a Screen is exclusively leased to one Run at a time.
 _Avoid_: turn, job, execution
 
 **Unattended Run**:
@@ -424,7 +424,7 @@ A unit of a Chat's, Group's, or Board Thread's stream, written by a User or a Bo
 _Avoid_: post, event, reply (as the unit)
 
 **Thread**:
-The context and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log. A Chat has no Threads.
+The context and steer boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log; Run concurrency stays per container (Chat, Group, or Board). A Chat has no Threads.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
 **Mute**:

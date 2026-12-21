@@ -589,6 +589,8 @@ const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_group_ready
 
 const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot ON runs(space_id, bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
 
+const V62_ACTIVE_BOT_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot_chat ON runs(space_id, bot_id, chat_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
+
 const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_pending_delivery ON runs(space_id, bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
 
 const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_subagent ON runs(space_id, bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
@@ -655,7 +657,7 @@ struct CleanIndexSpec {
 /// `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3 after backfill, and
 /// required `indisvalid = true` before `--contract` may drop `proj_*` or
 /// complete rollout.
-const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 53] = [
+const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 54] = [
     // messages (6 B-tree)
     CleanIndexSpec {
         name: "messages_chat_seq",
@@ -828,6 +830,12 @@ const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 53] = [
         table: "runs",
         required_columns: &["space_id", "bot_id", "seq", "subagent", "status"],
         ddl: V38_ACTIVE_BOT_INDEX,
+    },
+    CleanIndexSpec {
+        name: "runs_active_bot_chat",
+        table: "runs",
+        required_columns: &["space_id", "bot_id", "chat_id", "seq", "subagent", "status"],
+        ddl: V62_ACTIVE_BOT_CHAT_INDEX,
     },
     CleanIndexSpec {
         name: "runs_pending_delivery",
@@ -1090,7 +1098,7 @@ const fn concurrent_space_index_names() -> [&'static str; CONCURRENT_SPACE_INDEX
 const CONCURRENT_SPACE_INDEX_NAMES: [&str; CONCURRENT_SPACE_INDEX_COUNT] =
     concurrent_space_index_names();
 
-const BASELINE_SPACE_INDEXES: [&str; 26] = [
+const BASELINE_SPACE_INDEXES: [&str; 27] = [
     V37_EVENT_INDEX,
     V37_SEARCH_INDEX,
     V38_TASK_READY_INDEX,
@@ -1100,6 +1108,7 @@ const BASELINE_SPACE_INDEXES: [&str; 26] = [
     V38_SUBAGENT_THREAD_INDEX,
     V38_STANDING_BASELINE_INDEX,
     V38_ACTIVE_BOT_INDEX,
+    V62_ACTIVE_BOT_CHAT_INDEX,
     V38_PENDING_DELIVERY_INDEX,
     V38_ACTIVE_SUBAGENT_INDEX,
     V38_STANDING_ACTIVE_INDEX,
@@ -1480,9 +1489,9 @@ fn trgm_index_ddl(
     )
 }
 
-/// Verifies that all 56 indexes (53 B-tree + 3 `pg_trgm` GIN) on the 14
-/// canonical Space tables (including the 3 schema 57 lookup indexes) exist in
-/// `current_schema()` and have `indisvalid = true`.
+/// Verifies that all 57 indexes (54 B-tree + 3 `pg_trgm` GIN) on the 14
+/// canonical Space tables (including the schema 57 and schema 60 lookup
+/// indexes) exist in `current_schema()` and have `indisvalid = true`.
 pub async fn clean_space_indexes_valid(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let valid_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) \
@@ -1779,6 +1788,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v59_schema(connection).await?;
     ensure_v60_schema(connection).await?;
     ensure_v61_schema(connection).await?;
+    ensure_v62_schema(connection).await?;
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1795,6 +1805,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v59_schema(connection).await?;
     ensure_v60_schema(connection).await?;
     ensure_v61_schema(connection).await?;
+    ensure_v62_schema(connection).await?;
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1829,6 +1840,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v59_schema(connection).await?;
     ensure_v60_schema(connection).await?;
     ensure_v61_schema(connection).await?;
+    ensure_v62_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -2835,6 +2847,19 @@ pub(super) async fn ensure_v61_schema(connection: &mut PgConnection) -> Result<(
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    Ok(())
+}
+
+/// Creates the additive schema 62 `runs_active_bot_chat` partial index without
+/// changing the baseline.
+pub(super) async fn ensure_v62_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    sqlx::query(V62_ACTIVE_BOT_CHAT_INDEX)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 /// Checks whether the schema 56 `page_public_links` projection, its columns,
@@ -4159,6 +4184,7 @@ mod tests {
             V38_STANDING_BASELINE_INDEX,
             V38_TASK_READY_INDEX,
             V38_ACTIVE_BOT_INDEX,
+            super::V62_ACTIVE_BOT_CHAT_INDEX,
             V38_PENDING_DELIVERY_INDEX,
             V38_ACTIVE_SUBAGENT_INDEX,
             V38_STANDING_ACTIVE_INDEX,

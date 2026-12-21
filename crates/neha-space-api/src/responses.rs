@@ -1239,10 +1239,15 @@ pub struct RunShowResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub waiting: Option<crate::state::RunWaitView>,
-    /// The Run's place in its Bot's queue; only a queued Run has one.
+    /// The Run's place in its Conversation's queue; only a queued Run has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub position: Option<u32>,
+    /// Whether this Run is queued at place 1 because the Bot already executes
+    /// `max_concurrent_runs_per_bot` Runs in other Conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_elsewhere: Option<bool>,
     /// Whether the answer was bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

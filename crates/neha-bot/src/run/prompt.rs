@@ -1291,7 +1291,8 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
          writing clear user-language `summary` labels, and surfacing blockers early. When \
          editing an existing file for the User, change only the requested parts in place by \
          default and keep untouched content, numbers, and formatting intact unless the User \
-         asks to rewrite or reorganize it.",
+         asks to rewrite or reorganize it. Your own other Runs in other conversations may work \
+         in the same Workspace concurrently; use distinct file names for deliverables.",
         container
     );
     if let Some(instructions) = &instructions {
@@ -7327,5 +7328,57 @@ mod tests {
                 "SSH Home Subagent cannot reach the Granted Local Computer and must omit {name}"
             );
         }
+    }
+
+    #[test]
+    fn main_run_prompt_warns_about_concurrent_runs_in_the_same_workspace() {
+        let chat = prompt(&fixture(false, false));
+        let group = prompt(&fixture(true, false));
+        let mut board_fixture = fixture(true, false);
+        board_fixture.state.boards.insert(
+            board_fixture.chat,
+            neha_record::state::BoardView {
+                board: board_fixture.chat,
+                owner: board_fixture.owner,
+                name: "Launch".to_owned(),
+                description: None,
+                claimants: vec![board_fixture.bot],
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: Vec::new(),
+                everyone: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                deleted_bots: Vec::new(),
+            },
+        );
+        board_fixture.state.groups.remove(&board_fixture.chat);
+        let board = prompt(&board_fixture);
+
+        for (kind, text) in [("Chat", chat), ("Group", group), ("Board", board)] {
+            assert!(
+                text.contains(
+                    "Your own other Runs in other conversations may work in the same Workspace \
+                     concurrently; use distinct file names for deliverables."
+                ),
+                "{kind} main Run prompt must warn about concurrent Workspace Runs: {text}"
+            );
+        }
+
+        let mut subagent_fixture = fixture(false, false);
+        subagent_fixture
+            .state
+            .runs
+            .get_mut(&subagent_fixture.run)
+            .unwrap()
+            .subagent = Some(Id::new());
+        let subagent = prompt(&subagent_fixture);
+        assert!(
+            subagent
+                .contains("Write deliverables in the shared Workspace with distinct file names"),
+            "Subagent keeps its own shared-Workspace distinct-file-names guidance: {subagent}"
+        );
     }
 }

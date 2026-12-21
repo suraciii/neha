@@ -3509,6 +3509,10 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         .execute(&legacy_pool)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
     for column in [
         "delivered",
         "result",

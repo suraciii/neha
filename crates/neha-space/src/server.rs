@@ -1890,13 +1890,25 @@ pub mod test_support {
         bot: neha::id::Id,
         run: neha::id::Id,
     ) {
-        server.runs.set_active_run(bot, run, None);
+        let chat = server
+            .state
+            .read()
+            .ok()
+            .and_then(|state| {
+                state
+                    .runs
+                    .get(&run)
+                    .map(|view| view.chat)
+                    .or_else(|| state.bots.get(&bot).map(|view| view.chat))
+            })
+            .unwrap_or(bot);
+        server.runs.set_active_run(bot, chat, run, None);
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
-    /// Returns the active Run currently recorded on a Bot's main lane.
+    /// Returns an active Main-lane Run currently recorded on a Bot.
     pub fn active_run_for_test(server: &SpaceServer, bot: neha::id::Id) -> Option<neha::id::Id> {
-        server.runs.active_run(bot)
+        server.runs.any_active_main_run_for_test(bot)
     }
 
     /// Wakes one Bot's Run pump.
