@@ -20,6 +20,19 @@
       "preset": "recommended"
     }
   },
+  "overrides": [
+    {
+      "includes": ["www/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedImports": "error",
+            "noUnusedVariables": "error"
+          }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

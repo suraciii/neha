@@ -713,3 +713,50 @@ export const api = {
   disconnectChannel: (kind: string) =>
     apiRequestVoid(`/api/channels/${encodeURIComponent(kind)}`, { method: "DELETE" }),
 };
+
+// Space policy fields the Space-origin bootstrap may carry while an older
+// Control Plane config answer omits them.
+export type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+
+/**
+ * Resolves the effective Deployment configuration for one Space from its own
+ * bootstrap, the Control Plane config, or an N-1 `space_settings` fallback.
+ */
+export async function resolveDeployment(
+  space: SpaceSettings,
+): Promise<DeploymentConfig & DeploymentPolicy> {
+  let bootstrap: SpaceBootstrap | null = null;
+  try {
+    bootstrap = await api.spaceBootstrap();
+  } catch (reason) {
+    if (!(reason instanceof ApiError) || (reason.status !== 404 && reason.status !== 503)) {
+      throw reason;
+    }
+  }
+  if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
+    const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
+    return space.space_name ? { ...derived, space_name: space.space_name } : derived;
+  }
+  const bootstrapPolicy = bootstrap as (SpaceBootstrap & DeploymentPolicy) | null;
+  try {
+    const config = await api.deploymentConfig();
+    // The SingleOrigin host answer predates these Space policy fields; the
+    // bootstrap read above is the one that carries their effective values.
+    const policy: DeploymentPolicy = {};
+    if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
+      policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
+    }
+    if (bootstrapPolicy?.direct_invitations !== undefined) {
+      policy.direct_invitations = bootstrapPolicy.direct_invitations;
+    }
+    const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
+    // The Space's own settings answer names it even when the deployment
+    // config came from a host that did not repeat the name.
+    return space.space_name ? { ...resolved, space_name: space.space_name } : resolved;
+  } catch (reason) {
+    if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
+      return deploymentFromSpaceSettings(space, location.origin);
+    }
+    throw reason;
+  }
+}

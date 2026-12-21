@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::agent::{
-    ActivityWindow, BotAppState, Bounds, ElementInfo, MAX_ACTIVITY_WINDOWS_PER_APP,
+    ActivityMark, ActivityWindow, BotAppState, Bounds, ElementInfo, MAX_ACTIVITY_WINDOWS_PER_APP,
     MAX_APPS_PER_BOT, Observation, WindowInfo, protected_app_identity,
 };
 use super::connection::SharedConnection;
@@ -128,13 +128,19 @@ fn update_window_maps(
     app_ref: &str,
     windows: &[WindowInfo],
     selected: Option<&str>,
+    exhaustive: bool,
 ) {
     let keep = |window: &WindowInfo| !window.cache_only || Some(window.id.as_str()) == selected;
-    state
-        .windows
-        .retain(|id, owner| owner != app_ref || windows.iter().any(|w| &w.id == id && keep(w)));
+    if exhaustive {
+        state
+            .windows
+            .retain(|id, owner| owner != app_ref || windows.iter().any(|w| &w.id == id && keep(w)));
+    }
     for window in windows.iter().filter(|window| keep(window)) {
         state.windows.insert(window.id.clone(), app_ref.to_owned());
+    }
+    if !exhaustive {
+        return;
     }
     // A window the application no longer reports is closed: its element
     // references and screenshot bindings are gone with it. Activity marks are
@@ -327,7 +333,7 @@ where
         };
         let windows = windows.as_array().cloned().unwrap_or_default();
         let parsed: Vec<WindowInfo> = windows.iter().filter_map(parse_window).collect();
-        update_window_maps(state, &app_ref, &parsed, None);
+        update_window_maps(state, &app_ref, &parsed, None, true);
         for window in parsed.iter().filter(|window| !window.cache_only) {
             if !seen_windows.insert(window.id.clone()) {
                 continue;
@@ -550,7 +556,7 @@ where
         .as_array()
         .map(|rows| rows.iter().filter_map(parse_window).collect())
         .unwrap_or_default();
-    update_window_maps(state, app_ref, &windows, None);
+    update_window_maps(state, app_ref, &windows, None, true);
     Ok(windows)
 }
 
@@ -948,10 +954,101 @@ fn pending_activity(
 
 /// Consumes every pending mark at or before one observation's boundary.
 ///
-/// A window-scoped observation covers only its own window, keeping other
-/// windows' marks and the fail-closed [`ActivityWindow::Any`] bucket. An
-/// application-wide observation covers every mark of the application,
-/// including the folded bucket.
+/// On macOS, a window-scoped observation covers only its own window, keeping
+/// other windows' marks and the fail-closed [`ActivityWindow::Any`] bucket; an
+/// application-wide observation covers every mark of the application, including
+/// the folded bucket.
+///
+/// On Windows, `getState` is always window-scoped, so an application-wide
+/// observation does not exist. When a Windows application's marks have folded
+/// into [`ActivityWindow::Any`] (or arrived without a window id), observing one
+/// window clears the pre-boundary portion for that window and re-attaches it
+/// fail-closed to every other currently open window of the application so the
+/// observed window is never permanently wedged while unobserved open windows
+/// stay blocked.
+fn consume_activity_for_observation(
+    state: &mut BotAppState,
+    app_handle: &str,
+    platform: Platform,
+    window: Option<&str>,
+    open_windows: &[WindowInfo],
+    boundary: u64,
+) {
+    if platform == Platform::Windows
+        && let Some(observed_window) = window
+    {
+        consume_activity(state, app_handle, Some(observed_window), boundary);
+        // Clear any windowless pre-boundary mark on Windows so it cannot linger
+        // forever without an application-wide observation.
+        let none_key = (app_handle.to_owned(), ActivityWindow::None);
+        if let Some(mark) = state.activity.get_mut(&none_key) {
+            if mark.external_seq <= boundary {
+                mark.external_seq = 0;
+            }
+            if mark.other_seq <= boundary {
+                mark.other_seq = 0;
+            }
+            if mark.external_seq == 0 && mark.other_seq == 0 {
+                state.activity.remove(&none_key);
+            }
+        }
+        // Clear the pre-boundary portion of a folded `Any` mark for the
+        // observed window and re-attach it fail-closed to unobserved open
+        // sibling windows within the per-app cap (never re-folding into `Any`,
+        // which would re-wedge the window that was just observed).
+        let mut spilled_external = 0u64;
+        let mut spilled_other = 0u64;
+        let any_key = (app_handle.to_owned(), ActivityWindow::Any);
+        if let Some(mark) = state.activity.get_mut(&any_key) {
+            if mark.external_seq > 0 && mark.external_seq <= boundary {
+                spilled_external = mark.external_seq;
+                mark.external_seq = 0;
+            }
+            if mark.other_seq > 0 && mark.other_seq <= boundary {
+                spilled_other = mark.other_seq;
+                mark.other_seq = 0;
+            }
+            if mark.external_seq == 0 && mark.other_seq == 0 {
+                state.activity.remove(&any_key);
+            }
+        }
+        if spilled_external > 0 || spilled_other > 0 {
+            let current_tracked = state
+                .activity
+                .keys()
+                .filter(|(handle, scope)| {
+                    handle == app_handle && !matches!(scope, ActivityWindow::Any)
+                })
+                .count();
+            let mut remaining_budget = MAX_ACTIVITY_WINDOWS_PER_APP.saturating_sub(current_tracked);
+            for candidate in open_windows {
+                if candidate.cache_only || candidate.id == observed_window {
+                    continue;
+                }
+                let key = (
+                    app_handle.to_owned(),
+                    ActivityWindow::Id(candidate.id.clone()),
+                );
+                if let Some(entry) = state.activity.get_mut(&key) {
+                    entry.external_seq = entry.external_seq.max(spilled_external);
+                    entry.other_seq = entry.other_seq.max(spilled_other);
+                } else if remaining_budget > 0 {
+                    remaining_budget -= 1;
+                    state.activity.insert(
+                        key,
+                        ActivityMark {
+                            external_seq: spilled_external,
+                            other_seq: spilled_other,
+                        },
+                    );
+                }
+            }
+        }
+        return;
+    }
+    consume_activity(state, app_handle, window, boundary);
+}
+
 fn consume_activity(
     state: &mut BotAppState,
     app_handle: &str,
@@ -1853,7 +1950,13 @@ where
         }
         None => None,
     };
-    update_window_maps(state, &app_ref, &listed_windows, selected_window.as_deref());
+    update_window_maps(
+        state,
+        &app_ref,
+        &listed_windows,
+        selected_window.as_deref(),
+        true,
+    );
     state
         .coordinates
         .observe(&app_handle, &geometry(&listed_windows), None);
@@ -1921,7 +2024,13 @@ where
         .and_then(Value::as_array)
         .map(|rows| rows.iter().filter_map(parse_window).collect())
         .unwrap_or_default();
-    update_window_maps(state, &app_ref, &state_windows, selected_window.as_deref());
+    update_window_maps(
+        state,
+        &app_ref,
+        &state_windows,
+        selected_window.as_deref(),
+        selected_window.is_none(),
+    );
     state.coordinates.observe(
         &app_handle,
         &geometry(&state_windows),
@@ -1946,10 +2055,12 @@ where
     // Consume only the pre-observation marks belonging to the observed
     // application/window. Other windows' activity, and anything that arrived
     // during the read, stays pending.
-    consume_activity(
+    consume_activity_for_observation(
         state,
         &app_handle,
+        config.platform,
         selected_window.as_deref(),
+        &listed_windows,
         activity_boundary,
     );
 
@@ -2687,7 +2798,7 @@ mod tests {
                 activity_value("h1", Some("w2"), "external-input"),
             ],
         );
-        update_window_maps(&mut state, "app-1", &[window_info("w2")], None);
+        update_window_maps(&mut state, "app-1", &[window_info("w2")], None, true);
         assert!(!state.windows.contains_key("w1"));
         assert!(state.observations.contains_key("obs-w2"));
         assert!(
@@ -2705,6 +2816,100 @@ mod tests {
             "closing a window never discards its pending activity"
         );
         assert!(ensure_no_activity(&state, "h1", Some("w2")).is_err());
+    }
+
+    #[test]
+    fn windows_observation_clears_folded_activity_for_observed_window_and_keeps_siblings_blocked() {
+        let mut state = BotAppState::default();
+        let rows: Vec<Value> = (0..=MAX_ACTIVITY_WINDOWS_PER_APP)
+            .map(|index| {
+                let window = format!("w{index}");
+                activity_value("h1", Some(&window), "external-input")
+            })
+            .collect();
+        record_activity(&mut state, &rows);
+        let boundary = state.next_activity_seq;
+        // Activity that arrives on the observed window during getState must
+        // survive consumption even as the pre-boundary folded bucket clears.
+        record_activity(&mut state, &[activity_value("h1", Some("w1"), "other")]);
+        let open = vec![window_info("w1"), window_info("w2")];
+        consume_activity_for_observation(
+            &mut state,
+            "h1",
+            Platform::Windows,
+            Some("w1"),
+            &open,
+            boundary,
+        );
+        // The mid-read activity stays pending and still blocks w1, and w2 stays
+        // fail-closed from the spilled pre-boundary folded mark.
+        assert!(ensure_no_activity(&state, "h1", Some("w1")).is_err());
+        assert!(ensure_no_activity(&state, "h1", Some("w2")).is_err());
+
+        // Observing w1 again after the mid-read mark unblocks w1 while keeping
+        // the unobserved sibling w2 fail-closed.
+        let boundary_two = state.next_activity_seq;
+        consume_activity_for_observation(
+            &mut state,
+            "h1",
+            Platform::Windows,
+            Some("w1"),
+            &open,
+            boundary_two,
+        );
+        assert!(
+            ensure_no_activity(&state, "h1", Some("w1")).is_ok(),
+            "observing w1 on Windows must clear the folded bucket for w1"
+        );
+        assert!(
+            ensure_no_activity(&state, "h1", Some("w2")).is_err(),
+            "unobserved open sibling w2 must stay blocked until it is observed"
+        );
+        // Observing w2 clears the final remaining mark cleanly.
+        let boundary_three = state.next_activity_seq;
+        consume_activity_for_observation(
+            &mut state,
+            "h1",
+            Platform::Windows,
+            Some("w2"),
+            &open,
+            boundary_three,
+        );
+        assert!(state.activity.is_empty());
+    }
+
+    #[test]
+    fn non_exhaustive_window_update_preserves_sibling_observations() {
+        let mut state = BotAppState::default();
+        state.windows.insert("w1".to_owned(), "app-1".to_owned());
+        state.windows.insert("w2".to_owned(), "app-1".to_owned());
+        state.insert_observation(
+            "obs-w1".to_owned(),
+            Observation {
+                app_ref: "app-1".to_owned(),
+                app_handle: "h1".to_owned(),
+                window_id: Some("w1".to_owned()),
+                snapshot_id: "s1".to_owned(),
+                elements: HashMap::new(),
+                complete_elements: true,
+                last_used: 0,
+            },
+        );
+        state.insert_observation(
+            "obs-w2".to_owned(),
+            Observation {
+                app_ref: "app-1".to_owned(),
+                app_handle: "h1".to_owned(),
+                window_id: Some("w2".to_owned()),
+                snapshot_id: "s2".to_owned(),
+                elements: HashMap::new(),
+                complete_elements: true,
+                last_used: 0,
+            },
+        );
+        update_window_maps(&mut state, "app-1", &[window_info("w1")], Some("w1"), false);
+        assert!(state.windows.contains_key("w2"));
+        assert!(state.observations.contains_key("obs-w2"));
     }
 }
 

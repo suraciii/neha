@@ -154,6 +154,106 @@ export function serviceWorkerReady(timeout = 5000): Promise<ServiceWorkerRegistr
 }
 
 /**
+ * Coordinates startup Web Push re-posting with explicit user changes in
+ * Settings and sign-out. Any explicit change or sign-out advances the
+ * generation so an older in-flight background sync cannot re-post a
+ * subscription the user just turned off or a previous account owned. Recording
+ * the confirmed endpoint lets the first Settings open skip a redundant
+ * subscribe POST while Retry still forces a fresh re-post.
+ */
+export interface PushSyncCoordinator {
+  generation: () => number;
+  syncExisting: (environment?: PushEnvironment) => Promise<void>;
+  repostExisting: (options?: { force?: boolean }) => Promise<boolean>;
+  beginChange: () => number;
+  markSynced: (expectedGeneration: number, endpoint: string) => void;
+  reset: () => void;
+}
+
+export function createPushSyncCoordinator(): PushSyncCoordinator {
+  let generation = 0;
+  let syncedEndpoint: string | null = null;
+  let inFlightSync: { generation: number; promise: Promise<void> } | null = null;
+
+  function beginChange(): number {
+    generation += 1;
+    syncedEndpoint = null;
+    inFlightSync = null;
+    return generation;
+  }
+
+  function markSynced(expectedGeneration: number, endpoint: string): void {
+    if (expectedGeneration === generation) syncedEndpoint = endpoint;
+  }
+
+  function reset(): void {
+    beginChange();
+  }
+
+  async function syncExisting(
+    environment: PushEnvironment = currentPushEnvironment(),
+  ): Promise<void> {
+    if (pushCapability(environment) !== "ready") return;
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const current = generation;
+    const flight = {
+      generation: current,
+      promise: Promise.resolve(),
+    };
+    const run = (async () => {
+      try {
+        await api.pushStatus();
+        if (current !== generation) return;
+        const registration = await serviceWorkerReady();
+        if (current !== generation) return;
+        const subscription = await registration.pushManager.getSubscription();
+        if (current !== generation || !subscription) return;
+        const body = subscriptionBody(subscription);
+        if (!body) return;
+        if (syncedEndpoint === body.endpoint) return;
+        await api.subscribePush(body);
+        if (current === generation) syncedEndpoint = body.endpoint;
+      } catch {
+        // The Space or the browser is unavailable; the next client open retries.
+      } finally {
+        if (inFlightSync === flight) inFlightSync = null;
+      }
+    })();
+    flight.promise = run;
+    inFlightSync = flight;
+    await run;
+  }
+
+  async function repostExisting(options: { force?: boolean } = {}): Promise<boolean> {
+    const current = generation;
+    if (!options.force && inFlightSync !== null && inFlightSync.generation === current) {
+      await inFlightSync.promise;
+      if (current !== generation) return false;
+    }
+    const registration = await serviceWorkerReady();
+    if (current !== generation) return false;
+    const subscription = await registration.pushManager.getSubscription();
+    if (current !== generation || !subscription) return false;
+    const body = subscriptionBody(subscription);
+    if (body && (options.force || syncedEndpoint !== body.endpoint)) {
+      await api.subscribePush(body);
+      if (current !== generation) return false;
+      syncedEndpoint = body.endpoint;
+    }
+    return true;
+  }
+
+  return {
+    generation: () => generation,
+    syncExisting,
+    repostExisting,
+    beginChange,
+    markSynced,
+    reset,
+  };
+}
+
+/**
  * The browser's existing Web Push subscription, re-posted to the Space. A
  * server restart keeps its state file, but re-posting makes the device and the
  * Space agree after either one lost the other. Returns whether the browser had
@@ -161,12 +261,7 @@ export function serviceWorkerReady(timeout = 5000): Promise<ServiceWorkerRegistr
  * second read. A refused request is the caller's to report.
  */
 export async function repostBrowserPushSubscription(): Promise<boolean> {
-  const registration = await serviceWorkerReady();
-  const subscription = await registration.pushManager.getSubscription();
-  if (!subscription) return false;
-  const body = subscriptionBody(subscription);
-  if (body) await api.subscribePush(body);
-  return true;
+  return await createPushSyncCoordinator().repostExisting({ force: true });
 }
 
 /**
@@ -179,12 +274,5 @@ export async function repostBrowserPushSubscription(): Promise<boolean> {
 export async function syncExistingPushSubscription(
   environment: PushEnvironment = currentPushEnvironment(),
 ): Promise<void> {
-  if (pushCapability(environment) !== "ready") return;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try {
-    await api.pushStatus();
-    await repostBrowserPushSubscription();
-  } catch {
-    // The Space or the browser is unavailable; the next client open retries.
-  }
+  await createPushSyncCoordinator().syncExisting(environment);
 }

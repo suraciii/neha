@@ -1052,6 +1052,16 @@ impl HostStore {
         }
     }
 
+    pub(super) async fn begin_repeatable_read(&self) -> Result<DbTx, HostError> {
+        match &self.pool {
+            StorePool::Sqlite(pool) => Ok(DbTx::begin_sqlite_read(pool).await?),
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres { pool, .. } => {
+                Ok(DbTx::begin_postgres_repeatable_read(pool).await?)
+            }
+        }
+    }
+
     pub(super) async fn begin_write(&self) -> Result<DbTx, HostError> {
         match &self.pool {
             StorePool::Sqlite(pool) => Ok(DbTx::begin_sqlite_immediate(pool).await?),

@@ -2,9 +2,10 @@ import { type Accessor, createSignal, onSettled, Show } from "solid-js";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
+  createPushSyncCoordinator,
   currentPushEnvironment,
+  type PushSyncCoordinator,
   pushCapability,
-  repostBrowserPushSubscription,
   serviceWorkerReady,
   subscriptionBody,
   urlBase64ToUint8Array,
@@ -50,17 +51,22 @@ const STATE_MESSAGE: Record<DevicePushState, MessageKey> = {
   denied: "notify.denied",
 };
 
-// The signed-in page owns the controller so an existing subscription is
-// re-posted on every client open, not only when the User visits Notifications.
-// The Space holds the subscriptions and the one VAPID key; this only asks the
-// browser and stores what it answered.
-export function createDevicePushSetting(): DevicePushSettingController {
+// The signed-in page owns the startup sync coordinator so an existing
+// subscription is re-posted on every client open without colliding with a
+// Settings toggle or duplicating the first Settings POST. The Space holds the
+// subscriptions and the one VAPID key; this only asks the browser and stores
+// what it answered.
+export function createDevicePushSetting(
+  options: { sync?: PushSyncCoordinator } = {},
+): DevicePushSettingController {
+  const sync = options.sync ?? createPushSyncCoordinator();
   const [state, setState] = createSignal<DevicePushState>("loading");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const support = () => pushCapability(currentPushEnvironment());
 
-  async function initialise() {
+  async function initialise(initOptions: { force?: boolean } = {}) {
+    const generation = sync.generation();
     const capability = support();
     if (capability === "desktop-shell") {
       setState("desktop-shell");
@@ -84,6 +90,7 @@ export function createDevicePushSetting(): DevicePushSettingController {
     }
     try {
       await api.pushStatus();
+      if (generation !== sync.generation()) return;
       if (Notification.permission === "denied") {
         setState("denied");
         return;
@@ -91,70 +98,86 @@ export function createDevicePushSetting(): DevicePushSettingController {
       if (Notification.permission === "granted") {
         // A server restart keeps its state file, but re-posting makes the
         // device and the Space agree after either one lost the other.
-        if (await repostBrowserPushSubscription()) {
+        const active = await sync.repostExisting(initOptions);
+        if (generation !== sync.generation()) return;
+        if (active) {
           setState("on");
           return;
         }
       }
+      if (generation !== sync.generation()) return;
       setState("off");
     } catch {
-      setState("unavailable");
+      if (generation === sync.generation()) setState("unavailable");
     }
   }
 
   async function enable() {
+    const change = sync.beginChange();
     setBusy(true);
     setError(null);
     try {
       const permission = await Notification.requestPermission();
+      if (change !== sync.generation()) return;
       if (permission !== "granted") {
         setState(permission === "denied" ? "denied" : "off");
         return;
       }
       const status = await api.pushStatus();
+      if (change !== sync.generation()) return;
       const registration = await serviceWorkerReady();
+      if (change !== sync.generation()) return;
       let subscription = await registration.pushManager.getSubscription();
+      if (change !== sync.generation()) return;
       if (!subscription) {
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(status.key),
         });
+        if (change !== sync.generation()) return;
       }
       const body = subscriptionBody(subscription);
       if (!body) throw new Error("the browser returned no subscription keys");
       await api.subscribePush(body);
+      if (change !== sync.generation()) return;
+      sync.markSynced(change, body.endpoint);
       setState("on");
     } catch {
-      setError(t("notify.error"));
+      if (change === sync.generation()) setError(t("notify.error"));
     } finally {
-      setBusy(false);
+      if (change === sync.generation()) setBusy(false);
     }
   }
 
   async function turnOff() {
+    const change = sync.beginChange();
     setBusy(true);
     setError(null);
     try {
       const registration = await serviceWorkerReady();
+      if (change !== sync.generation()) return;
       const subscription = await registration.pushManager.getSubscription();
+      if (change !== sync.generation()) return;
       if (subscription) {
         // Delete the server record first. If that fails the device stays
         // subscribed, so the user can retry instead of leaving a stale entry.
         await api.unsubscribePush(subscription.endpoint);
+        if (change !== sync.generation()) return;
         await subscription.unsubscribe();
+        if (change !== sync.generation()) return;
       }
       setState("off");
     } catch {
-      setError(t("notify.error"));
+      if (change === sync.generation()) setError(t("notify.error"));
     } finally {
-      setBusy(false);
+      if (change === sync.generation()) setBusy(false);
     }
   }
 
   function retry() {
     setError(null);
     setState("loading");
-    void initialise();
+    void initialise({ force: true });
   }
 
   return { state, busy, error, initialise, enable, turnOff, retry };

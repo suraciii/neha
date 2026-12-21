@@ -2,7 +2,8 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/shared/api";
-import DevicePushSetting from "./DevicePushSetting";
+import { createPushSyncCoordinator } from "@/shared/lib/browser";
+import DevicePushSetting, { createDevicePushSetting } from "./DevicePushSetting";
 
 const environment = vi.hoisted(() => ({
   current: {
@@ -340,5 +341,32 @@ describe("device push settings", () => {
       ),
     );
     expect(deviceButton(view).textContent).toContain("Try again");
+  });
+
+  it("aborts an in-flight enable when the session resets during permission prompt", async () => {
+    const subscription = fakeSubscription();
+    let resolvePermission!: (value: NotificationPermission) => void;
+    const permissionPromise = new Promise<NotificationPermission>((resolve) => {
+      resolvePermission = resolve;
+    });
+    const { requestPermission } = browser({ permission: "default", subscription });
+    requestPermission.mockReturnValueOnce(permissionPromise);
+    const status = vi
+      .spyOn(api, "pushStatus")
+      .mockResolvedValue({ key: "BOr", space_muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const sync = createPushSyncCoordinator();
+    const controller = createDevicePushSetting({ sync });
+    await controller.initialise();
+    status.mockClear();
+
+    const enabling = controller.enable();
+    sync.reset();
+    resolvePermission("granted");
+    await enabling;
+
+    expect(status).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(controller.state()).toBe("off");
   });
 });

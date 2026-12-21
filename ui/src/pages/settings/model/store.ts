@@ -46,6 +46,21 @@ export interface AdminComputer {
 export type SettingsReadStatus = "idle" | "loading" | "ready" | "error";
 export type SessionsStatus = SettingsReadStatus;
 
+/**
+ * Shared Space-wide readers owned by the app shell so live record events and
+ * the lazy Settings page share one monotonic counter per read family.
+ */
+export interface SharedSettingsReads {
+  refreshUsers: () => Promise<void>;
+  refreshPeople: (readPolicies?: boolean) => Promise<void>;
+  refreshSpacePolicies: () => Promise<boolean>;
+  refreshDesktopCapability: () => Promise<void>;
+  refreshInvitations: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
+  refreshDefaultThinking: () => Promise<void>;
+  invalidateInvitations: () => void;
+}
+
 export interface SettingsState {
   // The Control Plane's capabilities are the only source for deployment mode.
   deployment: DeploymentConfig | null;

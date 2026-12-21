@@ -805,7 +805,7 @@ macro_rules! common_record_backend_methods {
 
     fn usage_summary_aggregates( &self, query: neha_record::billing::UsageSummaryQuery, ) -> BoxFuture<'_, Result<neha_record::billing::UsageSummaryAggregates, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { billing::usage_summary_aggregates(&mut exec, &query).await }))
+            self.repeatable_read_op(move |mut exec| Box::pin(async move { billing::usage_summary_aggregates(&mut exec, &query).await }))
                 .await
                 .map_err(StoreError::from)
         })

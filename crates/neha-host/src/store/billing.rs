@@ -814,7 +814,7 @@ impl HostStore {
         since_micros: Option<i64>,
         space_id: Option<Id>,
     ) -> Result<HostModelUsageAggregate, HostError> {
-        let mut read = self.begin_read().await?;
+        let mut read = self.begin_repeatable_read().await?;
         let mut exec = read.exec();
 
         let mut q = exec.sql();
@@ -924,6 +924,8 @@ impl HostStore {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+
+        read.commit().await?;
 
         Ok(HostModelUsageAggregate {
             calls,
@@ -1067,7 +1069,7 @@ impl HostStore {
         since_micros: Option<i64>,
         space_id: Option<Id>,
     ) -> Result<HostComputeUsageAggregate, HostError> {
-        let mut read = self.begin_read().await?;
+        let mut read = self.begin_repeatable_read().await?;
         let mut exec = read.exec();
 
         let mut q = exec.sql();
@@ -1172,6 +1174,8 @@ impl HostStore {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+
+        read.commit().await?;
 
         Ok(HostComputeUsageAggregate {
             cost_micro_usd,
