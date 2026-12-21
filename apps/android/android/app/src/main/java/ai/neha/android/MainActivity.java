@@ -641,6 +641,10 @@ public class MainActivity extends BridgeActivity {
         return new SpaceStore(this).spaces().activeOrigin();
     }
 
+    CustomTabsAuth customTabsAuth() {
+        return customTabsAuth;
+    }
+
     /** Starts a Chrome Custom Tabs OIDC sign-in handoff for the given provider. */
     void startCustomTabsOAuth(
         String rootOrigin,
@@ -696,10 +700,27 @@ public class MainActivity extends BridgeActivity {
 
     private boolean handleIncomingIntent(Intent intent) {
         if (intent == null) return false;
+        final String pushOrigin;
+        final String pushPath;
+        final String action;
+        final String dataString;
+        final String mimeType;
+        final String sharedText;
+        try {
+            pushOrigin = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_ORIGIN);
+            pushPath = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_PATH);
+            action = intent.getAction();
+            dataString = Intent.ACTION_VIEW.equals(action) ? intent.getDataString() : null;
+            mimeType = Intent.ACTION_SEND.equals(action) ? intent.getType() : null;
+            sharedText = (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType))
+                ? intent.getStringExtra(Intent.EXTRA_TEXT)
+                : null;
+        } catch (RuntimeException ignored) {
+            // Defend against BadParcelableException or poisoned extras from external intents.
+            return false;
+        }
 
         // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).
-        String pushOrigin = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_ORIGIN);
-        String pushPath = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_PATH);
         if (pushOrigin != null) {
             SpaceStore store = new SpaceStore(this);
             String saved = store.savedOrigin(pushOrigin);
@@ -714,10 +735,9 @@ public class MainActivity extends BridgeActivity {
             return false;
         }
 
-        String action = intent.getAction();
         // 2. neha:// deep links (ACTION_VIEW).
         if (Intent.ACTION_VIEW.equals(action)) {
-            DeepLink link = DeepLink.parseUri(intent.getDataString());
+            DeepLink link = DeepLink.parseUri(dataString);
             if (link == null) return false;
             if (link.kind() == DeepLink.Kind.AUTH_DONE) {
                 if (customTabsAuth != null) customTabsAuth.pokePoll();
@@ -735,9 +755,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         // 3. Shared HTTPS Space or invitation links (ACTION_SEND text/plain).
-        if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(intent.getType())) {
-            String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
-            DeepLink link = DeepLink.parseSharedText(shared);
+        if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType)) {
+            DeepLink link = DeepLink.parseSharedText(sharedText);
             if (link == null) return false;
             handleDeepLinkOpen(link);
             return true;
@@ -862,6 +881,7 @@ public class MainActivity extends BridgeActivity {
                             }
                             if (total <= 16 * 1024) {
                                 redeemedUrl = DeepLink.parseRedeemResponseUrl(
+                                    link.origin(),
                                     new String(out.toByteArray(), StandardCharsets.UTF_8)
                                 );
                             }
@@ -890,12 +910,9 @@ public class MainActivity extends BridgeActivity {
 
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || targetOrigin == null) return;
-                    CookieManager cookies = CookieManager.getInstance();
-                    for (String header : finalCookies) {
-                        cookies.setCookie(link.origin(), header);
-                    }
-                    cookies.flush();
-
+                    // Validate and persist the Space BEFORE writing Host cookies
+                    // so a refused space limit or hostname conflict never leaves
+                    // cookies behind in Android's CookieManager.
                     SpaceStore store = new SpaceStore(this);
                     try {
                         if (!store.saveSpaceWithBootstrap(targetOrigin, bootstrap)) {
@@ -910,6 +927,13 @@ public class MainActivity extends BridgeActivity {
                         Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
                         return;
                     }
+
+                    CookieManager cookies = CookieManager.getInstance();
+                    for (String header : finalCookies) {
+                        cookies.setCookie(link.origin(), header);
+                    }
+                    cookies.flush();
+
                     openSpaceDirect(finalUrl, false);
                 });
             },

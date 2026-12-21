@@ -75,12 +75,14 @@ function openChooser(initialUpdate, options = {}) {
   let update = initialUpdate;
   let pushState = options.pushState || { distributors: [], defaultDistributor: null, spaces: [] };
   let scan = options.scan || (async () => ({ cancelled: true }));
-  const state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
+  let state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
   const betaCalls = [];
   const connectCalls = [];
   const pushCalls = [];
+  const forgetCalls = [];
   const elements = new Map();
   const listeners = new Map();
+  const docListeners = new Map();
   const intervals = [];
   const document = {
     hidden: false,
@@ -93,13 +95,29 @@ function openChooser(initialUpdate, options = {}) {
     createElement(tag) {
       return element(tag);
     },
-    addEventListener() {},
+    addEventListener(type, listener) {
+      const entries = docListeners.get(type) || [];
+      entries.push(listener);
+      docListeners.set(type, entries);
+    },
   };
   const plugin = {
     state: async () => state,
     connect: async ({ address }) => {
       connectCalls.push(address);
       if (options.connectError) throw options.connectError;
+    },
+    forget: async ({ origin }) => {
+      forgetCalls.push(origin);
+      state = {
+        ...state,
+        spaces: state.spaces.filter((s) => s.origin !== origin),
+      };
+      pushState = {
+        ...pushState,
+        spaces: pushState.spaces.filter((s) => s.origin !== origin),
+      };
+      return { logoutConfirmed: true };
     },
     scanQr: () => scan(),
     updateState: async () => update,
@@ -176,10 +194,17 @@ function openChooser(initialUpdate, options = {}) {
       assert.ok(listener, `${event} listener is registered`);
       listener();
     },
+    fireDocument(type) {
+      for (const listener of docListeners.get(type) || []) listener();
+    },
+    setHidden(hidden) {
+      document.hidden = hidden;
+    },
     intervals,
     betaCalls,
     connectCalls,
     pushCalls,
+    forgetCalls,
     scan(handler) {
       scan = handler;
     },
@@ -726,8 +751,97 @@ test("UnifiedPush permission denial shows a note and restores the toggle", async
   toggle.fire("change");
   await settle();
 
-  const [restoredRow] = chooser.element("push-spaces").children;
+  const restoredRow = chooser.element("push-spaces").children[0];
   assert.equal(restoredRow.children[0].children[0].checked, false);
   assert.equal(chooser.element("error").hidden, true);
   assert.match(chooser.element("note").textContent, /Allow notifications/);
+});
+
+test("chooser unlocks the connect form on visibilitychange and authEnded after Custom Tabs handoff", async () => {
+  const chooser = openChooser(undefined);
+  await settle();
+
+  const address = chooser.element("address");
+  const submit = chooser.element("submit");
+  const scan = chooser.element("scan");
+  const form = chooser.element("form");
+
+  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
+  form.fire("submit", { preventDefault() {} });
+  await settle();
+
+  // Immediately after handoff, the form stays busy while Custom Tabs is opening.
+  assert.equal(submit.disabled, true);
+  assert.equal(address.disabled, true);
+  assert.equal(scan.disabled, true);
+  assert.equal(submit.textContent, "Connecting…");
+
+  // Returning from a cancelled/declined Custom Tab fires visibilitychange and unlocks the form.
+  chooser.setHidden(false);
+  chooser.fireDocument("visibilitychange");
+  await settle();
+
+  assert.equal(submit.disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(scan.disabled, false);
+  assert.equal(submit.textContent, "Continue");
+
+  // Also test authEnded (e.g. no browser installed, chooser stayed visible the whole time).
+  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
+  form.fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(submit.disabled, true);
+
+  assert.equal(chooser.hasListener("authEnded"), true);
+  chooser.emit("authEnded");
+  await settle();
+
+  assert.equal(submit.disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(scan.disabled, false);
+  assert.equal(submit.textContent, "Continue");
+});
+
+test("forgetting a non-active Space refreshes UnifiedPush rows and removes the forgotten Space", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", active: true },
+        { origin: "https://b.example.com", label: "b.example.com", active: false },
+      ],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+        { origin: "https://b.example.com", label: "b.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-spaces").children.length, 2);
+
+  // Trigger Remove -> confirm Remove on the non-active Space b.example.com.
+  const idleRow = chooser.element("spaces").children[1];
+  const actions = idleRow.children[1];
+  idleRow.querySelector = (sel) => (sel === ".space-actions" ? actions : null);
+  const removeBtn = actions.children[1];
+  removeBtn.fire("click");
+  // Confirmation panel is appended as the 3rd child of idleRow.
+  const confirmPanel = idleRow.children[2];
+  const confirmRemoveBtn = confirmPanel.children[1].children[1];
+  confirmRemoveBtn.fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.forgetCalls, ["https://b.example.com"]);
+  assert.equal(chooser.element("push-spaces").children.length, 1);
+  assert.equal(
+    chooser.element("push-spaces").children[0].children[0].children[1].textContent,
+    "a.example.com",
+  );
 });

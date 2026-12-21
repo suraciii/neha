@@ -13,7 +13,9 @@ import java.util.concurrent.Executors;
  *
  * <p>Every incoming message is authenticated by AEAD decryption in
  * {@link WebPushCrypto}, and every endpoint or lifecycle broadcast must match
- * an active 128-bit registration token owned by this app.
+ * an active 128-bit registration token owned by this app. All Intent extras are
+ * read defensively so malformed or unparcelable third-party broadcasts cannot
+ * crash the receiver or leak {@link PendingResult}.
  */
 public final class UnifiedPushReceiver extends BroadcastReceiver {
 
@@ -34,60 +36,59 @@ public final class UnifiedPushReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
-        String action = intent.getAction();
-        if (action == null) return;
-        String token = intent.getStringExtra("token");
-        if (token == null || token.isEmpty()) return;
+        final String action;
+        final String token;
+        final String endpoint;
+        final byte[] messageBytes;
+        try {
+            action = intent.getAction();
+            if (action == null) return;
+            token = intent.getStringExtra("token");
+            if (token == null || token.isEmpty()) return;
+            if (ACTION_NEW_ENDPOINT.equals(action)) {
+                endpoint = intent.getStringExtra("endpoint");
+                messageBytes = null;
+            } else if (ACTION_MESSAGE.equals(action)) {
+                endpoint = null;
+                byte[] payload = intent.getByteArrayExtra("bytesMessage");
+                if (payload == null) {
+                    String text = intent.getStringExtra("message");
+                    if (text != null) payload = text.getBytes(StandardCharsets.UTF_8);
+                }
+                messageBytes = payload;
+            } else if (
+                ACTION_UNREGISTERED.equals(action) || ACTION_REGISTRATION_FAILED.equals(action)
+            ) {
+                endpoint = null;
+                messageBytes = null;
+            } else {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // Defend against BadParcelableException or poisoned extras from external broadcasts.
+            return;
+        }
 
         Context appContext = context.getApplicationContext();
         PendingResult pending = goAsync();
-        if (ACTION_NEW_ENDPOINT.equals(action)) {
-            String endpoint = intent.getStringExtra("endpoint");
+        try {
             EXECUTOR.execute(() -> {
                 try {
-                    UnifiedPushManager.onNewEndpoint(appContext, token, endpoint);
+                    if (ACTION_NEW_ENDPOINT.equals(action)) {
+                        UnifiedPushManager.onNewEndpoint(appContext, token, endpoint);
+                    } else if (ACTION_MESSAGE.equals(action)) {
+                        UnifiedPushManager.onMessage(appContext, token, messageBytes);
+                    } else if (ACTION_UNREGISTERED.equals(action)) {
+                        UnifiedPushManager.onUnregistered(appContext, token);
+                    } else if (ACTION_REGISTRATION_FAILED.equals(action)) {
+                        UnifiedPushManager.onRegistrationFailed(appContext, token);
+                    }
                 } finally {
                     pending.finish();
                 }
             });
-            return;
+        } catch (RuntimeException rejected) {
+            pending.finish();
         }
-        if (ACTION_MESSAGE.equals(action)) {
-            byte[] payload = intent.getByteArrayExtra("bytesMessage");
-            if (payload == null) {
-                String text = intent.getStringExtra("message");
-                if (text != null) payload = text.getBytes(StandardCharsets.UTF_8);
-            }
-            byte[] messageBytes = payload;
-            EXECUTOR.execute(() -> {
-                try {
-                    UnifiedPushManager.onMessage(appContext, token, messageBytes);
-                } finally {
-                    pending.finish();
-                }
-            });
-            return;
-        }
-        if (ACTION_UNREGISTERED.equals(action)) {
-            EXECUTOR.execute(() -> {
-                try {
-                    UnifiedPushManager.onUnregistered(appContext, token);
-                } finally {
-                    pending.finish();
-                }
-            });
-            return;
-        }
-        if (ACTION_REGISTRATION_FAILED.equals(action)) {
-            EXECUTOR.execute(() -> {
-                try {
-                    UnifiedPushManager.onRegistrationFailed(appContext, token);
-                } finally {
-                    pending.finish();
-                }
-            });
-            return;
-        }
-        pending.finish();
     }
 }

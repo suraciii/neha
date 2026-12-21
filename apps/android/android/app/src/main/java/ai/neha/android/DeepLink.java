@@ -134,14 +134,28 @@ final class DeepLink {
 
     /**
      * Parses and validates the {@code {"url":"..."}} response from
-     * {@code POST /api/host/space-invitations/desktop-redeem}.
+     * {@code POST /api/host/space-invitations/desktop-redeem} against
+     * {@code expectedOrigin}.
+     *
+     * <p>The redeemed Space URL must stay on {@code expectedOrigin} or a direct
+     * single-label subdomain beneath it so a compromised or misconfigured
+     * deployment cannot redirect the shell to an unrelated host or loopback.
      */
-    static String parseRedeemResponseUrl(String json) {
-        if (json == null || json.length() > 16 * 1024) return null;
+    static String parseRedeemResponseUrl(String expectedOrigin, String json) {
+        if (expectedOrigin == null || json == null || json.length() > 16 * 1024) return null;
+        String normalizedExpected;
+        try {
+            normalizedExpected = SpaceAddress.parse(expectedOrigin).origin();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
         String rawUrl = extractTopLevelStringField(json, "url");
         if (rawUrl == null || rawUrl.isEmpty()) return null;
         DeepLink validated = openFromValidatedUrl(rawUrl);
-        return validated == null ? null : validated.url();
+        if (validated == null) return null;
+        boolean allowed = SpaceAddress.sameOrigin(normalizedExpected, validated.url())
+            || SpaceBootstrap.isDirectSubdomainOf(validated.url(), normalizedExpected);
+        return allowed ? validated.url() : null;
     }
 
     private static DeepLink parseJoin(String rawQuery) {

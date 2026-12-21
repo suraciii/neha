@@ -27,6 +27,7 @@
   let update = null;
   let updateBusy = false;
   let scanning = false;
+  let connectHandedOff = false;
   const chinese = navigator.languages?.[0] || navigator.language || "en";
   const isChinese = chinese.toLowerCase().startsWith("zh");
   const copy = isChinese
@@ -354,6 +355,7 @@
   function hideForm() {
     form.hidden = true;
     input.value = "";
+    connectHandedOff = false;
     setFormBusy(false);
     clearError();
     hideNote();
@@ -379,6 +381,7 @@
     const bridge = plugin();
     if (!bridge) throw new Error(copy.loginFallback);
     applyState(await bridge.state());
+    void refreshPush();
   }
 
   function formattedSize(bytes) {
@@ -579,6 +582,7 @@
     } catch {
       savedSpaces = savedSpaces.filter((saved) => saved.origin !== space.origin);
       renderSpaces();
+      void refreshPush();
     }
     if (refreshed) clearError();
     add.focus();
@@ -611,6 +615,7 @@
     }
     listenForUpdates();
     listenForPush();
+    listenForAuth();
     try {
       await refresh();
       if (notice === "logout-unconfirmed") {
@@ -622,7 +627,6 @@
       showError(copy.loadFailed);
     }
     void refreshUpdate();
-    void refreshPush();
     document.body.classList.remove("booting");
   }
 
@@ -648,6 +652,7 @@
         try {
           await bridge.connect({ address: result.value });
           connected = true;
+          connectHandedOff = true;
         } catch (reason) {
           setFormBusy(false);
           showError(message(reason, copy.scanFailed), true);
@@ -695,6 +700,7 @@
     setFormBusy(true);
     try {
       await bridge.connect({ address });
+      connectHandedOff = true;
     } catch (reason) {
       setFormBusy(false);
       showError(message(reason, copy.connectFailed), true);
@@ -745,10 +751,35 @@
     if (window.nehaChooserBack()) event.preventDefault();
   });
 
+  function releaseHandedOffConnect() {
+    if (!connectHandedOff || scanning) return;
+    connectHandedOff = false;
+    setFormBusy(false);
+    void refresh().catch(() => {});
+  }
+
+  function listenForAuth() {
+    const bridge = nativePlugin();
+    if (!bridge || typeof bridge.addListener !== "function") return;
+    try {
+      Promise.resolve(
+        bridge.addListener("authEnded", () => {
+          releaseHandedOffConnect();
+        }),
+      ).catch(() => {
+        // Older shells without Custom Tabs OIDC stay silent.
+      });
+    } catch {
+      // Ignore bridge startup races.
+    }
+  }
+
   // The native updater pushes every state change. This fallback covers a page
-  // that missed an event while its bridge was reconnecting.
+  // that missed an event while its bridge was reconnecting, and also unlocks
+  // the form if the user returned from a cancelled/declined Custom Tabs flow.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      releaseHandedOffConnect();
       void refreshUpdate();
       void refreshPush();
     }

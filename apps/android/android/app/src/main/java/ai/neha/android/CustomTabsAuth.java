@@ -35,6 +35,25 @@ final class CustomTabsAuth {
     private final Object lock = new Object();
     private int generation;
     private PendingSession active;
+    private volatile Runnable endedListener;
+
+    void setEndedListener(Runnable listener) {
+        endedListener = listener;
+    }
+
+    private void notifyEnded() {
+        Runnable listener = endedListener;
+        if (listener == null) return;
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                try {
+                    listener.run();
+                } catch (RuntimeException ignored) {
+                    // Bridge may be tearing down.
+                }
+            }
+        });
+    }
 
     private static final class PendingSession {
         final int generation;
@@ -136,12 +155,14 @@ final class CustomTabsAuth {
                 if (!isCurrent(myGen)) return;
                 if (startResp.status < 200 || startResp.status >= 300 || startResp.body == null) {
                     showToastOnUi(R.string.oidc_start_failed);
+                    notifyEnded();
                     return;
                 }
                 OidcHandoff.ConnectStart started = OidcHandoff.parseConnectStart(startResp.body);
                 String connectCookie = OidcHandoff.extractConnectCookie(startResp.setCookies);
                 if (started == null || connectCookie == null) {
                     showToastOnUi(R.string.oidc_start_failed);
+                    notifyEnded();
                     return;
                 }
                 String browserUrl = OidcHandoff.buildOAuthBrowserUrl(
@@ -151,6 +172,7 @@ final class CustomTabsAuth {
                 );
                 if (browserUrl == null) {
                     showToastOnUi(R.string.oidc_start_failed);
+                    notifyEnded();
                     return;
                 }
                 launchAndPoll(
@@ -286,6 +308,7 @@ final class CustomTabsAuth {
             if (!openCustomTabOrBrowser(browserUrl)) {
                 cancelSession(session);
                 Toast.makeText(activity, R.string.oidc_browser_unavailable, Toast.LENGTH_SHORT).show();
+                notifyEnded();
                 return;
             }
             new Thread(() -> pollLoop(session), "neha-oidc-poll").start();
@@ -312,6 +335,7 @@ final class CustomTabsAuth {
     }
 
     private void pollLoop(PendingSession session) {
+        boolean approved = false;
         try {
             while (!session.cancelled && System.currentTimeMillis() < session.deadlineMs) {
                 waitInterval(session);
@@ -340,6 +364,7 @@ final class CustomTabsAuth {
                     return;
                 }
                 if ("approved".equals(status)) {
+                    approved = true;
                     List<String> hostCookies = OidcHandoff.extractHostSetCookies(resp.setCookies);
                     // Discard the in-memory connect secret immediately.
                     session.connectCookie = null;
@@ -349,8 +374,12 @@ final class CustomTabsAuth {
                 }
             }
         } finally {
+            boolean wasCancelled = session.cancelled;
             session.cancel();
             clearIfActive(session);
+            if (!approved && !wasCancelled) {
+                notifyEnded();
+            }
         }
     }
 

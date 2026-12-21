@@ -55,12 +55,15 @@ public class NehaSpacePlugin extends Plugin {
     private AppUpdater updateUpdater;
     private Runnable updateListener;
     private Runnable pushListener;
+    private CustomTabsAuth authController;
+    private Runnable authEndedListener;
 
     @Override
     public void load() {
         store = new SpaceStore(getContext());
         registerUpdateListener();
         registerPushListener();
+        registerAuthListener();
     }
 
     @Override
@@ -68,12 +71,14 @@ public class NehaSpacePlugin extends Plugin {
         super.handleOnStart();
         registerUpdateListener();
         registerPushListener();
+        registerAuthListener();
     }
 
     @Override
     protected void handleOnDestroy() {
         clearUpdateListener();
         clearPushListener();
+        clearAuthListener();
         super.handleOnDestroy();
     }
 
@@ -135,6 +140,7 @@ public class NehaSpacePlugin extends Plugin {
                 }
                 current.runOnUiThread(
                     () -> {
+                        registerAuthListener();
                         call.setKeepAlive(false);
                         call.resolve();
                         if (address.origin().equals(store.spaces().activeOrigin())) {
@@ -385,13 +391,14 @@ public class NehaSpacePlugin extends Plugin {
 
     @PluginMethod
     public void pushState(PluginCall call) {
-        onBundledPage(call, () -> call.resolve(buildPushState()));
+        onBundledPage(call, R.string.error_push_bundled_only, () -> call.resolve(buildPushState()));
     }
 
     @PluginMethod
     public void setPushDistributor(PluginCall call) {
         onBundledPage(
             call,
+            R.string.error_push_bundled_only,
             () -> {
                 String distributor = call.getString("distributor");
                 if (
@@ -410,6 +417,7 @@ public class NehaSpacePlugin extends Plugin {
     public void setPushEnabled(PluginCall call) {
         onBundledPage(
             call,
+            R.string.error_push_bundled_only,
             () -> {
                 String originRaw = call.getString("origin");
                 Boolean enabled = call.getBoolean("enabled");
@@ -464,6 +472,10 @@ public class NehaSpacePlugin extends Plugin {
             origin = SpaceAddress.parse(originRaw).origin();
         } catch (IllegalArgumentException refused) {
             call.reject(addressErrorMessage(refused));
+            return;
+        }
+        if (store.savedOrigin(origin) == null) {
+            call.reject(getContext().getString(R.string.error_space_not_saved));
             return;
         }
         applyPushEnabled(call, origin, true, call.getString("distributor"));
@@ -570,6 +582,10 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     private void onBundledPage(PluginCall call, Runnable action) {
+        onBundledPage(call, R.string.error_updates_bundled_only, action);
+    }
+
+    private void onBundledPage(PluginCall call, int bundledOnlyErrorRes, Runnable action) {
         MainActivity activity = shell();
         if (activity == null) {
             call.reject(getContext().getString(R.string.error_shell_unavailable));
@@ -578,13 +594,44 @@ public class NehaSpacePlugin extends Plugin {
         activity.runOnUiThread(
             () -> {
                 registerUpdateListener();
+                registerAuthListener();
                 if (!isBundledPage()) {
-                    call.reject(getContext().getString(R.string.error_updates_bundled_only));
+                    call.reject(getContext().getString(bundledOnlyErrorRes));
                     return;
                 }
                 action.run();
             }
         );
+    }
+
+    private void registerAuthListener() {
+        MainActivity activity = shell();
+        CustomTabsAuth controller = activity == null ? null : activity.customTabsAuth();
+        if (controller == null) {
+            clearAuthListener();
+            return;
+        }
+        if (authController == controller && authEndedListener != null) return;
+        clearAuthListener();
+        authController = controller;
+        authEndedListener = () -> {
+            if (authController != controller) return;
+            try {
+                if (!isBundledPage()) return;
+                notifyListeners("authEnded", new JSObject());
+            } catch (RuntimeException ignored) {
+                // Bridge may be tearing down.
+            }
+        };
+        controller.setEndedListener(authEndedListener);
+    }
+
+    private void clearAuthListener() {
+        if (authController != null && authEndedListener != null) {
+            authController.setEndedListener(null);
+        }
+        authController = null;
+        authEndedListener = null;
     }
 
     /**

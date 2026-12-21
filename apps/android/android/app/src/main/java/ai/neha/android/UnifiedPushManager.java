@@ -1,6 +1,7 @@
 package ai.neha.android;
 
 import android.Manifest;
+import android.app.BroadcastOptions;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -387,6 +388,7 @@ final class UnifiedPushManager {
 
     static void onNewEndpoint(Context context, String token, String endpoint) {
         Record matched;
+        boolean invalidEndpoint = false;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
             matched = findByToken(records, token);
@@ -394,12 +396,16 @@ final class UnifiedPushManager {
             if (!PushPayload.isValidPushEndpoint(endpoint)) {
                 matched.status = "failed";
                 saveRecords(context, records);
-                notifyChanged();
-                return;
+                invalidEndpoint = true;
+            } else {
+                matched.endpoint = endpoint;
+                saveRecords(context, records);
+                matched = copyOf(matched);
             }
-            matched.endpoint = endpoint;
-            saveRecords(context, records);
-            matched = copyOf(matched);
+        }
+        if (invalidEndpoint) {
+            notifyChanged();
+            return;
         }
 
         String cookies = authCookiesFor(matched.origin);
@@ -545,22 +551,45 @@ final class UnifiedPushManager {
         intent.setPackage(distributorPkg);
         intent.putExtra("token", token);
         intent.putExtra("application", context.getPackageName());
+        // Keep "messenger" for UnifiedPush AND_2 compatibility and also attach
+        // "pi" for AND_3 distributors.
         intent.putExtra(
             "messenger",
             PendingIntent.getBroadcast(context, 0, new Intent(), PendingIntent.FLAG_IMMUTABLE)
+        );
+        intent.putExtra(
+            "pi",
+            PendingIntent.getBroadcast(
+                context,
+                1,
+                new Intent().setPackage("org.unifiedpush.dummy_app"),
+                PendingIntent.FLAG_IMMUTABLE
+            )
         );
         intent.putExtra("vapid", vapidKey);
         ArrayList<String> features = new ArrayList<>();
         features.add(FEATURE_BYTES_MESSAGE);
         intent.putStringArrayListExtra("features", features);
-        context.sendBroadcast(intent);
+        sendDistributorBroadcast(context, intent);
     }
 
     private static void sendUnregister(Context context, String distributorPkg, String token) {
         Intent intent = new Intent(ACTION_DISTRIBUTOR_UNREGISTER);
         intent.setPackage(distributorPkg);
         intent.putExtra("token", token);
-        context.sendBroadcast(intent);
+        sendDistributorBroadcast(context, intent);
+    }
+
+    private static void sendDistributorBroadcast(Context context, Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            context.sendBroadcast(
+                intent,
+                null,
+                BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+            );
+        } else {
+            context.sendBroadcast(intent);
+        }
     }
 
     private static boolean subscribeOnSpace(

@@ -125,13 +125,60 @@ public final class DeepLinkTest {
             "{\"code\":\"" + VALID_CODE + "\"}",
             DeepLink.buildRedeemRequestBody(VALID_CODE)
         );
+        // Same-origin response is accepted.
         assertEquals(
-            "https://team.example.com/",
-            DeepLink.parseRedeemResponseUrl("{\"url\":\"https://team.example.com\"}")
+            "https://neha.example.com/",
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"https://neha.example.com\"}"
+            )
         );
-        assertNull(DeepLink.parseRedeemResponseUrl("{\"url\":\"https://team.example.com/__auth?code=1\"}"));
-        assertNull(DeepLink.parseRedeemResponseUrl("{\"url\":\"http://remote.example.com/\"}"));
-        assertNull(DeepLink.parseRedeemResponseUrl("{\"url\":\"javascript:alert(1)\"}"));
-        assertNull(DeepLink.parseRedeemResponseUrl("not-json"));
+        // Direct subdomain of the confirmed deployment origin is accepted.
+        assertEquals(
+            "https://team.neha.example.com/",
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"https://team.neha.example.com\"}"
+            )
+        );
+        // Cross-origin, nested subdomain, loopback, /__auth, insecure, and bad schemes are rejected.
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"https://evil.example.com/\"}"
+            )
+        );
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"https://a.b.neha.example.com/\"}"
+            )
+        );
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"http://127.0.0.1:7612/\"}"
+            )
+        );
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"https://team.neha.example.com/__auth?code=1\"}"
+            )
+        );
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"http://neha.example.com/\"}"
+            )
+        );
+        assertNull(
+            DeepLink.parseRedeemResponseUrl(
+                "https://neha.example.com",
+                "{\"url\":\"javascript:alert(1)\"}"
+            )
+        );
+        assertNull(DeepLink.parseRedeemResponseUrl("https://neha.example.com", "not-json"));
+        assertNull(DeepLink.parseRedeemResponseUrl(null, "{\"url\":\"https://neha.example.com/\"}"));
     }
 }
