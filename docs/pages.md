@@ -2,7 +2,7 @@
 
 A Page is a durable HTML report a Bot makes for you in a Chat. Unlike a File, a Page has a title, versions, and its own sharing. The Bot writes its content; you own it and decide who reads it.
 
-For a quick inline structured summary right in the Conversation—metrics, key-value details, status badges, progress meters, local tabs, collapsible sections, and copy or composer follow-up actions—a Bot can post a declarative view Card with `present_card` instead. Use a Page when the result needs custom visuals, charts, versions, sharing, or offline HTML/PDF export.
+For a quick inline structured summary right in the Conversation—metrics, key-value details, status badges, progress meters, local tabs, collapsible sections, and copy or composer follow-up actions—a Bot can post a declarative view Card with `present_card` instead. For inline diagrams and data charts right inside a Message, Canvas, or Card, a Bot can write fenced ```` ```mermaid ```` blocks (`flowchart`, `sequence`, `state`, `class`, `er`) or fenced ```` ```vega-lite ```` JSON charts with inline `data.values`; readers can toggle between the rendered visual and its source or copy the source directly, while invalid or oversized blocks fall back to plain code. Use a Page when the result needs multi-section custom HTML, versions, sharing, or offline HTML/PDF export.
 
 ## Ask for a Page
 

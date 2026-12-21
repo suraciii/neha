@@ -23,9 +23,10 @@ import {
 } from "solid-js";
 import { t } from "@/shared/i18n";
 import { externalLink } from "@/shared/lib/domain";
-import { createCopyFeedback } from "@/shared/lib/interaction";
-import IconButton from "../IconButton";
+import CodeBlock from "./CodeBlock";
+import MermaidBlock from "./MermaidBlock";
 import { parseMarkdown } from "./parse";
+import VegaChartBlock from "./VegaChartBlock";
 import "./Markdown.css";
 
 interface MarkdownProps {
@@ -107,7 +108,7 @@ function renderBlock(node: Nodes): JSX.Element {
     case "thematicBreak":
       return <hr class="md-hr" />;
     case "code":
-      return <CodeBlock code={node.value} lang={node.lang} />;
+      return renderCodeBlock(node.value, node.lang);
     case "table":
       return <TableBlock table={node} />;
     case "html":
@@ -339,49 +340,13 @@ function renderCell(cell: TableCell, align: AlignType, header: boolean) {
   );
 }
 
-function CodeBlock(props: { code: string; lang?: string | null }) {
-  let codeRef: HTMLElement | undefined;
-  const copyFeedback = createCopyFeedback({
-    fallbackElement: () => codeRef,
-  });
-
-  const label = () =>
-    copyFeedback.state() === "copied"
-      ? t("chat.markdown.copied")
-      : copyFeedback.state() === "failed"
-        ? t("chat.markdown.copyFailed")
-        : t("chat.markdown.copyCode");
-
-  return (
-    <div class="md-code">
-      <div class="md-code__head">
-        <span class="md-code__lang">{props.lang || t("chat.markdown.code")}</span>
-        <IconButton
-          class="md-code__copy"
-          size="sm"
-          icon={
-            copyFeedback.state() === "copied"
-              ? "check"
-              : copyFeedback.state() === "failed"
-                ? "alert"
-                : "copy"
-          }
-          label={label()}
-          data-state={copyFeedback.state()}
-          onClick={() => void copyFeedback.copy(props.code)}
-        />
-        <span class="sr-only" role="status" aria-live="polite">
-          {copyFeedback.state() === "copied"
-            ? t("chat.markdown.copied")
-            : copyFeedback.state() === "failed"
-              ? t("chat.markdown.copyFailed")
-              : ""}
-        </span>
-      </div>
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: horizontally scrollable code block takes focus so keyboard users can scroll wide lines. */}
-      <pre tabindex="0">
-        <code ref={codeRef}>{props.code}</code>
-      </pre>
-    </div>
-  );
+function renderCodeBlock(code: string, lang?: string | null): JSX.Element {
+  const normalized = lang?.trim().toLowerCase() ?? "";
+  if (normalized === "mermaid") {
+    return <MermaidBlock code={code} lang={lang} />;
+  }
+  if (normalized === "vega-lite" || normalized === "vegalite") {
+    return <VegaChartBlock code={code} lang={lang} />;
+  }
+  return <CodeBlock code={code} lang={lang} />;
 }

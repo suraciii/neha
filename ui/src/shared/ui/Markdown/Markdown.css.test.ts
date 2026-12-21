@@ -66,9 +66,29 @@ describe("Markdown stylesheet", () => {
 
   it("keeps the forced-colors outline on both focus stops", () => {
     const rules = rulesInMedia(/forced-colors:\s*active/);
-    for (const selector of [".md-code__copy:focus-visible", ".md-code pre:focus-visible"]) {
+    for (const selector of [
+      ".md-code__copy:focus-visible",
+      ".md-code pre:focus-visible",
+      ".md-visual__toggle:focus-visible",
+      ".md-visual__stage:focus-visible",
+      ".md-visual__source:focus-visible",
+    ]) {
       const rule = ruleFor(rules, selector);
       expect(declarationsOf(rule).get("outline"), selector).toBe("2px solid Highlight");
     }
+  });
+
+  it("mirrors the clipped-frame focus ring rules on visual frames", () => {
+    const rules = rulesInMedia(/forced-colors:\s*none/);
+    const toggle = declarationsOf(ruleFor(rules, ".md-visual__toggle:focus-visible"));
+    expect(toggle.get("outline")).toBe("none");
+    expect(toggle.get("box-shadow")).toBe("var(--focus-ring)");
+
+    const stageFrame = declarationsOf(
+      ruleFor(rules, ".md-visual:has(.md-visual__stage:focus-visible)"),
+    );
+    expect(stageFrame.get("box-shadow")).toBe("var(--focus-ring)");
+    const stage = declarationsOf(ruleFor(rules, ".md-visual__stage:focus-visible"));
+    expect(stage.get("box-shadow")).toBe("none");
   });
 });
