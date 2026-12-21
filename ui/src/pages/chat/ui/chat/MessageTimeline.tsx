@@ -26,7 +26,6 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
-import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import {
   createFoldController,
   type FoldController,
@@ -37,6 +36,7 @@ import {
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";

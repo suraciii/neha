@@ -20,14 +20,13 @@ import type {
 import { computerComputeSupported } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
 import {
   failureLooksLikeOfflineComputer,
   messageFor,
   offlineFailureBelongsToComputer,
 } from "@/shared/lib/errors";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createAudioPlaybackController, createMediaQuery } from "@/shared/lib/interaction";
 import {
   type BotModelReadiness,
   botModelReadiness,

@@ -2,13 +2,13 @@ import type { Accessor, Setter } from "solid-js";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import {
   createFoldController,
   type FoldController,
   type MessageDocumentGroup,
   sharedTitle,
 } from "@/shared/lib/chat";
+import type { AudioPlaybackController } from "@/shared/lib/interaction";
 import AudioPlayer from "@/shared/ui/AudioPlayer";
 import FileCard from "@/shared/ui/FileCard";
 import FileLightbox, { type FileLightboxImage } from "@/shared/ui/FileLightbox";
