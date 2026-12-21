@@ -2192,9 +2192,10 @@ async fn speech_requests_mp3_and_falls_back_from_pcm_once() {
     let requests = tts.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body["response_format"], json!("mp3"));
-    assert!(
-        requests[0].body.get("voice").is_none(),
-        "no voice asked, none sent"
+    assert_eq!(
+        requests[0].body["voice"],
+        json!("alloy"),
+        "an omitted voice falls back to the provider-safe default"
     );
 
     // The default pcm refused with 400: one mp3 retry serves the reply and

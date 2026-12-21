@@ -53,6 +53,12 @@ pub(crate) const MAX_VOICE_SPEECH_BYTES: usize = 1024 * 1024;
 /// The most characters of text one read-aloud request may carry.
 pub(crate) const MAX_SPEECH_CHARS: usize = 4096;
 
+/// The voice used when a client asks for no particular voice.
+///
+/// OpenAI-compatible speech endpoints require a voice, so "Default" resolves
+/// to one soft voice every ordinary chat reader can rely on.
+const DEFAULT_SPEECH_VOICE: &str = "alloy";
+
 /// The longest reply read aloud as written; a longer one is first rewritten
 /// into a spoken script.
 pub(crate) const SPEECH_SUMMARY_THRESHOLD: usize = 600;
@@ -1115,7 +1121,7 @@ fn synthesize_request<'a>(
         provider_scope: target.scope,
         protocol: target.protocol,
         input,
-        voice: request.voice.as_deref(),
+        voice: Some(request.voice.as_deref().unwrap_or(DEFAULT_SPEECH_VOICE)),
         format,
     }
 }
