@@ -44,7 +44,7 @@ pub const HOST_SHARED_TABLES: [&str; 25] = [
     "host_mcp_oauth_clients",
 ];
 
-/// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA` + `HOST_V12_DIRECTORY_INDEXES`.
+/// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
 const SQLITE_HOST_SCHEMA: [&str; 42] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
@@ -286,6 +286,14 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
             "the Host database is newer than this build".to_owned(),
         ));
     }
+    if version > 0 && version < OLDEST_SUPPORTED_SCHEMA_VERSION {
+        // Host SQLite upgrades start at the oldest supported schema. Older
+        // baselines predate the unified tables and their columns, so they are
+        // refused instead of half-upgraded.
+        return Err(HostError::Invalid(format!(
+            "unsupported Host SQLite schema version {version}; supported versions are {OLDEST_SUPPORTED_SCHEMA_VERSION} through {SCHEMA_VERSION} in the unified layout"
+        )));
+    }
     if version > 0 && version < SCHEMA_VERSION && !unified_layout_present(&mut tx).await? {
         // A database written before the unified Host layout keeps its own
         // table names. Creating the new layout beside it would leave the real
@@ -294,13 +302,10 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
             "unsupported Host SQLite schema version {version}; expected {SCHEMA_VERSION} in the unified layout"
         )));
     }
-    // A v13 database already has `space_invitations`, so `CREATE TABLE IF NOT
-    // EXISTS` leaves it without the additive v14 columns and the partial index
-    // below needs its key column to exist first.
+    // A v15 or v16 database already has `space_invitations`, so `CREATE TABLE
+    // IF NOT EXISTS` leaves it without the additive v17 landing columns and
+    // the partial index below needs its key column to exist first.
     ensure_space_invitation_columns(&mut tx).await?;
-    // A v14 database already has `host_spaces`, so `CREATE TABLE IF NOT EXISTS`
-    // leaves it without the additive v15 compute pool column.
-    ensure_host_space_columns(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
@@ -315,13 +320,12 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-/// The nullable `space_invitations` columns added by later Host schemas.
-const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 4] = [
-    ("recipient_identifier", "TEXT"),
-    ("declined_at", "INTEGER"),
-    ("landing_kind", "TEXT"),
-    ("landing_id", "TEXT"),
-];
+/// The oldest Host SQLite schema this build upgrades in place.
+const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
+
+/// The nullable `space_invitations` columns added by Host schema 17.
+const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 2] =
+    [("landing_kind", "TEXT"), ("landing_id", "TEXT")];
 
 /// Adds any missing [`ADDITIVE_SPACE_INVITATION_COLUMNS`] to an existing
 /// `space_invitations` table. A fresh database has no table yet and receives
@@ -345,39 +349,6 @@ async fn ensure_space_invitation_columns(tx: &mut sqlx::SqliteConnection) -> Res
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE space_invitations ADD COLUMN {column} {data_type}"
-        )))
-        .execute(&mut *tx)
-        .await?;
-    }
-    Ok(())
-}
-
-/// The `host_spaces` columns added by later Host schemas.
-const ADDITIVE_HOST_SPACE_COLUMNS: [(&str, &str); 1] =
-    [("compute_pool", "TEXT NOT NULL DEFAULT 'default'")];
-
-/// Adds any missing [`ADDITIVE_HOST_SPACE_COLUMNS`] to an existing
-/// `host_spaces` table. A fresh database has no table yet and receives the
-/// full baseline instead.
-async fn ensure_host_space_columns(tx: &mut sqlx::SqliteConnection) -> Result<(), HostError> {
-    let exists: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'host_spaces'",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    if exists.is_none() {
-        return Ok(());
-    }
-    let present: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('host_spaces')")
-            .fetch_all(&mut *tx)
-            .await?;
-    for (column, definition) in ADDITIVE_HOST_SPACE_COLUMNS {
-        if present.iter().any(|name| name == column) {
-            continue;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE host_spaces ADD COLUMN {column} {definition}"
         )))
         .execute(&mut *tx)
         .await?;
@@ -576,216 +547,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_unified_v13_host_database_adds_space_invitation_columns_in_place() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let host = directory.path().join("host");
-        std::fs::create_dir_all(&host).expect("a host directory");
-        let database = host.join(DATABASE_FILE);
-        let options = SqliteConnectOptions::new()
-            .filename(&database)
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .expect("the previous baseline");
-        // The v13 build wrote the unified layout without the recipient
-        // targeting columns or their partial index, and predates the v15
-        // compute pool column and the v16 plugin tables.
-        for statement in super::SQLITE_HOST_SCHEMA {
-            if statement.contains("space_invitations_recipient") {
-                continue;
-            }
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
-                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
-            {
-                continue;
-            }
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_spaces") {
-                sqlx::query(
-                    "CREATE TABLE IF NOT EXISTS host_spaces (\
-                     id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
-                     name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
-                     status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER, \
-                     directory_synced_seq INTEGER)",
-                )
-                .execute(&pool)
-                .await
-                .expect("the previous host_spaces shape");
-                continue;
-            }
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
-                sqlx::query(
-                    "CREATE TABLE IF NOT EXISTS space_invitations (\
-                     id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
-                     created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
-                     revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
-                     use_count INTEGER NOT NULL DEFAULT 0)",
-                )
-                .execute(&pool)
-                .await
-                .expect("the previous space_invitations shape");
-                continue;
-            }
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .expect("the previous baseline schema");
-        }
-        sqlx::query("INSERT INTO host_accounts (id, email, display_name, password_hash, is_operator, space_quota, status, email_verified, created_at) VALUES ('account-1', 'kept@example.com', 'Kept', 'hash', 0, 1, 'active', 1, 1)")
-            .execute(&pool)
-            .await
-            .expect("a kept Account");
-        sqlx::query("INSERT INTO host_sessions (id, token_hash, account_id, kind, name, created_at, last_seen) VALUES ('session-1', X'00', 'account-1', 'browser', '', 1, 1)")
-            .execute(&pool)
-            .await
-            .expect("a kept Session");
-        sqlx::query("INSERT INTO space_invitations (id, token_hash, space_id, created_by, created_at, expires_at) VALUES ('invitation-1', X'01', 'space-1', 'account-1', 1, 2)")
-            .execute(&pool)
-            .await
-            .expect("a kept Space invitation");
-        sqlx::query("INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at) VALUES ('space-1', 'kept-space', 'Kept', 'account-1', 'active', 1)")
-            .execute(&pool)
-            .await
-            .expect("a kept Space");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 3
-        )))
-        .execute(&pool)
-        .await
-        .expect("the previous version");
-        pool.close().await;
-
-        for _ in 0..2 {
-            let upgraded = open_sqlite(directory.path())
-                .await
-                .expect("the upgraded database");
-            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
-                .fetch_one(&upgraded)
-                .await
-                .expect("the kept Accounts");
-            let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_sessions")
-                .fetch_one(&upgraded)
-                .await
-                .expect("the kept Sessions");
-            let identities: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM host_account_identities")
-                    .fetch_one(&upgraded)
-                    .await
-                    .expect("the identity table");
-            let invitation: (Option<String>, Option<i64>) = sqlx::query_as(
-                "SELECT recipient_identifier, declined_at FROM space_invitations \
-                 WHERE id = 'invitation-1'",
-            )
-            .fetch_one(&upgraded)
-            .await
-            .expect("the kept Space invitation");
-            let index: Option<String> = sqlx::query_scalar(
-                "SELECT sql FROM sqlite_master \
-                 WHERE type = 'index' AND name = 'space_invitations_recipient'",
-            )
-            .fetch_optional(&upgraded)
-            .await
-            .expect("the recipient index");
-            let compute_pool: String =
-                sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = 'space-1'")
-                    .fetch_one(&upgraded)
-                    .await
-                    .expect("the kept Space compute pool");
-            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-                .fetch_one(&upgraded)
-                .await
-                .expect("the upgraded version");
-            assert_eq!(accounts, 1);
-            assert_eq!(sessions, 1);
-            assert_eq!(identities, 0);
-            assert_eq!(invitation, (None, None));
-            assert_eq!(compute_pool, "default");
-            assert!(
-                index
-                    .as_deref()
-                    .is_some_and(|sql| sql.contains("WHERE recipient_identifier IS NOT NULL")),
-                "the upgraded database has no recipient partial index: {index:?}"
-            );
-            assert_eq!(version, SCHEMA_VERSION);
-            upgraded.close().await;
-        }
-    }
-
-    #[tokio::test]
-    async fn a_unified_v14_host_database_adds_the_compute_pool_column_in_place() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let host = directory.path().join("host");
-        std::fs::create_dir_all(&host).expect("a host directory");
-        let database = host.join(DATABASE_FILE);
-        let options = SqliteConnectOptions::new()
-            .filename(&database)
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .expect("the previous baseline");
-        // The v14 build wrote every current table except the v15 compute pool
-        // column on `host_spaces` and the v16 plugin tables.
-        for statement in super::SQLITE_HOST_SCHEMA {
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
-                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
-            {
-                continue;
-            }
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_spaces") {
-                sqlx::query(
-                    "CREATE TABLE IF NOT EXISTS host_spaces (\
-                     id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
-                     name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
-                     status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER, \
-                     directory_synced_seq INTEGER)",
-                )
-                .execute(&pool)
-                .await
-                .expect("the previous host_spaces shape");
-                continue;
-            }
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .expect("the previous baseline schema");
-        }
-        sqlx::query("INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at) VALUES ('space-1', 'kept-space', 'Kept', 'account-1', 'active', 1)")
-            .execute(&pool)
-            .await
-            .expect("a kept Space");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 2
-        )))
-        .execute(&pool)
-        .await
-        .expect("the previous version");
-        pool.close().await;
-
-        for _ in 0..2 {
-            let upgraded = open_sqlite(directory.path())
-                .await
-                .expect("the upgraded database");
-            let compute_pool: String =
-                sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = 'space-1'")
-                    .fetch_one(&upgraded)
-                    .await
-                    .expect("the kept Space compute pool");
-            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-                .fetch_one(&upgraded)
-                .await
-                .expect("the upgraded version");
-            assert_eq!(compute_pool, "default");
-            assert_eq!(version, SCHEMA_VERSION);
-            upgraded.close().await;
-        }
-    }
-
-    #[tokio::test]
     async fn a_unified_v16_host_database_adds_landing_columns_in_place() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
@@ -884,11 +645,24 @@ mod tests {
             .await
             .expect("the previous baseline");
         // The v15 build wrote every current table except the two Host schema
-        // 16 plugin tables.
+        // 16 plugin tables and the two schema 17 landing columns.
         for statement in super::SQLITE_HOST_SCHEMA {
             if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
                 || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
             {
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS space_invitations (\
+                     id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
+                     created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
+                     revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
+                     use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the v15 space_invitations shape");
                 continue;
             }
             sqlx::query(statement)
@@ -898,7 +672,7 @@ mod tests {
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 1
+            SCHEMA_VERSION - 2
         )))
         .execute(&pool)
         .await
@@ -919,6 +693,13 @@ mod tests {
                 .expect("the plugin table");
                 assert_eq!(present.as_deref(), Some(table));
             }
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the space_invitations columns");
+            assert!(columns.iter().any(|name| name == "landing_kind"));
+            assert!(columns.iter().any(|name| name == "landing_id"));
             let version: i64 = sqlx::query_scalar("PRAGMA user_version")
                 .fetch_one(&upgraded)
                 .await
@@ -1050,17 +831,21 @@ mod tests {
             .connect_with(options)
             .await
             .expect("an old database");
-        sqlx::query("PRAGMA user_version = 11")
+        sqlx::query("CREATE TABLE host_accounts (id TEXT PRIMARY KEY)")
             .execute(&pool)
             .await
-            .expect("version 11");
+            .expect("a unified host_accounts table");
+        sqlx::query("PRAGMA user_version = 14")
+            .execute(&pool)
+            .await
+            .expect("version 14");
         pool.close().await;
 
         let refused = open_sqlite(directory.path()).await;
         assert!(matches!(
             refused,
             Err(HostError::Invalid(message))
-                if message.contains("unsupported Host SQLite schema version 11")
+                if message.contains("unsupported Host SQLite schema version 14")
         ));
     }
 

@@ -1,113 +1,19 @@
 //! Trust markers for the rebuildable entity and projection read models.
+//!
+//! The writer manifest identifies the DTO layout and canonical projection
+//! schema a Space's cache was written for. A Space refuses a marker below
+//! [`MIN_COMPATIBLE_MANIFEST_VERSION`] and rebuilds its projections once; an
+//! upgraded Space holding an older marker never serves stale cache rows.
+//!
+//! Manifest version compatibility is enforced alongside `min_reader_version`
+//! so rolling N / N-1 writers stay compatible without downgrading markers or
+//! triggering ping-pong rebuilds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::seq::Seq;
 
-/// The entity/projection writer manifest. Bump this whenever the entity kind
-/// catalog, DTO layout, or fifteen-table writer contract changes.
-///
-/// Version 12 removes the five 1:1 duplicated entity kinds (`task`, `page_acl`,
-/// `approval`, `run_step`, `run_action`) from `space_entities` and hydrates
-/// `tasks`, `page_acls`, retained `approvals`, and active-run `steps`/`actions`
-/// directly from their authoritative projection tables (`tasks`,
-/// `pages`, `approvals`, and active `runs`) inside the same
-/// repeatable-read cold-open snapshot. Version 11 added `UserApprovalModeDto`
-/// on top of version 10 (machine-owner Local Computer consent, Run-scoped
-/// Local first-use consent, and denied-call keys), version 9
-/// (`GroupDto.canvas`), and version 8 (`ActiveRunDto::last_activity` and
-/// `QuestionDto::answer_app_context*`). Upgraded Spaces holding version 11 or
-/// earlier rebuild projections once from seq0 before serving.
-///
-/// Version 13 adds `ApprovalCardDto.review_reason` so an entities-only cold
-/// open keeps the Auto review sentence a waiting card carries. Upgraded Spaces
-/// holding version 12 or earlier rebuild once so the new rows exist.
-///
-/// Version 14 adds `ActiveRunDto.addressed_by_steer` so an entities-only cold
-/// open keeps the silence a User revoked by addressing the Run, without
-/// reading Hot History. Upgraded Spaces holding version 13 or earlier rebuild
-/// once so the new field exists.
-///
-/// Version 15 adds the per-Computer file access a Bot carries, the Computer a
-/// lasting rule covers, and the Computer every projected action ran on. An
-/// upgraded Space holding version 14 or earlier rebuilds once so the new
-/// fields exist.
-///
-/// Version 16 adds the schema-shaped Vault fields an entry, request, and
-/// update hold (template, schema, public values, card defaults, one-off run,
-/// and granted entry). An upgraded Space holding version 15 or earlier
-/// rebuilds once so the new fields exist.
-///
-/// Version 17 adds the durable taint flag a finished Run carries, so a cold
-/// replay can rebuild a Subagent delivery's taint without the child staying in
-/// Hot state. An upgraded Space holding version 16 or earlier rebuilds once so
-/// the new field exists.
-///
-/// Version 18 adds the SSH Computer kind: the connection settings and default
-/// remote directory a `ComputerCreated` or `ComputerUpdated` event records,
-/// and the settings digests and approved transfer source an approval card
-/// keeps, so a resumed action can tell whether the Computer it was answered
-/// for is still the one it would reach. An upgraded Space holding version 17
-/// or earlier rebuilds once so the new fields exist.
-///
-/// Version 20 originally added retired per-Computer CLI login presets on top of
-/// version 19's standalone Board Grants and Canvas entity. A Space holding an
-/// earlier manifest rebuilds once.
-///
-/// Version 21 adds `VaultRequestDto.ephemeral_only` and the
-/// `VaultFieldFormat::OneTimeCode` schema format, so an entities-only cold
-/// open preserves one-off secure-form constraints and older writers never read
-/// an unknown schema format from a newer snapshot. A Space holding an earlier
-/// manifest rebuilds once.
-///
-/// Version 22 adds `BoardDto.failed` and `BoardDto.deleted_bots` and clears
-/// `approvals`, `questions`, and `group_bot_activity` when a
-/// standalone Board is deleted, so upgraded Spaces holding version 21 or
-/// earlier rebuild once to hydrate Board failure state, deleted-Bot
-/// tombstones, and cleaned projection tables.
-///
-/// Version 23 moves a standalone Board's single Canvas onto `BoardDto.canvas`
-/// and removes the retired `board_canvas` multi-document entity kind, so
-/// upgraded Spaces holding version 22 or earlier rebuild once to fold any
-/// historical Board Canvas documents into the unified single Canvas.
-///
-/// Version 25 adds the discovery description a Bot, Board, or Group carries,
-/// so an entities-only cold open keeps the one-line index peers read before
-/// pulling the entity.
-///
-/// Version 26 adds a Local Computer's owner-chosen execution policy to the
-/// Computer entity, so upgraded Spaces holding version 25 or earlier rebuild
-/// once and derive the policy their recorded owner consent implies.
-///
-/// Version 27 adds the Space's chosen review Model to `SpaceSettingsDto`, so
-/// an entities-only cold open keeps the Admin's Auto review choice. Upgraded
-/// Spaces holding version 26 or earlier rebuild once so the field exists.
-///
-/// Version 28 adds `ApprovalCardDto.ssh_host_key_fingerprint`, the host key
-/// fingerprint an SSH Computer create card pinned, so an entities-only cold
-/// open keeps the pin a waiting card recorded.
-///
-/// Version 29 adds a Hosted Computer's desktop resolution to `ComputerDto`,
-/// so an entities-only cold open keeps the recorded tier instead of hydrating
-/// the standard one. Upgraded Spaces holding version 28 or earlier rebuild
-/// once so the field exists.
-///
-/// Version 30 adds a Bot's working folder and a Local Computer's default
-/// working folder to the Bot and Computer entities, so upgraded Spaces holding
-/// version 29 or earlier rebuild once and keep both configured folders.
-///
-/// Version 31 adds the working-directory source to `ActiveRunDto`, so an
-/// upgraded Space holding version 30 or earlier rebuilds once and a resumed Run
-/// keeps the folder configuration pinned at its start.
-///
-/// Version 32 adds `ActiveRunDto.external_taint`, so an entities-only cold open
-/// keeps the two-level taint of an active Run; an upgraded Space holding
-/// version 31 or earlier rebuilds once and the new field exists.
-///
-/// Manifest version compatibility is enforced alongside `min_reader_version`
-/// so rolling N / N-1 writers stay compatible without downgrading markers or
-/// triggering ping-pong rebuilds.
 pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
 
 /// Lowest `hot_state_manifest_version` this build accepts without triggering a
@@ -215,8 +121,6 @@ pub struct ProjectionMetadata {
     pub projection_seq: Option<String>,
     pub manifest_version: Option<String>,
     pub max_authority_kind_version: Option<String>,
-    /// Whether this database has the schema 38 additive projection tables.
-    pub additive_projections_present: bool,
     pub hot_projections: Option<HotProjectionRows>,
     pub has_projection_rows: Option<bool>,
     /// Bot folder names ever reserved in this Space, kept beside the
@@ -324,13 +228,6 @@ impl ProjectionMetadata {
                 self.last_seq.as_i64()
             ));
         }
-        if !self.additive_projections_present {
-            // A marker cannot certify a projection table that is not there. A
-            // read-only source (the offline migrator) sees that state before
-            // any schema repair; it must rebuild rather than trust the cache.
-            return self
-                .fail_trust("the schema 38 additive projection tables are missing".to_owned());
-        }
         if self.rebuild_cursor.is_some() {
             return self.fail_trust("previous projection rebuild did not finish".to_owned());
         }
@@ -410,8 +307,7 @@ impl ProjectionMetadata {
     /// Space straight to rebuild (or fail-closed corruption when pruned) without
     /// decoding every entity or probing all fifteen projection tables.
     pub fn needs_cache_validation(&self, build_schema_version: i64) -> bool {
-        self.additive_projections_present
-            && self.floor_seq <= self.last_seq
+        self.floor_seq <= self.last_seq
             && self.rebuild_cursor.is_none()
             && (self.is_fresh_candidate() || self.marker_cursor(build_schema_version).is_ok())
     }
@@ -423,9 +319,7 @@ impl ProjectionMetadata {
     }
 
     pub fn needs_projection_presence(&self) -> bool {
-        self.additive_projections_present
-            && self.rebuild_cursor.is_none()
-            && self.is_fresh_candidate()
+        self.rebuild_cursor.is_none() && self.is_fresh_candidate()
     }
 
     fn is_fresh_candidate(&self) -> bool {
@@ -546,26 +440,6 @@ fn validate_append_marker_with(
     }
 }
 
-/// The append gate the previous writer implements: only `projection_seq` must
-/// match the cursor. Tests use it to prove that a schema expansion leaves an
-/// older writer able to append.
-pub fn validate_legacy_append_marker(
-    marker: Option<&str>,
-    expected_seq: Seq,
-) -> Result<(), String> {
-    match marker {
-        None if expected_seq == Seq::ZERO => Ok(()),
-        None => Err("projection_seq is missing".to_owned()),
-        Some(marker) => {
-            let seq = parse_seq(marker).ok_or_else(|| "projection_seq is corrupt".to_owned())?;
-            if seq != expected_seq {
-                return Err("projection_seq does not match the cursor".to_owned());
-            }
-            Ok(())
-        }
-    }
-}
-
 fn parse_seq(text: &str) -> Option<Seq> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -636,7 +510,6 @@ mod tests {
                 projection_seq: marker.map(str::to_owned),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-                additive_projections_present: true,
                 hot_projections: None,
                 has_projection_rows: None,
                 used_bot_workspace_dirs: Vec::new(),
@@ -680,7 +553,6 @@ mod tests {
             projection_seq: Some("5".to_owned()),
             manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
             max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            additive_projections_present: true,
             hot_projections: Some(hot_projections),
             has_projection_rows: Some(true),
             used_bot_workspace_dirs: Vec::new(),
@@ -1048,7 +920,6 @@ mod tests {
             projection_seq: Some("6".to_owned()),
             manifest_version: Some("33".to_owned()),
             max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            additive_projections_present: true,
             hot_projections: Some(HotProjectionRows {
                 space_settings: vec![settings_row(6)],
                 ..HotProjectionRows::default()

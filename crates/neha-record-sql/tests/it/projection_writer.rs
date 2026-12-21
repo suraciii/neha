@@ -14,7 +14,7 @@ use sqlx::Row;
 use tempfile::tempdir;
 
 use neha::search::fold_search_text;
-use neha_record::entities::{EntityKindName, EntityPayload};
+use neha_record::entities::dto::RunAnswerDto;
 use neha_record::state::{
     ApprovalView, Change, ChatStatus, ChatView, ColdDelta, ColdSnapshot, PageRecord, PageView,
     State, StateCollections, StateDelta, Touch,
@@ -3463,87 +3463,8 @@ async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics(
 }
 
 #[tokio::test]
-async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_reload() {
+async fn sqlite_subagent_answer_and_finished_fields_survive_a_cold_reopen() {
     let (directory, record, projected) = sqlite_store().await;
-    let legacy_pool = pool(&directory).await;
-    // The additive Subagent history index belongs to the expanded shape. A
-    // legacy table simulation drops it before removing the indexed column;
-    // the normal reopen must restore both the columns and the index.
-    sqlx::query("DROP INDEX IF EXISTS runs_subagent_history")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_history")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_subagent_thread")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_active_bot")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_pending_delivery")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_active_subagent")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_standing_active")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_standing_quiet")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_chat_thread_seq")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_subagent_parent")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    for column in [
-        "delivered",
-        "result",
-        "input",
-        "subagent_parent",
-        "subagent_title",
-        "subagent",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE runs DROP COLUMN {column}"
-        )))
-        .execute(&legacy_pool)
-        .await
-        .unwrap();
-    }
-    legacy_pool.close().await;
-    drop(projected);
-    drop(record);
-
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record).await.unwrap();
-    let reopened_pool = pool(&directory).await;
-    let history_index: Option<String> = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'runs_subagent_history'",
-    )
-    .fetch_one(&reopened_pool)
-    .await
-    .unwrap();
-    assert!(history_index.is_some());
-    reopened_pool.close().await;
     let (setup, ids) = group_setup();
     projected
         .append(AppendRequest::new(
@@ -3628,12 +3549,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     .fetch_one(&entity_pool)
     .await
     .unwrap();
-    let entity_id = json!([ids.run, 1, "call-subagent"]).to_string();
-    let EntityPayload::RunAnswer(answer_row) =
-        EntityPayload::decode(EntityKindName::RunAnswer, &entity_id, 1, &data_json).unwrap()
-    else {
-        panic!("wrong answer payload");
-    };
+    let answer_row: RunAnswerDto = serde_json::from_str(&data_json).unwrap();
     assert_eq!(answer_row.run, ids.run);
     assert_eq!(answer_row.step, 1);
     assert_eq!(answer_row.call, "call-subagent");
@@ -3644,6 +3560,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     assert_eq!(answer_row.value, json!(answer));
     entity_pool.close().await;
     drop(projected);
+    drop(record);
 
     let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let reloaded = ProjectedStore::open(record).await.unwrap();

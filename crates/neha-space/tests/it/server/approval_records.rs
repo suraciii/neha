@@ -440,12 +440,12 @@ async fn a_rule_keeps_the_raw_path_while_the_card_shows_escaped_text() {
     running.shutdown().await;
 }
 
-/// A database written before schema version 12 holds an approval's lasting
-/// scope as one sentence. Startup migrates the database and then replays its
-/// events, so the decoder has to read that sentence: an old answered approval
-/// must not stop a Space from starting after the upgrade.
+/// A record written before schema version 12 holds an approval's lasting
+/// scope as one sentence. Startup replays its events, so the decoder has to
+/// read that sentence: an old answered approval must not stop a Space from
+/// starting.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
+async fn a_legacy_approval_scope_replays_on_restart() {
     use sqlx::Connection as _;
     use sqlx::sqlite::SqliteConnectOptions;
 
@@ -497,8 +497,8 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
     local.socket.close(None).await.unwrap();
     first.shutdown().await;
 
-    // Rewrite the recorded approval into the version-11 vocabulary and mark
-    // the database as version 11, as an upgrade finds it.
+    // Rewrite the recorded approval into the version-11 vocabulary, as an
+    // older build recorded it.
     let mut connection =
         sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
             .await
@@ -520,85 +520,12 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP TABLE vault_values")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA user_version = 11")
-        .execute(&mut connection)
-        .await
-        .unwrap();
     connection.close().await.unwrap();
 
-    // Opening the database migrates it to the current version and replays it: a scope
-    // recorded as an old sentence is read back into the range it named.
+    // Opening the database replays it: a scope recorded as an old sentence is
+    // read back into the range it named.
     let restarted = crate::start(home.clone(), 0).await.unwrap();
     restarted.shutdown().await;
-}
-
-/// A record written at schema version 12 replays when the Space migrates it:
-/// the finished run keeps its status, and a stopped end reads back as the
-/// vocabulary version 13 carries.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_version_twelve_record_replays_after_the_upgrade() {
-    use sqlx::Connection as _;
-    use sqlx::sqlite::SqliteConnectOptions;
-
-    let dir = tempfile::tempdir().unwrap();
-    let home = neha_space::Home::open(dir.path()).unwrap();
-    let first = crate::start(home.clone(), 0).await.unwrap();
-    let invite = String::new();
-    let (base, provider_task, gates, _recorded) =
-        gated_provider(vec![text("done"), hold("the interrupted reply")]).await;
-    let mut socket = admin_socket(&first, &invite).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    // One run answers and one is stopped while its Model request waits.
-    let succeeded = run_of(&submit(&mut socket, chat, "one", None).await);
-    assert_eq!(
-        wait_run(&mut socket, succeeded).await["status"],
-        "succeeded"
-    );
-    let stopped = run_of(&submit(&mut socket, chat, "two", None).await);
-    wait_status(&mut socket, stopped, "running").await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::RunStop { run: stopped },
-    )
-    .await;
-    let shown = wait_status(&mut socket, stopped, "cancelled").await;
-    assert_eq!(shown["status"], "cancelled");
-    gates[0].open();
-    socket.close(None).await.unwrap();
-    first.shutdown().await;
-
-    // Mark the database as version 12, as the upgrade finds it.
-    let mut connection =
-        sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
-            .await
-            .unwrap();
-    sqlx::query("DROP TABLE vault_values")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA user_version = 12")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-
-    // Opening the database migrates it and replays the record.
-    let restarted = crate::start(home, 0).await.unwrap();
-    let token = sign_in(&restarted, "Ada").await;
-    let mut socket = open_socket(&restarted, &token).await;
-    let shown = show_run(&mut socket, succeeded).await;
-    assert_eq!(shown["status"], "succeeded", "{shown}");
-    let shown = show_run(&mut socket, stopped).await;
-    assert_eq!(shown["status"], "cancelled", "{shown}");
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-    provider_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -144,7 +144,6 @@ where
     )?;
     waits::transition(run, WaitTransition::EnterApproval(data.approval))?;
     let subagent_title = run.subagent_title.clone();
-    super::board::apply_run_waiting(state, cold, data.run, true);
     cold.push_approval(ApprovalView {
         approval: data.approval,
         run: data.run,
@@ -242,7 +241,7 @@ where
         "an expired approval must have been requested",
     )?
     .expired = true;
-    super::board::apply_run_waiting(state, cold, data.run, false);
+    super::board::reclaim_expiry_blocked_task(cold, data.run);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
     let skip = neha::record::SkippedCall {
@@ -511,7 +510,6 @@ where
         }
     }
     state.follow_run(data.run)?;
-    super::board::apply_run_waiting(state, cold, data.run, false);
     Ok(())
 }
 

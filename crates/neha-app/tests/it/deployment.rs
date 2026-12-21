@@ -316,51 +316,6 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restore_migrates_a_legacy_space_database_and_rejects_its_old_token() {
-    let fixture = Fixture::new();
-    fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
-    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
-    sqlx::query("CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
-        .execute(&mut host)
-        .await
-        .expect("Host accounts");
-    host.close().await.expect("close the Host database");
-
-    let legacy = fixture
-        .data
-        .join("spaces")
-        .join(SPACE_ID)
-        .join("db/neha-1.sqlite3");
-    create_legacy_space_database(&legacy, "legacy-token").await;
-    assert_success(&backup(&fixture.data, &fixture.snapshot));
-
-    let restored = fixture._root.path().join("restored");
-    assert_success(&restore(&fixture.snapshot, &restored, false));
-    let space = restored.join("spaces").join(SPACE_ID);
-    assert!(!space.join("db/neha-1.sqlite3").exists());
-    assert!(space.join("db/neha.sqlite3").is_file());
-    assert_eq!(mode(&space.join("db/neha.sqlite3")), 0o600);
-    let mut database = connect(&space.join("db/neha.sqlite3")).await;
-    for retired in ["tokens", "sessions"] {
-        let present: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-                .bind(retired)
-                .fetch_optional(&mut database)
-                .await
-                .expect("check retired legacy table");
-        assert!(
-            present.is_none(),
-            "schema 39 restore migration must drop retired {retired} table"
-        );
-    }
-    assert_eq!(count(&mut database, "accounts").await, 1);
-    database.close().await.expect("close the migrated database");
-
-    // Legacy Space tokens and sessions are dropped during v1 -> v39 migration;
-    // the assertions above prove neither table survives the restore.
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
     let root = tempfile::tempdir().expect("a deployment directory");
     let data = root.path().join("data");
@@ -948,42 +903,6 @@ async fn seeded_fixture() -> Fixture {
         0o600,
     );
     fixture
-}
-
-async fn create_legacy_space_database(path: &Path, token: &str) {
-    fs::create_dir_all(path.parent().expect("a database parent")).expect("the database directory");
-    let mut connection = connect_new(path).await;
-    for statement in [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
-        "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
-        "CREATE INDEX events_command ON events(command)",
-        "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT)",
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL, created_at INTEGER NOT NULL)",
-        "CREATE TABLE tokens (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
-        "PRAGMA user_version = 1",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .expect(statement);
-    }
-    sqlx::query(
-        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
-         VALUES ('22222222-2222-4222-8222-222222222222', 'Legacy Owner', 'unused', 1, 0)",
-    )
-    .execute(&mut connection)
-    .await
-    .expect("a legacy account");
-    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
-        .bind(Sha256::digest(token.as_bytes()).as_slice())
-        .bind("22222222-2222-4222-8222-222222222222")
-        .bind(neha::time::Timestamp::now().as_microseconds())
-        .execute(&mut connection)
-        .await
-        .expect("a legacy token");
-    connection.close().await.expect("close the legacy database");
-    set_mode(path, 0o600);
 }
 
 struct RunningDeployment {

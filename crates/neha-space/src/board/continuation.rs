@@ -243,13 +243,12 @@ fn settle(state: TaskState, reason: Option<String>) -> Vec<Step> {
 /// Whether a bound Task stays `blocked` through a batch although the batch
 /// released its binding Run's own wait.
 ///
-/// The reducer projects a wait release of a binding Run as `blocked` back to
-/// `claimed` for records written before the reactor existed. It reads Hot
+/// A reader written before the reactor (an N-1 Pod during a rolling upgrade)
+/// projects a wait release of a binding Run as `blocked` back to `claimed` for
+/// records written before the reactor existed. That older reader sees Hot
 /// state only, so it cannot know that a child of an earlier claim Run still
-/// waits: on that path the answer depends on which Runs a restart or an
-/// eviction left resident, and a replay would read the full record. The
-/// reactor read the whole claim, so its decision is the one the record keeps
-/// and [`hold_draft`] writes after the batch.
+/// waits. The reactor read the whole claim, so its decision is the one the
+/// record keeps and [`hold_draft`] writes after the batch.
 #[must_use]
 pub(crate) fn stays_blocked(snapshot: &Snapshot) -> bool {
     snapshot.state() == TaskState::Blocked && (snapshot.waiting || !snapshot.resolved)

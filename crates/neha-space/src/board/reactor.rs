@@ -4,8 +4,9 @@
 //! projections and hand-assembling `TaskStateChanged` events, they emit only
 //! their own Run lifecycle events (`ApprovalRequested`, `QuestionRequested`,
 //! `VaultRequested`, `RunWaiting`, `ApprovalDecided`, `QuestionDecided`,
-//! `VaultSaved`, `VaultRequestGranted`, `VaultDeclined`, `RunResumed`,
-//! `RunFinished`, `RunQueued`, `RunStarted`, `RunReply`).
+//! `ApprovalExpired`, `QuestionExpired`, `CredentialExpired`, `VaultSaved`,
+//! `VaultRequestGranted`, `VaultDeclined`, `RunResumed`, `RunFinished`,
+//! `RunQueued`, `RunStarted`, `RunReply`).
 //!
 //! [`ProjectedStore`](neha_record_sql::store::ProjectedStore) runs [`commit_reactor`]
 //! inside its write lock immediately before `CommitPlan::build_with_cold_read`,
@@ -49,9 +50,9 @@ pub(crate) fn commit_reactor() -> CommitReactor {
 ///
 /// One decision is recorded after the batch instead: a `blocked` Task that
 /// stays blocked although the batch released its binding Run's own wait. The
-/// reducer projects such a release as a reclaim unless a later event says
-/// otherwise, and it cannot see a child that left Hot state, so the record
-/// carries the reactor's answer where every projection reads it.
+/// reducer cannot see a child that left Hot state, and an N-1 reader still
+/// projects such a release as a reclaim, so the record carries the reactor's
+/// answer where every projection reads it.
 pub(crate) async fn derive_task_transitions(
     store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
@@ -129,6 +130,9 @@ fn may_affect_task(draft: &EventDraft) -> bool {
             | EventKind::RunWaiting
             | EventKind::ApprovalDecided
             | EventKind::QuestionDecided
+            | EventKind::ApprovalExpired
+            | EventKind::QuestionExpired
+            | EventKind::CredentialExpired
             | EventKind::VaultSaved
             | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
@@ -218,6 +222,11 @@ async fn collect_batch(
             }
             EventKind::ApprovalDecided
             | EventKind::QuestionDecided
+            // An expired wait releases the Run's wait exactly like a decision:
+            // nobody answered, so the claim no longer waits for that person.
+            | EventKind::ApprovalExpired
+            | EventKind::QuestionExpired
+            | EventKind::CredentialExpired
             | EventKind::VaultSaved
             // A granted or declined credential request resumes its Run like a
             // save does; both name the Run they answer.

@@ -28,6 +28,8 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, subject TEXT, PRIMARY KEY(space_id, account_id))",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
+    "CREATE INDEX IF NOT EXISTS space_members_space_subject ON space_members(space_id, subject) WHERE subject IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS space_members_subject ON space_members(subject) WHERE subject IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at BIGINT, landing_kind TEXT, landing_id TEXT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
     "CREATE INDEX IF NOT EXISTS space_invitations_recipient ON space_invitations(recipient_identifier, expires_at) WHERE recipient_identifier IS NOT NULL",
@@ -61,19 +63,13 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
 ];
 
-/// Partial indexes backing O(1) pairwise subject lookups on `space_members`.
-pub(crate) const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
-    "CREATE INDEX IF NOT EXISTS space_members_space_subject ON space_members(space_id, subject) WHERE subject IS NOT NULL",
-    "CREATE INDEX IF NOT EXISTS space_members_subject ON space_members(subject) WHERE subject IS NOT NULL",
-];
-
 static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::with_capacity(12 * 1024);
     let mut push = |statement: &str| {
         sql.push_str(statement);
         sql.push_str(";\n");
     };
-    for statement in HOST_SCHEMA.iter().chain(HOST_V12_DIRECTORY_INDEXES.iter()) {
+    for statement in HOST_SCHEMA {
         push(statement);
     }
     push("ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT");
@@ -346,6 +342,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                 space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
                 return Ok(());
             }
+            space_schema::verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
         }
         (None, None) => {}
         _ => {
@@ -363,7 +360,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
 
 async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
     space_schema::converge_space_tables_in_tx(connection).await?;
-    for statement in HOST_SCHEMA.iter().chain(HOST_V12_DIRECTORY_INDEXES.iter()) {
+    for statement in HOST_SCHEMA {
         sqlx::query(*statement)
             .execute(&mut *connection)
             .await

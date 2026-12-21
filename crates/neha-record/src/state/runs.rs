@@ -483,14 +483,6 @@ where
     }
     state.remove_resume_note(&data.run);
     standing::apply_run_finished(state, cold, data.run, data.status, error.as_deref())?;
-    // The raw field records whether this version wrote the end. A record from
-    // before it existed settles its Task here instead of leaving it claimed
-    // forever; anything newer was settled by the reactor in the same batch.
-    let subagents_pending = event
-        .data
-        .get("subagents_pending")
-        .and_then(|value| value.as_bool());
-    super::board::apply_run_finished(state, cold, data.run, data.status, subagents_pending);
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);
     state.remove_handoff_observed(&data.run);
@@ -1198,14 +1190,6 @@ where
     if bot_wait {
         state.insert_run_decision(data.run, data.decision);
     }
-    // Passive Take control pauses the Run without blocking its Board Task;
-    // Control request Cards and their answers project Task state for replay of
-    // historical records written before explicit `neha.task.state_changed`.
-    if data.reason == RunWaitReason::Takeover || data.answer.is_some() {
-        let waiting =
-            run_at(state, cold, data.run)?.is_some_and(|run| run.status == RunStatus::Waiting);
-        super::board::apply_run_waiting(state, cold, data.run, waiting);
-    }
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -1253,7 +1237,6 @@ where
         // control notice. The worker and the Space therefore judge
         // every action against the same number.
     }
-    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }

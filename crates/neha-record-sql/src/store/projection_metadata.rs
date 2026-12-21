@@ -1240,32 +1240,6 @@ async fn load_hot_active_run_entities(
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, false, false).await
-}
-
-/// Reads projection metadata for a stopped schema 58 source that predates the
-/// schema 59 `approval_exceptions` and schema 60 `labs_overrides` tables.
-pub async fn read_projection_metadata_allowing_missing_v59(
-    exec: &mut DbExec<'_>,
-) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, true, true).await
-}
-
-/// Reads projection metadata for a stopped schema 59 source that predates the
-/// schema 60 `labs_overrides` projection table. The missing table is treated as
-/// an empty projection: the core-table check tolerates it and Hot hydration
-/// sees no rows.
-pub async fn read_projection_metadata_allowing_missing_v60(
-    exec: &mut DbExec<'_>,
-) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, false, true).await
-}
-
-async fn read_projection_metadata_inner(
-    exec: &mut DbExec<'_>,
-    allow_missing_approval_exceptions: bool,
-    allow_missing_labs_overrides: bool,
-) -> Result<ProjectionMetadata, StoreError> {
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
     let mut marker_q = exec.sql();
@@ -1344,17 +1318,11 @@ async fn read_projection_metadata_inner(
         .into_iter()
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
-    if let Some(missing) = ProjectionTable::missing_core(|name| {
-        tables.contains(name)
-            || (allow_missing_approval_exceptions && name == "approval_exceptions")
-            || (allow_missing_labs_overrides && name == "labs_overrides")
-    }) {
+    if let Some(missing) = ProjectionTable::missing_core(|name| tables.contains(name)) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
         )));
     }
-    let additive_projections_present = tables.contains("file_scopes");
-
     let mut metadata = ProjectionMetadata {
         last_seq,
         floor_seq,
@@ -1362,7 +1330,6 @@ async fn read_projection_metadata_inner(
         projection_seq,
         manifest_version,
         max_authority_kind_version,
-        additive_projections_present,
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs,

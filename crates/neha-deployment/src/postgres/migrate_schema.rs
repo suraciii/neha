@@ -7,12 +7,11 @@ use neha_record_sql::postgres::PostgresError;
 use neha_record_sql::postgres::schema::{
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
-    backfill_run_finished_at, clean_space_indexes_valid, column_exists, configured_runtime_role,
-    ensure_concurrent_space_indexes, event_guard_finalized, expand_space_in_tx,
-    finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
-    release_schema_session_lock, space_tables_present, table_exists, v56_schema_present,
-    v57_schema_present, v58_schema_present, v59_schema_present, v60_schema_present,
-    v61_schema_present, v63_schema_present,
+    baseline_space_catalog_present, clean_space_indexes_valid, column_exists,
+    configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
+    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
+    quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
+    v63_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -185,16 +184,6 @@ pub(crate) async fn run_migrate_schema_on_connection(
     // CONCURRENTLY index phase.
     let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
     let outcome = async {
-        // Run final delta backfills BEFORE the contract transaction raises
-        // `neha_schema.min_reader_version` once no N-1 pods remain alive.
-        if phase == SchemaMigration::Contract
-            && table_exists(connection, "cluster_nodes").await?
-            && column_exists(connection, "cluster_nodes", "app_version").await?
-            && old_active_nodes(connection).await? == 0
-            && v57_schema_present(connection).await?
-        {
-            backfill_run_finished_at(connection).await?;
-        }
         let report = {
             let mut attempt = 0usize;
             loop {
@@ -227,7 +216,6 @@ pub(crate) async fn run_migrate_schema_on_connection(
         };
         if phase == SchemaMigration::Expand {
             ensure_concurrent_space_indexes(connection).await?;
-            backfill_run_finished_at(connection).await?;
         }
         Ok::<SchemaMigrationReport, PostgresError>(report)
     }
@@ -394,6 +382,14 @@ async fn apply(
 }
 
 pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+    if !space_tables_present(connection).await?
+        || !baseline_space_catalog_present(connection).await?
+    {
+        return Err(PostgresError::Config(
+            "the PostgreSQL Space baseline is missing required baseline objects (tables, columns, or the page_public_links token index); restore a supported backup or rebuild the Space schema"
+                .to_owned(),
+        ));
+    }
     ensure_host_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
     expand_space_in_tx(connection).await?;
@@ -405,20 +401,21 @@ async fn verify_contract_objects_present(
     connection: &mut PgConnection,
 ) -> Result<(), PostgresError> {
     if !space_tables_present(connection).await?
-        || !v56_schema_present(connection).await?
-        || !v57_schema_present(connection).await?
-        || !v58_schema_present(connection).await?
-        || !v59_schema_present(connection).await?
-        || !v60_schema_present(connection).await?
-        || !v61_schema_present(connection).await?
-        || !v63_schema_present(connection).await?
+        || !baseline_space_catalog_present(connection).await?
+    {
+        return Err(PostgresError::Config(
+            "contract requires the Space baseline objects (tables, columns, and the page_public_links token index); restore a supported backup or rebuild the Space schema"
+                .to_owned(),
+        ));
+    }
+    if !v63_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
         || !host_v17_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space tables, schema 56, 57, 58, 59, 60, 61, 63 (including valid clean indexes), and Host schema 15/16/17 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63 tables and valid clean indexes) and Host schema 15/16/17 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -943,25 +940,12 @@ mod tests {
         let mut transaction = connection.begin().await.unwrap();
 
         // Start from a pre-contract N-1 baseline carrying retired Space tables
-        // and missing the active N-2..N expand objects (v56/v57/v58/v59 + cleanups).
+        // and missing the additive schema 63 table.
         sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
             .execute(&mut *transaction)
             .await
             .unwrap();
-        sqlx::query("ALTER TABLE runs DROP COLUMN IF EXISTS finished_at")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        for table in V56_TABLES
-            .iter()
-            .copied()
-            .chain(V58_TABLES)
-            .chain(V59_TABLES)
-            .chain(V60_TABLES)
-            .chain(V61_TABLES)
-            .chain(V63_TABLES)
-            .chain(["space_worker_cleanups"])
-        {
+        for table in V63_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
             )))
@@ -1012,23 +996,9 @@ mod tests {
         transaction.rollback().await.unwrap();
 
         let mut transaction = admin.begin().await.unwrap();
-        sqlx::query("DROP TABLE IF EXISTS space_worker_cleanups")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-
         let first = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
-        let cleanup_table: bool =
-            sqlx::query_scalar("SELECT to_regclass('space_worker_cleanups') IS NOT NULL")
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-        assert!(
-            cleanup_table,
-            "expand did not create durable Worker cleanup intents"
-        );
         sqlx::query(
             "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",
@@ -1124,7 +1094,10 @@ mod tests {
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-            assert!(present, "expand did not create {table}");
+            assert!(
+                present,
+                "expand left the baseline and schema 63 table {table} present"
+            );
         }
         let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('messages_fts') IS NULL")
             .fetch_one(&mut *transaction)
@@ -1391,7 +1364,8 @@ mod tests {
         assert!(
             incomplete_contract
                 .to_string()
-                .contains("migrate-schema --expand"),
+                .contains("contract requires the Space baseline objects")
+                && !incomplete_contract.to_string().contains("--expand"),
             "{incomplete_contract}"
         );
         sqlx::query("ROLLBACK TO SAVEPOINT missing_object_check")
@@ -1887,7 +1861,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v61_expand_backfills_finished_at_and_advances_to_v63_until_contract() {
+    async fn postgres_v61_expand_installs_v62_v63_and_advances_until_contract() {
         let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL v61 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -1896,7 +1870,7 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v61_expand_backfills_finished_at_and_advances_to_v63_until_contract",
+                    "postgres_v61_expand_installs_v62_v63_and_advances_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -1906,7 +1880,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v60 rollout child failed:\n{}\n{}",
+                "v61 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -1925,89 +1899,37 @@ mod tests {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(61)
+            .bind(OLDEST_SUPPORTED_SPACE_VERSION)
             .execute(&mut *conn)
             .await
             .unwrap();
-        assert!(super::v58_schema_present(&mut conn).await.unwrap());
-        assert!(super::v59_schema_present(&mut conn).await.unwrap());
-        assert!(super::v60_schema_present(&mut conn).await.unwrap());
-        assert!(super::v61_schema_present(&mut conn).await.unwrap());
+        assert!(
+            super::space_tables_present(&mut conn).await.unwrap(),
+            "the schema 61 baseline keeps every baseline table"
+        );
+        assert!(
+            super::baseline_space_catalog_present(&mut conn)
+                .await
+                .unwrap(),
+            "the schema 61 baseline keeps every baseline catalog object"
+        );
         assert!(!super::v63_schema_present(&mut conn).await.unwrap());
         assert!(!super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
-        // Seed a Space with an unpruned terminal Run and a pruned terminal Run
-        // written before `finished_at` was backfilled (no `finished_at`).
-        let space = neha::id::Id::new();
-        {
-            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 10)")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO events \
-                 (space_id, seq, kind, class, version, at, author, command, data) \
-                 VALUES ($1, 10, 'run_finished', 'record', 1, 1700000000555000, '{}', NULL, '{}')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            for (run_id, status, usage_seq) in [
-                ("run-pre-expand", "succeeded", 10_i64),
-                ("run-pruned", "failed", 2_i64),
-            ] {
-                sqlx::query(
-                    "INSERT INTO runs \
-                     (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
-                      origin, quiet, status, seq, usage_seq, cwd_writable, \
-                      usage_uncached_input, usage_cache_read, usage_cache_write, \
-                      usage_output, usage_reasoning, steps_json, plan_json, delivered) \
-                     VALUES ($1, $2, 'chat', 'bot', 'user', 'cmd', 'msg', 'user', 0, \
-                             $3, $4, $4, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
-                )
-                .bind(*space.as_uuid())
-                .bind(run_id)
-                .bind(status)
-                .bind(usage_seq)
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            }
-            tx.commit().await.unwrap();
-        }
-
-        // 1. Expand keeps the v61 objects, installs the v62 index and v63
-        //    table, backfills `run-pre-expand`, skips `run-pruned`, and keeps
-        //    the physical version at 61 until contract.
+        // 1. Expand keeps the N-2 physical baseline and installs the additive
+        //    schema 62 index and schema 63 table.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 61);
-        assert_eq!(expanded.space_min_reader_version, 61);
-        assert!(super::v57_schema_present(&mut conn).await.unwrap());
-        assert!(super::v58_schema_present(&mut conn).await.unwrap());
-        assert!(super::v59_schema_present(&mut conn).await.unwrap());
-        assert!(super::v60_schema_present(&mut conn).await.unwrap());
-        assert!(super::v61_schema_present(&mut conn).await.unwrap());
+        assert_eq!(expanded.space_version, OLDEST_SUPPORTED_SPACE_VERSION);
+        assert_eq!(
+            expanded.space_min_reader_version,
+            OLDEST_SUPPORTED_SPACE_VERSION
+        );
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
-        let pre_expand_finished: Option<i64> = sqlx::query_scalar(
-            "SELECT finished_at FROM runs WHERE space_id = $1 AND run_id = 'run-pre-expand'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(pre_expand_finished, Some(1_700_000_000_555_000));
-
-        // A 57/57 baseline keeps the finalized strict purge guard: the legacy
-        // `neha.migration_resume` scope is already rejected for N-1 tools.
+        // The expanded 61/61 record keeps the strict draining-only purge guard.
         let resume_space = neha::id::Id::new();
         sqlx::query(
             "INSERT INTO events \
@@ -2036,69 +1958,37 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "expanded 57/57 keeps the finalized guard: {err}"
+                "expanded 61/61 keeps the finalized guard: {err}"
             );
             tx.rollback().await.unwrap();
         }
 
-        // Simulate an N-1 writer finishing another Run during the expanded
-        // window (leaving `finished_at = NULL`) so `--contract` delta backfill
-        // catches it before advancing to 59/59.
-        {
-            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO events \
-                 (space_id, seq, kind, class, version, at, author, command, data) \
-                 VALUES ($1, 11, 'run_finished', 'record', 1, 1700000000999000, '{}', NULL, '{}')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO runs \
-                 (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
-                  origin, quiet, status, seq, usage_seq, cwd_writable, \
-                  usage_uncached_input, usage_cache_read, usage_cache_write, \
-                  usage_output, usage_reasoning, steps_json, plan_json, delivered, finished_at) \
-                 VALUES ($1, 'run-during-expand', 'chat', 'bot', 'user', 'cmd', 'msg', 'user', 0, \
-                         'cancelled', 11, 11, 0, 0, 0, 0, 0, 0, '[]', '[]', 0, NULL)",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        // 2. Contract delta-backfills `run-during-expand`, advances to 63/63,
-        //    and removes `neha.migration_resume` permanently (even if `--expand`
-        //    is re-run afterwards!).
+        // 2. Contract advances the physical baseline to 63/63 and drops every
+        //    retired Space table.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
                 .unwrap();
         assert_eq!(contracted.space_version, SCHEMA_VERSION);
         assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
-        let during_expand_finished: Option<i64> = sqlx::query_scalar(
-            "SELECT finished_at FROM runs WHERE space_id = $1 AND run_id = 'run-during-expand'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(
-            during_expand_finished,
-            Some(1_700_000_000_999_000),
-            "contract delta backfill must catch Runs finished by N-1 pods during expand"
-        );
-        // Re-running expand on contracted 63/63 must NOT reopen `neha.migration_resume`.
+        for table in RETIRED_SPACE_TABLES {
+            let dropped: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
+                .bind(table)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert!(dropped, "contract must drop {table}");
+        }
+
+        // Re-running expand on the contracted 63/63 record keeps the strict
+        // guard and changes nothing.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-
+        assert_eq!(
+            read_version(&mut conn, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION))
+        );
         sqlx::query(
             "INSERT INTO events \
              (space_id, seq, kind, class, version, at, author, command, data) \
@@ -2126,7 +2016,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "contracted 63/63 (even after re-expand) must reject neha.migration_resume: {err}"
+                "contracted 63/63 must reject neha.migration_resume: {err}"
             );
             tx.rollback().await.unwrap();
         }
@@ -2444,6 +2334,210 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn contract_refuses_missing_baseline_catalog_objects() {
+        let Some(url) = test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL baseline contract refusal test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_BASELINE_CONTRACT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "contract_refuses_missing_baseline_catalog_objects",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "baseline contract refusal child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        for case in [
+            "missing-finished-at",
+            "token-nonunique",
+            "token-invalid",
+            "missing-library-pin-column",
+            "missing-approval-exception-column",
+            "missing-labs-override-column",
+        ] {
+            match case {
+                "missing-finished-at" => {
+                    sqlx::query("ALTER TABLE runs DROP COLUMN finished_at")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
+                "token-nonunique" => {
+                    sqlx::query("DROP INDEX page_public_links_token")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "CREATE INDEX page_public_links_token \
+                         ON page_public_links(space_id, token_hash)",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "token-invalid" => {
+                    sqlx::query(
+                        "UPDATE pg_catalog.pg_index SET indisvalid = false \
+                         WHERE indexrelid = 'page_public_links_token'::regclass",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "missing-library-pin-column" => {
+                    sqlx::query("ALTER TABLE library_pins DROP COLUMN pinned_at")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
+                "missing-approval-exception-column" => {
+                    sqlx::query("ALTER TABLE approval_exceptions DROP COLUMN effect")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
+                "missing-labs-override-column" => {
+                    sqlx::query("ALTER TABLE labs_overrides DROP COLUMN updated_seq")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
+                other => panic!("unknown baseline catalog case {other}"),
+            }
+            let expand_error =
+                super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+                    .await
+                    .unwrap_err();
+            assert!(
+                matches!(&expand_error, PostgresError::Config(_))
+                    && expand_error
+                        .to_string()
+                        .contains("missing required baseline objects")
+                    && !expand_error.to_string().contains("--expand"),
+                "{case} expand: {expand_error}"
+            );
+            let contract_error =
+                super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+                    .await
+                    .unwrap_err();
+            assert!(
+                matches!(&contract_error, PostgresError::Config(_))
+                    && contract_error
+                        .to_string()
+                        .contains("contract requires the Space baseline objects")
+                    && !contract_error.to_string().contains("--expand"),
+                "{case} contract: {contract_error}"
+            );
+            match case {
+                "missing-finished-at" => {
+                    sqlx::query("ALTER TABLE runs ADD COLUMN finished_at BIGINT")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                }
+                "token-nonunique" => {
+                    sqlx::query("DROP INDEX page_public_links_token")
+                        .execute(&mut *conn)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "CREATE UNIQUE INDEX page_public_links_token \
+                         ON page_public_links(space_id, token_hash)",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "token-invalid" => {
+                    sqlx::query(
+                        "UPDATE pg_catalog.pg_index SET indisvalid = true \
+                         WHERE indexrelid = 'page_public_links_token'::regclass",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "missing-library-pin-column" => {
+                    sqlx::query(
+                        "ALTER TABLE library_pins ADD COLUMN pinned_at BIGINT NOT NULL DEFAULT 0",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "missing-approval-exception-column" => {
+                    sqlx::query(
+                        "ALTER TABLE approval_exceptions \
+                         ADD COLUMN effect TEXT NOT NULL DEFAULT ''",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                "missing-labs-override-column" => {
+                    sqlx::query(
+                        "ALTER TABLE labs_overrides \
+                         ADD COLUMN updated_seq BIGINT NOT NULL DEFAULT 0",
+                    )
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                }
+                other => panic!("unknown baseline catalog case {other}"),
+            }
+        }
+
+        // Rollout objects stay expandable: a missing schema 63 table and
+        // schema 62 index refuse contract with the expand guidance, and expand
+        // installs them again.
+        for statement in [
+            "DROP TABLE IF EXISTS digest_watermarks",
+            "DROP INDEX IF EXISTS runs_active_bot_chat",
+        ] {
+            sqlx::query(statement).execute(&mut *conn).await.unwrap();
+        }
+        let contract_error =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(&contract_error, PostgresError::Config(_))
+                && contract_error.to_string().contains("schema 63 tables")
+                && contract_error
+                    .to_string()
+                    .contains("migrate-schema --expand"),
+            "rollout contract: {contract_error}"
+        );
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert!(super::v63_schema_present(&mut conn).await.unwrap());
+        assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
+        drop(conn);
+        admin.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
     }
 

@@ -2565,7 +2565,7 @@ fn a_user_prefers_steer_until_their_own_event_says_queue() {
 }
 
 #[test]
-fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
+fn board_task_replay_moves_only_on_recorded_state_changes() {
     use neha::record::TaskState;
 
     let mut state = ReplayState::default();
@@ -2690,8 +2690,8 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         (task, run)
     };
 
-    // 1. Passive Take control never blocks the Task; historical replay without
-    // TaskStateChanged stays Claimed and completes cleanly.
+    // Passive Take control waits are Run facts; raw replay leaves the Task
+    // state to the recorded TaskStateChanged.
     let (passive_task, passive_run) = start_task(&mut state, &mut seq);
     state
         .apply(&acted_event(
@@ -2703,7 +2703,6 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.task(passive_task).unwrap().state, TaskState::Claimed);
     state
         .apply(&acted_event(
             EventKind::RunResumed,
@@ -2719,245 +2718,451 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         .unwrap();
     seq += 1;
     assert_eq!(state.task(passive_task).unwrap().state, TaskState::Claimed);
-    state
-        .apply(&acted_event(
-            EventKind::TaskStateChanged,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "task": passive_task,
-                "state": "completed",
-                "run": null,
-                "bot": null,
-                "by": owner,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
+
+    // A blocked Task moves back to Claimed and then Completed only through its
+    // explicit record events.
+    let (task, run) = start_task(&mut state, &mut seq);
+    for change in ["blocked", "claimed", "completed"] {
+        state
+            .apply(&acted_event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "task": task,
+                    "state": change,
+                    "run": if change == "completed" { None } else { Some(run) },
+                    "bot": if change == "completed" { None } else { Some(bot) },
+                    "by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        let expected = match change {
+            "blocked" => TaskState::Blocked,
+            "claimed" => TaskState::Claimed,
+            _ => TaskState::Completed,
+        };
+        assert_eq!(state.task(task).unwrap().state, expected);
+    }
     state
         .apply(&acted_event(
             EventKind::RunFinished,
             Author::Bot(bot),
             owner,
-            serde_json::json!({"run": passive_run, "status": "succeeded", "reply": null}),
+            serde_json::json!({"run": run, "status": "succeeded", "reply": null}),
             seq,
         ))
         .unwrap();
-    seq += 1;
-    assert_eq!(
-        state.task(passive_task).unwrap().state,
-        TaskState::Completed
-    );
-
-    // 2. Historical Control request replay without explicit TaskStateChanged:
-    // RunWaiting(Takeover) blocks, TakeControl keeps blocked, and RunResumed
-    // heals Blocked -> Claimed so TaskStateChanged(Completed) succeeds.
-    let (takeover_task, takeover_run) = start_task(&mut state, &mut seq);
-    let takeover_request = Id::new();
-    state
-        .apply(&acted_event(
-            EventKind::RunWaiting,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "run": takeover_run,
-                "reason": "takeover",
-                "text": "Sign in, then tell me.",
-                "request": takeover_request,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
-    state
-        .apply(&acted_event(
-            EventKind::RunWaiting,
-            Author::User(owner),
-            owner,
-            serde_json::json!({
-                "run": takeover_run,
-                "reason": "takeover",
-                "text": "Sign in, then tell me.",
-                "answer": "take_control",
-                "request": takeover_request,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
-    state
-        .apply(&acted_event(
-            EventKind::RunWaiting,
-            Author::User(owner),
-            owner,
-            serde_json::json!({
-                "run": takeover_run,
-                "reason": "control",
-                "answer": "take_control",
-                "request": takeover_request,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
-    state
-        .apply(&acted_event(
-            EventKind::RunResumed,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "run": takeover_run,
-                "reason": "takeover_accepted",
-                "instruction": AFTER_CONTROL_NOTE,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Claimed);
-    state
-        .apply(&acted_event(
-            EventKind::TaskStateChanged,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "task": takeover_task,
-                "state": "completed",
-                "run": null,
-                "bot": null,
-                "by": owner,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    state
-        .apply(&acted_event(
-            EventKind::RunFinished,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({"run": takeover_run, "status": "succeeded", "reply": null}),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(
-        state.task(takeover_task).unwrap().state,
-        TaskState::Completed
-    );
-
-    // 3. Historical Credential request replay without explicit TaskStateChanged:
-    // VaultRequested blocks and VaultSaved restores Claimed so completion commits.
-    let (vault_task, vault_run) = start_task(&mut state, &mut seq);
-    let vault_request = Id::new();
-    state
-        .apply(&acted_event(
-            EventKind::VaultRequested,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "request": vault_request,
-                "run": vault_run,
-                "chat": group,
-                "bot": bot,
-                "acting": owner,
-                "step": 1,
-                "index": 0,
-                "call": "call-0",
-                "kind": "secret",
-                "name": "deploy-key",
-                "label": "Deploy key",
-                "purpose": "Ship release",
-                "replace": null,
-                "expires_at": null,
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Blocked);
-    state
-        .apply(&acted_event(
-            EventKind::VaultSaved,
-            Author::User(owner),
-            owner,
-            serde_json::json!({
-                "entry": vault_request,
-                "owner": owner,
-                "kind": "secret",
-                "name": "deploy-key",
-                "label": "Deploy key",
-                "hint": "Ship release",
-                "bots": {"chosen": [bot]},
-                "request": vault_request,
-                "replaced": null,
-                "sealed": Id::new(),
-            }),
-            seq,
-        ))
-        .unwrap();
-    seq += 1;
-    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Claimed);
-    state
-        .apply(&acted_event(
-            EventKind::TaskStateChanged,
-            Author::Bot(bot),
-            owner,
-            serde_json::json!({
-                "task": vault_task,
-                "state": "completed",
-                "run": null,
-                "bot": null,
-                "by": owner,
-            }),
-            seq,
-        ))
-        .unwrap();
-    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Completed);
+    assert_eq!(state.task(task).unwrap().state, TaskState::Completed);
 }
 
 #[test]
-fn a_user_asks_until_their_own_event_says_never_ask() {
-    let mut state = State::default();
-    let owner = Id::new();
-    let other = Id::new();
-    a_user(&mut state, owner, 1);
-    a_user(&mut state, other, 2);
-    assert_eq!(
-        state.approval_mode(owner),
-        neha::record::ApprovalMode::Standard
-    );
-    state
-        .apply(&event(
-            EventKind::UserApprovalMode,
-            Author::User(owner),
-            serde_json::json!({"user": owner, "approval_mode": "never_ask"}),
-            3,
+fn n_minus_one_expiry_replay_reclaims_the_blocked_task() {
+    use neha::record::TaskState;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Expiry {
+        Approval,
+        Question,
+        Credential,
+    }
+
+    struct Setup {
+        state: ReplayState,
+        owner: Id,
+        computer: Id,
+        bot: Id,
+        group: Id,
+        task: Id,
+        run: Id,
+        seq: i64,
+    }
+
+    // The N-1 schema 62 (and older schema 61) reactor did not react to expiry
+    // events; its reducer unblocked the bound Task while applying the expiry
+    // itself. A
+    // record from that build therefore has a Blocked Task plus the expiry
+    // event, with no explicit TaskStateChanged for the reclaim.
+    fn blocked_task() -> Setup {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        bot_chat(&mut state, owner, bot, Id::new(), computer);
+        a_user(&mut state, owner, 4);
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Ops"}),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": {"kind": "bot", "id": bot},
+                    "role": "post",
+                }),
+                6,
+            ))
+            .unwrap();
+        let root = Id::new();
+        let task = Id::new();
+        let run = Id::new();
+        let mut seq = 7_i64;
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": root,
+                    "chat": group,
+                    "text": "work item",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        state
+            .apply(&event(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        state
+            .apply(&acted_event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": run,
+                    "bot": bot,
+                    "by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        let command = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "message": root,
+                    "command": command,
+                    "origin": "board_task",
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "message": root,
+                    "command": command,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        // The N-1 reactor wrote this explicit Blocked transition with its wait
+        // request; only the later reclaim was implicit in the reducer.
+        state
+            .apply(&acted_event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "task": task,
+                    "state": "blocked",
+                    "run": run,
+                    "bot": bot,
+                    "by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        Setup {
+            state,
+            owner,
+            computer,
+            bot,
+            group,
+            task,
+            run,
+            seq,
+        }
+    }
+
+    for expiry in [Expiry::Approval, Expiry::Question, Expiry::Credential] {
+        let mut setup = blocked_task();
+        let (events, expired_kind, expired_data, last_seq) = match expiry {
+            Expiry::Approval => {
+                let approval = Id::new();
+                (
+                    vec![acted_event(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(setup.bot),
+                        setup.owner,
+                        approval_requested(
+                            setup.group,
+                            setup.bot,
+                            setup.computer,
+                            setup.owner,
+                            setup.run,
+                            approval,
+                        ),
+                        setup.seq,
+                    )],
+                    EventKind::ApprovalExpired,
+                    serde_json::json!({"approval": approval, "run": setup.run}),
+                    setup.seq,
+                )
+            }
+            Expiry::Question => {
+                let question = Id::new();
+                let message = Id::new();
+                (
+                    vec![
+                        acted_event(
+                            EventKind::MessageAdded,
+                            Author::Bot(setup.bot),
+                            setup.owner,
+                            serde_json::json!({
+                                "message": message,
+                                "chat": setup.group,
+                                "text": "Continue?",
+                                "run": setup.run,
+                                "card": {
+                                    "kind": "question",
+                                    "question": question,
+                                    "input": {"text": "Continue?"},
+                                },
+                            }),
+                            setup.seq,
+                        ),
+                        acted_event(
+                            EventKind::QuestionRequested,
+                            Author::Bot(setup.bot),
+                            setup.owner,
+                            serde_json::json!({
+                                "question": question,
+                                "message": message,
+                                "run": setup.run,
+                                "chat": setup.group,
+                                "bot": setup.bot,
+                                "acting": setup.owner,
+                                "step": 1,
+                                "index": 0,
+                                "call": "call-question",
+                                "input": {"text": "Continue?"},
+                            }),
+                            setup.seq + 1,
+                        ),
+                    ],
+                    EventKind::QuestionExpired,
+                    serde_json::json!({"question": question, "run": setup.run}),
+                    setup.seq + 1,
+                )
+            }
+            Expiry::Credential => {
+                let request = Id::new();
+                (
+                    vec![acted_event(
+                        EventKind::VaultRequested,
+                        Author::Bot(setup.bot),
+                        setup.owner,
+                        vault_requested(
+                            request,
+                            setup.run,
+                            setup.group,
+                            setup.bot,
+                            setup.owner,
+                            "site-api-key",
+                            None,
+                        ),
+                        setup.seq,
+                    )],
+                    EventKind::CredentialExpired,
+                    serde_json::json!({"request": request, "run": setup.run}),
+                    setup.seq,
+                )
+            }
+        };
+        for event in events {
+            setup.state.apply(&event).unwrap();
+        }
+        setup.seq = last_seq + 1;
+        assert_eq!(
+            setup.state.task(setup.task).unwrap().state,
+            TaskState::Blocked
+        );
+        assert_eq!(
+            setup.state.runs.get(&setup.run).unwrap().status,
+            RunStatus::Waiting
+        );
+        setup
+            .state
+            .apply(&acted_event(
+                expired_kind,
+                Author::Bot(setup.bot),
+                setup.owner,
+                expired_data,
+                setup.seq,
+            ))
+            .unwrap();
+        assert_eq!(
+            setup.state.task(setup.task).unwrap().state,
+            TaskState::Claimed,
+            "{expiry:?} expiry without an explicit TaskStateChanged must reclaim the N-1 Blocked Task"
+        );
+        assert_eq!(
+            setup.state.runs.get(&setup.run).unwrap().status,
+            RunStatus::Running
+        );
+    }
+
+    // A current record puts the explicit reclaim before the expiry; the narrow
+    // rule must be a no-op there.
+    let mut current = blocked_task();
+    let request = Id::new();
+    current
+        .state
+        .apply(&acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(current.bot),
+            current.owner,
+            vault_requested(
+                request,
+                current.run,
+                current.group,
+                current.bot,
+                current.owner,
+                "site-api-key",
+                None,
+            ),
+            current.seq,
+        ))
+        .unwrap();
+    current.seq += 1;
+    current
+        .state
+        .apply(&acted_event(
+            EventKind::TaskStateChanged,
+            Author::Bot(current.bot),
+            current.owner,
+            serde_json::json!({
+                "task": current.task,
+                "state": "claimed",
+                "run": current.run,
+                "bot": current.bot,
+                "by": current.owner,
+            }),
+            current.seq,
+        ))
+        .unwrap();
+    current.seq += 1;
+    current
+        .state
+        .apply(&acted_event(
+            EventKind::CredentialExpired,
+            Author::Bot(current.bot),
+            current.owner,
+            serde_json::json!({"request": request, "run": current.run}),
+            current.seq,
         ))
         .unwrap();
     assert_eq!(
-        state.approval_mode(owner),
-        neha::record::ApprovalMode::NeverAsk
+        current.state.task(current.task).unwrap().state,
+        TaskState::Claimed
     );
+
+    // A current record that stays blocked writes its `hold_draft` after the
+    // expiry; the final recorded state must remain Blocked.
+    let mut held = blocked_task();
+    let request = Id::new();
+    held.state
+        .apply(&acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(held.bot),
+            held.owner,
+            vault_requested(
+                request,
+                held.run,
+                held.group,
+                held.bot,
+                held.owner,
+                "site-api-key",
+                None,
+            ),
+            held.seq,
+        ))
+        .unwrap();
+    held.seq += 1;
+    held.state
+        .apply(&acted_event(
+            EventKind::CredentialExpired,
+            Author::Bot(held.bot),
+            held.owner,
+            serde_json::json!({"request": request, "run": held.run}),
+            held.seq,
+        ))
+        .unwrap();
+    held.seq += 1;
+    held.state
+        .apply(&acted_event(
+            EventKind::TaskStateChanged,
+            Author::Bot(held.bot),
+            held.owner,
+            serde_json::json!({
+                "task": held.task,
+                "state": "blocked",
+                "run": held.run,
+                "bot": held.bot,
+                "by": held.owner,
+            }),
+            held.seq,
+        ))
+        .unwrap();
     assert_eq!(
-        state.approval_mode(other),
-        neha::record::ApprovalMode::Standard,
-        "one User's approval mode never changes another's"
-    );
-    // The event may name only its author.
-    assert!(
-        state
-            .apply(&event(
-                EventKind::UserApprovalMode,
-                Author::User(owner),
-                serde_json::json!({"user": other, "approval_mode": "never_ask"}),
-                4,
-            ))
-            .is_err()
+        held.state.task(held.task).unwrap().state,
+        TaskState::Blocked,
+        "a trailing hold keeps the Task Blocked after the expiry"
     );
 }
 

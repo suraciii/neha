@@ -62,7 +62,6 @@ where
         "a Question must belong to an existing run",
     )?;
     waits::transition(run, WaitTransition::EnterQuestion(data.question))?;
-    super::board::apply_run_waiting(state, cold, data.run, true);
     state.insert_question(
         data.question,
         QuestionView {
@@ -169,7 +168,6 @@ where
     };
     question.decision = Some(data.decision);
     question.answer = data.message;
-    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -213,7 +211,7 @@ where
         return Err("an expired Question must have been requested".to_owned());
     };
     question.expired = true;
-    super::board::apply_run_waiting(state, cold, data.run, false);
+    super::board::reclaim_expiry_blocked_task(cold, data.run);
     state.follow_run(data.run)?;
     Ok(())
 }

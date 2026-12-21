@@ -83,7 +83,6 @@ where
             call: data.call.clone(),
         },
     )?;
-    super::board::apply_run_waiting(state, cold, data.run, true);
     cold.insert_vault_request(
         data.request,
         VaultRequestView {
@@ -230,7 +229,6 @@ where
             )?;
             waits::transition(run, WaitTransition::SaveVault(request.request))?;
         }
-        super::board::apply_run_waiting(state, cold, request.run, false);
         state.follow_run(request.run)?;
     }
     Ok(())
@@ -330,7 +328,6 @@ where
         )?;
         waits::transition(run, WaitTransition::SaveVault(data.request))?;
     }
-    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -442,7 +439,7 @@ where
         "an expired credential request must exist",
     )?
     .expired = true;
-    super::board::apply_run_waiting(state, cold, data.run, false);
+    super::board::reclaim_expiry_blocked_task(cold, data.run);
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -499,7 +496,6 @@ where
         )?;
         waits::transition(run, WaitTransition::DeclineVault(data.request))?;
     }
-    super::board::apply_run_waiting(state, cold, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }

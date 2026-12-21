@@ -3812,7 +3812,7 @@ mod tests {
             .unwrap();
 
         // Database schema version is not this build's.
-        sqlx::query("PRAGMA user_version = 56")
+        sqlx::query("PRAGMA user_version = 60")
             .execute(&pool)
             .await
             .unwrap();
@@ -3825,10 +3825,13 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, TransferError::InvalidSource(_)), "{error}");
-        sqlx::query("PRAGMA user_version = 57")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            neha_record_sql::schema::SCHEMA_VERSION
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
 
         // Missing owner row.
         sqlx::query("UPDATE space_users SET role = 'admin' WHERE role = 'owner'")

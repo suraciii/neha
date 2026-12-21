@@ -113,13 +113,18 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 63 baseline and rewinds
-        // only the additive schema 63 auxiliary table so it matches the real
-        // N-1 schema 62 database (which keeps `runs.finished_at`,
-        // `page_public_links`, `library_pins`, `approval_exceptions`,
-        // `labs_overrides`, the v61 channel/locale auxiliary tables, and the
-        // v62 `runs_active_bot_chat` index) that the pinned N-1 schema 62
-        // binary serves directly.
+        // The fixture starts from the current schema 63 layout and rewinds the
+        // additive schema 62 index (for the oldest-supported 61 baseline) and
+        // the schema 63 auxiliary table so the N-1 fixture matches the real
+        // schema 62 database (keeping `runs.finished_at`, `page_public_links`,
+        // `library_pins`, `approval_exceptions`, `labs_overrides`, and the v61
+        // channel/locale auxiliary tables) that the pinned N-1 schema 62 binary
+        // serves directly.
+        if space_version == OLDEST_SUPPORTED_SPACE_VERSION {
+            sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+                .execute(&admin)
+                .await?;
+        }
         sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
             .execute(&admin)
             .await?;
@@ -346,59 +351,11 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v54_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        neha_record_sql::postgres::space_tables_present(&mut conn)
-            .await
-            .map_err(Into::into)
-    }
-
-    async fn v56_objects_present(&self) -> Result<bool> {
+    async fn baseline_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
             neha_record_sql::postgres::space_tables_present(&mut conn).await?
-                && neha_record_sql::postgres::v56_schema_present(&mut conn).await?,
-        )
-    }
-
-    async fn v57_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::space_tables_present(&mut conn).await?
-                && neha_record_sql::postgres::v56_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v57_schema_present(&mut conn).await?,
-        )
-    }
-
-    async fn v58_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::v57_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v58_schema_present(&mut conn).await?,
-        )
-    }
-
-    async fn v59_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::v58_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v59_schema_present(&mut conn).await?,
-        )
-    }
-
-    async fn v60_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::v59_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v60_schema_present(&mut conn).await?,
-        )
-    }
-
-    async fn v61_objects_present(&self) -> Result<bool> {
-        let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::v60_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v61_schema_present(&mut conn).await?,
+                && neha_record_sql::postgres::baseline_space_catalog_present(&mut conn).await?,
         )
     }
 
@@ -412,7 +369,7 @@ impl Rollout {
     async fn v63_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
-            neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?
+            neha_record_sql::postgres::space_tables_present(&mut conn).await?
                 && neha_record_sql::postgres::v63_schema_present(&mut conn).await?,
         )
     }
@@ -440,36 +397,12 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        rollout.v54_objects_present().await?,
-        "the unexpanded N-1 schema 59 fixture must have the clean tables and indexes"
-    );
-    assert!(
-        rollout.v56_objects_present().await?,
-        "the N-1 schema 62 fixture keeps its public-link projection"
-    );
-    assert!(
-        rollout.v57_objects_present().await?,
-        "the N-1 schema 62 fixture keeps runs.finished_at and all valid clean indexes"
-    );
-    assert!(
-        rollout.v58_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 58 pin table"
-    );
-    assert!(
-        rollout.v59_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 59 approval_exceptions table"
-    );
-    assert!(
-        rollout.v60_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 60 labs_overrides table"
-    );
-    assert!(
-        rollout.v61_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 61 auxiliary tables"
+        rollout.baseline_objects_present().await?,
+        "the unexpanded N-1 schema 62 fixture must have every baseline object"
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 62 runs_active_bot_chat index and valid clean indexes"
+        "the N-1 schema 62 fixture keeps the schema 62 index and valid clean indexes"
     );
     assert!(
         !rollout.v63_objects_present().await?,
@@ -510,24 +443,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v57_objects_present().await?,
-        "expand must keep schema 57 objects and all valid clean indexes"
-    );
-    assert!(
-        rollout.v58_objects_present().await?,
-        "expand must install the schema 58 library_pins table"
-    );
-    assert!(
-        rollout.v59_objects_present().await?,
-        "expand must keep the schema 59 approval_exceptions table"
-    );
-    assert!(
-        rollout.v60_objects_present().await?,
-        "expand must keep the schema 60 labs_overrides table"
-    );
-    assert!(
-        rollout.v61_objects_present().await?,
-        "expand must keep the schema 61 channel and user_locales tables"
+        rollout.baseline_objects_present().await?,
+        "expand must keep every baseline object"
     );
     assert!(
         rollout.v62_objects_present().await?,
@@ -583,7 +500,7 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
+async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     let rollout = Rollout::start_with_space_version(OLDEST_SUPPORTED_SPACE_VERSION).await?;
     assert_eq!(
         rollout.versions().await?,
@@ -632,11 +549,11 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     .execute(&rollout.admin)
     .await?;
     let mut old_before = rollout
-        .start_space(&rollout.old_binary, "old-before-v37-expand")
+        .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await?;
     assert!(
         old_before.is_running()?,
-        "the fixture is not a usable schema 38 expanded v37 baseline"
+        "the fixture is not a usable expanded oldest-supported baseline"
     );
     old_before.stop()?;
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
@@ -648,28 +565,12 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
         "{output}"
     );
     assert!(
-        rollout.v57_objects_present().await?,
-        "expand must install the schema 57 objects on the oldest supported baseline"
-    );
-    assert!(
-        rollout.v58_objects_present().await?,
-        "the oldest supported baseline must keep the schema 58 pin table for the real N-1 binary"
-    );
-    assert!(
-        rollout.v59_objects_present().await?,
-        "the oldest supported baseline must keep the schema 59 exception table for the real N-1 binary"
-    );
-    assert!(
-        rollout.v60_objects_present().await?,
-        "the oldest supported baseline must keep the schema 60 labs table for the real N-1 binary"
-    );
-    assert!(
-        rollout.v61_objects_present().await?,
-        "the oldest supported baseline must keep the schema 61 channel auxiliary and locale tables for the real N-1 binary"
+        rollout.baseline_objects_present().await?,
+        "the oldest supported baseline must keep every baseline object for the real N-1 binary"
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "expand must keep the schema 62 runs_active_bot_chat index on the oldest supported baseline"
+        "expand must install the schema 62 runs_active_bot_chat index on the oldest supported baseline"
     );
     assert!(
         rollout.v63_objects_present().await?,
@@ -692,7 +593,11 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     .bind(*preserved.as_uuid())
     .fetch_one(&rollout.admin)
     .await?;
-    assert_eq!(entity, ("{}".to_owned(), 7), "expand changed v37 data");
+    assert_eq!(
+        entity,
+        ("{}".to_owned(), 7),
+        "expand changed the oldest-supported baseline data"
+    );
     let snapshot: (i64, i32, i64, Vec<u8>) = sqlx::query_as(
         "SELECT schema_version, state_format_version, seq, state_blob \
          FROM space_snapshots WHERE space_id = $1",
@@ -716,17 +621,20 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
             .bind(table)
             .fetch_one(&rollout.admin)
             .await?;
-        assert!(present, "expand dropped retired {table} on v37 baseline");
+        assert!(present, "expand dropped retired {table} on the baseline");
     }
     let mut old = rollout
-        .start_space(&rollout.old_binary, "old-after-v37-expand")
+        .start_space(&rollout.old_binary, "old-after-baseline-expand")
         .await?;
     assert!(old.is_running()?, "the real N-1 binary could not roll back");
     old.stop()?;
     let mut new = rollout
-        .start_space(Path::new(BINARY), "new-after-v37-expand")
+        .start_space(Path::new(BINARY), "new-after-baseline-expand")
         .await?;
-    assert!(new.is_running()?, "the N binary rejected expanded v37");
+    assert!(
+        new.is_running()?,
+        "the N binary rejected the expanded baseline"
+    );
     new.stop()?;
     rollout.cleanup().await
 }

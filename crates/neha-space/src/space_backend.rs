@@ -330,11 +330,6 @@ impl SqliteSpaceBackend {
         let Some(last_seq) = last_seq else {
             return Ok(None);
         };
-        let additive_projections_present: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_scopes')",
-        )
-        .fetch_one(&mut *connection)
-        .await?;
         Ok(Some(ProjectionMetadata {
             last_seq,
             floor_seq,
@@ -342,7 +337,6 @@ impl SqliteSpaceBackend {
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            additive_projections_present,
             hot_projections: None,
             has_projection_rows: None,
             used_bot_workspace_dirs,
@@ -680,9 +674,9 @@ impl SpaceBackend for SqliteSpaceBackend {
                             &reason,
                         )));
                     }
-                    // Local SQLite Spaces from before schema 56 still upgrade
-                    // through the seq0 replay path; PostgreSQL uses
-                    // PgSpaceBackend and never reaches this branch.
+                    // SQLite replays its local cache from seq0 to rebuild
+                    // projections; PostgreSQL uses PgSpaceBackend and never
+                    // reaches this branch.
                     let mut state = ReplayState::default();
                     store
                         .replay(&mut state)
