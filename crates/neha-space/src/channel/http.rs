@@ -1,43 +1,63 @@
-//! The outbound HTTP pool the channel speaks through.
+//! The outbound HTTP pool each channel speaks through.
 //!
-//! The WeChat API and its CDN are public HTTPS endpoints. Every channel client
+//! External channel APIs are public HTTPS endpoints. Every channel client
 //! disables redirects and follows the deployment's outbound egress policy:
-//! `NEHA_CHANNEL_WEIXIN_PROXY`, then `NEHA_OUTBOUND_PROXY`, then
-//! `allow_private_endpoints` and `NEHA_OUTBOUND_ALLOWLIST`. A Local desktop
-//! deployment keeps standard host resolution and ambient proxies so Fake-IP
-//! TUN proxies and VPNs work, while a multi-Space deployment with
-//! `allow_private_endpoints = false` resolves only public addresses (and any
-//! explicit allowlist).
+//! `NEHA_CHANNEL_WEIXIN_PROXY` (or `NEHA_CHANNEL_TELEGRAM_PROXY` for Telegram),
+//! then `NEHA_OUTBOUND_PROXY`, then `allow_private_endpoints` and
+//! `NEHA_OUTBOUND_ALLOWLIST`. A Local desktop deployment keeps standard host
+//! resolution and ambient proxies so Fake-IP TUN proxies and VPNs work, while
+//! a multi-Space deployment with `allow_private_endpoints = false` resolves
+//! only public addresses (and any explicit allowlist).
 
 use std::ffi::OsString;
 use std::time::Duration;
 
-use neha_channel::ChannelError;
+use neha_channel::{ChannelError, ChannelKind};
 
 use crate::config::SecurityPolicy;
 
-/// Builds the one client every channel request uses under `security`.
-///
-/// `NEHA_CHANNEL_WEIXIN_PROXY` gives an operator a dedicated egress proxy for
-/// multi-tenant WeChat traffic without a code change. A configured proxy
-/// resolves the destination itself, so no public-only DNS resolver wraps the
-/// proxy hop. A non-UTF-8 or unparseable proxy value fails closed instead of
-/// silently switching to direct egress.
-pub fn build_http_client(security: &SecurityPolicy) -> Result<reqwest::Client, ChannelError> {
-    let channel_proxy = channel_proxy_from_os(std::env::var_os("NEHA_CHANNEL_WEIXIN_PROXY"))?;
-    build_http_client_with_proxy(security, channel_proxy.as_deref())
+fn proxy_env_var(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::Weixin => "NEHA_CHANNEL_WEIXIN_PROXY",
+        ChannelKind::Telegram => "NEHA_CHANNEL_TELEGRAM_PROXY",
+    }
 }
 
-fn channel_proxy_from_os(value: Option<OsString>) -> Result<Option<String>, ChannelError> {
+/// Builds the HTTP client one WeChat channel uses under `security`.
+pub fn build_http_client(security: &SecurityPolicy) -> Result<reqwest::Client, ChannelError> {
+    build_http_client_for(ChannelKind::Weixin, security)
+}
+
+/// Builds the HTTP client one channel kind uses under `security`.
+///
+/// `NEHA_CHANNEL_WEIXIN_PROXY` and `NEHA_CHANNEL_TELEGRAM_PROXY` let an
+/// operator route each channel through a dedicated egress proxy without a code
+/// change. A non-UTF-8 or unparseable proxy value fails closed instead of
+/// silently switching to direct egress.
+pub fn build_http_client_for(
+    kind: ChannelKind,
+    security: &SecurityPolicy,
+) -> Result<reqwest::Client, ChannelError> {
+    let var = proxy_env_var(kind);
+    let channel_proxy = channel_proxy_from_os(var, std::env::var_os(var))?;
+    build_http_client_with_proxy(var, security, channel_proxy.as_deref())
+}
+
+fn channel_proxy_from_os(
+    var: &str,
+    value: Option<OsString>,
+) -> Result<Option<String>, ChannelError> {
     let Some(value) = value else {
         return Ok(None);
     };
-    value.into_string().map(Some).map_err(|_| {
-        ChannelError::Config("NEHA_CHANNEL_WEIXIN_PROXY is not valid UTF-8".to_owned())
-    })
+    value
+        .into_string()
+        .map(Some)
+        .map_err(|_| ChannelError::Config(format!("{var} is not valid UTF-8")))
 }
 
 fn build_http_client_with_proxy(
+    var: &str,
     security: &SecurityPolicy,
     channel_proxy: Option<&str>,
 ) -> Result<reqwest::Client, ChannelError> {
@@ -48,7 +68,7 @@ fn build_http_client_with_proxy(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(proxy) => builder.no_proxy().proxy(proxy_from(proxy)?),
+        Some(proxy) => builder.no_proxy().proxy(proxy_from(var, proxy)?),
         None => crate::net::apply_outbound_policy(builder, security, false).map_err(|error| {
             ChannelError::Config(format!(
                 "NEHA_OUTBOUND_PROXY is not a valid proxy URL: {error}"
@@ -61,12 +81,9 @@ fn build_http_client_with_proxy(
 }
 
 /// Parses the operator's proxy value, refusing anything reqwest cannot use.
-fn proxy_from(value: &str) -> Result<reqwest::Proxy, ChannelError> {
-    reqwest::Proxy::all(value).map_err(|error| {
-        ChannelError::Config(format!(
-            "NEHA_CHANNEL_WEIXIN_PROXY is not a valid proxy URL: {error}"
-        ))
-    })
+fn proxy_from(var: &str, value: &str) -> Result<reqwest::Proxy, ChannelError> {
+    reqwest::Proxy::all(value)
+        .map_err(|error| ChannelError::Config(format!("{var} is not a valid proxy URL: {error}")))
 }
 
 #[cfg(test)]
@@ -81,17 +98,23 @@ mod tests {
     #[test]
     fn an_invalid_proxy_is_refused_instead_of_falling_back_to_direct_egress() {
         // A bare word is not a proxy URL; the build must fail closed rather
-        // than reach WeChat directly.
+        // than reach external APIs directly.
         assert!(matches!(
-            proxy_from("not a proxy"),
+            proxy_from("NEHA_CHANNEL_WEIXIN_PROXY", "not a proxy"),
             Err(ChannelError::Config(_))
         ));
-        assert!(proxy_from("http://127.0.0.1:8080").is_ok());
-        assert!(proxy_from("socks5h://proxy.example:1080").is_ok());
+        assert!(proxy_from("NEHA_CHANNEL_WEIXIN_PROXY", "http://127.0.0.1:8080").is_ok());
+        assert!(
+            proxy_from(
+                "NEHA_CHANNEL_TELEGRAM_PROXY",
+                "socks5h://proxy.example:1080"
+            )
+            .is_ok()
+        );
 
         let policy = SecurityPolicy::default();
         assert!(matches!(
-            build_http_client_with_proxy(&policy, Some("not a proxy")),
+            build_http_client_with_proxy("NEHA_CHANNEL_WEIXIN_PROXY", &policy, Some("not a proxy")),
             Err(ChannelError::Config(_))
         ));
     }
@@ -103,7 +126,7 @@ mod tests {
             ..SecurityPolicy::default()
         };
         assert!(matches!(
-            build_http_client_with_proxy(&policy, None),
+            build_http_client_with_proxy("NEHA_CHANNEL_WEIXIN_PROXY", &policy, None),
             Err(ChannelError::Config(_))
         ));
     }
@@ -115,7 +138,7 @@ mod tests {
 
         let raw = OsString::from_vec(vec![0xff, 0xfe]);
         assert!(matches!(
-            channel_proxy_from_os(Some(raw)),
+            channel_proxy_from_os("NEHA_CHANNEL_TELEGRAM_PROXY", Some(raw)),
             Err(ChannelError::Config(_))
         ));
     }
@@ -143,7 +166,8 @@ mod tests {
             allow_private_endpoints: false,
             ..SecurityPolicy::default()
         };
-        let strict_direct = build_http_client_with_proxy(&strict, None).unwrap();
+        let strict_direct =
+            build_http_client_with_proxy("NEHA_CHANNEL_WEIXIN_PROXY", &strict, None).unwrap();
         let blocked = strict_direct
             .get(format!("http://localhost:{port}/check"))
             .send()
@@ -154,7 +178,9 @@ mod tests {
         // Channel-specific proxy hop resolves `localhost` even under strict
         // egress and keeps redirects disabled.
         let proxy_url = format!("http://localhost:{port}");
-        let via_channel_proxy = build_http_client_with_proxy(&strict, Some(&proxy_url)).unwrap();
+        let via_channel_proxy =
+            build_http_client_with_proxy("NEHA_CHANNEL_WEIXIN_PROXY", &strict, Some(&proxy_url))
+                .unwrap();
         let proxied = via_channel_proxy
             .get("http://example.invalid/check")
             .send()
@@ -169,8 +195,12 @@ mod tests {
             outbound_proxy: Some(Arc::from(proxy_url.as_str())),
             ..SecurityPolicy::default()
         };
-        let via_outbound_proxy =
-            build_http_client_with_proxy(&strict_with_outbound_proxy, None).unwrap();
+        let via_outbound_proxy = build_http_client_with_proxy(
+            "NEHA_CHANNEL_WEIXIN_PROXY",
+            &strict_with_outbound_proxy,
+            None,
+        )
+        .unwrap();
         let proxied = via_outbound_proxy
             .get("http://example.invalid/check")
             .send()
@@ -188,7 +218,12 @@ mod tests {
                     .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
             });
         if !ambient_proxy {
-            let local = build_http_client_with_proxy(&SecurityPolicy::default(), None).unwrap();
+            let local = build_http_client_with_proxy(
+                "NEHA_CHANNEL_WEIXIN_PROXY",
+                &SecurityPolicy::default(),
+                None,
+            )
+            .unwrap();
             let redirected = local
                 .get(format!("http://localhost:{port}/check"))
                 .send()

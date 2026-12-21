@@ -364,6 +364,7 @@ fn inbound_media(
         aes_key: key,
         encrypted_size: None,
         plain_size: None,
+        duration_secs: None,
     }
 }
 
@@ -1549,6 +1550,7 @@ async fn download_refuses_a_url_outside_the_host_policy() {
             aes_key: None,
             encrypted_size: None,
             plain_size: None,
+            duration_secs: None,
         };
         assert!(
             matches!(

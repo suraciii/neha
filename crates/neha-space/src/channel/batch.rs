@@ -205,9 +205,9 @@ impl<T> TerminalBatch<T> {
     }
 }
 
-/// Returns the lowercase eight-hex-digit suffix that addresses one Question.
-pub(crate) fn question_tag_hex(question: Id) -> String {
-    let text = question.to_string();
+/// Returns the lowercase eight-hex-digit suffix derived from any identifier.
+pub(crate) fn short_id_hex(id: Id) -> String {
+    let text = id.to_string();
     let tail: String = text
         .chars()
         .filter(|character| character.is_ascii_hexdigit())
@@ -220,6 +220,21 @@ pub(crate) fn question_tag_hex(question: Id) -> String {
     tail.to_ascii_lowercase()
 }
 
+fn parse_prefixed_hex_tag(token: &str, prefix: &str) -> Option<String> {
+    let lower = token.to_ascii_lowercase();
+    let hex = lower.strip_prefix(prefix)?;
+    if hex.len() == 8 && hex.chars().all(|character| character.is_ascii_hexdigit()) {
+        Some(hex.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Returns the lowercase eight-hex-digit suffix that addresses one Question.
+pub(crate) fn question_tag_hex(question: Id) -> String {
+    short_id_hex(question)
+}
+
 /// Returns the deterministic `#Q<8hex>` tag of one Question.
 pub(crate) fn question_tag(question: Id) -> String {
     format!("#Q{}", question_tag_hex(question))
@@ -230,13 +245,27 @@ pub(crate) fn question_tag(question: Id) -> String {
 /// The returned value has no `#Q` prefix so callers compare it with
 /// [`question_tag_hex`] directly.
 pub(crate) fn parse_question_tag_token(token: &str) -> Option<String> {
-    let lower = token.to_ascii_lowercase();
-    let hex = lower.strip_prefix("#q")?;
-    if hex.len() == 8 && hex.chars().all(|character| character.is_ascii_hexdigit()) {
-        Some(hex.to_owned())
-    } else {
-        None
-    }
+    parse_prefixed_hex_tag(token, "#q")
+}
+
+/// Returns the deterministic `#V<8hex>` tag of one Vault credential request.
+pub(crate) fn vault_tag(request: Id) -> String {
+    format!("#V{}", short_id_hex(request))
+}
+
+/// Parses a `#V<8hex>` token, case-insensitively, into its lowercase hex tag.
+pub(crate) fn parse_vault_tag_token(token: &str) -> Option<String> {
+    parse_prefixed_hex_tag(token, "#v")
+}
+
+/// Returns the deterministic `#T<8hex>` tag of one Takeover request.
+pub(crate) fn takeover_tag(request: Id) -> String {
+    format!("#T{}", short_id_hex(request))
+}
+
+/// Parses a `#T<8hex>` token, case-insensitively, into its lowercase hex tag.
+pub(crate) fn parse_takeover_tag_token(token: &str) -> Option<String> {
+    parse_prefixed_hex_tag(token, "#t")
 }
 
 #[cfg(test)]
@@ -422,5 +451,23 @@ mod tests {
         assert_eq!(parse_question_tag_token("#Q1234"), None);
         assert_eq!(parse_question_tag_token("#Q1234567g"), None);
         assert_eq!(parse_question_tag_token("#A12345678"), None);
+
+        let vault_id = Id::from_deterministic(1_700_000_000_000, &[b"vault"]);
+        let vtag = vault_tag(vault_id);
+        assert!(vtag.starts_with("#V") && vtag.len() == 10);
+        assert_eq!(
+            parse_vault_tag_token(&vtag.to_ascii_uppercase()),
+            Some(short_id_hex(vault_id))
+        );
+        assert_eq!(parse_vault_tag_token("#T12345678"), None);
+
+        let takeover_id = Id::from_deterministic(1_700_000_000_000, &[b"takeover"]);
+        let ttag = takeover_tag(takeover_id);
+        assert!(ttag.starts_with("#T") && ttag.len() == 10);
+        assert_eq!(
+            parse_takeover_tag_token(&ttag.to_ascii_uppercase()),
+            Some(short_id_hex(takeover_id))
+        );
+        assert_eq!(parse_takeover_tag_token("#V12345678"), None);
     }
 }

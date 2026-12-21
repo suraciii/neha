@@ -13,10 +13,12 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     // A deployment that disabled the channel follows nothing. The task still
     // exists so its owner can track and stop it, but it ends at once: no
     // catch-up, no delivery, and no typing heartbeat.
-    if !server
-        .plane
-        .flag_enabled(neha::flags::FeatureFlag::ChannelWeixin)
-    {
+    let any_channel_enabled = server.channels.enabled()
+        && (server
+            .plane
+            .flag_enabled(neha::flags::FeatureFlag::ChannelWeixin)
+            || server.channels.kind_enabled(ChannelKind::Telegram));
+    if !any_channel_enabled {
         return tokio::spawn(async {});
     }
     server.begin_outbound_flush();
@@ -27,7 +29,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         let mut outbound = OutboundState::default();
         catch_up(&server, &mut cursor, &mut outbound).await;
         let mut typing = TypingState::default();
-        let mut heartbeat = tokio::time::interval(TYPING_INTERVAL);
+        let mut heartbeat = tokio::time::interval(TELEGRAM_TYPING_INTERVAL);
         let mut batch_tick = tokio::time::interval(BATCH_TICK);
         let mut keepalive_interval = tokio::time::interval(KEEPALIVE_TICK);
         loop {
@@ -229,9 +231,9 @@ pub(super) async fn send_text_inner(
     connection: &crate::channel::service::ChannelConnection,
     text: &str,
 ) -> Result<(), ApiError> {
-    if !server.channels.enabled() {
+    if !server.channels.kind_enabled(connection.kind) {
         return Err(ApiError::unavailable(
-            "this deployment disabled the WeChat channel",
+            "this deployment disabled this channel",
         ));
     }
     if matches!(
@@ -239,7 +241,7 @@ pub(super) async fn send_text_inner(
         ChannelStatus::ReauthRequired | ChannelStatus::Disabled
     ) {
         return Err(ApiError::forbidden(
-            "the WeChat login expired; scan the QR code again",
+            "the channel login expired; reconnect the channel",
         ));
     }
     if connection
@@ -248,61 +250,122 @@ pub(super) async fn send_text_inner(
         .is_none_or(|token| token.trim().is_empty())
     {
         return Err(ApiError::unavailable(
-            "the WeChat connection has no usable bot token",
+            "the channel connection has no usable bot token",
         ));
     }
-    if connection.last_context_token.trim().is_empty() {
+    match connection.kind {
+        ChannelKind::Weixin => {
+            if connection.last_context_token.trim().is_empty() {
+                return Err(ApiError::unavailable(
+                    "the WeChat connection has no context token to answer with",
+                ));
+            }
+            let client = server
+                .channels
+                .client(connection)
+                .map_err(|_| ApiError::unavailable("the WeChat channel client is unavailable"))?;
+            for page in neha_channel::format::paginate(text) {
+                match client
+                    .send_text(
+                        &connection.external_user_id,
+                        &connection.last_context_token,
+                        &page,
+                    )
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) => return Err(handle_send_error(server, connection, error).await),
+                }
+            }
+            Ok(())
+        }
+        ChannelKind::Telegram => {
+            let client = server
+                .channels
+                .telegram_client(connection)
+                .map_err(|_| ApiError::unavailable("the Telegram channel client is unavailable"))?;
+            for page in neha_channel::format::paginate(text) {
+                match client
+                    .send_message(&connection.external_user_id, &page, None)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(error) => return Err(handle_send_error(server, connection, error).await),
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Sends one Telegram message with an Inline Keyboard while the caller holds
+/// the connection's send guard, returning Telegram's `message_id`.
+pub(super) async fn send_telegram_card_inner(
+    server: &std::sync::Arc<SpaceServer>,
+    connection: &crate::channel::service::ChannelConnection,
+    text: &str,
+    keyboard: &InlineKeyboard,
+) -> Result<i64, ApiError> {
+    if !server.channels.kind_enabled(ChannelKind::Telegram) {
         return Err(ApiError::unavailable(
-            "the WeChat connection has no context token to answer with",
+            "this deployment disabled the Telegram channel",
+        ));
+    }
+    if matches!(
+        connection.status,
+        ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+    ) {
+        return Err(ApiError::forbidden(
+            "the Telegram connection expired; reconnect with a valid token",
         ));
     }
     let client = server
         .channels
-        .client(connection)
-        .map_err(|_| ApiError::unavailable("the WeChat channel client is unavailable"))?;
-    for page in neha_channel::format::paginate(text) {
+        .telegram_client(connection)
+        .map_err(|_| ApiError::unavailable("the Telegram channel client is unavailable"))?;
+    let pages = neha_channel::format::paginate(text);
+    let last_idx = pages.len().saturating_sub(1);
+    let mut last_id = 0_i64;
+    for (idx, page) in pages.iter().enumerate() {
+        let markup = (idx == last_idx && !keyboard.rows.is_empty()).then_some(keyboard);
         match client
-            .send_text(
-                &connection.external_user_id,
-                &connection.last_context_token,
-                &page,
-            )
+            .send_message(&connection.external_user_id, page, markup)
             .await
         {
-            Ok(()) => {}
-            Err(ChannelError::StaleToken) => {
-                server
-                    .channels
-                    .mark_reauthorization(connection.id, connection.token_generation, "stale token")
-                    .await;
-                return Err(ApiError::forbidden(
-                    "the WeChat login expired; scan the QR code again",
-                ));
-            }
-            Err(ChannelError::RateLimited) => {
-                // Pause the whole connection, not only this notice: the
-                // manager's next poll also backs off instead of hammering.
-                let until = crate::channel::now_micros()
-                    .saturating_add(crate::channel::RATE_LIMIT_PAUSE_US);
-                server
-                    .channels
-                    .mark_paused(
-                        connection.id,
-                        connection.token_generation,
-                        "rate limited",
-                        until,
-                    )
-                    .await;
-                return Err(ApiError::unavailable(
-                    "WeChat is rate limiting proactive messages",
-                ));
-            }
-            Err(_) => {
-                return Err(ApiError::unavailable(
-                    "WeChat did not accept the channel message",
-                ));
-            }
+            Ok(id) => last_id = id,
+            Err(error) => return Err(handle_send_error(server, connection, error).await),
         }
     }
-    Ok(())
+    Ok(last_id)
+}
+
+async fn handle_send_error(
+    server: &std::sync::Arc<SpaceServer>,
+    connection: &crate::channel::service::ChannelConnection,
+    error: ChannelError,
+) -> ApiError {
+    match error {
+        ChannelError::StaleToken => {
+            server
+                .channels
+                .mark_reauthorization(connection.id, connection.token_generation, "stale token")
+                .await;
+            ApiError::forbidden("the channel login expired; reconnect the channel")
+        }
+        ChannelError::RateLimited => {
+            let until =
+                crate::channel::now_micros().saturating_add(crate::channel::RATE_LIMIT_PAUSE_US);
+            server
+                .channels
+                .mark_paused(
+                    connection.id,
+                    connection.token_generation,
+                    "rate limited",
+                    until,
+                )
+                .await;
+            ApiError::unavailable("the channel is rate limiting messages")
+        }
+        _ => ApiError::unavailable("the channel did not accept the message"),
+    }
 }

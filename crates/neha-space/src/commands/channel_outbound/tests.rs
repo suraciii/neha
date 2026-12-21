@@ -6,6 +6,7 @@ use super::run_result::*;
 use super::terminal::*;
 use super::waiting::*;
 use super::*;
+use neha::record::{ApprovalScope, BoardOpen, GroupOpen, PluginsTab, SettingsSection};
 use neha_record::state::{
     BoardView, ChatView, ColdAccess as _, ColdSnapshot, GroupView, ReplayState, State,
 };
@@ -351,6 +352,7 @@ fn waiting_cards_number_every_question_option_and_detail() {
     // A Credential card names what is asked for and why.
     assert_eq!(
         waiting_text(&WaitingCard::Credential {
+            tag: None,
             label: "GitHub token".to_owned(),
             purpose: "push the release branch".to_owned(),
         }),
@@ -359,6 +361,7 @@ fn waiting_cards_number_every_question_option_and_detail() {
     );
     assert_eq!(
         waiting_text(&WaitingCard::Credential {
+            tag: None,
             label: String::new(),
             purpose: String::new(),
         }),
@@ -366,16 +369,186 @@ fn waiting_cards_number_every_question_option_and_detail() {
     );
     assert_eq!(
         waiting_text(&WaitingCard::Takeover {
+            tag: None,
             text: "请接管桌面".to_owned()
         }),
         "请求接管运行：请接管桌面\n回复 0 暂不。"
     );
     assert_eq!(
         waiting_text(&WaitingCard::Takeover {
+            tag: None,
             text: String::new()
         }),
         "请求接管运行：回复 0 暂不。"
     );
+}
+
+#[test]
+fn batch_waiting_text_tags_vault_and_takeover_and_supports_english() {
+    let cards = vec![
+        BatchCard::Approval {
+            source: "Scout".to_owned(),
+            tag: "#A1".to_owned(),
+            tool: "shell".to_owned(),
+            summary: "run build".to_owned(),
+            cautions: vec![Caution::NotUndoable],
+            cross_bot: false,
+        },
+        BatchCard::Credential {
+            source: "Scout".to_owned(),
+            tag: "#V1a2b3c4d".to_owned(),
+            label: "API Key".to_owned(),
+            cross_bot: false,
+        },
+        BatchCard::Takeover {
+            source: "Scout".to_owned(),
+            tag: "#Tdeadbeef".to_owned(),
+            text: "Solve 2FA".to_owned(),
+            cross_bot: false,
+        },
+    ];
+    let zh = batch_waiting_text_for(&cards, ChannelLocale::Zh);
+    assert!(
+        zh.contains("#V1a2b3c4d") && zh.contains("0 #V1a2b3c4d"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("#Tdeadbeef") && zh.contains("0 #Tdeadbeef"),
+        "{zh}"
+    );
+
+    let en = batch_waiting_text_for(&cards, ChannelLocale::En);
+    assert!(en.contains("3 pending requests:"), "{en}");
+    assert!(en.contains("0 #V1a2b3c4d to decline"), "{en}");
+    assert!(en.contains("0 #Tdeadbeef to decline"), "{en}");
+}
+
+#[test]
+fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
+    let run_id = Id::new();
+    let bot = Id::new();
+    let user = Id::new();
+    let chat = Id::new();
+    let file_a = Id::new();
+    let file_b = Id::new();
+    let app_file = Id::new();
+
+    let intermediate = MessageView {
+        id: Id::new(),
+        chat,
+        author: Author::Bot(bot),
+        acting: Some(user),
+        text: "attached report".to_owned(),
+        file: Some(file_a),
+        files: vec![file_a, file_b],
+        card: None,
+        app_context: Vec::new(),
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(2).unwrap(),
+        run: Some(run_id),
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        thread_id: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+    };
+    let app_card_msg = MessageView {
+        id: Id::new(),
+        chat,
+        author: Author::Bot(bot),
+        acting: Some(user),
+        text: "Budget Planner".to_owned(),
+        file: None,
+        files: Vec::new(),
+        card: Some(neha::record::CardData {
+            kind: APP_CARD_KIND.to_owned(),
+            file: Some(app_file),
+            input: None,
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        }),
+        app_context: Vec::new(),
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(3).unwrap(),
+        // MCP App Cards are written with run: None!
+        run: None,
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        thread_id: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+    };
+
+    let mut scan = media::RunCardScan::default();
+    scan.observe_for_run(&intermediate, run_id, Some(bot), Some(user));
+    scan.observe_for_run(&app_card_msg, run_id, Some(bot), Some(user));
+    assert_eq!(scan.files.len(), 2);
+    assert_eq!(scan.app_cards.len(), 1);
+    assert_eq!(scan.app_cards[0].1.title, "Budget Planner");
+
+    let composed_en = run_result::compose_finished_reply_text_for(
+        Some("Done"),
+        &[],
+        &[scan.app_cards[0].1.clone()],
+        Some("https://neha.example"),
+        ChannelLocale::En,
+    );
+    assert!(
+        composed_en.contains("Interactive app card: Budget Planner"),
+        "{composed_en}"
+    );
+    assert!(
+        composed_en.contains("https://neha.example"),
+        "{composed_en}"
+    );
+}
+
+#[test]
+fn keepalive_has_work_includes_active_watchers() {
+    let mut state = neha_record::state::State::default();
+    let user = Id::new();
+    let work_id = Id::new();
+    let watch = neha_record::state::StandingWorkView {
+        work: work_id,
+        bot: Id::new(),
+        conversation: Id::new(),
+        creator: user,
+        name: "PR Watcher".to_owned(),
+        trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+            command: "gh pr list".to_owned(),
+            every_seconds: 300,
+        }),
+        prompt: "Watch PRs".to_owned(),
+        prompt_author: Some(user),
+        time_zone: "UTC".to_owned(),
+        paused: false,
+        done: false,
+        next_due: None,
+        failures: 0,
+        seq: Seq::from_i64(1).unwrap(),
+        trigger_generation: 1,
+        last_failed_run: None,
+        fingerprint: None,
+        can_manage: None,
+        workday_calendar_known: None,
+    };
+    state.standing_work.insert(work_id, watch);
+    assert!(keepalive::keepalive_has_work(&state, user, 1_000_000));
+    state.standing_work.get_mut(&work_id).unwrap().paused = true;
+    assert!(!keepalive::keepalive_has_work(&state, user, 1_000_000));
 }
 
 #[test]
@@ -900,7 +1073,10 @@ fn approval_payload(run: Id, chat: Id, bot: Id, acting: Id, approval: Id) -> Wai
             summary: "shell: cd /secret/board".to_owned(),
             cwd: Some("/secret/board".to_owned()),
             cautions: vec![Caution::NotUndoable],
-            lasting_scope: Some("以“git”开头的 shell 命令".to_owned()),
+            lasting_scope: Some(neha::record::ApprovalScope::Shell {
+                prefix: "git".to_owned(),
+            }),
+            outgoing_draft: None,
         },
     }
 }
@@ -1908,8 +2084,9 @@ fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
         chat: Id::new(),
         long_run: false,
         automation: false,
+        locale: None,
         text: String::new(),
-        file: None,
+        files: Vec::new(),
         page: None,
         invitation: Some(invitation),
     };

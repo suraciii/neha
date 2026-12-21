@@ -43,6 +43,7 @@ impl Drop for ChannelGlobals {
             neha_space::channel::RECONCILE_INTERVAL,
         );
         neha_space::channel::service::set_test_api_base(None);
+        neha_space::channel::service::set_test_telegram_api_base(None);
     }
 }
 
@@ -1005,7 +1006,7 @@ async fn a_wechat_question_card_is_answered_in_place() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the_chat() {
+async fn a_wechat_bare_reply_settles_the_sole_delivered_shared_group_question() {
     let _channel_test = CHANNEL_TEST_LOCK.lock().await;
     let _globals = ChannelGlobals;
     let (ilink, mock_server) = start_mock_ilink().await;
@@ -1176,8 +1177,10 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
         "the shared Group Question card reached WeChat: {card:?}"
     );
 
-    // A WeChat bare reply is an ordinary private Chat message: it must never
-    // answer the shared Group Question and must never enter the Group.
+    // When the target 1:1 Chat has nothing pending and exactly one delivered
+    // shared Group Question waits across the Space, a bare reply settles that
+    // Question directly (aligned with docs/channels.md) without posting an
+    // ordinary message into the Group.
     ilink.push_batch(vec![json!({
         "seq": 2,
         "message_id": "message-private-bare",
@@ -1185,47 +1188,33 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
         "message_type": 1,
         "context_token": "context-private",
         "create_time_ms": 1_700_000_000_001u64,
-        "item_list": [{"type": 1, "text_item": {"text": "hello from wechat"}}],
+        "item_list": [{"type": 1, "text_item": {"text": "us-east"}}],
     })]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let private_message = loop {
-        let messages = server
-            .store
-            .reader()
-            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
-            .await
-            .expect("the Chat Messages");
-        if let Some(message) = messages
-            .into_iter()
-            .find(|message| message.text == "hello from wechat")
+    loop {
+        let listed = execute_test_command(
+            &server,
+            &owner,
+            CommandCall::QuestionList {
+                conversation: group,
+            },
+        )
+        .await
+        .expect("the Group Question list");
+        let questions = listed.as_array().expect("a Question list array");
+        if questions
+            .iter()
+            .any(|view| view["decision"]["text"] == "us-east")
         {
-            break message;
+            break;
         }
         if tokio::time::Instant::now() >= deadline {
-            panic!("the bare WeChat reply never became an ordinary private Chat message");
+            panic!(
+                "the bare WeChat reply did not settle the sole delivered Group Question: {listed}"
+            );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    assert_eq!(private_message.chat, chat);
-
-    let listed = execute_test_command(
-        &server,
-        &owner,
-        CommandCall::QuestionList {
-            conversation: group,
-        },
-    )
-    .await
-    .expect("the Group Question list");
-    let questions = listed.as_array().expect("a Question list array");
-    assert!(
-        !questions.is_empty(),
-        "the Group Question is still recorded: {listed}"
-    );
-    assert!(
-        questions.iter().all(|view| view["decision"].is_null()),
-        "the bare private reply never answered the shared Group Question: {listed}"
-    );
+    }
     let group_messages = server
         .store
         .reader()
@@ -1235,8 +1224,20 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
     assert!(
         !group_messages
             .iter()
-            .any(|message| message.text == "hello from wechat"),
-        "the private WeChat message never entered the shared Group"
+            .any(|message| message.text == "us-east" && message.reply_to.is_none()),
+        "the bare answer settled the Question rather than posting an ordinary Group message"
+    );
+    let chat_messages = server
+        .store
+        .reader()
+        .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .expect("the Chat Messages");
+    assert!(
+        !chat_messages
+            .iter()
+            .any(|message| message.text == "us-east"),
+        "the bare answer settled the Question rather than posting a private Chat message"
     );
 
     fixture.shutdown().await;
@@ -1687,4 +1688,541 @@ async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nod
     neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
+}
+
+#[derive(Default)]
+struct MockTelegram {
+    updates: Mutex<VecDeque<Vec<Value>>>,
+    sent_messages: Mutex<Vec<Value>>,
+    edited_messages: Mutex<Vec<Value>>,
+    answered_callbacks: Mutex<Vec<Value>>,
+    chat_actions: Mutex<Vec<Value>>,
+    delete_webhook_calls: AtomicU64,
+    set_commands_calls: AtomicU64,
+    next_message_id: AtomicU64,
+    notify: Notify,
+}
+
+impl MockTelegram {
+    fn push_updates(&self, batch: Vec<Value>) {
+        self.updates.lock().expect("tg updates").push_back(batch);
+    }
+
+    fn sent_messages(&self) -> Vec<Value> {
+        self.sent_messages.lock().expect("tg sent").clone()
+    }
+
+    fn edited_messages(&self) -> Vec<Value> {
+        self.edited_messages.lock().expect("tg edited").clone()
+    }
+
+    fn answered_callbacks(&self) -> Vec<Value> {
+        self.answered_callbacks
+            .lock()
+            .expect("tg callbacks")
+            .clone()
+    }
+}
+
+async fn mock_telegram_handler(
+    State(state): State<Arc<MockTelegram>>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    let path = request.uri().path().to_owned();
+    let body = axum::body::to_bytes(request.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    if path.starts_with("/file/bot") {
+        // Return distinct JPEG/OGG bytes per file path so Neha's content-hash
+        // file deduplication treats distinct album photos as separate Files.
+        let mut bytes = vec![0xffu8, 0xd8, 0xff, 0xe0];
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        return (StatusCode::OK, bytes).into_response();
+    }
+    let method = path.rsplit('/').next().unwrap_or("");
+    let json_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    match method {
+        "getMe" => Json(json!({
+            "ok": true,
+            "result": {
+                "id": 9001,
+                "is_bot": true,
+                "first_name": "Neha Mock",
+                "username": "neha_mock_bot",
+            }
+        }))
+        .into_response(),
+        "deleteWebhook" => {
+            state.delete_webhook_calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
+        "setMyCommands" => {
+            state.set_commands_calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
+        "getUpdates" => {
+            let batch = state
+                .updates
+                .lock()
+                .expect("tg updates")
+                .pop_front()
+                .unwrap_or_default();
+            if batch.is_empty() {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            Json(json!({"ok": true, "result": batch})).into_response()
+        }
+        "sendMessage" => {
+            let msg_id = state.next_message_id.fetch_add(1, Ordering::SeqCst) + 100;
+            let mut stored = json_body.clone();
+            stored["assigned_message_id"] = json!(msg_id);
+            state.sent_messages.lock().expect("tg sent").push(stored);
+            state.notify.notify_waiters();
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "message_id": msg_id,
+                    "chat": {"id": json_body["chat_id"], "type": "private"},
+                    "text": json_body["text"].as_str().unwrap_or(""),
+                }
+            }))
+            .into_response()
+        }
+        "editMessageText" => {
+            state
+                .edited_messages
+                .lock()
+                .expect("tg edited")
+                .push(json_body);
+            state.notify.notify_waiters();
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
+        "answerCallbackQuery" => {
+            state
+                .answered_callbacks
+                .lock()
+                .expect("tg callbacks")
+                .push(json_body);
+            state.notify.notify_waiters();
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
+        "sendChatAction" => {
+            state
+                .chat_actions
+                .lock()
+                .expect("tg actions")
+                .push(json_body);
+            state.notify.notify_waiters();
+            Json(json!({"ok": true, "result": true})).into_response()
+        }
+        "getFile" => {
+            let file_id = json_body["file_id"].as_str().unwrap_or("file");
+            let file_path = if file_id.contains("voice") {
+                format!("voice/{file_id}.ogg")
+            } else {
+                format!("photos/{file_id}.jpg")
+            };
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "file_id": file_id,
+                    "file_size": 4 + file_path.len(),
+                    "file_path": file_path,
+                }
+            }))
+            .into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn start_mock_telegram() -> (Arc<MockTelegram>, tokio::task::JoinHandle<()>) {
+    let state = Arc::new(MockTelegram::default());
+    let app = Router::new()
+        .fallback(mock_telegram_handler)
+        .with_state(Arc::clone(&state));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the mock Telegram listener");
+    let addr = listener.local_addr().expect("an address");
+    neha_space::channel::service::set_test_telegram_api_base(Some(format!("http://{addr}")));
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (state, task)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexistence() {
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
+    let (_ilink, ilink_server) = start_mock_ilink().await;
+    let (tg, tg_server) = start_mock_telegram().await;
+    let (provider_base, provider_task) = question_provider().await;
+
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("a default Space")
+        .expect("the default Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the Space");
+    let host_account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await
+        .expect("the owner row")
+        .expect("the owner");
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("the default Space is open");
+    let subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(space_id, host_account.id);
+    let owner = server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Owner identity")
+        .expect("the Owner joined the default Space");
+
+    let created = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Coexist Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let chat_id: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Scripted".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: provider_base,
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            declarations: vec![ModelDeclaration {
+                name: "fake-model".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            default_model: Some("fake-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await
+    .expect("the scripted Provider");
+
+    // 1. Connect WeChat first.
+    let wx = confirm_channel_login(&fixture, &cookie).await;
+    assert_eq!(wx["status"], "confirmed");
+
+    // 2. Start Telegram pairing: validates getMe, deleteWebhook, setMyCommands.
+    let tg_start = fixture
+        .post(
+            "/api/channels/telegram/auth/start",
+            Some(&cookie),
+            json!({ "bot_token": "9001:mock-tg-secret-token" }),
+        )
+        .await;
+    assert_eq!(tg_start.status(), StatusCode::OK);
+    let tg_start: Value = tg_start.json().await.expect("started telegram auth");
+    let auth_id: Id = tg_start["auth_id"].as_str().unwrap().parse().unwrap();
+    let deep_link = tg_start["deep_link"].as_str().unwrap();
+    assert!(
+        deep_link.starts_with("https://t.me/neha_mock_bot?start="),
+        "deep link uses bot username: {deep_link}"
+    );
+    let start_code = deep_link.split("?start=").nth(1).unwrap().to_owned();
+    assert_eq!(tg.delete_webhook_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tg.set_commands_calls.load(Ordering::SeqCst), 1);
+
+    // 3. A group /start must be strictly ignored during pairing.
+    tg.push_updates(vec![json!({
+        "update_id": 10,
+        "message": {
+            "message_id": 1,
+            "date": 1_700_000_000,
+            "chat": {"id": -100123456, "type": "supergroup"},
+            "from": {"id": 777, "is_bot": false, "language_code": "en"},
+            "text": format!("/start {start_code}"),
+        }
+    })]);
+    let pending = fixture
+        .get(
+            &format!("/api/channels/telegram/auth/{auth_id}"),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(pending.status(), StatusCode::OK);
+    let pending: Value = pending.json().await.unwrap();
+    assert_eq!(pending["status"], "wait");
+
+    // 4. A private /start with the matching code confirms pairing.
+    tg.push_updates(vec![json!({
+        "update_id": 11,
+        "message": {
+            "message_id": 2,
+            "date": 1_700_000_001,
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 777, "is_bot": false, "language_code": "en"},
+            "text": format!("/start {start_code}"),
+        }
+    })]);
+    let confirmed = fixture
+        .get(
+            &format!("/api/channels/telegram/auth/{auth_id}"),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let confirmed: Value = confirmed.json().await.unwrap();
+    assert_eq!(confirmed["status"], "confirmed");
+    assert_eq!(
+        confirmed["connection"]["external_bot_username"],
+        "neha_mock_bot"
+    );
+
+    // 5. Both WeChat and Telegram coexist on GET /api/channels.
+    let list = fixture.get("/api/channels", Some(&cookie)).await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let list: Value = list.json().await.unwrap();
+    let channels = list["channels"].as_array().unwrap();
+    assert_eq!(
+        channels.len(),
+        2,
+        "both WeChat and Telegram coexist: {list}"
+    );
+    assert!(channels.iter().any(|c| c["kind"] == "weixin"));
+    assert!(channels.iter().any(|c| c["kind"] == "telegram"));
+
+    // 6. Send foreign user + group update (both dropped) + a 2-photo media_group_id album.
+    tg.push_updates(vec![
+        json!({
+            "update_id": 12,
+            "message": {
+                "message_id": 3,
+                "date": 1_700_000_002,
+                "chat": {"id": 999, "type": "private"},
+                "from": {"id": 999, "is_bot": false},
+                "text": "stranger should be ignored",
+            }
+        }),
+        json!({
+            "update_id": 13,
+            "message": {
+                "message_id": 4,
+                "date": 1_700_000_003,
+                "chat": {"id": -100555, "type": "group"},
+                "from": {"id": 777, "is_bot": false},
+                "text": "group should be ignored",
+            }
+        }),
+        json!({
+            "update_id": 14,
+            "message": {
+                "message_id": 5,
+                "date": 1_700_000_004,
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 777, "is_bot": false, "language_code": "en"},
+                "media_group_id": "album-1",
+                "caption": "compare these two photos",
+                "photo": [{"file_id": "photo-1", "width": 100, "height": 100, "file_size": 4}],
+            }
+        }),
+        json!({
+            "update_id": 15,
+            "message": {
+                "message_id": 6,
+                "date": 1_700_000_004,
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 777, "is_bot": false, "language_code": "en"},
+                "media_group_id": "album-1",
+                "photo": [{"file_id": "photo-2", "width": 100, "height": 100, "file_size": 4}],
+            }
+        }),
+    ]);
+
+    // Wait for the Question card with Inline Keyboard to arrive on Telegram.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let question_card = loop {
+        if let Some(msg) = tg.sent_messages().into_iter().find(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Which region?"))
+        }) {
+            break msg;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "Telegram did not receive the Question card: {:?}",
+                tg.sent_messages()
+            );
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), tg.notify.notified()).await;
+    };
+
+    // Assert Inline Keyboard buttons exist and grab the "US" (index 1) callback_data.
+    let keyboard = question_card["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .expect("Question card must have inline_keyboard");
+    let us_callback = keyboard
+        .iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .find(|btn| btn["text"].as_str() == Some("2. US"))
+        .and_then(|btn| btn["callback_data"].as_str())
+        .expect("US inline button with callback_data")
+        .to_owned();
+    let card_message_id = question_card["assigned_message_id"].as_i64().unwrap();
+
+    // Verify the 2-photo media_group became ONE Message carrying 2 files, and foreign/group texts were dropped.
+    let chat_messages = server
+        .store
+        .reader()
+        .messages_after(chat_id, None, neha::seq::Seq::ZERO, None)
+        .await
+        .expect("chat messages");
+    assert!(
+        !chat_messages
+            .iter()
+            .any(|m| m.text.contains("stranger") || m.text.contains("group should")),
+        "foreign user and group updates were dropped"
+    );
+    let album_msg = chat_messages
+        .iter()
+        .find(|m| m.text.contains("compare these two photos"))
+        .expect("media_group album message");
+    assert_eq!(
+        album_msg.files.len(),
+        2,
+        "media_group_id batched both photos into a single Message: {:?}",
+        album_msg.files
+    );
+
+    // 7. Click the Inline Keyboard button via callback_query -> answerCallbackQuery + editMessageText + final reply.
+    tg.push_updates(vec![json!({
+        "update_id": 16,
+        "callback_query": {
+            "id": "cbq-1",
+            "from": {"id": 777, "is_bot": false, "language_code": "en"},
+            "message": {
+                "message_id": card_message_id,
+                "date": 1_700_000_005,
+                "chat": {"id": 777, "type": "private"},
+                "text": question_card["text"],
+            },
+            "data": us_callback,
+        }
+    })]);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let answered = tg
+            .answered_callbacks()
+            .iter()
+            .any(|c| c["callback_query_id"] == "cbq-1");
+        let edited = tg
+            .edited_messages()
+            .iter()
+            .any(|e| e["message_id"] == card_message_id);
+        let finished = tg.sent_messages().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Picked US and finished."))
+        });
+        if answered && edited && finished {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "Telegram callback settle incomplete: answered={:?}, edited={:?}, sent={:?}",
+                tg.answered_callbacks(),
+                tg.edited_messages(),
+                tg.sent_messages()
+            );
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), tg.notify.notified()).await;
+    }
+
+    // 8. Send a voice note -> verify it downloads as a file attachment with localized voice echo.
+    tg.push_updates(vec![json!({
+        "update_id": 17,
+        "message": {
+            "message_id": 7,
+            "date": 1_700_000_006,
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 777, "is_bot": false, "language_code": "en"},
+            "voice": {
+                "file_id": "voice-1",
+                "duration": 7,
+                "mime_type": "audio/ogg",
+                "file_size": 4,
+            }
+        }
+    })]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let msgs = server
+            .store
+            .reader()
+            .messages_after(chat_id, None, neha::seq::Seq::ZERO, None)
+            .await
+            .expect("chat messages");
+        let saved_voice_file = msgs.iter().any(|m| m.text.is_empty() && m.files.len() == 1);
+        let sent_voice_echo = tg
+            .sent_messages()
+            .iter()
+            .any(|m| m["text"].as_str().is_some_and(|t| t.contains("7s")));
+        if saved_voice_file && sent_voice_echo {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "Telegram voice note was not ingested with duration echo: msgs={msgs:?}, sent={:?}",
+                tg.sent_messages()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    fixture.shutdown().await;
+    provider_task.abort();
+    tg_server.abort();
+    ilink_server.abort();
 }

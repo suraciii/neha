@@ -12,12 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use neha::id::Id;
+use neha_channel::telegram::{TelegramClient, TelegramConfig};
 use neha_channel::weixin::{WeixinClient, WeixinConfig};
 use neha_channel::{ChannelError, ChannelKind};
 
 use super::{
     AUTH_TTL_SECONDS, AUTH_TTL_US, MAX_PENDING_AUTH_PER_USER, STATUS_ACTIVE, STATUS_DISABLED,
-    STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_SMART, SYNC_WECHAT_ONLY, now_micros, secret_name,
+    STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_CHANNEL_ONLY, SYNC_SMART, SYNC_WECHAT_ONLY,
+    now_micros, secret_name_for,
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
@@ -34,17 +36,22 @@ pub enum SyncMode {
 }
 
 impl SyncMode {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Smart => SYNC_SMART,
-            Self::WechatOnly => SYNC_WECHAT_ONLY,
+    /// Returns the wire spelling for one channel kind.
+    ///
+    /// WeChat preserves the legacy `wechat_only` spelling for backward
+    /// compatibility; Telegram uses the channel-neutral `channel_only`.
+    pub(crate) const fn as_str_for(self, kind: ChannelKind) -> &'static str {
+        match (self, kind) {
+            (Self::Smart, _) => SYNC_SMART,
+            (Self::WechatOnly, ChannelKind::Weixin) => SYNC_WECHAT_ONLY,
+            (Self::WechatOnly, ChannelKind::Telegram) => SYNC_CHANNEL_ONLY,
         }
     }
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "smart" => Some(Self::Smart),
-            "wechat_only" => Some(Self::WechatOnly),
+            "wechat_only" | "channel_only" => Some(Self::WechatOnly),
             _ => None,
         }
     }
@@ -84,7 +91,7 @@ impl ChannelStatus {
 }
 
 /// One connection as this process reads it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ChannelConnection {
     pub id: Id,
     pub user_id: Id,
@@ -107,6 +114,24 @@ pub struct ChannelConnection {
     pub updated_at: i64,
     /// The bot token, read from the sealed secret on open. Never serialized.
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ChannelConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelConnection")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("kind", &self.kind)
+            .field("target_bot_id", &self.target_bot_id)
+            .field("external_bot_id", &self.external_bot_id)
+            .field("external_user_id", &self.external_user_id)
+            .field("base_url", &self.base_url)
+            .field("sync_mode", &self.sync_mode)
+            .field("status", &self.status)
+            .field("token_generation", &self.token_generation)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish_non_exhaustive()
+    }
 }
 
 /// The kind of waiting card a connection actually received.
@@ -176,7 +201,7 @@ impl ChannelConnection {
             sync_cursor: self.sync_cursor.clone(),
             last_context_token: self.last_context_token.clone(),
             last_inbound_at: self.last_inbound_at,
-            sync_mode: self.sync_mode.as_str().to_owned(),
+            sync_mode: self.sync_mode.as_str_for(self.kind).to_owned(),
             status: self.status.as_str().to_owned(),
             token_generation: self.token_generation,
             paused_until: self.paused_until,
@@ -190,15 +215,22 @@ impl ChannelConnection {
 
     /// Whether a proactive message may still reach this connection.
     ///
-    /// This is the one authoritative predicate the API and outbound delivery
-    /// share: the connection polls, holds a context token, and heard from its
-    /// User within the 24-hour window.
+    /// WeChat requires an active connection, a context token, and inbound
+    /// activity within the 24-hour window. Telegram has no 24-hour window once
+    /// the User completes 1:1 `/start` pairing.
     pub(crate) fn proactive_window_open(&self, now: i64) -> bool {
-        self.status == ChannelStatus::Active
-            && !self.last_context_token.trim().is_empty()
-            && self
-                .last_inbound_at
-                .is_some_and(|at| now.saturating_sub(at) <= super::PROACTIVE_WINDOW_US)
+        if self.status != ChannelStatus::Active {
+            return false;
+        }
+        match self.kind {
+            ChannelKind::Weixin => {
+                !self.last_context_token.trim().is_empty()
+                    && self
+                        .last_inbound_at
+                        .is_some_and(|at| now.saturating_sub(at) <= super::PROACTIVE_WINDOW_US)
+            }
+            ChannelKind::Telegram => !self.external_user_id.trim().is_empty(),
+        }
     }
 
     /// The Bot this connection currently posts to: the explicit override when
@@ -228,10 +260,23 @@ struct PendingAuth {
     started_at: i64,
 }
 
+/// One Telegram Bot Token + `/start <code>` pairing session in process memory.
+struct PendingTelegramAuth {
+    user: Id,
+    bot_token: String,
+    bot_username: String,
+    api_base: String,
+    pairing_code: String,
+    offset: Option<i64>,
+    target_bot: Option<Id>,
+    started_at: i64,
+}
+
 #[derive(Default)]
 struct ChannelState {
     connections: HashMap<Id, ChannelConnection>,
     pending: HashMap<Id, PendingAuth>,
+    pending_telegram: HashMap<Id, PendingTelegramAuth>,
 }
 
 /// Drops every expired QR login and the oldest ones beyond one User's bound.
@@ -254,6 +299,32 @@ fn prune_pending_auth(state: &mut ChannelState, user: Id, now: i64) {
         let (_, oldest) = held.remove(0);
         state.pending.remove(&oldest);
     }
+}
+
+fn prune_pending_telegram_auth(state: &mut ChannelState, user: Id, now: i64) {
+    state
+        .pending_telegram
+        .retain(|_, pending| now.saturating_sub(pending.started_at) < AUTH_TTL_US);
+    let mut held = state
+        .pending_telegram
+        .iter()
+        .filter(|(_, pending)| pending.user == user)
+        .map(|(id, pending)| (pending.started_at, *id))
+        .collect::<Vec<_>>();
+    held.sort_unstable();
+    while held.len() >= MAX_PENDING_AUTH_PER_USER {
+        let (_, oldest) = held.remove(0);
+        state.pending_telegram.remove(&oldest);
+    }
+}
+
+/// The result of starting one Telegram pairing session.
+pub(crate) struct StartedTelegramAuth {
+    pub auth_id: Id,
+    pub bot_username: String,
+    pub deep_link: String,
+    pub pairing_code: String,
+    pub expires_in_seconds: i64,
 }
 
 /// A 64-bit FNV-1a seed for one Approval's persisted tag.
@@ -288,8 +359,10 @@ pub struct Channels {
     security: crate::config::SecurityPolicy,
     /// Built on first channel request so Spaces without external channels do
     /// not initialize TLS root stores at startup.
-    http: std::sync::OnceLock<Option<reqwest::Client>>,
-    enabled: bool,
+    http_weixin: std::sync::OnceLock<Option<reqwest::Client>>,
+    http_telegram: std::sync::OnceLock<Option<reqwest::Client>>,
+    weixin_enabled: bool,
+    telegram_enabled: bool,
     state: RwLock<ChannelState>,
     /// Serializes on-demand loads after a startup connection-row read failed.
     ///
@@ -299,36 +372,53 @@ pub struct Channels {
     loading: tokio::sync::Mutex<()>,
     /// Whether the connection rows have been loaded into `state`.
     connections_loaded: AtomicBool,
-    /// The typing ticket of each connection, fetched once and reused.
+    /// The typing ticket of each WeChat connection, fetched once and reused.
     typing_tickets: RwLock<HashMap<Id, String>>,
+    /// The last BCP-47 language tag observed on inbound updates per connection.
+    inbound_languages: RwLock<HashMap<Id, String>>,
     /// Waiting cards actually delivered to each connection in this process.
     delivered: RwLock<HashMap<Id, Vec<DeliveredCard>>>,
     /// One serial send queue per connection so messages keep their order.
     send_locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
-    /// Serializes a QR confirmation against a disconnect or lifecycle end.
+    /// Serializes a login confirmation against a disconnect or lifecycle end.
     /// Without it, two concurrent confirmations can both read the same old
     /// generation and leave the cache and the row naming different tokens.
     lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl Channels {
-    /// Opens the channel state with an explicit operator switch.
+    /// Opens the channel state with an explicit operator switch for all kinds.
+    #[cfg(test)]
     pub(crate) async fn open_with_enabled(
         store: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         security: &crate::config::SecurityPolicy,
         enabled: bool,
     ) -> Arc<Self> {
+        Self::open_with_kinds(store, secrets, security, enabled, enabled).await
+    }
+
+    /// Opens the channel state with independent per-channel operator switches.
+    pub(crate) async fn open_with_kinds(
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
+        secrets: Arc<Secrets>,
+        security: &crate::config::SecurityPolicy,
+        weixin_enabled: bool,
+        telegram_enabled: bool,
+    ) -> Arc<Self> {
         let channels = Self {
             store,
             secrets,
             security: security.clone(),
-            http: std::sync::OnceLock::new(),
-            enabled,
+            http_weixin: std::sync::OnceLock::new(),
+            http_telegram: std::sync::OnceLock::new(),
+            weixin_enabled,
+            telegram_enabled,
             state: RwLock::new(ChannelState::default()),
             loading: tokio::sync::Mutex::new(()),
             connections_loaded: AtomicBool::new(false),
             typing_tickets: RwLock::new(HashMap::new()),
+            inbound_languages: RwLock::new(HashMap::new()),
             delivered: RwLock::new(HashMap::new()),
             send_locks: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -384,11 +474,8 @@ impl Channels {
             connections.insert(connection.id, connection);
         }
         for connection in connections.values_mut() {
-            match self
-                .secrets
-                .get_named_secret(&secret_name(connection.id))
-                .await
-            {
+            let name = secret_name_for(connection.kind.as_str(), connection.id);
+            match self.secrets.get_named_secret(&name).await {
                 Ok(token) => connection.token = token,
                 Err(error) => {
                     tracing::warn!(
@@ -402,7 +489,7 @@ impl Channels {
             }
         }
         if let Ok(mut state) = self.state.write() {
-            // Pending QR logins are process memory, not database rows; a load
+            // Pending logins are process memory, not database rows; a load
             // replaces only the connection set.
             state.connections = connections;
         } else {
@@ -413,18 +500,88 @@ impl Channels {
     }
 
     pub(crate) fn enabled(&self) -> bool {
-        self.enabled
+        self.weixin_enabled || self.telegram_enabled
     }
 
-    /// Returns the connection of one User, when the Space holds one.
-    pub fn connection_for(&self, user: Id) -> Option<ChannelConnection> {
+    pub(crate) fn kind_enabled(&self, kind: ChannelKind) -> bool {
+        match kind {
+            ChannelKind::Weixin => self.weixin_enabled,
+            ChannelKind::Telegram => self.telegram_enabled,
+        }
+    }
+
+    pub(crate) fn enabled_kinds(&self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        if self.weixin_enabled {
+            kinds.push(ChannelKind::Weixin.as_str().to_owned());
+        }
+        if self.telegram_enabled {
+            kinds.push(ChannelKind::Telegram.as_str().to_owned());
+        }
+        kinds
+    }
+
+    /// Returns every active channel connection belonging to one User.
+    pub fn connections_for(&self, user: Id) -> Vec<ChannelConnection> {
+        let Ok(state) = self.state.read() else {
+            return Vec::new();
+        };
+        let mut list: Vec<ChannelConnection> = state
+            .connections
+            .values()
+            .filter(|connection| connection.user_id == user)
+            .cloned()
+            .collect();
+        list.sort_by_key(|c| (c.created_at, c.id));
+        list
+    }
+
+    /// Returns one User's connection for a specific channel kind, when bound.
+    pub fn connection_for_kind(&self, user: Id, kind: ChannelKind) -> Option<ChannelConnection> {
         self.state
             .read()
             .ok()?
             .connections
             .values()
-            .find(|connection| connection.user_id == user)
+            .find(|connection| connection.user_id == user && connection.kind == kind)
             .cloned()
+    }
+
+    /// Returns the WeChat connection of one User (or any first connection for
+    /// tests written before multi-channel support).
+    #[cfg(test)]
+    pub fn connection_for(&self, user: Id) -> Option<ChannelConnection> {
+        self.connection_for_kind(user, ChannelKind::Weixin)
+            .or_else(|| self.connections_for(user).into_iter().next())
+    }
+
+    /// Records the latest inbound BCP-47 language tag observed on one connection.
+    pub(crate) fn record_inbound_language(&self, connection: Id, language: Option<&str>) {
+        let Some(tag) = language.map(str::trim).filter(|tag| !tag.is_empty()) else {
+            return;
+        };
+        if let Ok(mut map) = self.inbound_languages.write() {
+            map.insert(connection, tag.to_owned());
+        }
+    }
+
+    /// Returns the last inbound BCP-47 language tag observed on one connection.
+    pub(crate) fn inbound_language(&self, connection: Id) -> Option<String> {
+        self.inbound_languages
+            .read()
+            .ok()
+            .and_then(|map| map.get(&connection).cloned())
+    }
+
+    /// Resolves the output language for one connection, given an optional Run
+    /// locale.
+    pub(crate) fn locale_for(
+        &self,
+        connection: &ChannelConnection,
+        run_locale: Option<&str>,
+    ) -> super::copy::ChannelLocale {
+        let inbound = self.inbound_language(connection.id);
+        super::copy::ChannelLocale::resolve(run_locale, inbound.as_deref(), connection.kind)
     }
 
     /// Re-reads one connection's durable status into the live cache.
@@ -470,9 +627,10 @@ impl Channels {
         }
         match row {
             Some(row) if ChannelStatus::parse(&row.status) != ChannelStatus::Disabled => {
+                let name = secret_name_for(&row.channel_kind, id);
                 let token = self
                     .secrets
-                    .get_named_secret(&secret_name(id))
+                    .get_named_secret(&name)
                     .await
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| "the channel token is missing".to_owned())?;
@@ -562,8 +720,14 @@ impl Channels {
         }
     }
 
-    /// Returns the client for one connection, or an error when it has no token.
+    /// Returns the WeChat client for one connection, or an error when it has
+    /// no token or is not a WeChat connection.
     pub fn client(&self, connection: &ChannelConnection) -> Result<WeixinClient, ChannelError> {
+        if connection.kind != ChannelKind::Weixin {
+            return Err(ChannelError::Config(
+                "the connection is not a WeChat channel".to_owned(),
+            ));
+        }
         let token = connection
             .token
             .clone()
@@ -577,6 +741,27 @@ impl Channels {
         })
     }
 
+    /// Returns the Telegram client for one connection, or an error when it has
+    /// no token or is not a Telegram connection.
+    pub fn telegram_client(
+        &self,
+        connection: &ChannelConnection,
+    ) -> Result<TelegramClient, ChannelError> {
+        if connection.kind != ChannelKind::Telegram {
+            return Err(ChannelError::Config(
+                "the connection is not a Telegram channel".to_owned(),
+            ));
+        }
+        let token = connection
+            .token
+            .clone()
+            .ok_or_else(|| ChannelError::Config("the connection has no bot token".to_owned()))?;
+        self.telegram_client_with(TelegramConfig {
+            api_base: Some(connection.base_url.clone()),
+            bot_token: token,
+        })
+    }
+
     fn auth_client(&self, api_base: &str) -> Result<WeixinClient, ChannelError> {
         self.client_with(WeixinConfig {
             api_base: Some(api_base.to_owned()),
@@ -587,29 +772,33 @@ impl Channels {
         })
     }
 
-    /// Builds the one HTTP client a channel request uses.
-    ///
-    /// A test build admits a loopback mock; the production path only admits a
-    /// public HTTPS host, and both paths enforce the same URL policy.
-    fn client_with(&self, config: WeixinConfig) -> Result<WeixinClient, ChannelError> {
-        let http = self
-            .http
-            .get_or_init(|| match super::http::build_http_client(&self.security) {
+    fn http_pool(&self, kind: ChannelKind) -> Result<reqwest::Client, ChannelError> {
+        let slot = match kind {
+            ChannelKind::Weixin => &self.http_weixin,
+            ChannelKind::Telegram => &self.http_telegram,
+        };
+        slot.get_or_init(
+            || match super::http::build_http_client_for(kind, &self.security) {
                 Ok(http) => Some(http),
                 Err(error) => {
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.http_unavailable",
+                        kind = kind.as_str(),
                         error = %error,
                         "the channel HTTP pool could not be built"
                     );
                     None
                 }
-            })
-            .clone()
-            .ok_or_else(|| {
-                ChannelError::Config("the channel egress pool is unavailable".to_owned())
-            })?;
+            },
+        )
+        .clone()
+        .ok_or_else(|| ChannelError::Config("the channel egress pool is unavailable".to_owned()))
+    }
+
+    /// Builds the one HTTP client a WeChat request uses.
+    fn client_with(&self, config: WeixinConfig) -> Result<WeixinClient, ChannelError> {
+        let http = self.http_pool(ChannelKind::Weixin)?;
         #[cfg(any(test, feature = "test-support"))]
         {
             WeixinClient::with_loopback(config, http)
@@ -620,13 +809,26 @@ impl Channels {
         }
     }
 
+    /// Builds the one HTTP client a Telegram request uses.
+    fn telegram_client_with(&self, config: TelegramConfig) -> Result<TelegramClient, ChannelError> {
+        let http = self.http_pool(ChannelKind::Telegram)?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            TelegramClient::with_loopback(config, http)
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            TelegramClient::with_http(config, http)
+        }
+    }
+
     /// Starts one QR login for a User.
     pub(crate) async fn auth_start(
         &self,
         user: Id,
         target_bot: Option<Id>,
     ) -> Result<StartedAuth, ApiError> {
-        self.require_enabled()?;
+        self.require_kind_enabled(ChannelKind::Weixin)?;
         let api_base = auth_api_base();
         let client = self.auth_client(&api_base).map_err(|error| {
             tracing::warn!(
@@ -679,7 +881,7 @@ impl Channels {
     /// A login without an explicit target keeps the connection following the
     /// User's Primary Bot; only the body of a scan names an override.
     pub(crate) async fn auth_poll(&self, user: Id, auth_id: Id) -> Result<PolledAuth, ApiError> {
-        self.require_enabled()?;
+        self.require_kind_enabled(ChannelKind::Weixin)?;
         let pending = {
             let state = self
                 .state
@@ -782,6 +984,323 @@ impl Channels {
         }
     }
 
+    /// Starts one Telegram pairing session by validating the Bot Token,
+    /// clearing any conflicting webhook, registering commands, capturing the
+    /// baseline `getUpdates` offset, and returning a one-time `t.me` deep link.
+    pub(crate) async fn telegram_auth_start(
+        &self,
+        user: Id,
+        bot_token: String,
+        target_bot: Option<Id>,
+    ) -> Result<StartedTelegramAuth, ApiError> {
+        self.require_kind_enabled(ChannelKind::Telegram)?;
+        let token = bot_token.trim().to_owned();
+        if token.is_empty()
+            || token.contains(char::is_whitespace)
+            || token.contains('\0')
+            || !token.contains(':')
+        {
+            return Err(ApiError::invalid_argument(
+                "Telegram bot token must be a valid BotFather token",
+            ));
+        }
+        let api_base = telegram_auth_api_base();
+        let client = self
+            .telegram_client_with(TelegramConfig {
+                api_base: Some(api_base.clone()),
+                bot_token: token.clone(),
+            })
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+        let bot_info = client
+            .get_me()
+            .await
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+        client
+            .delete_webhook(false)
+            .await
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+        if let Err(error) = client
+            .set_my_commands(&[
+                ("status", "Show current Bot and pending items"),
+                ("stop", "Stop the running task"),
+                ("help", "Show channel help"),
+            ])
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.telegram.set_commands_failed",
+                error_kind = auth_error_kind(&error),
+                "Telegram setMyCommands failed during pairing; continuing"
+            );
+        }
+        let baseline_updates = client
+            .get_updates(Some(-1), 0, &["message"])
+            .await
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+        let offset = baseline_updates
+            .iter()
+            .map(|u| u.update_id)
+            .max()
+            .map(|max_id| max_id.saturating_add(1));
+
+        let pairing_code = format!("neha_{:016x}", rand::random::<u64>());
+        let deep_link = format!("https://t.me/{}?start={pairing_code}", bot_info.username);
+        let auth_id = Id::new();
+        let started_at = now_micros();
+        {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| ApiError::internal("channel state lock"))?;
+            prune_pending_telegram_auth(&mut state, user, started_at);
+            state.pending_telegram.insert(
+                auth_id,
+                PendingTelegramAuth {
+                    user,
+                    bot_token: token,
+                    bot_username: bot_info.username.clone(),
+                    api_base,
+                    pairing_code: pairing_code.clone(),
+                    offset,
+                    target_bot,
+                    started_at,
+                },
+            );
+        }
+        Ok(StartedTelegramAuth {
+            auth_id,
+            bot_username: bot_info.username,
+            deep_link,
+            pairing_code,
+            expires_in_seconds: AUTH_TTL_SECONDS,
+        })
+    }
+
+    /// Returns the explicit target Bot id for one pending Telegram pairing
+    /// session, if any.
+    pub(crate) fn pending_telegram_target(&self, user: Id, auth_id: Id) -> Option<Id> {
+        self.state.read().ok().and_then(|state| {
+            state
+                .pending_telegram
+                .get(&auth_id)
+                .filter(|pending| pending.user == user)
+                .and_then(|pending| pending.target_bot)
+        })
+    }
+
+    /// Polls one Telegram pairing session, strictly requiring a 1:1 `private`
+    /// `/start <pairing_code>` message and discarding all group or mismatched
+    /// updates.
+    pub(crate) async fn telegram_auth_poll(
+        &self,
+        user: Id,
+        auth_id: Id,
+        bot_display_name: Option<String>,
+    ) -> Result<PolledAuth, ApiError> {
+        self.require_kind_enabled(ChannelKind::Telegram)?;
+        let pending = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("channel state lock"))?;
+            state
+                .pending_telegram
+                .get(&auth_id)
+                .filter(|pending| pending.user == user)
+                .map(|pending| PendingTelegramAuth {
+                    user: pending.user,
+                    bot_token: pending.bot_token.clone(),
+                    bot_username: pending.bot_username.clone(),
+                    api_base: pending.api_base.clone(),
+                    pairing_code: pending.pairing_code.clone(),
+                    offset: pending.offset,
+                    target_bot: pending.target_bot,
+                    started_at: pending.started_at,
+                })
+        };
+        let Some(pending) = pending else {
+            return Ok(PolledAuth {
+                status: "expired",
+                connection: None,
+            });
+        };
+        if now_micros().saturating_sub(pending.started_at) >= AUTH_TTL_US {
+            self.forget_telegram_auth(auth_id);
+            return Ok(PolledAuth {
+                status: "expired",
+                connection: None,
+            });
+        }
+        let client = self
+            .telegram_client_with(TelegramConfig {
+                api_base: Some(pending.api_base.clone()),
+                bot_token: pending.bot_token.clone(),
+            })
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+        let updates = client
+            .get_updates(pending.offset, 0, &["message"])
+            .await
+            .map_err(|error| channel_error_for(ChannelKind::Telegram, error))?;
+
+        let mut next_offset = pending.offset;
+        let mut matched: Option<(String, String, Option<String>)> = None;
+        for update in updates {
+            let candidate_next = update.update_id.saturating_add(1);
+            next_offset = Some(next_offset.map_or(candidate_next, |cur| cur.max(candidate_next)));
+            let Some(message) = update.message else {
+                continue;
+            };
+            let Some(text) = message.text.as_deref() else {
+                continue;
+            };
+            if matches_telegram_start_code(text, &pending.bot_username, &pending.pairing_code) {
+                matched = Some((
+                    message.sender_id,
+                    update.chat_id.to_string(),
+                    message.language_code,
+                ));
+                break;
+            }
+        }
+        if let Some(next_offset) = next_offset
+            && let Ok(mut state) = self.state.write()
+            && let Some(entry) = state.pending_telegram.get_mut(&auth_id)
+        {
+            entry.offset = Some(next_offset);
+        }
+
+        let Some((sender_id, chat_id, language_code)) = matched else {
+            return Ok(PolledAuth {
+                status: "wait",
+                connection: None,
+            });
+        };
+
+        let cursor = next_offset.map(|n| n.to_string()).unwrap_or_default();
+        let connection = self
+            .store_confirmed_telegram(
+                user,
+                auth_id,
+                pending.target_bot,
+                pending.bot_token,
+                pending.bot_username,
+                sender_id,
+                chat_id.clone(),
+                pending.api_base,
+                cursor,
+            )
+            .await?;
+        self.forget_telegram_auth(auth_id);
+        self.record_inbound_language(connection.id, language_code.as_deref());
+
+        // Best-effort bilingual confirmation in the paired private chat.
+        let locale = self.locale_for(&connection, None);
+        let confirm =
+            super::copy::telegram_paired_confirmation(locale, bot_display_name.as_deref());
+        let _ = client.send_message(&chat_id, &confirm, None).await;
+
+        Ok(PolledAuth {
+            status: "confirmed",
+            connection: Some(connection),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn store_confirmed_telegram(
+        &self,
+        user: Id,
+        auth_id: Id,
+        target_bot: Option<Id>,
+        bot_token: String,
+        bot_username: String,
+        external_user_id: String,
+        chat_id: String,
+        base_url: String,
+        sync_cursor: String,
+    ) -> Result<ChannelConnection, ApiError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let still_pending = self.state.read().ok().and_then(|state| {
+            state
+                .pending_telegram
+                .get(&auth_id)
+                .map(|pending| pending.user)
+        }) == Some(user);
+        if !still_pending {
+            return Err(ApiError::unavailable("the Telegram pairing was cancelled"));
+        }
+        let cached = self.connection_for_kind(user, ChannelKind::Telegram);
+        let stored = match &cached {
+            Some(_) => None,
+            None => self
+                .store
+                .channel_connections()
+                .await
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter().find(|row| {
+                        row.user_id == user && row.channel_kind == ChannelKind::Telegram.as_str()
+                    })
+                }),
+        };
+        let now = now_micros();
+        let (id, created_at, sync_mode, target_bot, generation) = if let Some(existing) = &cached {
+            (
+                existing.id,
+                existing.created_at,
+                existing.sync_mode,
+                target_bot.or(existing.target_bot_id),
+                existing.token_generation.saturating_add(1),
+            )
+        } else if let Some(row) = &stored {
+            (
+                row.id,
+                row.created_at,
+                SyncMode::parse(&row.sync_mode).unwrap_or(SyncMode::Smart),
+                target_bot.or(row.target_bot_id),
+                row.token_generation.saturating_add(1),
+            )
+        } else {
+            (Id::new(), now, SyncMode::Smart, target_bot, 1)
+        };
+        let connection = ChannelConnection {
+            id,
+            user_id: user,
+            kind: ChannelKind::Telegram,
+            target_bot_id: target_bot,
+            external_bot_id: bot_username,
+            external_user_id,
+            base_url,
+            sync_cursor,
+            last_context_token: chat_id,
+            last_inbound_at: Some(now),
+            sync_mode,
+            status: ChannelStatus::Active,
+            token_generation: generation,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: None,
+            poller_lease_until: None,
+            created_at,
+            updated_at: now,
+            token: Some(bot_token.clone()),
+        };
+        let name = secret_name_for(ChannelKind::Telegram.as_str(), id);
+        let sealed = self
+            .secrets
+            .seal_named_secret(&name, bot_token.as_bytes())
+            .map_err(|_| ApiError::internal("the channel token could not be sealed"))?;
+        self.store
+            .save_channel_connection_with_secret(connection.to_stored(), name, sealed)
+            .await
+            .map_err(|_| ApiError::internal("the channel connection could not be stored"))?;
+        if let Ok(mut state) = self.state.write() {
+            state.connections.insert(connection.id, connection.clone());
+        }
+        self.forget_connection_runtime(connection.id);
+        Ok(connection)
+    }
+
     async fn store_confirmed(
         &self,
         user: Id,
@@ -830,7 +1349,7 @@ impl Channels {
         // end removed the cache but left a historical row (an older build's
         // `disabled` zombie), the database row's identifier is reused so the
         // upsert can never meet the unique key with a fresh identifier.
-        let cached = self.connection_for(user);
+        let cached = self.connection_for_kind(user, ChannelKind::Weixin);
         let stored = match &cached {
             Some(_) => None,
             None => self
@@ -892,7 +1411,7 @@ impl Channels {
         // One transaction replaces the sealed token and the connection row,
         // so a failure leaves either the old binding or the new one, never a
         // generation paired with the other token.
-        let name = secret_name(id);
+        let name = secret_name_for(ChannelKind::Weixin.as_str(), id);
         let sealed = self
             .secrets
             .seal_named_secret(&name, credentials.bot_token.as_bytes())
@@ -916,6 +1435,7 @@ impl Channels {
     pub(crate) async fn apply_settings(
         &self,
         user: Id,
+        kind: ChannelKind,
         target: Option<Option<Id>>,
         mode: Option<SyncMode>,
     ) -> Result<ChannelConnection, ApiError> {
@@ -923,25 +1443,25 @@ impl Channels {
         // snapshot cannot overwrite settings that already committed.
         let _lifecycle = self.lifecycle.lock().await;
         let connection = self
-            .connection_for(user)
-            .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
+            .connection_for_kind(user, kind)
+            .ok_or_else(|| ApiError::not_found("no such channel connection"))?;
         let written = self
             .store
             .update_channel_settings(
                 connection.id,
                 target,
-                mode.map(|mode| mode.as_str().to_owned()),
+                mode.map(|mode| mode.as_str_for(kind).to_owned()),
             )
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be saved"))?;
         if !written {
-            return Err(ApiError::not_found("no WeChat connection"));
+            return Err(ApiError::not_found("no such channel connection"));
         }
         let Ok(mut state) = self.state.write() else {
             return Err(ApiError::internal("channel state lock"));
         };
         let Some(updated) = state.connections.get_mut(&connection.id) else {
-            return Err(ApiError::not_found("no WeChat connection"));
+            return Err(ApiError::not_found("no such channel connection"));
         };
         if let Some(target) = target {
             updated.target_bot_id = target;
@@ -980,17 +1500,25 @@ impl Channels {
         Ok(())
     }
 
-    /// Ends one User's connection and removes every credential it holds.
-    pub(crate) async fn disconnect(&self, user: Id) -> Result<(), ApiError> {
+    /// Ends one User's connection of `kind` and removes every credential it holds.
+    pub(crate) async fn disconnect(&self, user: Id, kind: ChannelKind) -> Result<(), ApiError> {
         let _lifecycle = self.lifecycle.lock().await;
         if let Ok(mut state) = self.state.write() {
-            state.pending.retain(|_, pending| pending.user != user);
+            match kind {
+                ChannelKind::Weixin => state.pending.retain(|_, pending| pending.user != user),
+                ChannelKind::Telegram => state
+                    .pending_telegram
+                    .retain(|_, pending| pending.user != user),
+            }
         }
-        let Some(connection) = self.connection_for(user) else {
+        let Some(connection) = self.connection_for_kind(user, kind) else {
             return Ok(());
         };
         self.store
-            .delete_channel_connection_with_secret(connection.id, secret_name(connection.id))
+            .delete_channel_connection_with_secret(
+                connection.id,
+                secret_name_for(kind.as_str(), connection.id),
+            )
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be removed"))?;
         if let Ok(mut state) = self.state.write() {
@@ -1005,6 +1533,9 @@ impl Channels {
         let _lifecycle = self.lifecycle.lock().await;
         if let Ok(mut state) = self.state.write() {
             state.pending.retain(|_, pending| pending.user != user);
+            state
+                .pending_telegram
+                .retain(|_, pending| pending.user != user);
         }
         // A lifecycle end removes the connection row, its sealed token, and
         // its auxiliary rows in one transaction. A `disabled` row would keep
@@ -1175,10 +1706,14 @@ impl Channels {
     }
 
     /// Clears every process-local cache for one removed or reconnected
-    /// connection: its typing ticket, delivered waiting cards, and send lock.
+    /// connection: its typing ticket, cached language, delivered waiting cards,
+    /// and send lock.
     fn forget_connection_runtime(&self, id: Id) {
         if let Ok(mut tickets) = self.typing_tickets.write() {
             tickets.remove(&id);
+        }
+        if let Ok(mut langs) = self.inbound_languages.write() {
+            langs.remove(&id);
         }
         if let Ok(mut delivered) = self.delivered.write() {
             delivered.remove(&id);
@@ -1271,15 +1806,49 @@ impl Channels {
         }
     }
 
-    pub(crate) fn require_enabled(&self) -> Result<(), ApiError> {
-        if self.enabled {
-            Ok(())
-        } else {
-            Err(ApiError::unavailable(
-                "this deployment disabled the WeChat channel",
-            ))
+    fn forget_telegram_auth(&self, auth_id: Id) {
+        if let Ok(mut state) = self.state.write() {
+            state.pending_telegram.remove(&auth_id);
         }
     }
+
+    pub(crate) fn require_kind_enabled(&self, kind: ChannelKind) -> Result<(), ApiError> {
+        if self.kind_enabled(kind) {
+            Ok(())
+        } else {
+            let label = match kind {
+                ChannelKind::Weixin => "WeChat",
+                ChannelKind::Telegram => "Telegram",
+            };
+            Err(ApiError::unavailable(format!(
+                "this deployment disabled the {label} channel"
+            )))
+        }
+    }
+}
+
+/// Checks whether an inbound private message is `/start <code>` (or
+/// `/start@<bot_username> <code>`) matching the exact one-time pairing code.
+pub(crate) fn matches_telegram_start_code(
+    text: &str,
+    bot_username: &str,
+    expected_code: &str,
+) -> bool {
+    let mut parts = text.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return false;
+    };
+    let Some(code) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let valid_cmd = cmd == "/start"
+        || cmd
+            .strip_prefix("/start@")
+            .is_some_and(|name| name.eq_ignore_ascii_case(bot_username));
+    valid_cmd && code == expected_code
 }
 
 /// Maps one protocol failure to a bounded diagnostic label without secrets.
@@ -1299,28 +1868,41 @@ fn auth_error_kind(error: &ChannelError) -> &'static str {
 
 /// Maps one protocol failure to the API's vocabulary without leaking a token.
 pub(crate) fn channel_error(error: ChannelError) -> ApiError {
+    channel_error_for(ChannelKind::Weixin, error)
+}
+
+pub(crate) fn channel_error_for(kind: ChannelKind, error: ChannelError) -> ApiError {
+    let name = match kind {
+        ChannelKind::Weixin => "WeChat",
+        ChannelKind::Telegram => "Telegram",
+    };
     match error {
-        ChannelError::StaleToken => {
-            ApiError::forbidden("the WeChat login expired; scan the QR code again")
-        }
+        ChannelError::StaleToken => match kind {
+            ChannelKind::Weixin => {
+                ApiError::forbidden("the WeChat login expired; scan the QR code again")
+            }
+            ChannelKind::Telegram => ApiError::forbidden(
+                "the Telegram bot token was rejected; reconnect with a valid token",
+            ),
+        },
         ChannelError::RateLimited => {
-            ApiError::unavailable("WeChat is rate limiting proactive messages")
+            ApiError::unavailable(format!("{name} is rate limiting messages"))
         }
         ChannelError::Config(_) => {
-            ApiError::unavailable("the WeChat channel configuration is not accepted")
+            ApiError::invalid_argument(format!("the {name} channel configuration is not accepted"))
         }
         ChannelError::Protocol(_) => {
-            ApiError::unavailable("WeChat did not answer with a usable Api message")
+            ApiError::unavailable(format!("{name} did not answer with a usable API message"))
         }
         ChannelError::Transport(_) | ChannelError::Timeout => {
-            ApiError::unavailable("WeChat is unreachable")
+            ApiError::unavailable(format!("{name} is unreachable"))
         }
         ChannelError::Http(status) => ApiError::unavailable(match status {
-            401 | 403 => "WeChat refused the channel credential",
-            _ => "WeChat refused the request",
+            401 | 403 => format!("{name} refused the channel credential"),
+            _ => format!("{name} refused the request"),
         }),
         ChannelError::TooLarge => {
-            ApiError::invalid_argument("the file is larger than WeChat accepts")
+            ApiError::invalid_argument(format!("the file is larger than {name} accepts"))
         }
         ChannelError::MediaDecrypt => ApiError::invalid_argument("the file could not be decrypted"),
     }
@@ -1344,10 +1926,29 @@ pub fn secret_error_kind(error: &SecretsError) -> &'static str {
 /// a loopback mock, which the client's URL policy admits under `test-support`.
 pub(crate) fn auth_api_base() -> String {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = test_api_base() {
+    if let Some(value) = test_api_base().or_else(|| {
+        std::env::var("NEHA_CHANNEL_WEIXIN_API_BASE")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }) {
         return value;
     }
     neha_channel::weixin::DEFAULT_API_BASE.to_owned()
+}
+
+/// The Telegram Bot API entry point pairing starts from.
+pub(crate) fn telegram_auth_api_base() -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(value) = test_telegram_api_base().or_else(|| {
+        std::env::var("NEHA_CHANNEL_TELEGRAM_API_BASE")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }) {
+        return value;
+    }
+    neha_channel::telegram::DEFAULT_API_BASE.to_owned()
 }
 
 /// A test build's loopback iLink origin, set once by an integration fixture.
@@ -1355,8 +1956,19 @@ pub(crate) fn auth_api_base() -> String {
 static TEST_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
+static TEST_TELEGRAM_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
 fn test_api_base() -> Option<String> {
     TEST_API_BASE
+        .lock()
+        .ok()
+        .and_then(|current| current.clone())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_telegram_api_base() -> Option<String> {
+    TEST_TELEGRAM_API_BASE
         .lock()
         .ok()
         .and_then(|current| current.clone())
@@ -1367,6 +1979,15 @@ fn test_api_base() -> Option<String> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn set_test_api_base(base: Option<String>) {
     if let Ok(mut current) = TEST_API_BASE.lock() {
+        *current = base;
+    }
+}
+
+/// Points a test build's Telegram pairing at its mock Telegram Bot API server.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_telegram_api_base(base: Option<String>) {
+    if let Ok(mut current) = TEST_TELEGRAM_API_BASE.lock() {
         *current = base;
     }
 }
@@ -1423,6 +2044,7 @@ pub(crate) async fn clear_legacy_pinned_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel::secret_name;
     use neha_record_sql::store::StoredChannelConnection;
 
     fn connection(status: &str, context: &str, inbound: Option<i64>) -> ChannelConnection {
@@ -1656,10 +2278,117 @@ mod tests {
         )
         .await;
         // `PATCH` and `DELETE` call this same gate before any write.
-        assert!(channels.require_enabled().is_err());
+        assert!(channels.require_kind_enabled(ChannelKind::Weixin).is_err());
+        assert!(
+            channels
+                .require_kind_enabled(ChannelKind::Telegram)
+                .is_err()
+        );
         // `auth_start` reaches the gate before it builds a client or a socket.
         assert!(channels.auth_start(Id::new(), None).await.is_err());
         assert!(channels.connections().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wechat_and_telegram_coexist_per_user_with_independent_settings_and_disconnect() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let mut wx = stored_row(user, "active", 1);
+        wx.sync_mode = "smart".to_owned();
+        let mut tg = stored_row(user, "active", 1);
+        tg.sync_mode = "smart".to_owned();
+        tg.channel_kind = "telegram".to_owned();
+        tg.external_bot_id = "neha_bot".to_owned();
+        tg.external_user_id = "998877".to_owned();
+        tg.base_url = "https://api.telegram.org".to_owned();
+
+        let wx_secret = secret_name_for("weixin", wx.id);
+        let tg_secret = secret_name_for("telegram", tg.id);
+        store.save_channel_connection(wx.clone()).await.unwrap();
+        store.save_channel_connection(tg.clone()).await.unwrap();
+        secrets
+            .put_named_secret(&wx_secret, b"wx-token")
+            .await
+            .unwrap();
+        secrets
+            .put_named_secret(&tg_secret, b"tg-token")
+            .await
+            .unwrap();
+
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        assert_eq!(channels.connections_for(user).len(), 2);
+        assert_eq!(
+            channels
+                .connection_for_kind(user, ChannelKind::Weixin)
+                .unwrap()
+                .token
+                .as_deref(),
+            Some("wx-token")
+        );
+        assert_eq!(
+            channels
+                .connection_for_kind(user, ChannelKind::Telegram)
+                .unwrap()
+                .token
+                .as_deref(),
+            Some("tg-token")
+        );
+
+        // Changing Telegram's sync mode leaves WeChat untouched.
+        let updated_tg = channels
+            .apply_settings(
+                user,
+                ChannelKind::Telegram,
+                None,
+                Some(SyncMode::WechatOnly),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated_tg.sync_mode, SyncMode::WechatOnly);
+        assert_eq!(
+            channels
+                .connection_for_kind(user, ChannelKind::Weixin)
+                .unwrap()
+                .sync_mode,
+            SyncMode::Smart
+        );
+
+        // Disconnecting WeChat removes only WeChat's row & secret; Telegram remains intact.
+        channels
+            .disconnect(user, ChannelKind::Weixin)
+            .await
+            .unwrap();
+        assert!(
+            channels
+                .connection_for_kind(user, ChannelKind::Weixin)
+                .is_none()
+        );
+        assert!(
+            channels
+                .connection_for_kind(user, ChannelKind::Telegram)
+                .is_some()
+        );
+        assert!(
+            secrets
+                .get_named_secret(&wx_secret)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            secrets
+                .get_named_secret(&tg_secret)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("tg-token")
+        );
     }
 
     #[tokio::test]

@@ -2726,12 +2726,24 @@ fn channel_connect_parses_wechat_and_a_bot_identifier() {
     assert!(matches!(
         parse(&["channel", "connect", "weixin"]),
         Top::Channel {
-            command: ChannelCommand::Connect { .. }
+            command: ChannelCommand::Connect {
+                channel: ChannelName::Wechat,
+                ..
+            }
+        }
+    ));
+    assert!(matches!(
+        parse(&["channel", "connect", "telegram"]),
+        Top::Channel {
+            command: ChannelCommand::Connect {
+                channel: ChannelName::Telegram,
+                ..
+            }
         }
     ));
     assert!(
         Cli::try_parse_from(["neha", "channel", "connect", "slack"]).is_err(),
-        "only wechat is available"
+        "only wechat and telegram are available"
     );
 }
 
@@ -2745,9 +2757,17 @@ fn channel_set_parses_wechat_only_and_rejects_other_sync_modes() {
     };
     assert_eq!(channel, "wechat");
     assert_eq!(sync, "wechat-only");
+    let Top::Channel {
+        command: ChannelCommand::Set { channel, sync },
+    } = parse(&["channel", "set", "telegram", "--sync", "channel-only"])
+    else {
+        panic!("expected channel set telegram");
+    };
+    assert_eq!(channel, "telegram");
+    assert_eq!(sync, "channel-only");
     assert!(
         Cli::try_parse_from(["neha", "channel", "set", "wechat", "--sync", "queue"]).is_err(),
-        "the API accepts smart and wechat-only only"
+        "the API accepts smart, channel-only, and wechat-only"
     );
 }
 
@@ -2813,6 +2833,7 @@ fn channel_summary(status: &str) -> ChannelSummary {
         proactive_window_active: true,
         last_inbound_at: None,
         last_error: None,
+        external_bot_username: None,
     }
 }
 
@@ -2821,11 +2842,14 @@ fn channel_target_label_names_a_followed_primary_bot() {
     let mut following = channel_summary("active");
     following.target_bot_name = Some("WeChat Bot".to_owned());
     following.target_follows_primary = true;
-    assert_eq!(target_label(&following), "主 Bot（WeChat Bot）");
+    assert_eq!(target_label(&following), "Primary Bot (WeChat Bot)");
 
     let mut following_none = channel_summary("active");
     following_none.target_follows_primary = true;
-    assert_eq!(target_label(&following_none), "主 Bot（当前无可用 Bot）");
+    assert_eq!(
+        target_label(&following_none),
+        "Primary Bot (none available)"
+    );
 
     let mut explicit = channel_summary("active");
     explicit.target_bot_name = Some("Other Bot".to_owned());
@@ -2836,16 +2860,16 @@ fn channel_target_label_names_a_followed_primary_bot() {
 #[test]
 fn channel_status_label_keeps_paused_apart_from_the_window() {
     let paused = channel_summary("paused");
-    assert_eq!(status_label(&paused), "暂时中断");
-    assert!(!status_label(&paused).contains("休眠"));
-    assert_eq!(status_label(&channel_summary("active")), "已连接");
+    assert_eq!(status_label(&paused), "paused");
+    assert!(!status_label(&paused).contains("closed"));
+    assert_eq!(status_label(&channel_summary("active")), "connected");
     assert_eq!(
         status_label(&channel_summary("reauth_required")),
-        "需重新扫码"
+        "reauth required"
     );
     let mut disconnected = channel_summary("disabled");
     disconnected.connected = false;
-    assert_eq!(status_label(&disconnected), "未连接");
+    assert_eq!(status_label(&disconnected), "disconnected");
 }
 
 #[test]
@@ -2865,7 +2889,11 @@ fn channel_disconnect_confirmation_accepts_only_yes() {
             accepted,
             "answer {answer:?}"
         );
-        assert!(String::from_utf8(output).unwrap().contains("继续？[y/N]"));
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("Continue? [y/N]")
+        );
     }
 }
 
