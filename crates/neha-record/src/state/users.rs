@@ -293,6 +293,9 @@ where
     state.retain_user_order(|known| *known != user);
     state.retain_notification_mutes(|(owner, _), _| *owner != user);
     state.retain_approval_exceptions(|(owner, _), _| *owner != user);
+    state.retain_labs_overrides(|(scope, owner, _), _| {
+        !(*scope == neha::flags::LabsScope::User && *owner == Some(user))
+    });
     state.remove_in_flight_mode(&user);
     state.remove_approval_mode(&user);
     state.remove_primary_bot(&user);

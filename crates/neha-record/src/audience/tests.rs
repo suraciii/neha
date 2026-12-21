@@ -600,6 +600,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
+        neha::surface::LABS_CAPABILITY,
         neha::surface::MEMORY_CAPABILITY,
         neha::surface::MODEL_METADATA_CAPABILITY,
         neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
@@ -711,6 +712,7 @@ fn reference_rule(kind: EventKind) -> Kind {
             Kind::BotRestricted
         }
         EventKind::SkillAdded | EventKind::SkillUpdated | EventKind::SkillRemoved => Kind::Skill,
+        EventKind::LabsFlagSet => Kind::Labs,
         EventKind::McpServerAdded
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
@@ -762,10 +764,76 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 129);
+    assert_eq!(EventKind::ALL.len(), 130);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
+}
+
+#[test]
+fn labs_flag_set_follows_scope_and_capability() {
+    let fixture = fixture();
+    let baseline = HashSet::new();
+    let capable = HashSet::from([neha::surface::LABS_CAPABILITY.to_owned()]);
+    assert!(!admits(&baseline, EventKind::LabsFlagSet));
+    assert!(admits(&capable, EventKind::LabsFlagSet));
+
+    let space_event = event(
+        EventKind::LabsFlagSet,
+        Author::User(fixture.admin),
+        json!({
+            "key": "test_space_lab",
+            "scope": "space",
+            "enabled": true,
+        }),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            space_event.clone(),
+            &baseline
+        )
+        .is_none(),
+        "an older client without the labs capability never receives LabsFlagSet"
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            space_event.clone(),
+            &capable
+        )
+        .is_some(),
+        "every Space member receives a Space-scoped LabsFlagSet"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.admin, space_event, &capable).is_some(),
+        "admins receive a Space-scoped LabsFlagSet"
+    );
+
+    let user_event = event(
+        EventKind::LabsFlagSet,
+        Author::User(fixture.member),
+        json!({
+            "key": "test_user_lab",
+            "scope": "user",
+            "user": fixture.member,
+            "enabled": true,
+        }),
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.member, user_event.clone(), &capable).is_some(),
+        "the author receives their own User-scoped LabsFlagSet"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.admin, user_event.clone(), &capable).is_none(),
+        "another member (even an Admin) never receives someone else's User-scoped LabsFlagSet"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.owner, user_event, &capable).is_none(),
+        "the Owner never receives someone else's User-scoped LabsFlagSet"
+    );
 }
 
 fn private_data(fixture: &Fixture) -> Value {

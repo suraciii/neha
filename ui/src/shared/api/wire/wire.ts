@@ -17,6 +17,7 @@ import type {
   FeatureFlagDetailView,
   FeatureFlagsResult,
   LabFlagView,
+  LabsSetResult,
 } from "@/generated/commands";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
@@ -39,6 +40,7 @@ import type {
   GroupRole,
   Handoff,
   InFlightMode,
+  LabsFlagSet,
   LocalExecutionPolicy,
   MemoryKind,
   MemoryScope,
@@ -132,6 +134,7 @@ import type {
   GrokbotShape,
   GummyMaterial,
   IndexEntryView,
+  LabsSet,
   LibraryPinKey,
   LibraryPinKind,
   ModelDeclaration,
@@ -271,7 +274,10 @@ export type {
   IndexEntryView,
   InFlightMode,
   LabFlagView,
+  LabsFlagSet,
   LabsScope,
+  LabsSet,
+  LabsSetResult,
   LastMessagePreview,
   LibraryPinKey,
   LibraryPinKind,

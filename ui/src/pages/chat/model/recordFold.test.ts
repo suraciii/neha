@@ -20,7 +20,9 @@ function host(known: Bot) {
   const refreshBots = vi.fn(() => Promise.resolve());
   const refreshRules = vi.fn();
   const setRuleEvents = vi.fn();
+  const setPeopleEvents = vi.fn();
   const refreshApprovalPreferences = vi.fn();
+  const refreshFeatureFlags = vi.fn();
   const stub = {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
@@ -33,7 +35,9 @@ function host(known: Bot) {
     pageBotId: () => null,
     updateChat,
     setRuleEvents,
+    setPeopleEvents,
     refreshApprovalPreferences,
+    refreshFeatureFlags,
   } as unknown as RecordHost;
   return {
     host: stub,
@@ -41,7 +45,9 @@ function host(known: Bot) {
     refreshBots,
     refreshRules,
     setRuleEvents,
+    setPeopleEvents,
     refreshApprovalPreferences,
+    refreshFeatureFlags,
   };
 }
 
@@ -639,6 +645,33 @@ describe("Settings events", () => {
       data: { user: "u2", id: "builtin:payments", enabled: false },
     } as unknown as RecordEvent);
     expect(foreign.setRuleEvents).not.toHaveBeenCalled();
+  });
+
+  it("refreshes feature flags on live Labs changes and role updates", () => {
+    const labsWorld = host(bot("Old"));
+    handleRecordEvent(labsWorld.host, {
+      seq: "11",
+      kind: "neha.labs.set",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { key: "test_space_lab", scope: "space", enabled: true },
+    } as unknown as RecordEvent);
+    expect(labsWorld.refreshFeatureFlags).toHaveBeenCalledTimes(1);
+
+    for (const kind of ["neha.user.updated", "neha.user.transferred"] as const) {
+      const roleWorld = host(bot("Old"));
+      handleRecordEvent(roleWorld.host, {
+        seq: "12",
+        kind,
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        data: {},
+      } as unknown as RecordEvent);
+      expect(roleWorld.refreshFeatureFlags).toHaveBeenCalledTimes(1);
+      expect(roleWorld.setPeopleEvents).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

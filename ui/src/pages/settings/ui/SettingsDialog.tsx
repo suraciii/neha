@@ -25,6 +25,7 @@ import type {
   Group,
   HostMe,
   InFlightMode,
+  LabFlagView,
   LocalExecutionPolicy,
   MemberQuotaMode,
   Model,
@@ -51,6 +52,7 @@ import type {
 import { computerComputeSupported, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
+import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
 import type { UsageKind } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -80,11 +82,13 @@ import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
+import type { LabsFlagsStatus } from "./settings/LabsGroup";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import type { SectionNote } from "./settings/SectionProps";
 import SpaceComputersSection from "./settings/SpaceComputersSection";
+import SpaceLabsSection from "./settings/SpaceLabsSection";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
 import UsageSection from "./settings/UsageSection";
@@ -100,6 +104,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
+  "space-labs": "sparkles",
   // Retired as a row; the entry keeps the icon table total over the type.
   general: "gear",
   vault: "lock",
@@ -133,7 +138,7 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
     // General is gone: its Space name and member governance live in Members,
     // its model policies in Models, and its Automations pause on the
     // Automations page.
-    sections: ["members", "models", "space-computers", "space-usage"],
+    sections: ["members", "models", "space-computers", "space-usage", "space-labs"],
   },
 ];
 
@@ -245,6 +250,12 @@ export interface SettingsDialogState {
   rules: Rule[];
   /** From SettingsState.rulesStatus. */
   rulesStatus: SettingsReadStatus;
+  /** Evaluated experimental feature toggles for this Space and User. */
+  labs?: LabFlagView[];
+  /** Whether the feature-flag snapshot is idle, ready, or failed. */
+  flagsStatus?: LabsFlagsStatus;
+  /** Optional copy map override for tests; defaults to production `LAB_COPY`. */
+  labCopy?: Readonly<Record<string, LabCopyEntry>>;
   /** From SettingsState.managing. */
   busy: boolean;
   /** From SettingsState.manageError, localized by SettingsPage. */
@@ -481,6 +492,10 @@ export interface SettingsDialogActions {
   onSignOutEverywhere: () => Promise<boolean>;
   /** From createSettings().changePassword. */
   onChangePassword: (current: string, next: string) => Promise<boolean>;
+  /** Saves a User- or Space-scoped experimental feature toggle (`null` resets to default). */
+  onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
+  /** Retries reading the Space's feature-flag snapshot after a transient error. */
+  onRetryFlags?: () => Promise<void>;
 }
 
 export interface SettingsDialogProps {
@@ -810,6 +825,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   };
 
   const showMembers = () => !soloLocal();
+  const visibleSpaceLabs = () =>
+    knownLabs(
+      (props.state.labs ?? []).filter((lab) => lab.scope === "space"),
+      props.state.labCopy ?? LAB_COPY,
+    );
 
   const reads = (section: SettingsSection) => {
     // Legacy Personal Models and Invitations anchors resolve to Models and
@@ -825,6 +845,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       return !soloLocal() && administers() && hasSpaceComputers();
     }
     if (section === "space-usage") return !soloLocal() && administers() && multiMember();
+    if (section === "space-labs") return !soloLocal() && visibleSpaceLabs().length > 0;
     return true;
   };
 
@@ -1091,6 +1112,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               busy={props.state.busy}
               onInFlightMode={props.actions.onInFlightMode}
               onNote={noteFor("preferences")}
+              soloLocal={soloLocal()}
+              memberCount={memberCount()}
+              labs={props.state.labs ?? []}
+              flagsStatus={props.state.flagsStatus ?? "ready"}
+              labCopy={props.state.labCopy}
+              onSetLab={props.actions.onSetLab}
+              onRetryFlags={props.actions.onRetryFlags}
             />
 
             <ApprovalsSection
@@ -1284,6 +1312,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onNote={noteFor("space-computers")}
               />
             </Show>
+
+            <SpaceLabsSection
+              shown={shown() === "space-labs" && !soloLocal() && visibleSpaceLabs().length > 0}
+              labs={props.state.labs ?? []}
+              status={props.state.flagsStatus ?? "ready"}
+              busy={props.state.busy}
+              soloLocal={soloLocal()}
+              memberCount={memberCount()}
+              copyMap={props.state.labCopy}
+              armedDisable={sections.labs.armedDisable}
+              setArmedDisable={sections.labs.setArmedDisable}
+              onSetLab={props.actions.onSetLab}
+              onRetry={props.actions.onRetryFlags}
+            />
 
             <NotificationsSection
               state={sections.notifications}

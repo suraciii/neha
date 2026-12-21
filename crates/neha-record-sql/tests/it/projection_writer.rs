@@ -24,7 +24,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 46] = [
+const PROJECTION_TABLES: [&str; 47] = [
     "messages",
     "threads",
     "files",
@@ -56,6 +56,7 @@ const PROJECTION_TABLES: [&str; 46] = [
     "providers",
     "models",
     "approval_exceptions",
+    "labs_overrides",
     "approval_rules",
     "skills",
     "mcps",
@@ -3718,6 +3719,15 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
                 "text": "warmup exception",
                 "enabled": true,
                 "created_at": 1_700_000_000_000_000i64,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::LabsFlagSet,
+            Author::User(private.owner),
+            json!({
+                "scope": "space",
+                "key": "warmup_space_lab",
+                "enabled": true,
             }),
         ),
         EventDraft::new(

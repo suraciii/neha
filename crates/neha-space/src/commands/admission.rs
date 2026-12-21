@@ -263,6 +263,7 @@ command_specs! {
         CommandCall::ApprovalExceptionAdd { .. } => Spec::write(),
         CommandCall::ApprovalExceptionRemove { .. } => Spec::write(),
         CommandCall::ApprovalExceptionToggle { .. } => Spec::write(),
+        CommandCall::LabsSet(_) => Spec::write(),
         CommandCall::SpaceReviewModelSet { .. } => Spec::write(),
         CommandCall::UserPrimaryBotSet { .. } => Spec::write(),
         CommandCall::PresenceReport { .. } => Spec::write_with(PRESENCE_CAPABILITY),

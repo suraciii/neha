@@ -240,6 +240,7 @@ macro_rules! with_command_results {
             "space_settings" => $crate::responses::SpaceSettings,
             "space_info" => $crate::responses::SpaceInfoResult,
             "feature_flags" => $crate::responses::FeatureFlagsResult,
+            "labs_set" => $crate::responses::LabsSetResult,
             "space_update" => $crate::responses::SpaceUpdateResult,
             "space_quotas_update" => $crate::responses::SpaceQuotasUpdateResult,
             "user_set_role" => $crate::responses::UserRoleResult,
@@ -3686,6 +3687,17 @@ pub struct FeatureFlagDetailView {
     pub reason: FlagReason,
 }
 
+/// The public answer of `labs_set`: the updated experimental feature view plus
+/// the deployment ruleset revision it was evaluated against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct LabsSetResult {
+    /// Deployment ruleset revision at the time of the write.
+    pub revision: u64,
+    /// Updated view of the modified experimental feature.
+    pub lab: LabFlagView,
+}
+
 /// The Space settings an update changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -4619,6 +4631,10 @@ mod tests {
                 CommandCall::FeatureFlags => {
                     result_type("feature_flags").expect("the map answers feature_flags");
                     "feature_flags"
+                }
+                CommandCall::LabsSet(_) => {
+                    result_type("labs_set").expect("the map answers labs_set");
+                    "labs_set"
                 }
                 CommandCall::SpaceUpdate { .. } => {
                     result_type("space_update").expect("the map answers space_update");

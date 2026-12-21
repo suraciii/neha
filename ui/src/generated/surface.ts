@@ -1381,7 +1381,7 @@ value?: string | null,
 /**
  * The secret fields, keyed by schema field.
  */
-secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "feature_flags" } | { "name": "space_update", "args": {
+secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "feature_flags" } | { "name": "labs_set", "args": LabsSet } | { "name": "space_update", "args": {
 /**
  * Retired: ignored, because a joining User always receives a Primary
  * Bot. Old clients still send the boolean.
@@ -1833,6 +1833,20 @@ installed_version: string | null,
  * Whether the same source identity offers a parseable newer SemVer version.
  */
 update_available: boolean, };
+
+/**
+ * The arguments of `labs_set`.
+ */
+export type LabsSet = {
+/**
+ * Canonical `snake_case` key of a registered `Labs` feature flag.
+ */
+key: string,
+/**
+ * `Some(true)` = enable, `Some(false)` = explicitly disable, `None` = reset
+ * to inherit the deployment base rule.
+ */
+enabled: boolean | null, };
 
 /**
  * One pinned File or Page in a Library scope.
@@ -4298,4 +4312,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 43;
+export const PROTOCOL_VERSION = 44;

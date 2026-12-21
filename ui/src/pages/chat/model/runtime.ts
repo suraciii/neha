@@ -184,6 +184,8 @@ export interface ChatRuntimeDeps {
   // Re-reads the approval preferences after another client changed the
   // Space's review Model, so Approvals updates without a reload.
   refreshApprovalPreferences?: () => void;
+  // Re-reads feature flags after a live Labs or role change.
+  refreshFeatureFlags?: () => void;
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
@@ -263,6 +265,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   } = deps;
   const setRuleEvents: Setter<number> = deps.setRuleEvents ?? (() => 0);
   const refreshApprovalPreferences = deps.refreshApprovalPreferences ?? (() => {});
+  const refreshFeatureFlags = deps.refreshFeatureFlags ?? (() => {});
 
   const epochs = createRuntimeEpochs();
 
@@ -1761,6 +1764,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setTaskEvents,
     setRuleEvents,
     refreshApprovalPreferences,
+    refreshFeatureFlags,
   };
   function handleRecordEvent(event: RecordEvent) {
     foldRecordEvent(recordHost, event);

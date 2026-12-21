@@ -1316,6 +1316,14 @@ fn the_approval_exceptions_capability_admits_the_exception_kinds() {
         // The kinds are Presentation, so an older reader skips them and reads on.
         assert_eq!(kind.class(), crate::event::EventClass::Presentation);
     }
+    assert_eq!(
+        event_capability(EventKind::LabsFlagSet),
+        Some(crate::surface::LABS_CAPABILITY)
+    );
+    assert_eq!(
+        EventKind::LabsFlagSet.class(),
+        crate::event::EventClass::Presentation
+    );
 
     let add = CommandCall::ApprovalExceptionAdd {
         effect: crate::record::RuleEffect::Ask,

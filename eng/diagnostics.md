@@ -126,6 +126,7 @@ identifiers that connect it to the record, and no content.
 | `space.stop` | info | `reason`, `uptime_s` | a stop signal arrives |
 | `space.start.failed` | error | `phase`, `error_kind`, `error_message`, and `file` when a report was saved, `write_error` when it could not be, or neither when the home is unknown | the Space cannot start |
 | `config.flag.unknown` | warn | `flag_key`, `source` | an unknown or retired feature flag key is ignored in `staging` or `production` |
+| `labs.flag.updated` | info | `flag_key`, `scope`, `enabled` | a User or Space Admin toggled or reset an experimental feature flag |
 | `space.storage.unavailable` | warn | `storage_kind`, `error_kind` | a Space starts while its File store is temporarily unreachable |
 | `hosting.storage.unavailable` | warn | `storage_kind`, `error_kind` | Hosting starts while the deployment File store is temporarily unreachable |
 | `hosting.space.purge_blobs_failed` | warn | `space`, `error_kind` | an expired Space's File store objects could not be purged and its row was retained for retry |

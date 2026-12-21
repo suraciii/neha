@@ -2,6 +2,20 @@
 // Labs entries to those with localized UI copy.
 
 import type { LabFlagView } from "@/shared/api";
+import type { MessageKey } from "@/shared/i18n";
+
+/** Localized title and description keys for a user-visible Labs entry. */
+export interface LabCopyEntry {
+  title: MessageKey;
+  description: MessageKey;
+}
+
+/**
+ * Production copy map for user-facing experimental features. Starts empty so
+ * zero registered Labs produces zero UI chrome; each Labs feature adds its
+ * own localized title/description entry here when introduced.
+ */
+export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {};
 
 /**
  * Returns whether a feature flag is explicitly enabled in the resolved map.

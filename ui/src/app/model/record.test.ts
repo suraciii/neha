@@ -74,9 +74,11 @@ const primaryBot = { id: "b1", primary: true, viewer_chat: "h1" } as unknown as 
 const primaryChat = { id: "h1", bot: "b1", owner: "u1" } as unknown as Chat;
 
 function workspaceFeed(options: {
-  command: (name: string) => Promise<unknown>;
+  command: (name: string, args?: unknown) => Promise<unknown>;
   supportsFeatureFlags?: () => boolean;
+  supportsLabs?: () => boolean;
   updateFlags?: (patch: unknown) => void;
+  applyLabFlag?: (lab: unknown) => void;
   activeConversation?: () => Conversation | null;
   selectConversation?: (
     conversation: Conversation,
@@ -91,9 +93,11 @@ function workspaceFeed(options: {
       subscribe: vi.fn(),
       supportsStandingWork: () => false,
       supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
+      supportsLabs: options.supportsLabs ?? (() => false),
     } as unknown as Commands,
     updateShell: vi.fn(),
     updateFlags: options.updateFlags,
+    applyLabFlag: options.applyLabFlag as never,
     updateChat: vi.fn(),
     applyRecordEvent: vi.fn(),
     applyMutedEvent: vi.fn(),
@@ -271,5 +275,158 @@ describe("the workspace read", () => {
     resolveThird({ revision: 3, flags: { channel_weixin: true }, labs: [], details: [] });
     await third;
     expect(updateFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("arbitrates labs_set against older reads and coalesces live refreshes while a save is in flight", async () => {
+    let resolveSnapshot!: (value: unknown) => void;
+    let resolveLabSet!: (value: unknown) => void;
+    let flagReadCount = 0;
+    const command = vi.fn((name: string, args?: unknown) => {
+      if (name === "feature_flags") {
+        flagReadCount += 1;
+        if (flagReadCount === 1) {
+          return new Promise((resolve) => {
+            resolveSnapshot = resolve;
+          });
+        }
+        return Promise.resolve({
+          revision: 3,
+          flags: { test_user_lab: true },
+          labs: [],
+          details: [],
+        });
+      }
+      if (name === "labs_set") {
+        expect(args).toEqual({ key: "test_user_lab", enabled: true });
+        return new Promise((resolve) => {
+          resolveLabSet = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    const updateFlags = vi.fn();
+    const applyLabFlag = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => true,
+      supportsLabs: () => true,
+      updateFlags,
+      applyLabFlag,
+    });
+
+    // 1. Start a snapshot read, then start a local save before the read finishes.
+    const oldRead = feed.loadFeatureFlags();
+    const save = feed.setLabFlag("test_user_lab", true);
+
+    // 2. While the save is in flight, a live `neha.labs.set` echo triggers refreshFeatureFlags().
+    //    It must defer instead of racing the in-flight save.
+    feed.refreshFeatureFlags();
+    expect(flagReadCount).toBe(1);
+
+    // 3. The stale pre-save snapshot returns: must be ignored.
+    resolveSnapshot({
+      revision: 1,
+      flags: { test_user_lab: false },
+      labs: [],
+      details: [],
+    });
+    await oldRead;
+    expect(updateFlags).not.toHaveBeenCalled();
+
+    // 4. The save settles: applies its authoritative lab, then fires the queued coalesced refresh.
+    const savedLab = {
+      key: "test_user_lab",
+      scope: "user",
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      locked_off: false,
+      can_edit: true,
+    };
+    resolveLabSet({ revision: 2, lab: savedLab });
+    expect(await save).toBe(true);
+    expect(applyLabFlag).toHaveBeenCalledWith(savedLab);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(flagReadCount).toBe(2);
+    expect(updateFlags).toHaveBeenCalledWith({
+      featureFlags: { test_user_lab: true },
+      labs: [],
+      flagsStatus: "ready",
+    });
+  });
+
+  it("refuses labs_set without sending a frame when the Space does not advertise labs", async () => {
+    const command = vi.fn(async () => ({}));
+    const applyLabFlag = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => true,
+      supportsLabs: () => false,
+      applyLabFlag,
+    });
+
+    expect(await feed.setLabFlag("test_user_lab", true)).toBe(false);
+    expect(command).not.toHaveBeenCalled();
+    expect(applyLabFlag).not.toHaveBeenCalled();
+  });
+
+  it("defers direct loadFeatureFlags calls while setLabFlag is in flight so pre-commit reads cannot clobber the save", async () => {
+    let resolveLabSet!: (value: unknown) => void;
+    let flagReadCount = 0;
+    const command = vi.fn((name: string) => {
+      if (name === "labs_set") {
+        return new Promise((resolve) => {
+          resolveLabSet = resolve;
+        });
+      }
+      if (name === "feature_flags") {
+        flagReadCount += 1;
+        return Promise.resolve({
+          revision: 2,
+          flags: { test_user_lab: true },
+          labs: [],
+          details: [],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    const updateFlags = vi.fn();
+    const applyLabFlag = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => true,
+      supportsLabs: () => true,
+      updateFlags,
+      applyLabFlag,
+    });
+
+    const save = feed.setLabFlag("test_user_lab", true);
+    // Calling loadFeatureFlags directly (e.g., from workspace reload or reconnect)
+    // while setLabFlag is in flight must NOT dispatch a competing pre-commit read.
+    await feed.loadFeatureFlags();
+    expect(flagReadCount).toBe(0);
+
+    const savedLab = {
+      key: "test_user_lab",
+      scope: "user",
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      locked_off: false,
+      can_edit: true,
+      reason: "labs_opt_in",
+    };
+    resolveLabSet({ revision: 2, lab: savedLab });
+    expect(await save).toBe(true);
+    expect(applyLabFlag).toHaveBeenCalledWith(savedLab);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(flagReadCount).toBe(1);
+    expect(updateFlags).toHaveBeenLastCalledWith({
+      featureFlags: { test_user_lab: true },
+      labs: [],
+      flagsStatus: "ready",
+    });
   });
 });
