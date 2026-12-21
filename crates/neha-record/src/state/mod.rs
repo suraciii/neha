@@ -1033,6 +1033,12 @@ pub struct State {
     /// flat names so a record from before this field keeps its old rules.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>>,
+    /// The last Bot that reserved each folder on a Computer.
+    ///
+    /// A folder reservation survives a move and a deletion; the owner lets a
+    /// Bot return to its own former folder while another Bot cannot inherit it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.

@@ -254,6 +254,7 @@ impl SqliteSpaceBackend {
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
              'hot_state_manifest_version', 'max_authority_kind_version', \
               'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
+              'used_bot_workspace_dir_owners_by_computer', \
               'space_scope', 'min_reader_version', \
               'legacy_computer_mcp_rules_repaired_seq')",
         )
@@ -269,6 +270,8 @@ impl SqliteSpaceBackend {
         let mut min_reader_version = None;
         let mut used_bot_workspace_dirs = Vec::new();
         let mut used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>> =
+            BTreeMap::new();
+        let mut used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
             BTreeMap::new();
         let mut legacy_computer_mcp_rules_repaired_seq = None;
         for row in rows {
@@ -298,6 +301,10 @@ impl SqliteSpaceBackend {
                 }
                 "used_bot_workspace_dirs_by_computer" => {
                     used_bot_workspace_dirs_by_computer =
+                        serde_json::from_str(&value).unwrap_or_default();
+                }
+                "used_bot_workspace_dir_owners_by_computer" => {
+                    used_bot_workspace_dir_owners_by_computer =
                         serde_json::from_str(&value).unwrap_or_default();
                 }
                 "legacy_computer_mcp_rules_repaired_seq" => {
@@ -340,6 +347,7 @@ impl SqliteSpaceBackend {
             has_projection_rows: None,
             used_bot_workspace_dirs,
             used_bot_workspace_dirs_by_computer,
+            used_bot_workspace_dir_owners_by_computer,
             legacy_computer_mcp_rules_repaired_seq,
         }))
     }

@@ -84,10 +84,11 @@ async fn read_marker(
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs') AS used_bot_workspace_dirs, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs_by_computer') AS used_bot_workspace_dirs_by_computer, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dir_owners_by_computer') AS used_bot_workspace_dir_owners_by_computer, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'legacy_computer_mcp_rules_repaired_seq') AS legacy_computer_mcp_rules_repaired_seq \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs, used_bot_workspace_dirs_by_computer, legacy_computer_mcp_rules_repaired_seq FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs, used_bot_workspace_dirs_by_computer, used_bot_workspace_dir_owners_by_computer, legacy_computer_mcp_rules_repaired_seq FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -116,6 +117,12 @@ async fn read_marker(
         used_bot_workspace_dirs_by_computer
             .and_then(|value| serde_json::from_str(&value).ok())
             .unwrap_or_default();
+    let used_bot_workspace_dir_owners_by_computer: Option<String> =
+        row.try_get("used_bot_workspace_dir_owners_by_computer")?;
+    let used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
+        used_bot_workspace_dir_owners_by_computer
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
     let Some(legacy_computer_mcp_rules_repaired_seq) =
         parse_optional_meta_seq(row.try_get("legacy_computer_mcp_rules_repaired_seq")?)
     else {
@@ -133,6 +140,7 @@ async fn read_marker(
         has_projection_rows: None,
         used_bot_workspace_dirs,
         used_bot_workspace_dirs_by_computer,
+        used_bot_workspace_dir_owners_by_computer,
         legacy_computer_mcp_rules_repaired_seq,
     }))
 }
@@ -178,6 +186,7 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         has_projection_rows: None,
         used_bot_workspace_dirs: Vec::new(),
         used_bot_workspace_dirs_by_computer: BTreeMap::new(),
+        used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
         legacy_computer_mcp_rules_repaired_seq: None,
     };
     if offline_marker_seq(&metadata) != Some(last_seq) {

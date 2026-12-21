@@ -117,6 +117,10 @@ pub struct CommitPlan {
     /// beside the flat list so both `meta` keys stay in step on one write.
     used_bot_workspace_dirs_by_computer:
         Option<std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>>,
+    /// The last Bot that reserved each folder on a Computer after this batch,
+    /// captured beside the folder maps so a move or deletion keeps its owner.
+    used_bot_workspace_dir_owners_by_computer:
+        Option<std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -383,6 +387,10 @@ impl CommitPlan {
             .then(|| crate::state::StateCollections::used_bot_workspace_dirs(&overlay));
         let used_bot_workspace_dirs_by_computer = persist_used_bot_workspace_dirs
             .then(|| crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay));
+        let used_bot_workspace_dir_owners_by_computer =
+            persist_used_bot_workspace_dirs.then(|| {
+                crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(&overlay)
+            });
         let state_delta = overlay.into_delta();
         let cold_base = cold.base_arc();
         let cold_delta = cold.into_delta();
@@ -430,6 +438,7 @@ impl CommitPlan {
             routing_meta,
             used_bot_workspace_dirs,
             used_bot_workspace_dirs_by_computer,
+            used_bot_workspace_dir_owners_by_computer,
         })
     }
 
@@ -490,6 +499,15 @@ impl CommitPlan {
         &self,
     ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>> {
         self.used_bot_workspace_dirs_by_computer.as_ref()
+    }
+
+    /// Returns the last Bot that reserved each folder on a Computer after
+    /// this batch when the batch created, deleted, or moved a Bot (or started
+    /// from `Seq::ZERO`).
+    pub fn used_bot_workspace_dir_owners_by_computer(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>> {
+        self.used_bot_workspace_dir_owners_by_computer.as_ref()
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.

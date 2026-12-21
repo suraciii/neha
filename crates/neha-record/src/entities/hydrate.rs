@@ -149,6 +149,11 @@ pub fn hydrate_hot_state_checked(
             .entry(bot.computer)
             .or_default()
             .insert(folder);
+        state
+            .used_bot_workspace_dir_owners_by_computer
+            .entry(bot.computer)
+            .or_default()
+            .insert(bot.effective_workspace_dir().to_ascii_lowercase(), bot.id);
     }
     Ok(state)
 }

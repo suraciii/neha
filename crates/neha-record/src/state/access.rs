@@ -1433,6 +1433,7 @@ define_state_access! {
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
     scalar used_bot_workspace_dirs : BTreeSet<String> { set set_used_bot_workspace_dirs; };
     scalar used_bot_workspace_dirs_by_computer : BTreeMap<Id, BTreeSet<String>> { set set_used_bot_workspace_dirs_by_computer; };
+    scalar used_bot_workspace_dir_owners_by_computer : BTreeMap<Id, BTreeMap<String, Id>> { set set_used_bot_workspace_dir_owners_by_computer; };
     scalar roster_seq : Option<Seq> { set set_roster_seq; };
 
 }

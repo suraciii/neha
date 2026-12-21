@@ -107,6 +107,30 @@ pub async fn write_used_bot_workspace_dirs_by_computer(
     Ok(())
 }
 
+/// Writes which Bot last reserved each folder per Computer beside the folder
+/// maps. A move or deletion keeps the owner so the same Bot can return while
+/// another Bot cannot inherit the folder.
+pub async fn write_used_bot_workspace_dir_owners_by_computer(
+    exec: &mut DbExec<'_>,
+    owners: &BTreeMap<Id, BTreeMap<String, Id>>,
+) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    let value = serde_json::to_string(owners)
+        .map_err(|_| StoreError::Corrupt("used Bot folder owners are not encodable".to_owned()))?;
+    let mut q = exec.sql();
+    q.push("INSERT INTO meta (")
+        .push_space_col()
+        .push("key, value) VALUES (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dir_owners_by_computer', ")
+        .bind(value.as_str())
+        .push(")")
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
 /// Persists the one-time watermark of a completed legacy Computer MCP rule
 /// repair pass in the existing `meta` key-value table (no SQL migration).
 pub async fn write_legacy_computer_mcp_rules_repaired_seq(

@@ -544,7 +544,7 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     assert!(
         refused_after_delete
             .message()
-            .contains("a deleted Bot's folder on that Computer still reserves"),
+            .contains("already reserves this Bot's folder"),
         "a deleted Bot's folder tombstone must refuse a same-named move: {}",
         refused_after_delete.message()
     );

@@ -233,6 +233,12 @@ pub async fn append_in_tx(
             crate::projection::writer::write_used_bot_workspace_dirs_by_computer(exec, directories)
                 .await?;
         }
+        if let Some(owners) = plan.used_bot_workspace_dir_owners_by_computer() {
+            crate::projection::writer::write_used_bot_workspace_dir_owners_by_computer(
+                exec, owners,
+            )
+            .await?;
+        }
     } else {
         // Raw record appends remain available to fixtures, but they cannot
         // leave a trustworthy marker over events the projection writer did

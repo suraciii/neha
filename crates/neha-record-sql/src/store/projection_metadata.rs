@@ -73,6 +73,26 @@ fn parse_used_bot_workspace_dirs_by_computer(
         .collect())
 }
 
+fn parse_used_bot_workspace_dir_owners_by_computer(
+    value: &str,
+) -> Result<BTreeMap<Id, BTreeMap<String, Id>>, StoreError> {
+    let parsed: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(value).map_err(|_| {
+        corrupt("used_bot_workspace_dir_owners_by_computer is not a Computer folder owner map")
+    })?;
+    Ok(parsed
+        .into_iter()
+        .map(|(computer, owners)| {
+            (
+                computer,
+                owners
+                    .into_iter()
+                    .map(|(directory, bot)| (directory.to_ascii_lowercase(), bot))
+                    .collect(),
+            )
+        })
+        .collect())
+}
+
 /// Verifies that the unpruned physical `events` window forms a contiguous
 /// `(floor_seq + 1)..=last_seq` sequence (or is empty when `floor_seq == last_seq`).
 pub fn verify_event_continuity(
@@ -1256,6 +1276,7 @@ async fn read_projection_metadata_inner(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
              'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
              'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
+             'used_bot_workspace_dir_owners_by_computer', \
              'legacy_computer_mcp_rules_repaired_seq')",
         );
     let mut projection_seq = None;
@@ -1265,6 +1286,7 @@ async fn read_projection_metadata_inner(
     let mut rebuild_cursor = None;
     let mut used_bot_workspace_dirs = Vec::new();
     let mut used_bot_workspace_dirs_by_computer = BTreeMap::new();
+    let mut used_bot_workspace_dir_owners_by_computer = BTreeMap::new();
     let mut legacy_computer_mcp_rules_repaired_seq = None;
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
@@ -1281,6 +1303,10 @@ async fn read_projection_metadata_inner(
             "used_bot_workspace_dirs_by_computer" => {
                 used_bot_workspace_dirs_by_computer =
                     parse_used_bot_workspace_dirs_by_computer(&value)?;
+            }
+            "used_bot_workspace_dir_owners_by_computer" => {
+                used_bot_workspace_dir_owners_by_computer =
+                    parse_used_bot_workspace_dir_owners_by_computer(&value)?;
             }
             "legacy_computer_mcp_rules_repaired_seq" => {
                 legacy_computer_mcp_rules_repaired_seq = Some(parse_meta_seq(
@@ -1341,6 +1367,7 @@ async fn read_projection_metadata_inner(
         has_projection_rows: None,
         used_bot_workspace_dirs,
         used_bot_workspace_dirs_by_computer,
+        used_bot_workspace_dir_owners_by_computer,
         legacy_computer_mcp_rules_repaired_seq,
     };
 
@@ -1440,6 +1467,13 @@ pub async fn hydrate_resume_state(
             .or_default()
             .extend(directories);
     }
+    for (computer, owners) in read_used_bot_workspace_dir_owners_by_computer(exec).await? {
+        state
+            .used_bot_workspace_dir_owners_by_computer
+            .entry(computer)
+            .or_default()
+            .extend(owners);
+    }
     let wakeup_request = neha_record::store::read::WakeupHydrationRequest::from_hot_state(&state);
     let wakeup_data = reads::read_wakeup_hydration(exec, wakeup_request).await?;
     let Ok(wakeup) = WakeupState::from_hot_and_projections(&state, &wakeup_data) else {
@@ -1475,6 +1509,9 @@ pub async fn write_rebuild_batch(
     }
     if let Some(directories) = plan.used_bot_workspace_dirs_by_computer() {
         writer::write_used_bot_workspace_dirs_by_computer(exec, directories).await?;
+    }
+    if let Some(owners) = plan.used_bot_workspace_dir_owners_by_computer() {
+        writer::write_used_bot_workspace_dir_owners_by_computer(exec, owners).await?;
     }
     Ok(())
 }
@@ -1512,6 +1549,20 @@ async fn read_used_bot_workspace_dirs_by_computer(
     parse_used_bot_workspace_dirs_by_computer(&value)
 }
 
+/// Reads the per-Computer Bot folder owners from the `meta` marker.
+async fn read_used_bot_workspace_dir_owners_by_computer(
+    exec: &mut DbExec<'_>,
+) -> Result<BTreeMap<Id, BTreeMap<String, Id>>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'used_bot_workspace_dir_owners_by_computer'");
+    let Some(value) = exec.fetch_opt_str(q).await? else {
+        return Ok(BTreeMap::new());
+    };
+    parse_used_bot_workspace_dir_owners_by_computer(&value)
+}
+
 /// Writes the initial `space_settings` singleton when no events were applied,
 /// stamps the projection trust marker at `last_seq`, and clears any resumable
 /// `rebuild_cursor`.
@@ -1537,6 +1588,11 @@ pub async fn finalize_rebuild_in_tx(
     writer::write_used_bot_workspace_dirs_by_computer(
         exec,
         &state.used_bot_workspace_dirs_by_computer,
+    )
+    .await?;
+    writer::write_used_bot_workspace_dir_owners_by_computer(
+        exec,
+        &state.used_bot_workspace_dir_owners_by_computer,
     )
     .await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
