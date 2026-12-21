@@ -20,6 +20,10 @@ use crate::approval::{
 use neha_record::state::{RuleView, State};
 
 use super::RunLog;
+pub use super::preflight::LOCAL_OWNER_ONLY_REFUSAL;
+use super::preflight::{
+    check_app_and_secret_screen, check_target_capabilities, screen_secret_fills,
+};
 use neha_loop::LoopError;
 
 /// The card data an ordinary approval decision needs.
@@ -113,10 +117,6 @@ pub fn minimal_prompts_may_skip_with_taint(
         neha_record::state::LocalTrustTier::OwnerWatched
     )
 }
-
-/// Why a Local action another User cannot have answered is refused outright.
-pub const LOCAL_OWNER_ONLY_REFUSAL: &str = "This Bot runs on its owner's Local Computer; only the \
-     machine's owner can approve Local actions here. Move the Bot to a Hosted Computer to share it.";
 
 /// What one ordinary Computer action's approval check decided.
 pub enum ApprovalPlan {
@@ -326,75 +326,6 @@ async fn writes_another_runs_background_process(log: &RunLog<'_>, call: &LoopCal
     }
 }
 
-/// Extracts every `(entry, field)` Vault secret reference that a screen or
-/// Local app call asks to blindly type.
-fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String>)> {
-    match call.tool.as_str() {
-        neha_loop::tools::SCREEN_ACT | neha_loop::tools::BROWSER_ACT => {
-            let secret_kind = if call.tool == neha_loop::tools::BROWSER_ACT {
-                "fill_secret"
-            } else {
-                "type_secret"
-            };
-            call.arguments
-                .get("actions")
-                .and_then(Value::as_array)
-                .map(|actions| {
-                    actions
-                        .iter()
-                        .filter(|action| {
-                            action.get("kind").and_then(Value::as_str) == Some(secret_kind)
-                        })
-                        .filter_map(|action| {
-                            let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
-                            let field = action
-                                .get("field")
-                                .and_then(Value::as_str)
-                                .map(ToOwned::to_owned);
-                            Some((entry, field))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        neha_loop::tools::APP_ACT => call
-            .arguments
-            .get("actions")
-            .and_then(Value::as_array)
-            .map(|actions| {
-                actions
-                    .iter()
-                    .filter(|action| {
-                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
-                    })
-                    .filter_map(|action| {
-                        let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
-                        let field = action
-                            .get("field")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        Some((entry, field))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        neha_loop::tools::APP_TYPE_SECRET => call
-            .arguments
-            .get("entry")
-            .and_then(Value::as_str)
-            .map(|entry| {
-                let field = call
-                    .arguments
-                    .get("field")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                vec![(entry.to_owned(), field)]
-            })
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
 /// The one approval policy, with optional evidence that the Run read outside
 /// its target when the projection alone cannot prove it.
 fn plan_approval_bound_with_taint(
@@ -442,11 +373,6 @@ fn plan_approval_bound_with_taint(
         .as_ref()
         .map(|access| access.scoped(home, computer))
         .unwrap_or_default();
-    // A Worker that is draining the target Computer must not receive a new
-    // action, even when a different Computer hosts the Run.
-    if let Some(reason) = log.plane.quota.draining_reason(computer) {
-        return Ok(ApprovalPlan::Refuse(reason));
-    }
     let mut computer_view = state
         .computers
         .get(&computer)
@@ -459,31 +385,19 @@ fn plan_approval_bound_with_taint(
         computer_view.ssh = Some(config.clone());
         computer_view.workspace = workspace.to_owned();
     }
-    // A Local Computer's actions are answered by its owner. When the Run acts
-    // for another User, a private Chat the owner cannot reach or a shared
-    // Group/Board the owner cannot write in would leave a card nobody may
-    // answer; refuse it outright and say what to change instead.
-    if computer_view.kind == "local"
-        && run.acting != computer_view.owner
-        && call.tool != neha_loop::tools::PROCESS_STOP
-        && !state.local_computer_owner_can_answer(run.chat, run.acting, bot.id, computer_view.owner)
-    {
-        return Ok(ApprovalPlan::Refuse(LOCAL_OWNER_ONLY_REFUSAL.to_owned()));
-    }
-    // A Local Computer that is offline answers before a card: an answer could
-    // not run, and the Model must say so instead of asking the User to approve
-    // a command the machine will never see. Home and granted Local share this
-    // rule; a sleeping Hosted Computer still asks and wakes on approval. An SSH
-    // Computer is never offline in that sense: the Space dials it when the
-    // action runs, and a host that cannot answer fails the action instead of
-    // the card. This check runs before a transfer's path precheck, which would
-    // otherwise use the style of an absent machine and report a misleading
-    // write refusal.
-    if computer_view.kind == "local" && !log.links().online(computer) {
-        return Ok(ApprovalPlan::Refuse(format!(
-            "{} is offline, so nothing can run there now",
-            computer_view.name
-        )));
+    // Phase 1 capability preflight: draining -> owner-only Local -> offline
+    // Local -> process/browser channel versions. Runs strictly before
+    // `transfer_precheck` and before the `local && PROCESS_STOP` early allow.
+    if let Err(reason) = check_target_capabilities(
+        state,
+        log.plane.quota.as_ref(),
+        log.links(),
+        &run,
+        &bot,
+        &computer_view,
+        call,
+    ) {
+        return Ok(ApprovalPlan::Refuse(reason));
     }
     // A file copy is checked at both ends before its card: a card that cannot
     // run because the source is unreadable or the destination unwritable must
@@ -510,76 +424,6 @@ fn plan_approval_bound_with_taint(
                 .ssh_settings_digest(config, &view.workspace)
         })
     });
-    // A Computer whose known channel version predates the process frames
-    // cannot serve any of these tools, and one older than
-    // `PROCESS_CWD_WAIT_VERSION` cannot serve `cwd` or `wait_for_exit`.
-    // Refusing here keeps the first-use card (and the Vault audit behind it)
-    // from asking for work the machine will never accept; the final gate after
-    // the lazy bind stays as the last word.
-    if neha_loop::tools::is_process(&call.tool)
-        && let Some(version) = log.links().channel_version(computer)
-    {
-        if let Some(reason) = neha::computer::process_version_refusal(version) {
-            return Ok(ApprovalPlan::Refuse(reason));
-        }
-        if call.tool == neha_loop::tools::PROCESS_START
-            && call.arguments.get("cwd").is_some_and(|cwd| !cwd.is_null())
-            && let Some(reason) = neha::computer::process_cwd_version_refusal(version)
-        {
-            return Ok(ApprovalPlan::Refuse(reason));
-        }
-        if call.tool == neha_loop::tools::PROCESS_READ
-            && call
-                .arguments
-                .get("wait_for_exit")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            && let Some(reason) = neha::computer::process_wait_for_exit_version_refusal(version)
-        {
-            return Ok(ApprovalPlan::Refuse(reason));
-        }
-        // A Computer older than the background frames would drop the whole
-        // channel on an unknown field or silently ignore the request. Refuse
-        // here so no card promises work the machine cannot accept.
-        let present = |name: &str| {
-            call.arguments
-                .get(name)
-                .is_some_and(|value| !value.is_null())
-        };
-        let background_requested = call.tool == neha_loop::tools::PROCESS_START
-            && (call
-                .arguments
-                .get("background")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-                || present("label")
-                || present("notify_on_exit")
-                || present("watch_idle_secs")
-                || present("watch_max_secs"))
-            || call.tool == neha_loop::tools::PROCESS_READ
-                && (call
-                    .arguments
-                    .get("view")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("screen")
-                    || present("watch_idle_secs"))
-            || call.tool == neha_loop::tools::PROCESS_WRITE && present("watch_idle_secs");
-        if background_requested
-            && let Some(reason) = neha::computer::process_background_version_refusal(version)
-        {
-            return Ok(ApprovalPlan::Refuse(reason));
-        }
-    }
-    // A Worker older than the Hosted browser tools would close its channel on
-    // the command or ignore the scroll axis. Refusing here keeps a first-use
-    // card (and the Vault audit behind a `fill_secret`) from asking for work
-    // the machine will never accept; the dispatch gate stays as the last word.
-    if neha_loop::tools::is_browser(&call.tool)
-        && let Some(version) = log.links().channel_version(computer)
-        && let Some(reason) = neha::computer::browser_cdp_version_refusal(version)
-    {
-        return Ok(ApprovalPlan::Refuse(reason));
-    }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
     // has no fence to consent to, so its own guard below decides every action.
@@ -1020,29 +864,22 @@ fn plan_approval_bound_with_taint(
         .filter(|rule| !ssh_path_unnamed || rule.effect == RuleEffect::Ask)
         .cloned()
         .collect();
+    // Phase 2 capability preflight: app control (`offers_apps` -> v22) and
+    // blind Vault secret typing (v16 -> Vault entry & field-key validation).
+    let forced_secret_fill = match check_app_and_secret_screen(
+        state,
+        log.links(),
+        log.acting,
+        log.bot,
+        log.run,
+        &computer_view,
+        call,
+        run_vault_requests,
+    ) {
+        Ok(preflight) => preflight.forced_secret_fill,
+        Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+    };
     let app_tool = neha::tool::is_app_tool(&call.tool);
-    if app_tool && !log.links().offers_apps(&computer_view, log.acting) {
-        return Ok(ApprovalPlan::Refuse(
-            "Local app control requires the Computer owner and a ready driver".into(),
-        ));
-    }
-    // The application observation and action surface arrived in channel
-    // version 22. A daemon older than that would reject the new frame or
-    // ignore a query, so refuse before approval and again after binding.
-    if app_tool
-        && (matches!(
-            call.tool.as_str(),
-            neha_loop::tools::APP_OBSERVE | neha_loop::tools::APP_ACT
-        ) || (call.tool == neha_loop::tools::APP_WINDOWS
-            && call
-                .arguments
-                .get("query")
-                .is_some_and(|query| !query.is_null())))
-        && let Some(version) = log.links().channel_version(computer)
-        && let Some(reason) = neha::computer::app_observe_version_refusal(version)
-    {
-        return Ok(ApprovalPlan::Refuse(reason));
-    }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
     // A path the Space cannot name leaves the judged call without one, so a
     // prefix Ask rule no longer matches it. The User's explicit boundary still
@@ -1082,52 +919,6 @@ fn plan_approval_bound_with_taint(
     } else {
         ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style) && !safe_allow_form
     };
-    // Blind typing a secret into a screen or desktop app resolves every named
-    // entry before Approval. Current-Run submissions and grants were just
-    // authorized by the User for this Run; pre-existing saved entries ask a
-    // one-time confirmation so untrusted screen content cannot silently
-    // exfiltrate saved passwords.
-    let secret_fills = screen_secret_fills(call);
-    if !secret_fills.is_empty()
-        && let Some(version) = log.links().channel_version(computer)
-        && let Some(reason) = neha::computer::secret_screen_version_refusal(version)
-    {
-        return Ok(ApprovalPlan::Refuse(reason));
-    }
-    let mut forced_secret_fill = false;
-    for (entry_name, field) in &secret_fills {
-        let Some(entry) = state
-            .usable_vault_entries(log.acting, log.bot, Some(log.run))
-            .into_iter()
-            .rev()
-            .find(|entry| {
-                entry.kind == neha::vault::VaultKind::Secret && entry.name == *entry_name
-            })
-        else {
-            return Ok(ApprovalPlan::Refuse(format!(
-                "no Vault entry named \"{entry_name}\" is available to you"
-            )));
-        };
-        if let Err(reason) = neha_vault::resolve_secret_field_key(
-            entry_name,
-            entry.entry_schema().as_ref(),
-            field.as_deref(),
-        ) {
-            return Ok(ApprovalPlan::Refuse(reason));
-        }
-        let authorized_in_run = entry.ephemeral_run == Some(log.run)
-            || match run_vault_requests {
-                Some(requests) => requests.iter().any(|request| {
-                    request.run == log.run
-                        && ((request.saved && request.request == entry.entry)
-                            || request.granted_entry == Some(entry.entry))
-                }),
-                None => false,
-            };
-        if !authorized_in_run {
-            forced_secret_fill = true;
-        }
-    }
     let identity = script.as_ref().map(ScriptCall::identity);
     if local {
         // A Local Computer now runs natively as its owner. Folder Grants and

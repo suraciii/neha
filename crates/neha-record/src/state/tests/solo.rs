@@ -323,3 +323,55 @@ fn a_personal_model_bot_stays_private_in_solo_containers_until_shared() {
     assert!(state.is_shared_container(solo_board));
     assert!(!state.bot_is_private(&state.bots[&board_bot]));
 }
+
+#[test]
+fn is_solo_owner_container_is_distinct_from_negated_is_shared_container() {
+    let owner = Id::new();
+    let other = Id::new();
+    let mut state = ReplayState::default();
+    a_user(&mut state, owner, 1);
+    a_user(&mut state, other, 2);
+    let bot = a_bot(&mut state, owner, 3);
+
+    // Private 1:1 Chat: never shared, yet solo only for its owner.
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            4,
+        ))
+        .unwrap();
+    assert!(!state.is_shared_container(chat));
+    assert!(state.is_solo_owner_container(chat, owner));
+    assert!(!state.is_solo_owner_container(chat, other));
+
+    // Solo Group: not shared, solo for owner, not solo for another User.
+    let solo_group = group(&mut state, owner, 5);
+    assert!(!state.is_shared_container(solo_group));
+    assert!(state.is_solo_owner_container(solo_group, owner));
+    assert!(!state.is_solo_owner_container(solo_group, other));
+
+    // Archived standalone solo Board: still not shared, yet no longer solo-trusted.
+    let archived = board(&mut state, owner, true, 6);
+    archive_board(&mut state, archived, owner, 7);
+    assert!(!state.is_shared_container(archived));
+    assert!(!state.is_solo_owner_container(archived, owner));
+
+    // Legacy attached Board: not a standalone container, so not shared and never solo.
+    let attached = board(&mut state, owner, false, 8);
+    assert!(!state.is_shared_container(attached));
+    assert!(!state.is_solo_owner_container(attached, owner));
+
+    // Unknown container ID: not shared and never solo.
+    let missing = Id::new();
+    assert!(!state.is_shared_container(missing));
+    assert!(!state.is_solo_owner_container(missing, owner));
+
+    // Public Group: shared and therefore never solo-trusted even for its owner.
+    let public_group = group(&mut state, owner, 9);
+    make_group_public(&mut state, public_group, owner, 10);
+    assert!(state.is_shared_container(public_group));
+    assert!(!state.is_solo_owner_container(public_group, owner));
+}

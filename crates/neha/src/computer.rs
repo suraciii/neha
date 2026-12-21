@@ -1868,6 +1868,17 @@ pub fn process_peek_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// Why Local application control is refused when the acting User is not the
+/// Computer's owner or no ready app driver is attached.
+pub const LOCAL_APP_CONTROL_REFUSAL: &str =
+    "Local app control requires the Computer owner and a ready driver";
+
+/// Returns why an offline Local Computer cannot run an action right now.
+#[must_use]
+pub fn local_offline_refusal(name: &str) -> String {
+    format!("{name} is offline, so nothing can run there now")
+}
+
 /// Returns why a Computer of one channel version cannot blindly type a Vault
 /// secret into a Screen or desktop app.
 ///

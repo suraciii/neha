@@ -170,18 +170,54 @@ pub enum BotToolFailureStatus {
     Unknown,
 }
 
-/// The delivery decision one finished Subagent's Board Task claim implies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The delivery decision one finished Subagent implies for its Thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BotDeliveryDecision {
-    /// The child's Thread is not a live Board Task claim: use the ordinary rule.
-    Ordinary,
-    /// Queue one delivery Run continuing this binding Run.
+    /// Use the ordinary Thread delivery rule; active Runs listed in
+    /// `excluded_runs` belong to an exclusive lane on the same Thread and must
+    /// not suppress this child's delivery.
+    Ordinary { excluded_runs: Vec<Id> },
+    /// Queue one delivery Run continuing `parent`.
     Continue { parent: Id },
-    /// Nothing to queue now: the claim is not ready, or this result is stale.
+    /// Nothing to queue now: the owning lane is not ready, or this result is stale.
     Wait,
-    /// The exhausted wake-up budget failed the Task; schedule this Group once
-    /// the caller releases the Bot's gate.
+    /// The exhausted wake-up budget settled the owning work; schedule this
+    /// container once the caller releases the Bot's gate.
     Settled { chat: Id },
+}
+
+/// Identifies one Run whose authorizing User request Message the host should
+/// verify.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunOriginCheck {
+    /// The Run being reviewed.
+    pub run: Id,
+    /// The Run's recorded origin (`BoardTask`, `ProcessEvent`, etc.).
+    pub origin: neha::record::RunOrigin,
+    /// The Run's recorded parent Run when this Run continues or wakes under one.
+    pub parent_run: Option<Id>,
+    /// The Conversation the Run works in.
+    pub chat: Id,
+    /// The Thread within `chat` (`run.thread_id.unwrap_or(run.message)`).
+    pub thread: Id,
+    /// The Run's anchor Message (`run.message`).
+    pub anchor_message: Id,
+}
+
+/// Where a Run's authorizing User request Message lives, once verified by the
+/// host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunOriginMessage {
+    /// The authorizing Message lives in the Run's own Conversation at this
+    /// Message ID and must pass the same-Conversation author check.
+    Direct(Id),
+    /// The authorizing Message was routed from an external origin Message
+    /// (which may live in another Conversation) and must pass the acting User
+    /// author check by ID.
+    Override(Id),
+    /// The Run's binding or origin could not be verified; callers must fail
+    /// closed and refuse to authorize from the Run's text.
+    Unverifiable,
 }
 
 /// The live Computer channels and SSH capabilities a Run works with.
@@ -355,12 +391,40 @@ pub trait BotHost: Send + Sync {
     fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus);
     /// Resumes the runs whose wait for control one freed screen ends.
     fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>>;
-    /// Decides what one finished Subagent of a Board Task implies.
-    fn board_delivery<'a>(
+    /// Decides what one finished Subagent implies for delivery in its Thread.
+    ///
+    /// Runs under the Bot's `gate`, so implementations must take no `admit` or
+    /// `gate` lock and schedule nothing while answering.
+    fn delivery_decision<'a>(
         &'a self,
         bot: Id,
         child: &'a RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, crate::error::BotError>>;
+    /// Returns whether an ending main Run still owns pending child work
+    /// (an active child Run or an undelivered child result) under an active
+    /// claim, so its completion must leave that claim open.
+    ///
+    /// Runs under the Bot's `gate`, so implementations must take no `admit` or
+    /// `gate` lock while answering.
+    fn has_pending_claim_work<'a>(
+        &'a self,
+        run: Id,
+    ) -> BoxFuture<'a, Result<bool, crate::error::BotError>>;
+    /// Verifies where a Run's authorizing User request Message lives.
+    ///
+    /// Hosts that bind Runs to external work items check whether the active
+    /// binding matches `check` and return:
+    /// - [`RunOriginMessage::Override`] when the work item originated from
+    ///   another Message (which may live in another Conversation),
+    /// - [`RunOriginMessage::Direct`] when the authorizing Message lives in
+    ///   `check.chat` at the returned Message ID (including `check.anchor_message`
+    ///   when an optional-binding origin such as `ProcessEvent` is unbound),
+    /// - [`RunOriginMessage::Unverifiable`] when a strictly-bound origin such
+    ///   as `BoardTask` has a missing, stale, or moved binding.
+    fn verify_run_origin_message<'a>(
+        &'a self,
+        check: RunOriginCheck,
+    ) -> BoxFuture<'a, Result<RunOriginMessage, crate::error::BotError>>;
     /// Returns whether one local Account still belongs to its delegated Space.
     fn delegated_member_active<'a>(
         &'a self,

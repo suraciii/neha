@@ -379,10 +379,7 @@ pub fn computer_mcp_refusal(
         return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
     }
     if !links.online(source) {
-        return Some(format!(
-            "{} is offline, so nothing can run there now",
-            view.name
-        ));
+        return Some(neha::computer::local_offline_refusal(&view.name));
     }
     match links.channel_version(source) {
         Some(version) => neha::computer::computer_mcp_version_refusal(version),

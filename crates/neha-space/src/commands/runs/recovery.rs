@@ -656,6 +656,7 @@ pub(crate) async fn resume_run(
                     record_step,
                     reply_usage,
                     runs,
+                    deps.plane.host.as_ref(),
                 )
                 .await?
                 {

@@ -270,13 +270,13 @@ impl CommandPlane {
         .await
     }
 
-    /// Decides what one finished Subagent of a Board Task implies.
+    /// Decides what one finished Subagent implies for delivery in its Thread.
     ///
     /// The delivery queue holds the Bot's gate when it calls this, so the
     /// decision and the write it implies see the same record. The method takes
     /// no gate the caller holds and starts no scheduler; the caller releases the
     /// gate before it wakes a pump.
-    pub(crate) async fn board_delivery_locked(
+    pub(crate) async fn delivery_decision_locked(
         &self,
         bot: Id,
         child: &neha_record::state::RunView,
