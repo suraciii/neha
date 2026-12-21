@@ -231,8 +231,10 @@ pub(super) enum ComputerCommand {
     /// Configure the MCP servers this machine's own Bots may use.
     ///
     /// These servers run on this machine as its owner's local software and
-    /// never receive a Space Vault credential. Only this machine can change
-    /// them; the Space can only list and call them over the Computer channel.
+    /// never receive a Space Vault credential. The owner can change them on
+    /// this machine or from the Computer's Settings; the daemon still writes
+    /// the configuration file, and the Space lists and calls the servers over
+    /// the Computer channel.
     Mcp {
         /// Read and write `mcp.json` in this Computer home directory.
         #[arg(long, global = true, value_name = "DIR")]
