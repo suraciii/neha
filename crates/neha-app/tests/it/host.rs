@@ -3827,7 +3827,11 @@ async fn user_remove_treats_pending_cleanup_as_success_and_preserves_refusals() 
         if reply.code == "cleanup_pending" {
             assert!(removed.status.success(), "{removed:?}");
             assert!(stdout.contains("Removed Member"), "{stdout}");
-            assert!(stdout.contains("成员已移除，清理将在后台完成"), "{stdout}");
+            assert!(
+                stdout
+                    .contains("Member removed; resource cleanup will complete in the background."),
+                "{stdout}"
+            );
         } else {
             assert!(!removed.status.success(), "{removed:?}");
             assert!(!stdout.contains("Removed Member"), "{stdout}");

@@ -157,7 +157,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
 
     let shown = run(&home, &credential, &["standing-work", "show", &work_text]);
     assert!(
-        shown.starts_with(&format!("Standing Work {work}: active\n")),
+        shown.starts_with(&format!("Automation {work}: active\n")),
         "{shown}"
     );
     assert!(
@@ -167,7 +167,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     assert!(shown.contains("  started  "), "{shown}");
     assert!(shown.contains("  checked  "), "{shown}");
     assert!(
-        shown.contains("  skipped  the Standing Work is paused"),
+        shown.contains("  skipped  the Automation is paused"),
         "{shown}"
     );
     assert!(shown.contains(&format!("  check {check}")), "{shown}");
@@ -180,19 +180,19 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     let paused = run(&home, &credential, &["standing-work", "pause", &work_text]);
     assert_eq!(
         paused,
-        format!("Paused Standing Work {work} (daily report).\n  next run none\n")
+        format!("Paused Automation {work} (daily report).\n  next run none\n")
     );
     let resumed = run(&home, &credential, &["standing-work", "resume", &work_text]);
     assert_eq!(
         resumed,
         format!(
-            "Resumed Standing Work {work} (daily report).\n  next run 2026-12-15 02:05:00 +00:00 (UTC)\n"
+            "Resumed Automation {work} (daily report).\n  next run 2026-12-15 02:05:00 +00:00 (UTC)\n"
         )
     );
 
     let ran = run(&home, &credential, &["standing-work", "run", &work_text]);
     assert!(
-        ran.starts_with(&format!("Ran Standing Work {work}.\n")),
+        ran.starts_with(&format!("Ran Automation {work}.\n")),
         "{ran}"
     );
     assert!(
@@ -205,7 +205,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     );
 
     let deleted = run(&home, &credential, &["standing-work", "delete", &work_text]);
-    assert_eq!(deleted.trim(), format!("Deleted Standing Work {work}."));
+    assert_eq!(deleted.trim(), format!("Deleted Automation {work}."));
 
     // The recorded commands carry the selected Bot and each named change.
     let commands = commands.lock().unwrap();

@@ -458,8 +458,9 @@ Signing in saves the Deployment credential on this machine, so a second terminal
 ## Export a Local Space
 
 To move a Local Space to another deployment, open Local Settings → **Devices &
-security** in the desktop app and choose **Export local data**, or stop the
-Space and run `neha space export --to <archive.tar.gz>`. The archive carries the
+security** in the desktop app and choose **Export local data**, run
+`neha space export --to <archive.tar.gz>` against a running Space, or stop the
+Space and run `neha space export --offline --to <archive.tar.gz>`. The archive carries the
 Space's record, Files, and installed Plugins without keys, Vault values,
 Sessions, or password hashes. An Operator imports it with
 `neha operator space import <archive.tar.gz> --owner <account>`. See

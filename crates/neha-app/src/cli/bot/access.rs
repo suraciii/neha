@@ -260,7 +260,7 @@ mod tests {
             parse(&["bot", "access", bot_text.as_str()]),
             Top::Bot {
                 command: BotCommand::Access { bot: shown }
-            } if shown == bot
+            } if shown == bot_text
         ));
         match parse(&["bot", "grant", bot_text.as_str(), "/data/shared"]) {
             Top::Bot {

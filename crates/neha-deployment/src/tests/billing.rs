@@ -1453,3 +1453,128 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+#[tokio::test]
+async fn admin_provider_update_and_test_routes_enforce_operator_and_update_state() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture
+        .account_cookie("provider-editor@example.com", 1)
+        .await;
+    let (base_url, listing_task) = listing_server(json!({
+        "data": [
+            { "id": "atlas", "name": "Atlas", "context_window": 128_000 }
+        ],
+    }))
+    .await;
+
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Original Provider",
+                "protocol": "chat_completions",
+                "base_url": base_url,
+                "api_key": "sk-initial-key",
+                "models": [
+                    {
+                        "name": "atlas",
+                        "tools": true,
+                        "pricing": { "input": 0, "output": 0 },
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added_json: Value = added.json().await.unwrap();
+    let provider_id = added_json["provider"]["id"].as_str().unwrap().to_owned();
+    let patch_path = format!("/api/host/admin/providers/{provider_id}");
+    let test_path = format!("/api/host/admin/providers/{provider_id}/test");
+
+    // 1. Non-Operator cannot edit or test a Deployment Provider.
+    assert_eq!(
+        fixture
+            .patch(
+                &patch_path,
+                DOMAIN,
+                Some(&member_cookie),
+                json!({ "enabled": false })
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .post(&test_path, DOMAIN, Some(&member_cookie), json!({}))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. Empty patch is rejected.
+    assert_eq!(
+        fixture
+            .patch(&patch_path, DOMAIN, Some(&root_cookie), json!({}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 3. Test succeeds against live listing server.
+    let tested = fixture
+        .post(&test_path, DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    assert_eq!(tested.status(), StatusCode::OK);
+    let tested_json: Value = tested.json().await.unwrap();
+    assert_eq!(tested_json["ok"], json!(true));
+    assert_eq!(tested_json["model_count"], json!(1));
+    assert!(tested_json.get("error").is_none() || tested_json["error"].is_null());
+
+    // 4. Patch updates name, enabled, and rotates key without leaking it.
+    let updated = fixture
+        .patch(
+            &patch_path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Renamed Provider",
+                "api_key": "sk-rotated-secret-key",
+                "enabled": false
+            }),
+        )
+        .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated_json: Value = updated.json().await.unwrap();
+    assert_eq!(updated_json["provider"]["name"], json!("Renamed Provider"));
+    assert_eq!(updated_json["provider"]["enabled"], json!(false));
+    assert_eq!(updated_json["provider"]["model_count"], json!(1));
+    assert_eq!(updated_json["provider"]["published_count"], json!(1));
+    assert!(!updated_json.to_string().contains("sk-rotated-secret-key"));
+
+    // 5. Pointing base_url to an unreachable port reports ok=false cleanly.
+    let updated_url = fixture
+        .patch(
+            &patch_path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "base_url": "http://127.0.0.1:1/v1", "enabled": true }),
+        )
+        .await;
+    assert_eq!(updated_url.status(), StatusCode::OK);
+    let failed_test = fixture
+        .post(&test_path, DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    assert_eq!(failed_test.status(), StatusCode::OK);
+    let failed_json: Value = failed_test.json().await.unwrap();
+    assert_eq!(failed_json["ok"], json!(false));
+    assert_eq!(failed_json["model_count"], json!(0));
+    assert!(failed_json["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert!(!failed_json.to_string().contains("sk-rotated-secret-key"));
+
+    listing_task.abort();
+}

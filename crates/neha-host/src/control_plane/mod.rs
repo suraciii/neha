@@ -54,7 +54,8 @@ pub use credits::{
 };
 #[allow(unused_imports)]
 pub use providers::{
-    AdminAddProviderRequest, AdminPreviewProviderRequest, AdminUpdateModelRequest,
+    AdminAddProviderRequest, AdminPreviewProviderRequest, AdminProviderTestResponse,
+    AdminUpdateModelRequest, AdminUpdateProviderRequest,
 };
 use seam::SpaceControl;
 #[allow(unused_imports)]

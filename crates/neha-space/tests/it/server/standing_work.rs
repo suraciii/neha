@@ -3934,3 +3934,150 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     );
     fixture.shutdown().await;
 }
+
+/// Creating Standing Work through `CommandCall::StandingWorkCreate` defaults to
+/// the caller's Chat with the Bot, returns the recorded creation result, and
+/// replays idempotently under the same command id.
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
+    let fixture = fixture(vec![]).await;
+    let mut socket = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+
+    let cmd_id = Id::new();
+    let call = CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+        bot: fixture.local.bot,
+        conversation: None,
+        name: "Daily brief".to_owned(),
+        trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            every_seconds: Some(3600),
+            ..neha::record::StandingSchedule::default()
+        }),
+        prompt: "Summarize overnight activity.".to_owned(),
+        time_zone: Some("UTC".to_owned()),
+    });
+    let first = command(&mut socket, cmd_id, call.clone()).await;
+    let work_id: Id = first["work"].as_str().unwrap().parse().unwrap();
+    assert!(first["next_due"].is_string(), "{first}");
+
+    // Replaying the same command id returns the identical result without creating a second item.
+    let second = command(&mut socket, cmd_id, call).await;
+    assert_eq!(first, second);
+
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkList {
+            bot: Some(fixture.local.bot),
+        },
+    )
+    .await;
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["work"], json!(work_id));
+    assert_eq!(rows[0]["name"], json!("Daily brief"));
+    assert_eq!(rows[0]["conversation"], json!(fixture.local.chat));
+
+    // A second Member who can use the shared Bot but has no Chat yet gets one
+    // auto-opened when `conversation` is omitted.
+    let member = join(&fixture.running, "", "Grace", "correct horse battery").await;
+    let member_id: Id = serde_json::from_value(member["account"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: fixture.local.bot,
+            access: neha::record::BotAccess::Named {
+                users: vec![member_id],
+            },
+        }),
+    )
+    .await;
+    let mut member_socket = open_socket_with(
+        &fixture.running,
+        member["token"].as_str().unwrap(),
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let member_created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+            bot: fixture.local.bot,
+            conversation: None,
+            name: "Member brief".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(3600),
+                ..neha::record::StandingSchedule::default()
+            }),
+            prompt: "Summarize member updates.".to_owned(),
+            time_zone: Some("UTC".to_owned()),
+        }),
+    )
+    .await;
+    let member_work: Id = member_created["work"].as_str().unwrap().parse().unwrap();
+    let member_listed = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::StandingWorkList {
+            bot: Some(fixture.local.bot),
+        },
+    )
+    .await;
+    let member_rows = member_listed.as_array().unwrap();
+    assert_eq!(member_rows.len(), 1, "{member_listed}");
+    assert_eq!(member_rows[0]["work"], json!(member_work));
+    let opened_chat: Id = member_rows[0]["conversation"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(
+        opened_chat, fixture.local.chat,
+        "member without an existing Chat gets a newly opened Chat"
+    );
+
+    // Passing a private Group the caller cannot read returns NotFound (never
+    // leaking existence via Forbidden).
+    let private_group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Secret".to_owned(),
+                users: vec![],
+                bots: vec![fixture.local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let (code, _) = try_command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+            bot: fixture.local.bot,
+            conversation: Some(private_group),
+            name: "Probe".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(3600),
+                ..neha::record::StandingSchedule::default()
+            }),
+            prompt: "Should not reveal private Group.".to_owned(),
+            time_zone: Some("UTC".to_owned()),
+        }),
+    )
+    .await
+    .expect_err("unreadable private Group must be refused");
+    assert_eq!(code, ErrorCode::NotFound);
+
+    member_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}

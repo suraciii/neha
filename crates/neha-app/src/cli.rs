@@ -40,6 +40,7 @@ mod pages;
 mod plugin;
 mod preferences;
 mod providers;
+mod resolve;
 mod run;
 mod search;
 mod skill;
@@ -100,9 +101,9 @@ enum Top {
         #[arg(long = "url", visible_alias = "server")]
         url: Option<String>,
         /// Use password sign-in (the default).
-        #[arg(long, conflicts_with = "device_code")]
+        #[arg(long, conflicts_with_all = ["device_code", "email_code"])]
         password: bool,
-        /// A current Authenticator code for this password sign-in.
+        /// A current Authenticator code for this sign-in.
         #[arg(long, conflicts_with = "device_code")]
         code: Option<String>,
         /// Sign in from a terminal without a password, by approving a code on
@@ -110,8 +111,29 @@ enum Top {
         ///
         /// Set NEHA_CREDENTIAL=<file> to isolate this terminal's saved sign-in;
         /// other terminals keep their own saved Spaces.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "email_code")]
         device_code: bool,
+        /// Sign in with a one-time code emailed to your Account address.
+        #[arg(long, conflicts_with_all = ["password", "device_code"])]
+        email_code: bool,
+    },
+    /// Create a new Account on a Deployment with open registration.
+    Signup {
+        /// The Deployment root origin (for example `https://app.example.com`).
+        #[arg(long = "url", visible_alias = "server")]
+        url: String,
+        /// Account email address (Hosted deployments).
+        #[arg(long)]
+        email: Option<String>,
+        /// Account username (Local deployments).
+        #[arg(long)]
+        username: Option<String>,
+        /// Display name shown in Spaces.
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional emailed verification code when required.
+        #[arg(long)]
+        code: Option<String>,
     },
     /// List, create, select, rename, leave, or delete deployment Spaces.
     Space {
@@ -206,7 +228,8 @@ enum Top {
         #[command(subcommand)]
         command: feature::FeatureCommand,
     },
-    /// List or change your notification mutes.
+    /// List, mute, or unmute Space, Bot, Group, or Board notifications.
+    #[command(visible_alias = "notifications")]
     Notification {
         #[command(subcommand)]
         command: notifications::NotificationCommand,
@@ -316,6 +339,16 @@ enum Top {
         #[arg(long)]
         json: bool,
     },
+    /// Show or acknowledge your attention and recent Board outcomes digest.
+    Digest {
+        #[command(subcommand)]
+        command: Option<attention::DigestCommand>,
+    },
+    /// Decline a waiting screen-takeover request.
+    Takeover {
+        #[command(subcommand)]
+        command: run::TakeoverCommand,
+    },
     /// List, show, answer, or skip Questions.
     Question {
         #[command(subcommand)]
@@ -415,8 +448,16 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
             url,
             password,
             device_code,
+            email_code,
             code,
-        } => account::login(name, url, password, device_code, code).await,
+        } => account::login(name, url, password, device_code, email_code, code).await,
+        Top::Signup {
+            url,
+            email,
+            username,
+            name,
+            code,
+        } => account::signup(url, email, username, name, code).await,
         Top::Space { command } => spaces::run(command).await,
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
@@ -462,6 +503,8 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Subagent { command } => subagents::subagents(command).await,
         Top::Approval { command } => approvals::approval(command).await,
         Top::Attention { json } => attention::attention(json).await,
+        Top::Digest { command } => attention::digest(command).await,
+        Top::Takeover { command } => run::takeover(command).await,
         Top::Question { command } => approvals::question(command).await,
         Top::Automation { command } => standing_work::standing_work(command).await,
         Top::Rule { command } => approvals::rule(command).await,

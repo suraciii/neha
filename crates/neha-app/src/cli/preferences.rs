@@ -17,7 +17,11 @@ use crate::client::{self, Credential};
 #[derive(Subcommand)]
 pub(super) enum PreferenceCommand {
     /// Print how your Messages behave while a Bot is working.
-    Show,
+    Show {
+        /// Print preferences as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Choose how your Messages behave while a Bot is working.
     Set {
         /// steer joins the working Run; queue starts a new Run behind it.
@@ -26,11 +30,14 @@ pub(super) enum PreferenceCommand {
     },
     /// Choose the Model the Space's Auto review calls; moved to
     /// `neha space review-model`, kept here so older scripts keep working.
-    #[command(group(
-        clap::ArgGroup::new("review_model_choice")
-            .args(["model", "clear"])
-            .required(true)
-    ))]
+    #[command(
+        hide = true,
+        group(
+            clap::ArgGroup::new("review_model_choice")
+                .args(["model", "clear"])
+                .required(true)
+        )
+    )]
     ReviewModel {
         /// The Space or deployment Model id; pass --clear to follow the
         /// automatic choice.
@@ -54,9 +61,13 @@ pub(super) enum PreferenceCommand {
 pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        PreferenceCommand::Show => {
+        PreferenceCommand::Show { json } => {
             let result: PreferenceListResult =
                 client::command_typed(&credential, CommandCall::PreferenceList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             println!("in-flight mode: {}", result.in_flight_mode.as_str());
             println!("approval mode: {}", result.approval_mode.as_str());
             {

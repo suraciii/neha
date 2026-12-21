@@ -4027,6 +4027,31 @@ default_cwd?: string,
 error?: string, };
 
 /**
+ * The Standing Work a creation added.
+ */
+export type StandingWorkCreateResult = {
+/**
+ * The User who created the Standing Work.
+ */
+user: string,
+/**
+ * The created Standing Work identifier.
+ */
+work: string,
+/**
+ * When the Standing Work is next due, or null when none is scheduled.
+ */
+next_due?: string | null,
+/**
+ * Present and true when the Space currently has all Automations paused.
+ */
+space_paused?: boolean,
+/**
+ * Optional Hosted Compute billing notice for a Watcher.
+ */
+notice?: string, };
+
+/**
  * The Standing Work a removal ended.
  */
 export type StandingWorkRemoveResult = {
@@ -4599,6 +4624,7 @@ export type CommandResultMap = {
   user_primary_bot_set: UserPrimaryBotSetResult;
   presence_report: PresenceReportResult;
   standing_work_list: Array<StandingWorkView>;
+  standing_work_create: StandingWorkCreateResult;
   standing_work_update: StandingWorkUpdateResult;
   standing_work_remove: StandingWorkRemoveResult;
   standing_work_run: StandingWorkRunResult;

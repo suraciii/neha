@@ -74,7 +74,11 @@ The Library has its own search box when it holds at least one item. It filters t
 
 ```bash
 neha page list --bot "$BOT_ID"
+neha page list --bot "$BOT_ID" --json
 neha page show "$PAGE_ID"
+neha page show "$PAGE_ID" --json
+neha page get "$PAGE_ID" --out report.html
+neha page get "$PAGE_ID" > report.html
 neha library pin --bot "$BOT_ID" --page "$PAGE_ID"
 neha library unpin --bot "$BOT_ID" --page "$PAGE_ID"
 neha library pin --board "$BOARD_ID" --file "$FILE_ID"
@@ -87,7 +91,7 @@ neha page rename "$PAGE_ID" "Q3 report"
 neha page delete "$PAGE_ID"
 ```
 
-A User's credential can read and manage a Page. Only a Bot's shell creates or updates its content. `neha library pin` and `neha library unpin` take `--bot` or `--board` for the Library and `--page` or `--file` for the item; add `--json` to print the answer. `neha page list --bot` and `neha board library list` print your pins of the listed items in their JSON output.
+A User's credential can read, download (`neha page get` / alias `download`), and manage a Page; only a Bot's shell creates or updates its content (`neha page save`). `neha page list` and `neha page show` print human-readable output by default and JSON with `--json` (including your pins in `neha page list --bot --json`). `neha page get` writes to `--out <PATH>` (`-` or omitted writes raw HTML to stdout for a User, or to the Workspace in a Bot's shell). `neha library pin` and `neha library unpin` take `--bot` or `--board` for the Library and `--page` or `--file` for the item; add `--json` to print the answer.
 
 ## Limits
 

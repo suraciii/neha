@@ -1325,6 +1325,40 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     assert_eq!(config.updated_at, 700);
     assert_sibling_config(&config);
 
+    // 4f. update_host_provider updates label, base_url, sealed key, enabled, and updated_at.
+    let mut edited_provider = provider2.clone();
+    edited_provider.name = "second-renamed".to_owned();
+    edited_provider.base_url = "https://renamed.example.com/v1".to_owned();
+    edited_provider.sealed_api_key = b"rotated-sealed-key".to_vec();
+    edited_provider.enabled = false;
+    edited_provider.updated_at = 850;
+    assert!(
+        fixture
+            .host
+            .update_host_provider(&edited_provider)
+            .await
+            .unwrap()
+    );
+    let loaded_provider = fixture
+        .host
+        .host_provider(provider2.id)
+        .await
+        .unwrap()
+        .expect("updated provider exists");
+    assert_eq!(loaded_provider.name, "second-renamed");
+    assert_eq!(loaded_provider.base_url, "https://renamed.example.com/v1");
+    assert_eq!(loaded_provider.sealed_api_key, b"rotated-sealed-key");
+    assert!(!loaded_provider.enabled);
+    assert_eq!(loaded_provider.updated_at, 850);
+    let missing_provider = make_provider("ghost-provider", 860);
+    assert!(
+        !fixture
+            .host
+            .update_host_provider(&missing_provider)
+            .await
+            .unwrap()
+    );
+
     // 5. Duplicate (provider_id, name) model rolls back provider, models, and default adoption.
     let provider3 = make_provider("broken", 900);
     let dup_first = make_model(provider3.id, "dup-model", 900);

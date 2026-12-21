@@ -114,7 +114,7 @@ async fn space_invite_prints_its_link_once_and_lands_on_a_managed_board() {
     );
     assert!(!stderr.contains("space-invite#"), "{stderr}");
 
-    // Both landings, and a cap outside 1 to 10, never reach the Space.
+    // Both landings never reach the Space.
     let mut argv = vec!["space", "invite", "--board", &board, "--group", &board];
     let both = cli(&home, &credential, &argv);
     assert!(!both.status.success());
@@ -122,12 +122,19 @@ async fn space_invite_prints_its_link_once_and_lands_on_a_managed_board() {
         String::from_utf8_lossy(&both.stderr).contains("cannot be used with"),
         "{both:?}"
     );
+    // `--max-uses 0` creates an unlimited link, matching `invitation create`,
+    // while values above 10000 are refused by the Space.
+    let unlimited = run(&home, &credential, &["space", "invite", "--max-uses", "0"]);
+    assert!(
+        unlimited.contains("admits multiple Accounts as a Member until revoked or expired"),
+        "{unlimited}"
+    );
     argv.truncate(2);
-    argv.extend(["--max-uses", "11"]);
+    argv.extend(["--max-uses", "10001"]);
     let capped = cli(&home, &credential, &argv);
     assert!(!capped.status.success());
     assert!(
-        String::from_utf8_lossy(&capped.stderr).contains("1..=10"),
+        String::from_utf8_lossy(&capped.stderr).contains("10000"),
         "{capped:?}"
     );
 }

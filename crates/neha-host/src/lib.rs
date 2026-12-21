@@ -31,7 +31,8 @@ pub use control_plane::credits::{
 };
 pub use control_plane::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
-    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
+    AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
 };
 pub use control_plane::recovery::{
     RecoveredAccount, RecoveryError, recover_authenticator, recover_password,
@@ -41,12 +42,12 @@ pub use control_plane::recovery::{recover_authenticator_postgres, recover_passwo
 pub use control_plane::routes::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
-    AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
-    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
-    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, EmailChangeResponse, HostMe,
-    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete, SpaceView,
-    SpacesResponse, UrlResponse,
+    AdminProviderCreatedResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
+    AdminSpaceView, AdminSpacesResponse, AuthenticatorSetup, BillingConfigResponse,
+    BrowserConnectPolled, BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse,
+    ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, EmailChangeResponse, HostMe, InvitationsResponse, MailTestResponse,
+    SessionView, SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use control_plane::security::HostLogin;
 pub use neha_host_api::store::{default_compute_pool, valid_compute_pool};

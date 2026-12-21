@@ -18,6 +18,7 @@ use neha_space::commands::responses::{
     VaultUse,
 };
 
+use super::resolve::confirm_destructive;
 use super::{credential_card, prompt_vault_value, submitted_line, visible_text};
 use crate::client::{self, Credential};
 
@@ -27,9 +28,17 @@ pub(super) enum VaultCommand {
     ///
     /// Each row names the entry, its label, template, name, hint, Bots, public
     /// values, delivery variables, and last use.
-    List,
+    List {
+        /// Print the Vault entries as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the credential requests waiting for you.
-    Requests,
+    Requests {
+        /// Print the waiting credential requests as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Save a credential entry.
     ///
     /// The secret fields come from `--secret-file` or, for a single-value
@@ -53,6 +62,9 @@ pub(super) enum VaultCommand {
     Remove {
         /// The entry identifier.
         entry: Id,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Submit a value for a waiting credential request.
     ///
@@ -216,16 +228,24 @@ fn accept_vault_kind(kind: VaultKind) -> Result<()> {
 pub(super) async fn run(command: VaultCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        VaultCommand::List => {
+        VaultCommand::List { json } => {
             let list: VaultList =
                 client::command_typed(&credential, CommandCall::VaultList { chat: None }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list.entries)?);
+                return Ok(());
+            }
             for row in vault_entry_rows(&list) {
                 println!("{row}");
             }
         }
-        VaultCommand::Requests => {
+        VaultCommand::Requests { json } => {
             let list: VaultList =
                 client::command_typed(&credential, CommandCall::VaultList { chat: None }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list.requests)?);
+                return Ok(());
+            }
             for row in vault_request_rows(&list) {
                 println!("{row}");
             }
@@ -247,7 +267,8 @@ pub(super) async fn run(command: VaultCommand) -> Result<()> {
             let result: VaultEntryResult = client::command_typed(&credential, call).await?;
             println!("Replaced the value of Vault entry {}.", result.entry);
         }
-        VaultCommand::Remove { entry } => {
+        VaultCommand::Remove { entry, yes } => {
+            confirm_destructive(yes, &format!("Remove Vault entry {entry}?"))?;
             let result: VaultEntryResult =
                 client::command_typed(&credential, CommandCall::VaultRemove { entry }).await?;
             println!("Removed Vault entry {}.", result.entry);
@@ -1354,13 +1375,13 @@ mod tests {
         assert!(matches!(
             parse(&["vault", "list"]),
             Top::Vault {
-                command: VaultCommand::List
+                command: VaultCommand::List { json: false }
             }
         ));
         assert!(matches!(
             parse(&["vault", "requests"]),
             Top::Vault {
-                command: VaultCommand::Requests
+                command: VaultCommand::Requests { json: false }
             }
         ));
 
@@ -1574,7 +1595,11 @@ mod tests {
         }
         match parse(&["vault", "remove", &entry.to_string()]) {
             Top::Vault {
-                command: VaultCommand::Remove { entry: removed },
+                command:
+                    VaultCommand::Remove {
+                        entry: removed,
+                        yes: false,
+                    },
             } => assert_eq!(removed, entry),
             _ => panic!("vault remove did not parse"),
         }

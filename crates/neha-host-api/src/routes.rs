@@ -442,6 +442,13 @@ pub struct AdminProviderCreatedResponse {
     pub models: Vec<AdminModelView>,
 }
 
+/// The answer that updates one Deployment hosted Provider.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProviderUpdatedResponse {
+    pub provider: AdminProviderView,
+}
+
 /// The Models one endpoint listed in a read-only preview.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
