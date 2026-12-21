@@ -1752,9 +1752,9 @@ fn clean_polish_name(name: &str) -> String {
 mod tests {
     use super::{
         MAX_POLISH_NAME_CHARS, MAX_POLISH_NAMES, MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD,
-        acceptable_polish, acceptable_script, acceptable_voice, clean_polish_name, flag_enabled,
-        is_table_separator, needs_summary, normalize_content_type, preference_rank,
-        speech_markdown, strip_inline,
+        acceptable_polish, acceptable_script, acceptable_voice, clean_polish_name,
+        default_voice_for, flag_enabled, is_table_separator, needs_summary, normalize_content_type,
+        preference_rank, speech_markdown, strip_inline,
     };
     use axum::http::HeaderMap;
     use axum::http::header::CONTENT_TYPE;
