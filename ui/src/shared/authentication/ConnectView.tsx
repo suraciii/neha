@@ -25,14 +25,7 @@ export interface ConnectViewProps {
 }
 
 type ConnectState =
-  | "idle"
-  | "starting"
-  | "waiting"
-  | "approved"
-  | "denied"
-  | "expired"
-  | "failed"
-  | "offline";
+  "idle" | "starting" | "waiting" | "approved" | "denied" | "expired" | "failed" | "offline";
 
 // The server names the poll cadence; a server that names none falls back to two
 // seconds, which is the cadence the phone polls at.

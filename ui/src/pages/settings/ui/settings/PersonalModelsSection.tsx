@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogVendor,
@@ -157,9 +157,10 @@ export default function PersonalModelsSection(props: {
       props.onHead?.(value);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
   createEffect(
     () => configuring(),
     (model) => {

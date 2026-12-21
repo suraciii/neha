@@ -14,12 +14,7 @@ import { createSignal } from "solid-js";
 
 /** The shortcuts the client ships. */
 export type ShortcutId =
-  | "search"
-  | "new-bot"
-  | "roster-row"
-  | "previous-chat"
-  | "next-chat"
-  | "escape";
+  "search" | "new-bot" | "roster-row" | "previous-chat" | "next-chat" | "escape";
 
 /** What one press means: the shortcut it names, and the row a numbered shortcut names. */
 export interface ShortcutMatch {

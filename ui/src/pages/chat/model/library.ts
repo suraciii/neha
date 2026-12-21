@@ -15,8 +15,7 @@ export type LibraryFilter = "all" | "pages" | "files" | "shared";
 export type LibraryGroupId = "pinned" | "today" | "week" | "older";
 
 export type LibraryItem =
-  | { kind: "page"; id: string; page: PageSummary }
-  | { kind: "file"; id: string; file: FileSummary };
+  { kind: "page"; id: string; page: PageSummary } | { kind: "file"; id: string; file: FileSummary };
 
 export interface LibraryGroup {
   id: LibraryGroupId;

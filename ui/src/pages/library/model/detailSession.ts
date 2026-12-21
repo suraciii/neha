@@ -63,6 +63,11 @@ export function createDetailSession(deps: DetailSessionDeps) {
     reset();
   }
 
+  function dispose(): void {
+    generation += 1;
+    autoAttempted = false;
+  }
+
   async function attemptAutoEnable(bot: Bot, page: PackageView, token: number): Promise<void> {
     const { servers, skills } = packageComponents(page);
     const saved = await deps.setBot(bot.id, servers, skills, true);
@@ -135,6 +140,6 @@ export function createDetailSession(deps: DetailSessionDeps) {
   return {
     automaticBot,
     automaticBotName,
-    actions: { startInstalled, openDetail, finish, undoAutomatic, setBot, enableAll },
+    actions: { startInstalled, openDetail, finish, dispose, undoAutomatic, setBot, enableAll },
   };
 }

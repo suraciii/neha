@@ -72,14 +72,7 @@ const FULL_ACCESS_CONSENT = 1;
 
 // The shell views the chat's route callbacks name.
 export type ChatView =
-  | "chats"
-  | "bot-overview"
-  | "bots"
-  | "plugins"
-  | "boards"
-  | "board"
-  | "all-tasks"
-  | "automations";
+  "chats" | "bot-overview" | "bots" | "plugins" | "boards" | "board" | "all-tasks" | "automations";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.

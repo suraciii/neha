@@ -7,6 +7,7 @@ import {
   onCleanup,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import type {
   Account,
@@ -52,14 +53,7 @@ import "./Roster.css";
 
 // The views beside the roster. Settings opens over the current view.
 export type ShellView =
-  | "chats"
-  | "bot-overview"
-  | "bots"
-  | "plugins"
-  | "boards"
-  | "board"
-  | "all-tasks"
-  | "automations";
+  "chats" | "bot-overview" | "bots" | "plugins" | "boards" | "board" | "all-tasks" | "automations";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
@@ -954,8 +948,8 @@ export default function Roster(props: RosterProps) {
                   const previewPrimary = () => {
                     if (primaryRow && isPrimary() && !active()) openPeek(primaryRow);
                   };
-                  onCleanup(() => {
-                    if (primaryRow && peek() === primaryRow) closePeek();
+                  onSettled(() => () => {
+                    if (primaryRow && untrack(peek) === primaryRow) closePeek();
                   });
                   return (
                     <div

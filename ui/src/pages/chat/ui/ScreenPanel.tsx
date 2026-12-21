@@ -1047,7 +1047,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   // The panel's connection ends with the panel, whatever closed it.
-  onCleanup(closeScreen);
+  onSettled(() => closeScreen);
   onCleanup(() => {
     vault.dispose();
   });

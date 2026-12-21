@@ -2,7 +2,7 @@
   // The desktop shell's lint and format policy. `just desktop-check` runs
   // `biome check` through the package's `check` script, and `just fix` writes
   // its fixes beside the browser client's.
-  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "files": {
     // `src/preload.js` is generated from `src/preload.template.js` and
     // `src/ipc-channels.js`; `generate-preload --check` compares it byte for

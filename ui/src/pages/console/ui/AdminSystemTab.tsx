@@ -91,6 +91,7 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
       class="host__admin-stack"
       role="tabpanel"
       aria-labelledby="host-admin-tab-system"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
       tabindex={0}
     >
       <Show when={props.singleSpace && props.system?.workers_enabled}>

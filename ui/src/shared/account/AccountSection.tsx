@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   type Account,
   type AuthenticatorSetup,
@@ -205,7 +205,10 @@ export default function AccountSection(props: {
       head({ title, backLabel, onBack: closePhone, subpageDepth: 1 });
     },
   );
-  onCleanup(() => props.onHead?.(null));
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
   createEffect(
     () => phonePaneOpen(),
     (open) => {

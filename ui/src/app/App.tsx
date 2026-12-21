@@ -1123,14 +1123,15 @@ export default function App() {
     return bridge.onOpenPhoneConnect(() => setPhoneConnectRequested(true));
   });
 
+  onSettled(() => () => {
+    clearPendingPluginFocus();
+    clearComputerAddRequest();
+  });
+
   onCleanup(() => {
     invalidateComputers();
     pushSync.reset();
     navigation.dispose();
-    clearGroupMembersRequest();
-    clearBoardFocus();
-    clearPendingPluginFocus();
-    clearComputerAddRequest();
     chatRuntime.dispose();
     void commands.close();
     window.removeEventListener("popstate", readDeviceRouteIntoState);

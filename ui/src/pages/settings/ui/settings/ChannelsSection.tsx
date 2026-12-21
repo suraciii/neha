@@ -246,9 +246,10 @@ export default function ChannelsSection(props: {
       onHead?.(head ? { ...head, onBack: closeScan } : null);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
   createEffect(
     () => (props.shown ? scan() : null),
     (current) => {

@@ -1,7 +1,7 @@
 {
   // The client's lint and format policy. `just ci` runs `biome check` through
   // the package's `check` script, next to the type check and the tests.
-  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "files": {
     // Generated wire types are written by `just wire-types`; formatting them
     // would break the drift check that compares them byte for byte.

@@ -11,13 +11,7 @@ import "./Button.css";
 // the 4px height grid. A loading button swaps its leading mark for a spinner
 // and refuses the press while keeping its accessible name and size.
 export type ButtonVariant =
-  | "primary"
-  | "quiet"
-  | "soft"
-  | "danger"
-  | "ghost"
-  | "ghost-danger"
-  | "link";
+  "primary" | "quiet" | "soft" | "danger" | "ghost" | "ghost-danger" | "link";
 export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps {

@@ -47,6 +47,7 @@ export default function CodeBlock(props: CodeBlockProps) {
         />
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: a code block stays a <pre>; role="group" only names the scrollable block for its label. */}
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code block takes focus for keyboard scrolling and clipboard copy fallback. */}
       <pre ref={codeEl} class="code-block__pre" role="group" tabindex="0" aria-label={props.label}>
         <code class="code-block__code">{props.code}</code>
       </pre>

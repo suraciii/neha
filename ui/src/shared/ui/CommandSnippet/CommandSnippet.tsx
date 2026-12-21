@@ -46,6 +46,7 @@ export default function CommandSnippet(props: CommandSnippetProps) {
         <pre
           ref={code}
           class="command-snippet__code mono"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-selectable command snippet also receives focus on clipboard copy fallback.
           tabindex="0"
           onClick={selectCommand}
           onKeyDown={(event) => {

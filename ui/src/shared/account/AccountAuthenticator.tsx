@@ -278,6 +278,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                     secretCode = element;
                   }}
                   class="invite__link mono"
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable setup secret lets keyboard users select it and serves as the clipboard copy fallback.
                   tabindex="0"
                 >
                   {setup().secret}

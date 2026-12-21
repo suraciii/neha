@@ -8,7 +8,6 @@ import {
   createSignal,
   createTrackedEffect,
   createUniqueId,
-  onCleanup,
   Show,
 } from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
@@ -107,7 +106,10 @@ export default function ChatModelValue(props: {
       if (isOwner) setReadOnlyOpen(false);
     },
   );
-  onCleanup(() => props.onError?.(null));
+  createEffect(
+    () => props.onError,
+    (onError) => (onError ? () => onError(null) : undefined),
+  );
 
   createTrackedEffect(() => {
     const held = pending();

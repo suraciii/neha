@@ -41,8 +41,11 @@ export default function AccountPasskeys(props: {
   let loadRequest = 0;
   onCleanup(() => {
     loadRequest += 1;
-    setArmedPasskeyRemove(null);
   });
+  createEffect(
+    () => props.state,
+    (state) => () => state.setArmedPasskeyRemove(null),
+  );
 
   const supported = () => passkeySupported();
 
