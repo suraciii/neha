@@ -41,8 +41,20 @@ export interface ComposerDeps {
   noteRun(run: string, chat: string, bot?: string | null): void;
   setThread(run: string, thread: string): void;
   isFollowing(run: string): boolean;
-  advanceRun(run: string, step: "queued", position?: number): void;
-  followRun(run: string, step: "queued" | "running" | "waiting", position?: number): void;
+  advanceRun(
+    run: string,
+    step: "queued",
+    position?: number,
+    at?: string | null,
+    busyElsewhere?: boolean,
+  ): void;
+  followRun(
+    run: string,
+    step: "queued" | "running" | "waiting",
+    position?: number,
+    at?: string | null,
+    busyElsewhere?: boolean,
+  ): void;
   isSettled(run: string): boolean;
   followed(): { run: string; step: string } | null;
   queueRefresh(): void;
@@ -151,12 +163,13 @@ export function createComposer(deps: ComposerDeps): Composer {
         // no Run, so the follow state the Run already has stays as it is.
         if (target.kind !== "queued") continue;
         const position = target.position;
+        const busyElsewhere = target.busy_elsewhere === true;
         seedRun(deps.setChatState, chat.id, target.run, "queued");
         if (deps.isFollowing(target.run)) {
-          deps.advanceRun(target.run, "queued", position);
+          deps.advanceRun(target.run, "queued", position, undefined, busyElsewhere);
         } else if (!deps.followed() || (!isGroup(chat) && result.targets.length === 1)) {
           const projected = deps.chat.runs[chat.id]?.active[target.run];
-          deps.followRun(target.run, projected ?? "queued", position);
+          deps.followRun(target.run, projected ?? "queued", position, undefined, busyElsewhere);
         }
       }
       deps.queueRefresh();

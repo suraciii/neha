@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 58 baseline, which writes Host schema 17 (matching this build).
+// 61 baseline, which writes Host schema 17 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -113,20 +113,16 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 61 baseline and rewinds
-        // only the additive schema 61 channel/locale auxiliary tables so it
-        // matches the real N-1 schema 60 database (which keeps `library_pins`,
-        // `approval_exceptions`, and `labs_overrides`, but has no v61 tables)
-        // that the pinned N-1 schema 60 binary serves directly.
-        for table in [
-            "channel_delivered_cards",
-            "channel_missed_notices",
-            "user_locales",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
-                .execute(&admin)
-                .await?;
-        }
+        // The fixture starts from the current schema 62 baseline and rewinds
+        // only the additive schema 62 `runs_active_bot_chat` index so it
+        // matches the real N-1 schema 61 database (which keeps
+        // `runs.finished_at`, `page_public_links`, `library_pins`,
+        // `approval_exceptions`, `labs_overrides`, and the v61 channel/locale
+        // auxiliary tables) that the pinned N-1 schema 61 binary serves
+        // directly.
+        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+            .execute(&admin)
+            .await?;
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
         for table in RETIRED_V39_TABLES {
             setup_sql.push_str(&format!(
@@ -149,7 +145,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned N-1 Space 59 baseline.
+        // The old binary is the pinned N-1 Space 61 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -352,10 +348,9 @@ impl Rollout {
 
     async fn v54_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(
-            neha_record_sql::postgres::space_tables_present(&mut conn).await?
-                && neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?,
-        )
+        neha_record_sql::postgres::space_tables_present(&mut conn)
+            .await
+            .map_err(Into::into)
     }
 
     async fn v56_objects_present(&self) -> Result<bool> {
@@ -371,8 +366,7 @@ impl Rollout {
         Ok(
             neha_record_sql::postgres::space_tables_present(&mut conn).await?
                 && neha_record_sql::postgres::v56_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::v57_schema_present(&mut conn).await?
-                && neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?,
+                && neha_record_sql::postgres::v57_schema_present(&mut conn).await?,
         )
     }
 
@@ -408,6 +402,12 @@ impl Rollout {
         )
     }
 
+    async fn v62_objects_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        neha_record_sql::postgres::clean_space_indexes_valid(&mut conn)
+            .await
+            .map_err(Into::into)
+    }
     async fn cleanup(self) -> Result<()> {
         self.runtime.close().await;
         self.admin.close().await;
@@ -449,15 +449,19 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v59_objects_present().await?,
-        "the N-1 schema 60 fixture keeps the schema 59 approval_exceptions table"
+        "the N-1 schema 61 fixture keeps the schema 59 approval_exceptions table"
     );
     assert!(
         rollout.v60_objects_present().await?,
-        "the N-1 schema 60 fixture keeps the schema 60 labs_overrides table"
+        "the N-1 schema 61 fixture keeps the schema 60 labs_overrides table"
     );
     assert!(
-        !rollout.v61_objects_present().await?,
-        "the unexpanded N-1 schema 60 fixture must not have the schema 61 auxiliary tables"
+        rollout.v61_objects_present().await?,
+        "the N-1 schema 61 fixture keeps the schema 61 auxiliary tables"
+    );
+    assert!(
+        !rollout.v62_objects_present().await?,
+        "the unexpanded N-1 schema 61 fixture must not have the schema 62 runs_active_bot_chat index"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -511,7 +515,11 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v61_objects_present().await?,
-        "expand must install the schema 61 channel and user_locales tables"
+        "expand must keep the schema 61 channel and user_locales tables"
+    );
+    assert!(
+        rollout.v62_objects_present().await?,
+        "expand must install the schema 62 runs_active_bot_chat index and valid clean indexes"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -641,7 +649,11 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     );
     assert!(
         rollout.v61_objects_present().await?,
-        "expand must install the schema 61 channel auxiliary and locale tables on the oldest supported baseline"
+        "the oldest supported baseline must keep the schema 61 channel auxiliary and locale tables for the real N-1 binary"
+    );
+    assert!(
+        rollout.v62_objects_present().await?,
+        "expand must install the schema 62 runs_active_bot_chat index on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -850,7 +862,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded N-1 fixture lacks the schema 61 channel auxiliary and locale tables.
+    // The unexpanded N-1 fixture lacks the schema 62 runs_active_bot_chat index.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

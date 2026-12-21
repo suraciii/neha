@@ -1036,7 +1036,7 @@ async fn plan_send(
     let may_steer = effective_mode == InFlightMode::Steer && cwd.is_none();
     for bot in &routing_bots {
         let steered = if may_steer {
-            context.runs.active_run(*bot).filter(|run| {
+            context.runs.active_run(*bot, arguments.chat).filter(|run| {
                 context.state.read().is_ok_and(|state| {
                     state.runs.get(run).is_some_and(|run| {
                         run.chat == arguments.chat
@@ -1060,12 +1060,12 @@ async fn plan_send(
         }
         queue_bots.push(*bot);
         // Only a Bot that actually records a Run needs a queue position. The
-        // send holds its admit lock, so the projection's active-Run count is
-        // the place the new Run takes and cannot move before the write.
+        // send holds its admit lock, so this Conversation lane's active-Run
+        // count is the place the new Run takes and cannot move before the write.
         let active = context
             .store
             .reader()
-            .active_run_count(*bot)
+            .active_lane_run_count(*bot, arguments.chat)
             .await
             .map_err(store_error)?;
         let position = u32::try_from(active)
@@ -1200,11 +1200,16 @@ async fn plan_send(
                 run: *run,
             });
         } else if let Some((run, position)) = queued.get(bot) {
+            let busy_elsewhere = (*position == 1
+                && context.runs.executing_main_count(*bot, Some(*run))
+                    >= context.config.limits.max_concurrent_runs_per_bot as usize)
+                .then_some(true);
             targets.push(DispatchTarget::Queued {
                 bot: *bot,
                 run: *run,
                 position: *position,
                 cwd: cwd.map(ToOwned::to_owned),
+                busy_elsewhere,
             });
         }
     }
@@ -1462,7 +1467,7 @@ pub(crate) async fn bot_handoff_message(
     };
     let position = store
         .reader()
-        .active_run_count(to)
+        .active_lane_run_count(to, chat)
         .await
         .map_err(store_error)?
         .checked_add(1)

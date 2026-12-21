@@ -80,7 +80,7 @@ pub use journal::{finish_run, finish_run_with_code};
 pub use lifecycle::fail_queued_run;
 #[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::resumed_access;
-pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
+pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, StartRunOutcome};
 pub use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active, start_run,

@@ -115,9 +115,9 @@ The Bot owner can set its Group response mode to `mentions` or `all`. In `all`, 
 
 ## Several Bots work in parallel
 
-A Bot works on one request at a time. Different Bots work in parallel, and their answers appear in the order they arrive. Every Bot answers `@all`.
+A Bot runs at most one active Run in each Chat, Group, or Board, while its Runs in different conversations run in parallel up to the Bot's concurrency limit. Different Bots also work in parallel in the same Group, and their answers appear in the order they arrive. Every Bot answers `@all`.
 
-A Message from any User queues behind the Bot's active Runs without stopping them. Only the Acting User can stop a Run; Group membership gives no other User that authority.
+A Message from any User queues behind the Bot's active Run in that Group without stopping it. Only the Acting User can stop a Run; Group membership gives no other User that authority.
 
 ## Approvals in a Group
 

@@ -191,6 +191,7 @@ impl TestSpace {
             secrets.clone(),
             neha_ssh::SshEgress::of(&config.policy.security),
         );
+        let screens = Arc::new(crate::screens::Screens::with_state(state.clone()));
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
@@ -218,7 +219,7 @@ impl TestSpace {
                 ComputerLinks::new()
             }),
             ssh,
-            screens: Arc::new(crate::screens::Screens::default()),
+            screens,
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),

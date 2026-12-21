@@ -426,6 +426,7 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.app_control_denial(&action, target) {
             return neha_computer::ActionResult::failed(reason);
         }
+        let screen_action = matches!(&action, neha_computer::Action::Screen { .. });
         let screen_generation = self.screen_input_generation(&action);
         let screen_input = matches!(
             &action,
@@ -437,6 +438,15 @@ impl RedactingRuntime<'_> {
         {
             self.require_observation();
             return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
+        // Fail fast before Vault resolution or Worker wake when another active
+        // Run already holds this screen's Run-level lease.
+        if screen_action
+            && let Err(refusal) =
+                self.screens
+                    .check_run_lease(target, self.bot, self.run, self.acting)
+        {
+            return neha_computer::ActionResult::failed(refusal.to_string());
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
@@ -522,7 +532,6 @@ impl RedactingRuntime<'_> {
         // action already inside the gate finishes before the resize starts.
         // The gate is taken before the screen control guard and the Bot gate
         // (Vault audit), both of which rank above it.
-        let screen_action = matches!(&action, neha_computer::Action::Screen { .. });
         let _screen_geometry = if screen_action {
             Some(self.locks.screen_geometry(target).await)
         } else {
@@ -538,6 +547,20 @@ impl RedactingRuntime<'_> {
         {
             self.require_observation();
             return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
+        // Acquire the Run-level screen lease atomically after User takeover
+        // and geometry checks pass and before any Vault audit or screen frame
+        // leaves. Re-acquiring for the same Run is idempotent.
+        if screen_action
+            && let Err(refusal) = self.screens.acquire_run_lease(
+                target,
+                self.bot,
+                self.run,
+                self.run_chat(),
+                self.acting,
+            )
+        {
+            return neha_computer::ActionResult::failed(refusal.to_string());
         }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
@@ -913,6 +936,18 @@ impl RedactingRuntime<'_> {
             runtime = runtime.with_working_dir_fallback(true);
         }
         runtime.write_bytes(path, bytes).await
+    }
+
+    /// Returns the Conversation identifier for this Run.
+    fn run_chat(&self) -> Id {
+        if let Some(log) = &self.log {
+            return log.chat;
+        }
+        self.state
+            .read()
+            .ok()
+            .and_then(|state| state.runs.get(&self.run).map(|run| run.chat))
+            .unwrap_or(self.run)
     }
 
     /// Whether the Space dials one Computer itself instead of through a channel.

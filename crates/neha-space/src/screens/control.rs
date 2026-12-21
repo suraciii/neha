@@ -1032,6 +1032,7 @@ impl Screens {
         for key in waiting {
             inner.controls.remove(&key);
         }
+        inner.run_leases.retain(|_, holder| holder.bot != bot);
         ended
     }
 

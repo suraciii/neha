@@ -1643,13 +1643,19 @@ bot: string,
  */
 run: string,
 /**
- * The Run's place in the Bot's queue.
+ * The Run's place in this Conversation's queue for the Bot.
  */
 position: number,
 /**
  * The normalized working directory, when the Run named one.
  */
-cwd?: string | null, } | { "kind": "steered",
+cwd?: string | null,
+/**
+ * Whether this Run is queued at place 1 of its Conversation because
+ * the Bot already executes `max_concurrent_runs_per_bot` Runs in
+ * other Conversations.
+ */
+busy_elsewhere?: boolean, } | { "kind": "steered",
 /**
  * The Bot that works the Run.
  */

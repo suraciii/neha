@@ -25,6 +25,7 @@ export function runsState() {
         status: RunView["status"];
         quiet?: boolean;
         position?: number;
+        busy_elsewhere?: boolean;
         approval?: string;
         steps?: { index: number; tool_calls: number; usage?: Usage | null }[];
         actions?: {

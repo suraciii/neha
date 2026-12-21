@@ -2789,6 +2789,6 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 61);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 62);
     }
 }

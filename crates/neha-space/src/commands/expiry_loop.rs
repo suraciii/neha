@@ -394,9 +394,12 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
         .map_err(|error| error.to_string());
         match result {
             Ok(_) => {
-                server
-                    .runs
-                    .clear_active_run(current.bot, current.id, current.subagent);
+                server.runs.clear_active_run(
+                    current.bot,
+                    current.chat,
+                    current.id,
+                    current.subagent,
+                );
                 server.runs.enqueue_deps(deps, current.bot);
                 drop(gate);
                 if current.subagent.is_none() {
@@ -406,6 +409,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                         server.locks.groups(),
                         &server.runs,
                         current.bot,
+                        server.standing.limits.max_concurrent_runs_per_bot,
                     )
                     .await
                     {

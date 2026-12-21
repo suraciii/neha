@@ -711,6 +711,7 @@ pub const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_group_r
 
 /// Supports the queue's active-Run count without terminal history.
 pub const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot ON runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
+pub const V62_ACTIVE_BOT_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot_chat ON runs(bot_id, chat_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
 
 /// Supports one Bot's finished, unread Subagent deliveries.
 pub const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_pending_delivery ON runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
@@ -1323,6 +1324,13 @@ pub const VERSION_SIXTY_ONE_STATEMENTS: &[&str] = &[
         user_id TEXT NOT NULL, locale TEXT NOT NULL, updated_at BIGINT NOT NULL, \
         PRIMARY KEY (user_id))",
 ];
+
+/// Version 62 adds the partial index `runs_active_bot_chat` for per-`(bot, chat)`
+/// Main-lane scheduling, queue-place, and active-lane-count queries.
+///
+/// Applied idempotently inside `ensure_v37_columns` once the `runs` table and
+/// its columns exist, so partial synthetic restore fixtures are safe.
+pub const VERSION_SIXTY_TWO_STATEMENTS: &[&str] = &[];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1392,6 +1400,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     VERSION_FIFTY_NINE_STATEMENTS,
     VERSION_SIXTY_STATEMENTS,
     VERSION_SIXTY_ONE_STATEMENTS,
+    VERSION_SIXTY_TWO_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1711,6 +1720,12 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
+        if columns.iter().any(|known| known == "chat_id") {
+            sqlx::query(V62_ACTIVE_BOT_CHAT_INDEX)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
             .execute(&mut *connection)
             .await

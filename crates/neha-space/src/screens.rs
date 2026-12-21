@@ -15,6 +15,7 @@
 //! fails says why to a viewer that is still waiting.
 
 pub(crate) mod control;
+pub(crate) mod lease;
 
 pub use control::{
     CONTROL_GRACE, ControlChange, ControlClaim, ControlGrace, ControlRefusal, EndedBotScreens,
@@ -23,6 +24,8 @@ pub use control::{
 pub(crate) use control::{ControlResume, control_resume_drafts, resume_if_free, run_resumed_draft};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use control::{pause_move_for_test, pause_resume_free_for_test};
+pub(crate) use lease::RunScreenLeaseGuard;
+pub use lease::{ScreenLeaseBusy, ScreenLeaseError, ScreenLeaseHolder, ScreenLeaseKey};
 
 use control::Control;
 
@@ -420,6 +423,8 @@ struct Inner {
     sessions: HashMap<String, Session>,
     /// The screens a User holds, by Computer and Bot.
     controls: HashMap<(Id, Id), Control>,
+    /// Active Run-level screen leases, keyed per Hosted Bot or shared Local Computer.
+    run_leases: HashMap<ScreenLeaseKey, ScreenLeaseHolder>,
     /// One ordering guard per active screen.
     ///
     /// Every control change and the Computer notice it sends happen under the
@@ -711,6 +716,7 @@ impl Screens {
             }
         }
         inner.controls.retain(|(held, _), _| *held != computer);
+        inner.run_leases.retain(|key, _| key.computer() != computer);
     }
 
     /// Pauses one Account's recorded screen-control release for tests.
