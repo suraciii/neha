@@ -821,6 +821,7 @@ export default function BoardView(props: BoardViewProps) {
                 ) : undefined
               }
               measure="wide"
+              backClass="board-head__back"
               backLabel={t("boards.back")}
               onBack={props.onBack}
               actions={
@@ -835,6 +836,9 @@ export default function BoardView(props: BoardViewProps) {
                         label={t("boards.more", { name: current().name })}
                         items={overflowItems()}
                         disabled={actionBusy()}
+                        actionShape="circle"
+                        actionVariant="outline"
+                        actionClass="board-head__more"
                         onTrigger={(trigger) => {
                           moreTrigger = trigger;
                         }}
@@ -1017,9 +1021,24 @@ export default function BoardView(props: BoardViewProps) {
                     tasks().length > 0
                   }
                 >
-                  <Button variant="primary" onClick={() => setTaskFormOpen(true)}>
+                  <Button
+                    variant="primary"
+                    icon="plus"
+                    class="board-new-task__full"
+                    data-board-new-task=""
+                    onClick={() => setTaskFormOpen(true)}
+                  >
                     {t("boards.newTask")}
                   </Button>
+                  <IconButton
+                    icon="plus"
+                    label={t("boards.newTask")}
+                    variant="outline"
+                    shape="circle"
+                    class="board-new-task__compact"
+                    data-board-new-task=""
+                    onClick={() => setTaskFormOpen(true)}
+                  />
                 </Show>
               </div>
             </div>

@@ -266,6 +266,7 @@ describe("AllTasksView", () => {
     // layout, matching the Boards index.
     const back = view.container.querySelector<HTMLButtonElement>(".all-tasks .page__back");
     if (!back) throw new Error("no All Tasks Back control");
+    expect(back.classList.contains("board-head__back")).toBe(true);
     flush(() => fireEvent.click(back));
     expect(onBack).toHaveBeenCalledTimes(1);
 
@@ -337,7 +338,16 @@ describe("AllTasksView", () => {
     await waitFor(() =>
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
     );
-    expect(view.container.querySelector("[data-all-filter]")?.textContent).toContain("1");
+    const filter = view.container.querySelector<HTMLButtonElement>("[data-all-filter]");
+    expect(filter?.textContent).toContain("Filtered");
+    expect(filter?.textContent).toContain("1");
+    expect(filter?.getAttribute("aria-label")).toBe("Filtered");
+    expect(
+      view.container.querySelector(".board-new-task__compact")?.getAttribute("aria-label"),
+    ).toBe("New Task");
+    expect(view.container.querySelector(".board-new-task__full")?.textContent).toContain(
+      "New Task",
+    );
     expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
     expect(view.container.querySelector('[data-task="t2"]')).toBeNull();
 

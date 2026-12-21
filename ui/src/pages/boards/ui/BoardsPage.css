@@ -164,6 +164,15 @@
     padding-block: var(--sp-2);
   }
 
+  .board-new-task__compact {
+    display: none;
+    border-color: var(--line);
+  }
+
+  .board-new-task__compact:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+
   .board-view__body {
     flex: 1;
     min-height: 0;
@@ -595,15 +604,53 @@
       max-width: min(52vw, 260px);
     }
 
-    .board-view__bar-actions .board-lanes__filter-toggle {
+    .board-view__bar-actions .board-lanes__filter-toggle,
+    .all-tasks__actions .board-lanes__filter-toggle {
       width: var(--h-ctl-md);
       padding: 0;
       justify-content: center;
       gap: 0;
     }
 
-    .board-view__bar-actions .board-lanes__filter-toggle span {
+    .board-view__bar-actions .board-lanes__filter-toggle span,
+    .all-tasks__actions .board-lanes__filter-toggle span,
+    .all-tasks__actions .board-lanes__filter-toggle .all-tasks__filter-count {
       display: none;
+    }
+
+    .board-view__bar-actions .board-new-task__full,
+    .all-tasks__actions .board-new-task__full {
+      display: none;
+    }
+
+    .board-view__bar-actions .board-new-task__compact,
+    .all-tasks__actions .board-new-task__compact {
+      display: inline-grid;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .board-view__bar-actions .board-new-task__compact .icon,
+    .all-tasks__actions .board-new-task__compact .icon {
+      width: 16px;
+      height: 16px;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .page__back.board-head__back {
+      border-radius: var(--r-pill);
+      color: var(--ink-2);
+    }
+
+    .icon-btn.board-head__more {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      border-color: var(--line);
+    }
+
+    .icon-btn.board-head__more:hover:not(:disabled) {
+      border-color: var(--line-strong);
     }
   }
 

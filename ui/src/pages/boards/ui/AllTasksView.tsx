@@ -12,6 +12,8 @@ import { messageFor } from "@/shared/lib/errors";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
@@ -52,6 +54,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const dependentsByTask = createMemo(() => dependentCounts(tasks()));
   const targets = createMemo(() => overviewTargetBoards(props.boards, props.account));
   const activeFilterCount = () => filter().tags.length + (filter().assignee === null ? 0 : 1);
+  const filterActive = () => taskFilterActive(filter());
 
   // A Task's source is resolved from the readable records the page holds; a
   // container neither list names stays unnamed rather than guessed.
@@ -144,37 +147,49 @@ export default function AllTasksView(props: AllTasksViewProps) {
       <PageHeader
         class="all-tasks__head"
         measure="full"
+        backClass="board-head__back"
         backLabel={t("chat.back")}
         onBack={props.onBack}
         actions={
           <div class="all-tasks__actions">
-            <Button
-              variant="quiet"
-              size="sm"
-              icon="filter"
-              class={`all-tasks__filter${activeFilterCount() > 0 ? " is-active" : ""}`}
-              ariaExpanded={filtersOpen()}
-              ariaControls="board-task-filter-panel"
+            <button
+              type="button"
+              class={`chip chip--button board-lanes__filter-toggle all-tasks__filter${
+                filterActive() || filtersOpen() ? " is-active" : ""
+              }`}
+              aria-label={filterActive() ? t("task.filter.active") : t("task.filter.entry")}
+              aria-expanded={filtersOpen() ? "true" : "false"}
+              aria-controls="board-task-filter-panel"
               data-all-filter=""
               onClick={() => setFiltersOpen((open) => !open)}
             >
-              <span>{t("task.filter.entry")}</span>
+              <Icon name="filter" size="sm" />
+              <span>{filterActive() ? t("task.filter.active") : t("task.filter.entry")}</span>
               <Show when={activeFilterCount() > 0}>
                 <Badge tone="accent" class="all-tasks__filter-count">
                   {activeFilterCount()}
                 </Badge>
               </Show>
-            </Button>
+            </button>
             <Show when={targets().length > 0}>
               <Button
                 variant="primary"
-                size="sm"
                 icon="plus"
+                class="board-new-task__full"
                 data-all-new-task=""
                 onClick={() => setCreating(true)}
               >
                 {t("boards.newTask")}
               </Button>
+              <IconButton
+                icon="plus"
+                label={t("boards.newTask")}
+                variant="outline"
+                shape="circle"
+                class="board-new-task__compact"
+                data-all-new-task=""
+                onClick={() => setCreating(true)}
+              />
             </Show>
           </div>
         }
