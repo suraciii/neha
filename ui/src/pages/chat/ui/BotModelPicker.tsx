@@ -38,6 +38,7 @@ import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Switch from "@/shared/ui/Switch";
 import { nearestLevel } from "../model/botPanel";
+import "./BotModelPicker.css";
 
 const SCOPE_ORDER: ProviderScope[] = ["deployment", "space", "personal"];
 
