@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostAccount } from "@/shared/api";
+import type { HostAccount, Session } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { ReceivedSpaceInvitation, Space } from "../model/hostTypes";
 import ConsoleApp from "./ConsoleApp";
@@ -53,6 +53,18 @@ const memberSpace: Space = {
   created_at: 0,
   deleted_at: null,
 };
+
+function sessionFixture(id: string, overrides: Partial<Session> = {}): Session {
+  return {
+    id,
+    kind: "browser",
+    name: "",
+    current: false,
+    createdAt: 1_700_000_000_000_000,
+    lastSeen: 1_700_000_100_000_000,
+    ...overrides,
+  };
+}
 
 function receivedInvitation(
   overrides: Partial<ReceivedSpaceInvitation> = {},
@@ -139,9 +151,12 @@ function mockLifecycle(options: {
   inboxGate?: (read: number) => Promise<void> | undefined;
   /** The answer the Host sign-out route gives; 204 by default. */
   logoutStatus?: number;
+  /** The Sessions the Account page lists; revocations update this list. */
+  sessions?: Session[];
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
+  let sessions = (options.sessions ?? []).map((session) => ({ ...session }));
   const pending = options.pending ?? (() => 0);
   let configReads = 0;
   let spacesReads = 0;
@@ -214,7 +229,16 @@ function mockLifecycle(options: {
       });
     }
     if (path === "/api/host/sessions" && method === "GET") {
-      return jsonAnswer([]);
+      return jsonAnswer(sessions);
+    }
+    if (path === "/api/host/sessions/revoke-others" && method === "POST") {
+      sessions = sessions.filter((session) => session.current);
+      return new Response(null, { status: 204 });
+    }
+    if (path.startsWith("/api/host/sessions/") && method === "DELETE") {
+      const id = decodeURIComponent(path.slice("/api/host/sessions/".length));
+      sessions = sessions.filter((session) => session.id !== id);
+      return new Response(null, { status: 204 });
     }
     if (path === "/api/host/passkeys" && method === "GET") {
       return jsonAnswer([]);
@@ -368,6 +392,141 @@ describe("ConsoleApp account lifecycle", () => {
 
     await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
     expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+  });
+
+  it("lists Hosted Account sessions and signs out only the chosen id", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "Mac Chrome", current: true }),
+        sessionFixture("host-other", { name: "Mac Chrome", lastSeen: 1_700_000_200_000_000 }),
+        sessionFixture("host-cli", {
+          kind: "cli",
+          name: "studio",
+          lastSeen: 1_700_000_300_000_000,
+        }),
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    // The current row has no menu; the duplicate name is numbered around it.
+    const trigger = await waitFor(() =>
+      view.getByRole("button", { name: "Session actions for Mac Chrome 1" }),
+    );
+    expect(view.queryByRole("button", { name: "Session actions for Mac Chrome" })).toBeNull();
+    expect(view.getByRole("button", { name: "Session actions for studio" })).toBeTruthy();
+    expect(view.getByText("Current session")).toBeTruthy();
+    expect(
+      view.getByRole("heading", { level: 4, name: /Other sessions/ }).textContent?.trim(),
+    ).toBe("Other sessions 2");
+
+    flush(() => fireEvent.click(trigger));
+    const item = await screen.findByRole("menuitem", { name: "Sign out Mac Chrome 1" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() => {
+      expect(view.queryByRole("button", { name: "Session actions for Mac Chrome 1" })).toBeNull();
+      expect(view.getByRole("button", { name: "Session actions for studio" })).toBeTruthy();
+    });
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/host/sessions/host-other" && init?.method === "DELETE",
+      ),
+    ).toBe(true);
+    // The current client stays signed in and listed.
+    expect(view.getByText("Current session")).toBeTruthy();
+    expect(view.queryByLabelText("Email")).toBeNull();
+  });
+
+  it("signs out the other Hosted sessions after confirmation and keeps this one", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-other", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-other-2", { name: "Work desktop", kind: "desktop" }),
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+    const trigger = await waitFor(() =>
+      view.getByRole("button", { name: "Sign out other sessions" }),
+    );
+    flush(() => fireEvent.click(trigger));
+    const hint = view.container.querySelector(".inline-confirm__hint")?.textContent ?? "";
+    expect(hint).toContain("2");
+    expect(hint).toContain("stay signed in here");
+    const confirm = await view.findByRole("button", { name: "Sign out others" });
+    flush(() => fireEvent.click(confirm));
+
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) =>
+            String(url) === "/api/host/sessions/revoke-others" && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(view.getByText("No other sessions.")).toBeTruthy());
+    expect(view.queryByRole("button", { name: /^Session actions for / })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    expect(view.getByText("Current session")).toBeTruthy();
+  });
+
+  it("signs out only this Hosted client", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-other", { name: "laptop", kind: "cli" }),
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out this client" })));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    const logoutCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/logout" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(logoutCall?.[1]?.body))).toEqual({ all: false });
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) => String(url).startsWith("/api/host/sessions/") && init?.method === "DELETE",
+      ),
+    ).toBe(false);
+  });
+
+  it("signs out every Hosted session after confirmation", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-other", { name: "laptop", kind: "cli" }),
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out everywhere" })));
+    expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toBe(
+      "This signs out every client in every Space, including this one.",
+    );
+    const confirm = await view.findByRole("button", { name: "Sign out everywhere?" });
+    flush(() => fireEvent.click(confirm));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    const logoutCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/logout" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(logoutCall?.[1]?.body))).toEqual({ all: true });
   });
 
   it("refreshes the pending badge after the Account verifies its email", async () => {

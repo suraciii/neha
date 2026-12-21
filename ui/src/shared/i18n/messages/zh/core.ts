@@ -735,6 +735,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.session.current": "当前会话",
   "settings.account.session.end": "退出 {name}",
   "settings.account.session.lastSeen": "上次使用 {time}",
+  "settings.account.session.others": "其他会话",
   "settings.account.session.signOut": "退出登录",
   "settings.account.session.signOut.done": "已退出该会话",
   "settings.account.session.signedIn": "登录于 {time}",
@@ -755,7 +756,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.signOut.others": "退出其他会话",
   "settings.account.signOut.others.confirm": "确认退出",
   "settings.account.signOut.others.done": "已退出其他会话",
-  "settings.account.signOut.others.hint": "退出所有 Space 的其他会话？当前会话将保持登录。",
+  "settings.account.signOut.others.hint":
+    "退出所有 Space 的其他 {count} 个会话？当前会话将保持登录。",
   "settings.accountDevices": "设备与连接",
   "settings.account.yourSpaces.failed": "无法打开“你的 Space”。",
   "settings.account.yourSpaces.note":

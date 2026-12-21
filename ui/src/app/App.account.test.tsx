@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Account, ApiError, api, type DeploymentConfig, ProtocolError } from "@/shared/api";
 import { locale, setLocale } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import {
   PASSWORD,
   SESSION_LAST_SEEN,
@@ -36,13 +37,14 @@ type View = ReturnType<typeof renderApp>;
 // A Local Deployment keeps the Account section inside Settings; a Hosted one
 // manages it in the Console. Remote Access is on, because a loopback-only Space
 // hides the public-facing credential forms this file covers.
-function localApp(): View {
+function localApp(deployment: Partial<DeploymentConfig> = {}): View {
   return renderApp({
     deployment: {
       deployment_mode: "local",
       address_mode: "single_origin",
       require_email: false,
       connect_enabled: true,
+      ...deployment,
     },
   });
 }
@@ -105,8 +107,8 @@ function sessionsPanel(view: View): HTMLElement {
 }
 
 // Opens the Settings surface on the Account section.
-async function openAccount(): Promise<View> {
-  const view = localApp();
+async function openAccount(deployment: Partial<DeploymentConfig> = {}): Promise<View> {
+  const view = localApp(deployment);
   await openSettingsSection(view, "Account");
   // The Settings surface reads its lists first, and a write waits for it.
   await waitFor(() => expect(button(view, "Change password").disabled).toBe(false));
@@ -168,17 +170,27 @@ describe("Settings Account", () => {
     expect(passkeys).not.toHaveBeenCalled();
   });
 
-  it("lists the sessions signed in as the reader and marks the current one", async () => {
+  it("lists the current session first and counts the other sessions", async () => {
     const view = await openAccount();
 
     // The panel names the signed-in account and its role.
     const panel = panelText(view, "Account");
     expect(panel).toContain("Ada · Space Owner");
-    // A short list needs no extra step. Only the other client has a menu.
+    // The current session leads under its own heading and has no menu; only
+    // the other client has one. A short list needs no extra step.
     expect(sessionRows(view)).toHaveLength(2);
+    const current = sessionsPanel(view).querySelector<HTMLElement>(
+      'section[aria-labelledby="settings-account-current-session"]',
+    );
+    expect(current?.querySelector("h4")?.textContent).toBe("Current session");
+    expect(current?.textContent).toContain("Firefox");
     const browser = sessionRow(view, "Firefox");
-    expect(browser.textContent).toContain("Current session");
+    expect(browser.textContent).toContain(`Signed in ${stamp(SESSION_SIGNED_IN)}`);
     expect(within(browser).queryByRole("button")).toBeNull();
+    const others = sessionsPanel(view).querySelector<HTMLElement>(
+      'section[aria-labelledby="settings-account-other-sessions"]',
+    );
+    expect(others?.querySelector("h4")?.textContent?.trim()).toBe("Other sessions 1");
     const cli = sessionRow(view, "laptop");
     expect(within(cli).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
     // When each client signed in and was last seen, in the reader's language.
@@ -190,6 +202,8 @@ describe("Settings Account", () => {
     const chinese = panelText(view, "账号");
     expect(chinese).toContain(`登录于 ${stamp(SESSION_SIGNED_IN)}`);
     expect(chinese).toContain(`上次使用 ${stamp(SESSION_LAST_SEEN)}`);
+    expect(chinese).toContain("当前会话");
+    expect(chinese).toContain("其他会话");
   });
 
   it("shows Sessions loading until their read answers", async () => {
@@ -212,6 +226,42 @@ describe("Settings Account", () => {
     expect(sessionRows(view)).toHaveLength(0);
   });
 
+  it("folds four other sessions behind the first three and expands them on request", async () => {
+    const current = space.sessions.find((session) => session.current);
+    if (!current) throw new Error("missing current session");
+    space.sessions = [
+      current,
+      ...[1, 2, 3, 4].map((index) => ({
+        id: `extra-${index}`,
+        kind: "browser",
+        name: `Client ${index}`,
+        current: false,
+        createdAt: SESSION_SIGNED_IN - index * 1_000_000,
+        lastSeen: SESSION_LAST_SEEN - index * 1_000_000,
+      })),
+    ];
+    const view = await openAccount();
+    const panel = sessionsPanel(view);
+
+    // The current session plus the first three others; the fourth waits.
+    expect(sessionRows(view)).toHaveLength(4);
+    expect(panel.querySelector("#settings-account-other-sessions")?.textContent?.trim()).toBe(
+      "Other sessions 4",
+    );
+    expect(within(panel).queryAllByRole("button", { name: /^Session actions for / })).toHaveLength(
+      3,
+    );
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Show more (1)" })));
+    expect(sessionRows(view)).toHaveLength(5);
+    expect(within(panel).queryAllByRole("button", { name: /^Session actions for / })).toHaveLength(
+      4,
+    );
+    flush(() =>
+      fireEvent.click(within(panel).getByRole("button", { name: "Show fewer sessions" })),
+    );
+    expect(sessionRows(view)).toHaveLength(4);
+  });
+
   it("keeps every session visible when the Space does not mark this one", async () => {
     // Without the current-session mark the page cannot tell which client is
     // this one, so it must not guess and fold the others behind it.
@@ -219,7 +269,21 @@ describe("Settings Account", () => {
     const view = await openAccount();
 
     expect(sessionRows(view)).toHaveLength(2);
-    expect(panelText(view, "Account")).not.toContain("other session");
+    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeNull();
+    expect(within(sessionsPanel(view)).queryByText("Current session")).toBeNull();
+    expect(
+      within(sessionsPanel(view)).queryByRole("button", { name: "Sign out other sessions" }),
+    ).toBeNull();
+    expect(
+      within(sessionRow(view, "Firefox")).getByRole("button", {
+        name: "Session actions for Firefox",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(sessionRow(view, "laptop")).getByRole("button", {
+        name: "Session actions for laptop",
+      }),
+    ).toBeTruthy();
   });
 
   it("keeps a failed Sessions read recoverable with Retry", async () => {
@@ -286,7 +350,8 @@ describe("Settings Account", () => {
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     expect(api.revokeOtherSessions).toHaveBeenCalledOnce();
     expect(space.sessionRevokes).toEqual([]);
-    expect(sessionRow(view, "Firefox").textContent).toContain("Current session");
+    expect(within(sessionRow(view, "Firefox")).queryByRole("button")).toBeNull();
+    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
     expect(rows.queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
   });
 
@@ -299,10 +364,25 @@ describe("Settings Account", () => {
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     expect(space.sessionRevokes).toEqual(["s1"]);
     expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
-    expect(sessionRow(view, "Firefox").textContent).toContain("Current session");
+    expect(within(sessionRow(view, "Firefox")).queryByRole("button")).toBeNull();
+    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Session signed out"),
     );
+  });
+
+  it("keeps a session and explains when its sign-out is refused", async () => {
+    space.refuse.session_revoke = new ApiError(500, "internal", "could not end the session");
+    const view = await openAccount();
+
+    fireEvent.click(screen.getByRole("button", { name: "Session actions for laptop" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out laptop" }));
+
+    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    // The refusal leaves the list intact, and the current session stays too.
+    expect(sessionRows(view)).toHaveLength(2);
+    expect(space.sessionRevokes).toEqual([]);
+    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
   });
 
   it("removes a passkey only after confirmation and reads the list again", async () => {
@@ -473,7 +553,23 @@ describe("Settings Account", () => {
     press(view, "Sign out this client");
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(space.loggedOut).toBe("current");
+    expect(space.sessionRevokes).toEqual([]);
+    expect(api.revokeOtherSessions).not.toHaveBeenCalled();
+    expect(space.sessions).toHaveLength(2);
     expect(view.baseElement.querySelector(".settings")).toBeNull();
+  });
+
+  it("sends a Space subdomain's global sign-out to the root Account page", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = await openAccount({ address_mode: "subdomain", root_origin: "https://neha.test" });
+
+    press(view, "Sign out everywhere");
+    await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
+    press(view, "Sign out everywhere?");
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/account"));
+    expect(space.loggedOut).toBeNull();
+    expect(space.sessions).toHaveLength(2);
   });
 
   it("stays signed in when the Space could not be reached to sign out", async () => {
@@ -486,6 +582,20 @@ describe("Settings Account", () => {
     expect(view.baseElement.querySelector(".auth")).toBeNull();
     expect(view.baseElement.querySelector(".settings__pane")).toBeTruthy();
     expect(space.loggedOut).toBeNull();
+  });
+
+  it("stays signed in when every session could not be signed out", async () => {
+    serveFiles();
+    space.logoutFails = true;
+    const view = await openAccount();
+
+    press(view, "Sign out everywhere");
+    await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
+    press(view, "Sign out everywhere?");
+
+    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    expect(space.loggedOut).toBeNull();
+    expect(view.baseElement.querySelector(".settings__pane")).toBeTruthy();
   });
 
   it("keeps a mismatched new password in the form, with no command sent", async () => {

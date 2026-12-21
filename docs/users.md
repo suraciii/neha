@@ -172,11 +172,13 @@ link needs a browser, because the provider has to ask you there.
 
 ## Sessions and passwords
 
-Open **Account & security** → **Sessions**. The same device can have more than one session. The current session appears first when identified. Other sessions show their last activity. Open a session's menu to see when it signed in or to sign it out. Identically named clients are numbered in sign-in order.
+Open **Account & security** → **Sessions**. The same device can have more than one session. The current session leads under **Current session** and shows its sign-in time; it has no row menu. **Other sessions** shows the total, lists three by default, and offers **Show more** for the rest. Each other row shows its last use; open its menu to see when it signed in or to sign it out. Identically named clients are numbered in sign-in order, and signing out a row ends only that session.
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
-**Sign out this client** ends only this session. When several other sessions are open, **Sign out other sessions** keeps this one and ends all the others across your Spaces. **Sign out everywhere** also ends the current session. Both bulk actions ask for confirmation.
+**Sign out this client** ends only this session and leaves the others. When more than one other session is open, **Sign out other sessions** appears below the list; it keeps this one and ends all the others across your Spaces. **Sign out everywhere** sits beside it in the footer and ends every session, including this one. Both bulk actions ask for confirmation. On a Space subdomain, **Sign out everywhere** opens the Account page on the deployment's root domain instead of signing out from the subdomain.
+
+On a personal Local Space in the desktop app, **Sign out this client** and **Sign out everywhere** wait until the Space confirms a password or passkey exists; until then a reminder names **Password & sign-in**, while ending other sessions stays available. If the session list cannot be read, the page says so and offers **Try again** instead of showing an empty list.
 
 To change your password, open the password section, enter the current password and type the new one twice. The Control Plane signs your other clients out and keeps this one signed in. A passwordless Local account skips the current-password field.
 
