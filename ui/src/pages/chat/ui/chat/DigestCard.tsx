@@ -1,84 +1,73 @@
 import { createSignal, createUniqueId, For, Show } from "solid-js";
-import type { DigestCardState } from "@/pages/chat/model/store";
-import type { BoardTaskOutcome } from "@/shared/api";
+import type { DigestCardView } from "@/pages/chat/model/surface";
 import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { outcomeDeliverables } from "@/shared/lib/domain";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import "./DigestCard.css";
 
 interface DigestCardProps {
-  digest: DigestCardState;
-  // The unread recent Board Task outcomes the Space named, for the card's
-  // deliverable entries. The list is already bounded by the Space.
-  outcomes: readonly BoardTaskOutcome[];
+  digest: DigestCardView;
   onToggle: () => void;
   onDismiss: () => void;
   onOpenSheet: () => void;
   onOpenPage: (page: string) => void;
 }
 
-// One deliverable entry the card can open directly: a File to download or a
-// Page to open in the viewer. The card names only entries the Space returned
-// for a Task that finished for this reader.
-interface Deliverable {
-  key: string;
-  kind: "file" | "page";
-  id: string;
-  label: string;
-}
-
-function deliverablesOf(outcomes: readonly BoardTaskOutcome[]): Deliverable[] {
-  const entries: Deliverable[] = [];
-  const seen = new Set<string>();
-  for (const outcome of outcomes) {
-    for (const file of outcome.files ?? []) {
-      const key = `file:${file.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push({
-        key,
-        kind: "file",
-        id: file.id,
-        label: file.name ?? t("digest.file"),
-      });
-    }
-    for (const page of outcome.pages ?? []) {
-      const key = `page:${page.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push({
-        key,
-        kind: "page",
-        id: page.id,
-        label: page.title ?? t("digest.page"),
-      });
-    }
-  }
-  return entries.slice(0, 4);
-}
-
 // The Primary Bot's one digest card. It is not a Chat Message: it sits between
 // the stream and the composer, refreshes in place for the same window, and
-// leaves no trace when folded away or handled.
+// leaves no trace when folded away or handled. Its groups come from the same
+// projection the roster entry and waiting sheet read.
 export default function DigestCard(props: DigestCardProps) {
   const bodyId = createUniqueId();
-  const entries = () => deliverablesOf(props.outcomes);
+  const attention = () => props.digest.attention;
+  const counts = () => attention().counts;
+  const deliverables = () => outcomeDeliverables(attention().done, 4);
+  const progressLabel = (count: number) =>
+    t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
   const [fileBusy, setFileBusy] = createSignal<string | null>(null);
   const [fileNotice, setFileNotice] = createSignal<string | null>(null);
   // The desktop shell opens a Space File itself. A browser keeps its plain
   // download link because it has no shell to ask.
   const desktopFiles = () => typeof spacePageBridge()?.openSpaceFile === "function";
 
-  async function openFile(entry: Deliverable) {
+  // What the folded header names: the most important real group and its own
+  // count, never a mixed backlog total that could pass for waiting requests.
+  const foldedLabel = () => {
+    const current = counts();
+    if (current.waiting > 0) return t("attention.roster.waiting", { count: current.waiting });
+    if (current.retryable > 0) {
+      return t("attention.roster.retryable", { count: current.retryable });
+    }
+    if (current.done > 0) return t("attention.count.done", { count: current.done });
+    if (current.progress > 0) return progressLabel(current.progress);
+    return "";
+  };
+
+  const hasGroups = () => {
+    const current = counts();
+    return current.waiting + current.retryable + current.progress + current.done > 0;
+  };
+
+  const firstLabel = (kind: "retryable" | "progress") => {
+    const first = attention()[kind][0];
+    if (first === undefined) return null;
+    return first.title ?? first.board_name;
+  };
+
+  async function openFile(entry: { id: string; label: string }) {
     if (fileBusy() !== null) return;
+    const label = entry.label || t("digest.file");
     setFileBusy(entry.id);
     setFileNotice(null);
     try {
-      const answer = await openSpaceFileInDesktop(entry.id, entry.label);
+      const answer = await openSpaceFileInDesktop(entry.id, label);
       if (answer.revealed) setFileNotice(t("file.revealed"));
-      else if (!answer.ok) setFileNotice(answer.error ?? t("digest.fileError"));
+      else if (answer.ok === false) {
+        setFileNotice(answer.error ?? t("digest.fileError"));
+      }
     } finally {
       setFileBusy(null);
     }
@@ -96,10 +85,8 @@ export default function DigestCard(props: DigestCardProps) {
           <Icon name="sparkles" size="sm" />
         </span>
         <span class="digest-card__title">{t("digest.title")}</span>
-        <Show when={props.digest.collapsed}>
-          <span class="digest-card__count">
-            {t("digest.count", { count: props.digest.backlog })}
-          </span>
+        <Show when={props.digest.collapsed && hasGroups()}>
+          <span class="digest-card__count">{foldedLabel()}</span>
         </Show>
         <IconButton
           icon={props.digest.collapsed ? "chevron-down" : "chevron-up"}
@@ -120,59 +107,136 @@ export default function DigestCard(props: DigestCardProps) {
       </header>
       <div class="digest-card__body" id={bodyId} hidden={props.digest.collapsed}>
         <p class="digest-card__summary">{props.digest.summary}</p>
-        <Show when={entries().length > 0}>
-          <ul class="digest-card__deliverables" aria-label={t("digest.deliverables")}>
-            <For each={entries()}>
-              {(entry) => (
-                <li class="digest-card__deliverable">
-                  <Show
-                    when={entry.kind === "file"}
-                    fallback={
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        icon="presentation"
-                        class="digest-card__entry"
-                        data-digest-page={entry.id}
-                        onClick={() => props.onOpenPage(entry.id)}
-                      >
-                        <span class="digest-card__entry-label">{entry.label}</span>
-                      </Button>
-                    }
-                  >
-                    <Show
-                      when={desktopFiles()}
-                      fallback={
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          icon="file"
-                          class="digest-card__entry"
-                          href={`/api/files/${encodeURIComponent(entry.id)}`}
-                          download={entry.label}
-                          data-digest-file={entry.id}
+        <Show when={counts().waiting > 0}>
+          <button
+            type="button"
+            class="digest-card__group-row digest-card__group-row--waiting"
+            data-digest-open
+            data-digest-group="waiting"
+            onClick={props.onOpenSheet}
+          >
+            <Icon name="inbox" size="sm" />
+            <span class="digest-card__group-title">
+              {t("attention.roster.waiting", { count: counts().waiting })}
+            </span>
+            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
+          </button>
+        </Show>
+        <Show when={counts().retryable > 0}>
+          <button
+            type="button"
+            class="digest-card__group-row digest-card__group-row--retryable"
+            data-digest-open
+            data-digest-group="retryable"
+            onClick={props.onOpenSheet}
+          >
+            <Icon name="repeat" size="sm" />
+            <span class="digest-card__group-copy">
+              <span class="digest-card__group-title">
+                {t("attention.roster.retryable", { count: counts().retryable })}
+              </span>
+              <Show when={firstLabel("retryable")}>
+                {(title) => <span class="digest-card__group-hint">{title()}</span>}
+              </Show>
+            </span>
+            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
+          </button>
+        </Show>
+        <Show when={counts().progress > 0}>
+          <button
+            type="button"
+            class="digest-card__group-row digest-card__group-row--progress"
+            data-digest-open
+            data-digest-group="progress"
+            onClick={props.onOpenSheet}
+          >
+            <Icon name="alert" size="sm" />
+            <span class="digest-card__group-copy">
+              <span class="digest-card__group-title">{progressLabel(counts().progress)}</span>
+              <Show when={firstLabel("progress")}>
+                {(title) => <span class="digest-card__group-hint">{title()}</span>}
+              </Show>
+            </span>
+            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
+          </button>
+        </Show>
+        <Show when={counts().done > 0}>
+          <div class="digest-card__group digest-card__group--done">
+            <div class="digest-card__group-head">
+              <span class="digest-card__group-title">
+                {t("attention.count.done", { count: counts().done })}
+              </span>
+              <Button
+                variant="quiet"
+                size="sm"
+                class="digest-card__group-all"
+                iconEnd="chevron-right"
+                data-digest-open
+                data-digest-group="done"
+                onClick={props.onOpenSheet}
+              >
+                {t("digest.openAll")}
+              </Button>
+            </div>
+            <Show when={deliverables().length > 0}>
+              <ul class="digest-card__deliverables" aria-label={t("digest.deliverables")}>
+                <For each={deliverables()}>
+                  {(entry) => {
+                    const label = () =>
+                      entry.label || t(entry.kind === "file" ? "digest.file" : "digest.page");
+                    return (
+                      <li class="digest-card__deliverable">
+                        <Show
+                          when={entry.kind === "file"}
+                          fallback={
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              icon="presentation"
+                              class="digest-card__entry"
+                              data-digest-page={entry.id}
+                              onClick={() => props.onOpenPage(entry.id)}
+                            >
+                              <span class="digest-card__entry-label">{label()}</span>
+                            </Button>
+                          }
                         >
-                          <span class="digest-card__entry-label">{entry.label}</span>
-                        </Button>
-                      }
-                    >
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        icon="file"
-                        class="digest-card__entry"
-                        loading={fileBusy() === entry.id}
-                        data-digest-file={entry.id}
-                        onClick={() => void openFile(entry)}
-                      >
-                        <span class="digest-card__entry-label">{entry.label}</span>
-                      </Button>
-                    </Show>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
+                          <Show
+                            when={desktopFiles()}
+                            fallback={
+                              <Button
+                                variant="quiet"
+                                size="sm"
+                                icon="file"
+                                class="digest-card__entry"
+                                href={`/api/files/${encodeURIComponent(entry.id)}`}
+                                download={label()}
+                                data-digest-file={entry.id}
+                              >
+                                <span class="digest-card__entry-label">{label()}</span>
+                              </Button>
+                            }
+                          >
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              icon="file"
+                              class="digest-card__entry"
+                              loading={fileBusy() === entry.id}
+                              data-digest-file={entry.id}
+                              onClick={() => void openFile({ id: entry.id, label: label() })}
+                            >
+                              <span class="digest-card__entry-label">{label()}</span>
+                            </Button>
+                          </Show>
+                        </Show>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </Show>
+          </div>
         </Show>
         <Show when={fileNotice()}>
           {(notice) => (
@@ -181,20 +245,6 @@ export default function DigestCard(props: DigestCardProps) {
             </p>
           )}
         </Show>
-        <div class="digest-card__actions">
-          <Button
-            variant="primary"
-            size="sm"
-            icon="inbox"
-            class="digest-card__open"
-            data-digest-open
-            onClick={props.onOpenSheet}
-          >
-            {props.digest.waiting > 0
-              ? t("digest.openWaiting", { count: props.digest.backlog })
-              : t("digest.openRecent", { count: props.digest.unreadOutcomes })}
-          </Button>
-        </div>
       </div>
     </section>
   );

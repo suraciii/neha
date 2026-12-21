@@ -1,4 +1,11 @@
 @layer shell {
+  /* The sheet body is the quiet grey ground; each action group is one paper
+     surface on it, never a card nested in another card. */
+  .board-requests-sheet__body {
+    padding: var(--sp-4) var(--sp-4) var(--sp-5);
+    background: var(--sidebar);
+  }
+
   .board-requests-sheet {
     display: flex;
     flex-direction: column;
@@ -6,48 +13,73 @@
     min-height: 0;
   }
 
-  .board-requests-sheet__error {
+  .board-requests-sheet__error,
+  .board-requests-sheet__notice {
     position: sticky;
     top: 0;
     z-index: var(--z-sticky);
     margin: 0;
     padding-block: var(--sp-1);
-    background: var(--raised);
-    color: var(--danger);
+    background: var(--sidebar);
     font-size: var(--text-sm);
+    overflow-wrap: anywhere;
   }
 
-  .board-requests-sheet__section {
+  .board-requests-sheet__error {
+    color: var(--danger);
+  }
+
+  .board-requests-sheet__notice {
+    color: var(--ink-3);
+  }
+
+  .board-requests-sheet__bucket {
     display: flex;
     flex-direction: column;
-    gap: var(--gap-item);
+    gap: var(--gap-cluster);
+    min-width: 0;
   }
 
-  .board-requests-sheet__section-title {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .board-requests-sheet__section-head {
+  .board-requests-sheet__bucket-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--gap-cluster);
+    min-height: 24px;
+    padding: 0 2px;
   }
 
-  .board-requests-sheet__group + .board-requests-sheet__group {
-    margin-top: var(--gap-item);
-    padding-top: var(--gap-item);
-    border-top: 1px solid var(--line);
-  }
-
-  .board-requests-sheet__board {
-    margin: 0 0 var(--gap-cluster);
+  .board-requests-sheet__bucket-title {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin: 0;
     color: var(--ink);
-    font-size: var(--text-md);
+    font-size: var(--text-base);
     font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .board-requests-sheet__count {
+    display: inline-grid;
+    flex: none;
+    min-width: 21px;
+    height: 20px;
+    padding: 0 6px;
+    place-items: center;
+    border-radius: var(--r-sm);
+    background: var(--ink-hover);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 540;
+    font-variant-numeric: tabular-nums;
+    line-height: 20px;
+  }
+
+  .board-requests-sheet__bucket--waiting .board-requests-sheet__count {
+    background: var(--ink);
+    color: var(--ground);
   }
 
   .board-requests-sheet__list {
@@ -55,18 +87,26 @@
     gap: 0;
     margin: 0;
     padding: 0;
-    border-top: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    border: 1px solid var(--line-soft);
     list-style: none;
+    overflow: hidden;
   }
 
-  /* A row is a flat hairline band, never a card nested in the dialog. The
-     AnswerCard or Task row inside owns its own surface. */
+  /* A row is a flat hairline band inside the group paper. The AnswerCard or
+     Task row inside keeps its own controls without raising another surface. */
   .board-requests-sheet__item {
     display: flex;
     flex-direction: column;
     gap: var(--gap-cluster);
-    padding: var(--sp-3) 0;
-    border-bottom: 1px solid var(--line);
+    min-width: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .board-requests-sheet__item:last-child {
+    border-bottom: 0;
   }
 
   .board-requests-sheet__item:focus-visible {
@@ -76,48 +116,105 @@
 
   .board-requests-sheet__item-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: var(--gap-cluster);
     min-width: 0;
   }
 
+  .board-requests-sheet__item-copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
   .board-requests-sheet__meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--gap-cluster);
+    gap: 2px var(--gap-cluster);
     min-width: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .board-requests-sheet__meta strong {
-    overflow: hidden;
+    min-width: 0;
     color: var(--ink);
     font-weight: 600;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+  }
+
+  .board-requests-sheet__board {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .board-requests-sheet__title {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .board-requests-sheet__status {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
     white-space: nowrap;
   }
 
-  /* The kind or time beside the name keeps its own width while the name
-     yields. */
-  .board-requests-sheet__meta > span {
-    flex: none;
-    white-space: nowrap;
+  .board-requests-sheet__status--failed {
+    color: var(--danger);
   }
 
   .board-requests-sheet__summary {
     margin: 0;
-    overflow-wrap: anywhere;
     color: var(--ink-2);
     font-size: var(--text-md);
     line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .board-requests-sheet__summary--failed {
+    color: var(--danger);
   }
 
   .board-requests-sheet__actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--gap-cluster);
+  }
+
+  .board-requests-sheet__deliverables {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .board-requests-sheet__deliverable {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .board-requests-sheet__deliverable-name {
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
   }
 
   .board-requests-sheet__item--settled {
@@ -136,13 +233,21 @@
 }
 
 @layer pages {
-  /* The sheet's rows are flat hairline bands; the Answer Cards inside keep
-     their own content and controls but drop their raised nested surface. */
+  /* The Answer Cards inside a row keep their content and controls but drop
+     their raised nested surface; the group paper is the only surface. */
   .board-requests-sheet .approval {
     border: none;
     border-radius: 0;
     background: transparent;
     box-shadow: none;
-    padding-inline: 0;
+    padding: 0;
+  }
+}
+
+@layer shell {
+  @media (max-width: 900px) {
+    .board-requests-sheet__body {
+      padding: var(--sp-3) var(--sp-3) calc(var(--sp-5) + var(--safe-bottom));
+    }
   }
 }

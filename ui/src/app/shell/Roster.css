@@ -1122,6 +1122,28 @@
     text-align: start;
   }
 
+  .roster__board-requests-copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    line-height: 1.35;
+  }
+
+  .roster__board-requests-main {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .roster__board-requests-hint {
+    max-width: 100%;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
   .roster__board-requests:hover:not(:disabled) {
     border-color: var(--line-strong);
     background: var(--accent-wash);

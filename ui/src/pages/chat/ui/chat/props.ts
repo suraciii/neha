@@ -2,7 +2,6 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
-  BoardTaskOutcome,
   BoardView,
   Bot,
   CatalogVendor,
@@ -42,7 +41,7 @@ import type {
   ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
 import type { GroupMembersRequest } from "../../model/groupView";
-import type { DigestCardState } from "../../model/store";
+import type { DigestCardView } from "../../model/surface";
 import type { GroupAction } from "../GroupActionDialog";
 
 // The Chat page's view contract. The page owns the record, drafts, and command
@@ -176,12 +175,10 @@ export interface ChatViewProps {
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: string | null;
   onFocused: () => void;
-  // The Primary Bot's one digest card, when one is showing for this Chat. A
+  // The Primary Bot's one digest card, when one is showing for this Chat,
+  // carrying the shared action projection the roster and sheet also read. A
   // Group, a Board, and another Bot's Chat always receive null.
-  digest?: DigestCardState | null;
-  // The recent unread Board Task outcomes the Space named, for the card's
-  // deliverable entries.
-  digestOutcomes?: BoardTaskOutcome[];
+  digest?: DigestCardView | null;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
   onDigestOpenSheet?: () => void;
