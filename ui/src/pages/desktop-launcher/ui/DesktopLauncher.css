@@ -6,6 +6,7 @@
     flex: 1;
     flex-direction: column;
     min-height: var(--viewport-height, 100dvh);
+    position: relative;
     background: var(--bg);
     color: var(--ink);
   }
@@ -79,6 +80,7 @@
 
   .launcher__die {
     position: relative;
+    z-index: 2;
     display: block;
     width: 164px;
     aspect-ratio: 1;
@@ -102,6 +104,20 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+    pointer-events: none;
+  }
+
+  /* The moving die draws on its own transparent layer between the page
+     header and the welcome title; the static image waits underneath. */
+  .launcher__die--animating > img {
+    visibility: hidden;
+  }
+
+  .launcher__die-layer {
+    position: absolute;
+    left: 0;
+    z-index: 1;
+    display: none;
     pointer-events: none;
   }
 
