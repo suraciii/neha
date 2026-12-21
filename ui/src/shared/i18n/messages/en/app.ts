@@ -1573,6 +1573,7 @@ const app = {
   "package.description.excalidraw": "Turn conversations into diagrams",
   "package.description.fastmail": "Sort mail and draft replies for review",
   "package.description.gmail": "Summarize email and draft replies",
+  "package.description.github": "Triage GitHub issues, pull requests, and reviews",
   "package.description.linear": "Plan projects and track issues",
   "package.description.notion": "Search and edit pages and databases",
   "package.description.office": "Create, edit, and check Word, PowerPoint, Excel, and PDF files",
@@ -1597,6 +1598,8 @@ const app = {
   "package.keywords.excalidraw": "diagram whiteboard sketch flowchart drawing",
   "package.keywords.fastmail": "email mail inbox reply draft send",
   "package.keywords.gmail": "email mail inbox reply draft summarize",
+  "package.keywords.github":
+    "github git issue issues pull-request pull-requests review reviews repository repositories code",
   "package.keywords.linear": "task tasks project issue issues planning progress",
   "package.keywords.notion": "notes note docs document wiki database table",
   "package.keywords.office":
@@ -1691,7 +1694,7 @@ const app = {
   "plugins.category.all": "All categories",
   "plugins.collapse": "Open in a floating window",
   "plugins.cleanup.incomplete": "Some files could not be cleaned up: {detail}",
-  "plugins.connection.authHint": "Sign in to use this server.",
+  "plugins.connection.authHint": "Sign in or connect with a token to use this server.",
   "plugins.connection.authRequired": "Sign-in required",
   "plugins.connection.connected": "Connected",
   "plugins.connection.failed": "Connection failed",
@@ -1707,7 +1710,8 @@ const app = {
     "Clear this OAuth client? Sign-in falls back to the deployment's client or to automatic registration.",
   "plugins.connection.oauth.clearNamed": "Clear the OAuth client for {name}",
   "plugins.connection.oauth.clientId": "Client ID",
-  "plugins.connection.oauth.clientRequired": "Signing in needs an OAuth client. Add one here.",
+  "plugins.connection.oauth.clientRequired":
+    "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
   "plugins.connection.oauth.clientSecret": "Client secret",
   "plugins.connection.oauth.clientSecretHint":
     "Kept in the Vault. Leave it empty for a public client.",
@@ -3607,6 +3611,14 @@ const app = {
     "Look up the latest docs for a development library.",
   "plugins.features.context7.examples.title": "See examples",
   "plugins.features.context7.examples.description": "Find code examples related to your question.",
+  "plugins.features.github.issues.title": "Follow issues and pull requests",
+  "plugins.features.github.issues.description": "Read issue and pull request context in one place.",
+  "plugins.features.github.reviews.title": "Triage reviews",
+  "plugins.features.github.reviews.description":
+    "Collect review comments and hand them to the coding agent.",
+  "plugins.features.github.digest.title": "Daily progress digest",
+  "plugins.features.github.digest.description":
+    "Summarize open pull requests and reviews on a Schedule.",
   "plugins.bots.access": "Available Bots",
   "plugins.bots.choose": "Choose Bots",
   "plugins.bots.all": "All {count}",

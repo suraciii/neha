@@ -1085,17 +1085,31 @@ async fn a_script_reads_its_bytes_from_stdin_and_gets_quoted_arguments() {
 
 #[tokio::test]
 async fn a_large_file_keeps_its_head_and_tail() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
     let runtime = fixture.runtime(target);
     let length = (neha::computer::MAX_READ_BYTES + 4096) as u64;
-    let file = std::fs::File::create(server.root().join("large.bin")).unwrap();
-    file.set_len(length).unwrap();
+
+    // A large text file keeps its bounded head and tail.
+    let mut text_file = std::fs::File::create(server.root().join("large.txt")).unwrap();
+    text_file.set_len(length).unwrap();
+    text_file
+        .write_all(&vec![b'a'; neha::computer::HEAD_BYTES])
+        .unwrap();
+    text_file
+        .seek(SeekFrom::Start(length - neha::computer::TAIL_BYTES as u64))
+        .unwrap();
+    text_file
+        .write_all(&vec![b'z'; neha::computer::TAIL_BYTES])
+        .unwrap();
+    drop(text_file);
 
     let result = runtime
         .execute(Action::ReadFile {
-            path: "large.bin".to_owned(),
+            path: "large.txt".to_owned(),
         })
         .await;
 
@@ -1103,6 +1117,23 @@ async fn a_large_file_keeps_its_head_and_tail() {
     assert!(result.output.truncated);
     let omitted = length - neha::computer::HEAD_BYTES as u64 - neha::computer::TAIL_BYTES as u64;
     assert_eq!(result.output.omitted_bytes, omitted);
+
+    // A sparse/binary file with leading NUL bytes is refused instead of dumping binary text.
+    let bin_file = std::fs::File::create(server.root().join("large.bin")).unwrap();
+    bin_file.set_len(length).unwrap();
+    drop(bin_file);
+
+    let refused = runtime
+        .execute(Action::ReadFile {
+            path: "large.bin".to_owned(),
+        })
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    assert!(
+        refused.output.text.contains("binary file"),
+        "{}",
+        refused.output.text
+    );
 }
 
 #[tokio::test]

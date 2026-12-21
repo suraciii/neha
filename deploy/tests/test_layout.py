@@ -429,6 +429,37 @@ class DeploymentLayoutTests(unittest.TestCase):
         ):
             self.assertIn(fact, worker_stage)
 
+    def test_worker_image_installs_pinned_gh_cli_before_copying_the_worker(self) -> None:
+        dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
+        worker_stage = [
+            block for block in re.split(r"(?m)^(?=FROM )", dockerfile) if block.startswith("FROM ")
+        ][5]
+
+        self.assertIn("ARG GH_VERSION=", worker_stage)
+        self.assertIn("sha256sum -c -", worker_stage)
+        self.assertIn("/usr/local/bin/gh", worker_stage)
+        self.assertIn(
+            "https://github.com/cli/cli/releases/download/v${GH_VERSION}/"
+            "gh_${GH_VERSION}_linux_${gh_arch}.tar.gz",
+            worker_stage,
+            "gh must come from the pinned official release archive",
+        )
+        self.assertRegex(worker_stage, r"amd64\) gh_arch=amd64; gh_sha=[0-9a-f]{64} ")
+        self.assertRegex(worker_stage, r"arm64\) gh_arch=arm64; gh_sha=[0-9a-f]{64} ")
+        self.assertIn("gh --version", worker_stage)
+
+        gh_layer = worker_stage.index("ARG GH_VERSION=")
+        self.assertGreater(
+            gh_layer,
+            worker_stage.index("ARG HIMALAYA_VERSION="),
+            "the gh CLI layer follows the himalaya layer",
+        )
+        self.assertLess(
+            gh_layer,
+            worker_stage.index("COPY --from=rust-build-worker"),
+            "the gh CLI layer must stay before the Rust worker binary is copied",
+        )
+
     def test_ui_build_copies_patched_dependencies_before_install(self) -> None:
         dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
         ui_build = [

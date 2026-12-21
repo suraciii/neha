@@ -15,10 +15,14 @@ function declarationsOf(rule: Rule): Map<string, string> {
   );
 }
 
+const normalize = (selector: string) => selector.replace(/\s+/g, " ").trim();
+
 function rulesFor(selector: string): Rule[] {
   const rules: Rule[] = [];
   sheet.root.walkRules((rule) => {
-    if (rule.selectors.includes(selector)) rules.push(rule);
+    if (rule.selectors.some((candidate) => normalize(candidate) === normalize(selector))) {
+      rules.push(rule);
+    }
   });
   return rules;
 }
@@ -50,7 +54,7 @@ describe("BotModelPicker stylesheet", () => {
     expect(label.get("text-overflow")).toBe("ellipsis");
   });
 
-  it("keeps a chosen Model's phone capsule worded while only compact triggers collapse", () => {
+  it("folds a composer capsule to its glyph on a phone while keeping Choose model worded", () => {
     const selectors: string[] = [];
     sheet.root.walkAtRules("media", (media) => {
       if (!/max-width:\s*560px/.test(media.params)) return;
@@ -60,11 +64,44 @@ describe("BotModelPicker stylesheet", () => {
         }
       });
     });
-    expect(selectors).toContain(".bot-model__trigger--capsule.bot-model__trigger--compact");
     expect(selectors).toContain(".bot-model__trigger--capsule.bot-model__trigger--choose");
+    expect(selectors).toContain(
+      ".composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose)",
+    );
     for (const selector of selectors) {
-      expect(selector, selector).toMatch(/--compact|--choose/);
+      expect(selector, selector).toMatch(/--choose/);
     }
+    const folded = declarationsOf(
+      ruleFor(".composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose)"),
+    );
+    expect(folded.get("width")).toBe("var(--h-ctl-md)");
+    expect(folded.get("justify-content")).toBe("center");
+    expect(folded.get("padding")).toBe("0");
+    expect(
+      declarationsOf(
+        ruleFor(
+          ".chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose)",
+        ),
+      ).get("width"),
+    ).toBe("var(--h-ctl-lg)");
+    const label = declarationsOf(
+      ruleFor(".composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) > span"),
+    );
+    expect(label.get("display")).toBe("none");
+    const chevron = declarationsOf(
+      ruleFor(
+        ".composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) > .icon:last-child",
+      ),
+    );
+    expect(chevron.get("display")).toBe("none");
+    const icon = declarationsOf(
+      ruleFor(
+        ".composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) .bot-model__compact-icon",
+      ),
+    );
+    expect(icon.get("display")).toBe("block");
+    expect(icon.get("width")).toBe("18px");
+    expect(icon.get("height")).toBe("18px");
   });
 
   it("ships with the component instead of a lazy sibling", () => {

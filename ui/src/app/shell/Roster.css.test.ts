@@ -37,7 +37,7 @@ function value(declarations: Declaration[], prop: string): string | undefined {
 }
 
 describe("the roster's Workspace entry", () => {
-  it("draws the entry as a named text button beside the account", () => {
+  it("labels Workspace on desktop and leaves just its layers mark on a phone", () => {
     const entry = ownRule(".roster__apps");
     // The account button's own row height and inset, from the height table.
     expect(value(entry, "min-height")).toBe("var(--h-composer)");
@@ -53,11 +53,14 @@ describe("the roster's Workspace entry", () => {
     expect(value(ownRule(".roster__apps.is-active"), "background")).toBe("var(--accent-soft)");
     expect(value(entry, "outline")).toBeUndefined();
     expect(value(entry, "box-shadow")).toBeUndefined();
-    // The mark reads at 18px and at the phone's 20px navigation size.
+    // The mark reads at 18px on the desktop and 22px in the phone footer.
     expect(value(ownRule(".roster__apps-mark"), "width")).toBe("18px");
     expect(value(rulesWith(".roster__apps-mark", PHONE)[0]?.declarations ?? [], "width")).toBe(
-      "20px",
+      "22px",
     );
+    for (const part of [".roster__apps-label", ".roster__apps-caret"]) {
+      expect(value(rulesWith(part, PHONE)[0]?.declarations ?? [], "display")).toBe("none");
+    }
   });
 
   it("lists the Workspace menu as one column of whole rows", () => {

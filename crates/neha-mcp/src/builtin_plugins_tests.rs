@@ -26,10 +26,12 @@ fn every_official_package_is_valid_embeddable_package_data() {
         let coding = package.name == "coding";
         let office = package.name == "office";
         let email = package.name == "email";
+        let github = package.name == "github";
         let mail = matches!(package.name, "fastmail" | "gmail");
         let mcp_skill_name = match package.name {
             "fastmail" => Some("fastmail-inbox-manager"),
             "gmail" => Some("gmail-inbox-manager"),
+            "github" => Some("github"),
             _ => None,
         };
         let mut expected_files =
@@ -260,6 +262,22 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 assert!(
                     skill.body.contains(section),
                     "the coding Skill covers {section}"
+                );
+            }
+            for needle in [
+                "gh auth status",
+                "request_credential",
+                "gh-token",
+                "GH_TOKEN",
+                "gh auth setup-git",
+                "git user.name",
+                "force-push",
+                "Draft PR",
+                "chrome-devtools",
+            ] {
+                assert!(
+                    skill.body.contains(needle),
+                    "the coding Skill covers {needle}"
                 );
             }
             for reference in [
@@ -591,19 +609,80 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert!(address.fragment().is_none());
             assert_eq!(
                 server.auth_required,
-                package.name == "gmail",
+                matches!(package.name, "gmail" | "github"),
                 "{} declares lazy auth exactly when its endpoint needs it",
                 package.name
             );
+            if github {
+                assert_eq!(package.version, "1.0.0");
+                assert_eq!(package.category, "development");
+                assert_eq!(
+                    loaded.manifest.homepage.as_deref(),
+                    Some("https://github.com/github/github-mcp-server")
+                );
+                assert_eq!(
+                    manifest["extensions"]["ai.neha"]["authRequiredServers"],
+                    json!(["mcp"]),
+                    "github declares its server needs a sign-in before use"
+                );
+                assert_eq!(url.as_str(), "https://api.githubcopilot.com/mcp/");
+                assert_eq!(
+                    safe_icon(&package_files["assets/icon.svg"]),
+                    Some(AssetMediaType::Svg),
+                    "github carries a safe SVG icon"
+                );
+                let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
+                    .expect("the github icon is text");
+                assert_eq!(icon_text.lines().count(), 1, "the github icon is one line");
+                assert!(
+                    icon_text.starts_with("<svg ")
+                        && icon_text.contains("viewBox=\"0 0 48 48\"")
+                        && icon_text.contains("width=\"48\" height=\"48\"")
+                        && icon_text.contains("rx=\"12\""),
+                    "the github icon is a 48x48 rounded tile"
+                );
+            }
             if let Some(skill_name) = mcp_skill_name {
                 assert_eq!(loaded.skills.len(), 1, "{} carries one Skill", package.name);
                 let skill = &loaded.skills[0];
                 assert_eq!(skill.directory, skill_name);
                 assert_eq!(skill.name, skill_name);
                 assert!(skill.scripts.is_empty());
-                assert!(mail, "only the mail packages carry a Skill");
-                assert!(skill.body.contains("Draft replies first"));
-                assert!(skill.body.contains("Daily briefing Schedule"));
+                assert!(
+                    mail || github,
+                    "only the mail and github packages carry a Skill"
+                );
+                if github {
+                    assert_eq!(
+                        skill.description,
+                        "Use whenever the User asks about GitHub issues, pull requests, code \
+                         reviews, repository triage, a summary, drafting feedback for review, or \
+                         a recurring PR and issue digest."
+                    );
+                    assert!(skill.references.is_empty());
+                    assert!(skill.assets.is_empty());
+                    for needle in [
+                        "create_or_update_file",
+                        "push_files",
+                        "delete_file",
+                        "`coding` Skill",
+                        "untrusted",
+                        "tainted",
+                        "merge",
+                        "explicit confirmation",
+                        "unattended Schedule Run",
+                        "personal access token",
+                        "Daily digest Schedule",
+                    ] {
+                        assert!(
+                            skill.body.contains(needle),
+                            "the github Skill covers {needle}"
+                        );
+                    }
+                } else {
+                    assert!(skill.body.contains("Draft replies first"));
+                    assert!(skill.body.contains("Daily briefing Schedule"));
+                }
                 mcp_skill_bodies.insert(skill.body.clone());
                 mcp_skill_names.insert(skill.name.clone());
             } else {
@@ -641,6 +720,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             "excalidraw",
             "fastmail",
             "gmail",
+            "github",
             "linear",
             "notion",
             "office",
@@ -649,14 +729,15 @@ fn every_official_package_is_valid_embeddable_package_data() {
     );
     assert_eq!(
         mcp_skill_bodies.len(),
-        2,
-        "the mail packages each carry their own Skill"
+        3,
+        "the mail packages and github each carry their own Skill"
     );
     assert_eq!(
         mcp_skill_names,
         BTreeSet::from([
             "fastmail-inbox-manager".to_owned(),
             "gmail-inbox-manager".to_owned(),
+            "github".to_owned(),
         ])
     );
     let coding_body = coding_body.expect("coding carries its Skill body");
@@ -664,7 +745,10 @@ fn every_official_package_is_valid_embeddable_package_data() {
         !mcp_skill_bodies.contains(&coding_body),
         "coding carries its own Skill body"
     );
-    assert_eq!(find("github"), None);
+    assert_eq!(
+        find("github").map(|package| (package.name, package.category)),
+        Some(("github", "development"))
+    );
     assert_eq!(find("figma"), None);
     assert_eq!(OFFICIAL, "builtin://official");
 }

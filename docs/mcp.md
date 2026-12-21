@@ -83,6 +83,12 @@ Most remote MCP servers register Neha's client dynamically, so sign-in needs no
 configuration. A provider that refuses dynamic registration may accept a Client
 ID Metadata Document (below), or need a preconfigured OAuth client instead.
 
+An official remote MCP server that supports neither dynamic registration nor a
+Client ID Metadata Document, such as GitHub's, still connects on a personal or
+self-hosted Space with a personal access token: through **Use access token** on the
+server's Plugin page, or `NEHA_MCP_TOKEN` with `neha mcp add`. A team
+Deployment instead has its Operator preconfigure the OAuth client below.
+
 An Admin configures the Space's client for one server:
 
 ```bash

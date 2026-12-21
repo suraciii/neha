@@ -888,7 +888,8 @@ impl OAuthClient {
                 if !discovery.client_id_metadata_document_supported {
                     return Err(protocol_error(
                         "the authorization server does not support dynamic registration or a client \
-                         metadata document",
+                         metadata document; configure an OAuth client or connect with a personal \
+                         access token",
                     ));
                 }
                 let Some(origin) = choice

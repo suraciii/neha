@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "github",
+  "version": "1.0.0",
+  "description": "Inspect GitHub issues, pull requests, code reviews, and repositories from Neha.",
+  "author": { "name": "Neha" },
+  "homepage": "https://github.com/github/github-mcp-server",
+  "keywords": ["github", "git", "issues", "pull-requests", "code-review", "repositories"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.0" },
+      "authRequiredServers": ["mcp"]
+    }
+  }
+}

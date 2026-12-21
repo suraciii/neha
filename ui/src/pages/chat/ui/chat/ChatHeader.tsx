@@ -569,7 +569,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         ref={(element) => setMoreMenuTrigger(element)}
         size="lg"
         shape="circle"
-        variant="outline"
+        variant={props.group ? "outline" : "ghost"}
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         onClick={() => setMoreMenu((open) => !open)}
@@ -692,7 +692,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         label={t("chat.back")}
         size="lg"
         shape="circle"
-        variant="outline"
+        variant={phone() && !props.group ? "ghost" : "outline"}
         onClick={props.onBack}
       />
       {/* The picture and name open the Bot's details as one focus target. */}

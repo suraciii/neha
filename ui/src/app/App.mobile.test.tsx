@@ -765,6 +765,9 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(space.handlers).not.toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    expect(
+      view.baseElement.querySelector("form.composer")?.classList.contains("composer--idle"),
+    ).toBe(true);
 
     const field = element(view, ".composer__field");
     const textarea = field.querySelector<HTMLTextAreaElement>("textarea.composer__input");

@@ -13,6 +13,21 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp(jiff::Timestamp);
 
+/// One local wall-clock reading of an instant in a named IANA time zone.
+///
+/// Confirmations quote these parts instead of converting the UTC instant and
+/// deriving the weekday themselves, which is how a wrong weekday once reached
+/// a User.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDateTime {
+    /// The local calendar date, `YYYY-MM-DD`.
+    pub date: String,
+    /// The local time of day, `HH:MM`.
+    pub time: String,
+    /// The full English weekday name, such as `Tuesday`.
+    pub weekday: &'static str,
+}
+
 impl Timestamp {
     /// The instant before the first event.
     pub const UNIX_EPOCH: Self = Self(jiff::Timestamp::UNIX_EPOCH);
@@ -45,6 +60,23 @@ impl Timestamp {
             .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .strftime("%Y-%m-%d")
             .to_string()
+    }
+
+    /// Returns this instant's local date, time, and weekday in an IANA time
+    /// zone, or `None` when the zone is not available.
+    #[must_use]
+    pub fn local_datetime(self, time_zone_name: &str) -> Option<LocalDateTime> {
+        Some(self.local_datetime_in(time_zone(time_zone_name)?))
+    }
+
+    /// Returns this instant's local date, time, and weekday in one zone.
+    fn local_datetime_in(self, zone: jiff::tz::TimeZone) -> LocalDateTime {
+        let local = self.0.to_zoned_datetime(zone);
+        LocalDateTime {
+            date: local.strftime("%Y-%m-%d").to_string(),
+            time: local.strftime("%H:%M").to_string(),
+            weekday: weekday_name(local.weekday()),
+        }
     }
 
     /// Returns the UTC calendar month key, `YYYY-MM`.
@@ -236,6 +268,21 @@ pub fn time_zone(name: &str) -> Option<jiff::tz::TimeZone> {
     jiff::tz::TimeZone::get(name).ok()
 }
 
+/// Returns the full English name of one weekday.
+fn weekday_name(weekday: jiff::civil::Weekday) -> &'static str {
+    use jiff::civil::Weekday;
+
+    match weekday {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
+}
+
 impl fmt::Display for Timestamp {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
@@ -323,6 +370,21 @@ mod tests {
 
         assert_eq!(last_microsecond.date(), "2025-12-31");
         assert_eq!(midnight.date(), "2026-01-01");
+    }
+
+    #[test]
+    fn local_datetime_reads_the_calendar_and_weekday_of_its_zone() {
+        let instant: Timestamp = "2026-12-21T23:30:00Z".parse().unwrap();
+        // The UTC date is Monday; the same instant in UTC+8 is already Tuesday.
+        let utc = instant.local_datetime_in(jiff::tz::TimeZone::UTC);
+        assert_eq!(utc.date, "2026-12-21");
+        assert_eq!(utc.time, "23:30");
+        assert_eq!(utc.weekday, "Monday");
+        let shanghai = instant.local_datetime_in(jiff::tz::TimeZone::fixed(jiff::tz::offset(8)));
+        assert_eq!(shanghai.date, "2026-12-22");
+        assert_eq!(shanghai.time, "07:30");
+        assert_eq!(shanghai.weekday, "Tuesday");
+        assert!(instant.local_datetime("Not/AZone").is_none());
     }
 
     #[test]

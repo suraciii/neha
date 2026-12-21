@@ -7,6 +7,8 @@ import { parseSheet } from "@/test/cssAudit";
 const path = "pages/chat/ui/ChatView.css";
 const sheet = parseSheet(path, readFileSync(resolve(process.cwd(), "src", path), "utf8"));
 
+const normalize = (selector: string) => selector.replace(/\s+/g, " ").trim();
+
 function declarationsOf(rule: Rule): Map<string, string> {
   return new Map(
     (rule.nodes ?? [])
@@ -30,8 +32,8 @@ function ruleFor(matches: (rule: Rule) => boolean): Rule {
 }
 
 describe("ChatView stylesheet", () => {
-  it("keeps every round phone header IconButton on the row's 40px height", () => {
-    const selectors = [".chat__back", ".chat__group-more"];
+  it("fits the Group's phone navigation beside its status controls", () => {
+    const selectors = [".chat__head--group .chat__back", ".chat__group-more"];
     const matches = rulesWhere((rule) => {
       if (!rule.selectors.every((selector) => selectors.includes(selector))) return false;
       const media = rule.parent;
@@ -40,9 +42,6 @@ describe("ChatView stylesheet", () => {
     expect(matches).toHaveLength(1);
     const rule = matches[0];
     if (!rule) throw new Error("missing phone header icon rule");
-    // The round IconButtons inherit the tablet's 44px circle; the phone band
-    // steps them down to the same height as the identity pill and the
-    // attention/stop/screen controls beside them.
     for (const selector of selectors) {
       expect(rule.selectors, selector).toContain(selector);
     }
@@ -61,26 +60,13 @@ describe("ChatView stylesheet", () => {
     expect(identity.get("height")).toBe("40px");
   });
 
-  it("keeps the phone header on one row and sizes the single Chat More control", () => {
+  it("keeps the phone Group header on one row with a readable name and no description", () => {
     const phoneRules = rulesWhere(
-      (rule) =>
-        rule.parent?.type === "atrule" &&
-        /max-width:\s*560px/.test(rule.parent.params) &&
-        rule.selectors.some((selector) => selector === ".chat__head" || selector === ".chat__more"),
+      (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
     );
     const head = phoneRules.find((rule) => rule.selectors.includes(".chat__head"));
     if (!head) throw new Error("missing phone header rule");
     expect(declarationsOf(head).get("flex-wrap")).toBe("nowrap");
-    const more = phoneRules.find((rule) => rule.selectors.includes(".chat__more"));
-    if (!more) throw new Error("missing phone More rule");
-    expect(declarationsOf(more).get("width")).toBe("var(--h-ctl-md)");
-    expect(declarationsOf(more).get("height")).toBe("var(--h-ctl-md)");
-  });
-
-  it("keeps the phone Group header name readable and hides its description", () => {
-    const phoneRules = rulesWhere(
-      (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
-    );
     const hiddenDescription = rulesWhere(
       (rule) =>
         rule.selectors.includes(".chat__head--group .chat__group-description") &&
@@ -102,6 +88,105 @@ describe("ChatView stylesheet", () => {
     );
     if (!phoneName) throw new Error("missing phone .chat__name width floor");
     expect(declarationsOf(phoneName).get("min-width")).toBe("var(--h-ctl-md)");
+  });
+
+  it("keeps only an idle phone composer's placeholder on one line", () => {
+    const empty = rulesWhere(
+      (rule) =>
+        rule.selectors.includes(".composer--idle .composer__input:placeholder-shown") &&
+        rule.parent?.type === "atrule" &&
+        /max-width:\s*560px/.test(rule.parent.params),
+    );
+    expect(empty).toHaveLength(1);
+    const declarations = declarationsOf(empty[0] as Rule);
+    expect(declarations.get("white-space")).toBe("nowrap");
+    expect(declarations.get("overflow")).toBe("hidden");
+    expect(declarations.get("text-overflow")).toBe("ellipsis");
+    // Blocked, waiting, and long-status prompts keep their wrapping.
+    expect(
+      rulesWhere(
+        (rule) =>
+          rule.selectors.includes(".composer__input:placeholder-shown") &&
+          !rule.selectors.includes(".composer--idle .composer__input:placeholder-shown"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("folds a shared Bot's explicit read-only Model value on a phone only", () => {
+    const folded = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.includes(
+            ".composer .chat-model__value--readonly:not(.chat-model__value--compact)",
+          ) &&
+          rule.parent?.type === "atrule" &&
+          /max-width:\s*560px/.test(rule.parent.params),
+      ),
+    );
+    expect(folded.get("width")).toBe("var(--h-ctl-md)");
+    expect(folded.get("padding-inline")).toBe("0");
+    const single = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.includes(
+            ".chat--single .composer .chat-model__value--readonly:not(.chat-model__value--compact)",
+          ) &&
+          rule.parent?.type === "atrule" &&
+          /max-width:\s*560px/.test(rule.parent.params),
+      ),
+    );
+    expect(single.get("width")).toBe("var(--h-ctl-lg)");
+    const icon = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.some(
+            (selector) =>
+              normalize(selector) ===
+              normalize(
+                ".composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__value-readonly-icon",
+              ),
+          ) &&
+          rule.parent?.type === "atrule" &&
+          /max-width:\s*560px/.test(rule.parent.params),
+      ),
+    );
+    expect(icon.get("display")).toBe("block");
+    expect(icon.get("width")).toBe("18px");
+    expect(icon.get("height")).toBe("18px");
+    const hidden = rulesWhere(
+      (rule) =>
+        rule.parent?.type === "atrule" &&
+        /max-width:\s*560px/.test(rule.parent.params) &&
+        declarationsOf(rule).get("display") === "none" &&
+        rule.selectors.some((selector) =>
+          normalize(selector).startsWith(
+            ".composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__value-",
+          ),
+        ),
+    );
+    expect(hidden.flatMap((rule) => rule.selectors.map(normalize)).sort()).toEqual([
+      ".composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__mark",
+      ".composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__value-text",
+    ]);
+    // Desktop still hides the fold icon and shows the text capsule.
+    expect(
+      declarationsOf(
+        ruleFor((rule) => rule.selectors.includes(".chat-model__value-readonly-icon")),
+      ).get("display"),
+    ).toBe("none");
+  });
+
+  it("keeps a single Chat's compact read-only Model value a round 44px", () => {
+    const compact = declarationsOf(
+      ruleFor((rule) => rule.selectors.includes(".chat--single .chat-model__value--compact")),
+    );
+    expect(compact.get("width")).toBe("var(--h-ctl-lg)");
+    expect(compact.get("height")).toBe("var(--h-ctl-lg)");
+    const base = declarationsOf(
+      ruleFor((rule) => rule.selectors.includes(".chat-model__value--compact")),
+    );
+    expect(base.get("width")).toBe("var(--h-ctl-md)");
+    expect(base.get("height")).toBe("var(--h-ctl-md)");
   });
 
   it("lets the composer pill own the focus ring instead of stacking a second one", () => {

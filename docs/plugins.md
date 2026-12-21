@@ -14,8 +14,8 @@ and removing it leaves the record's history as it was.
 
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
-Coding, Context7, draw.io, Email, Excalidraw, Fastmail, Gmail, Linear, Notion,
-Office, and Sentry.
+Coding, Context7, draw.io, Email, Excalidraw, Fastmail, GitHub, Gmail, Linear,
+Notion, Office, and Sentry.
 
 Each entry is an official first-party package: a remote Streamable HTTP MCP
 server, or a pure Skill package with no server. Coding, Email, and Office are
@@ -37,6 +37,20 @@ stands. Removing the package restores the built-in fallback. draw.io and
 Excalidraw are in the Design category. Built-in entries use the same
 validation, digest, preview, and installation path as external entries. They
 need no network request, and external archive rules do not apply to them.
+
+GitHub is in the Development category as well. It brings the official GitHub
+remote MCP server at `https://api.githubcopilot.com/mcp/` for reading issues,
+pull requests, code reviews, and repositories, and the `github` Skill, which
+guides the Bot in reading, triaging, and summarizing them and leaves code
+work — reading, editing, pushing branches, and opening pull requests — to the
+`coding` Skill and a coding agent on a Computer
+([Computers](computer.md#use-an-installed-coding-agent-cli) covers GitHub
+access there). GitHub's authorization server registers no OAuth clients
+dynamically, so browser sign-in needs a configured client. A personal or
+self-hosted Space instead connects the server with a fine-grained GitHub
+personal access token through **Use access token**, and an Operator can preconfigure
+a GitHub OAuth App client for a team
+([MCP servers](mcp.md#oauth-clients) covers both paths).
 
 An Operator manages a Deployment's catalog in **Console → Administration →
 Plugins** or with `neha operator plugins`. The same settings can seed a

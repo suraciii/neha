@@ -29,6 +29,8 @@ Complete this setup gate before starting code work; skip straight to Step 2 once
 Load the chosen agent's reference before its first run in the conversation.
 
 - Work in the target repository, a clean subfolder under the Bot's working directory, or a `git worktree` for parallel tracks.
+- **GitHub access**: When the work touches a GitHub repository, reuse the machine's existing identity first (`gh auth status` or existing `git` credentials); an already authenticated Local Computer needs no new Token. If none works (a fresh Hosted Computer or an unauthenticated machine), request a repository-scoped GitHub Fine-grained PAT with `request_credential` (template `secret`, name `gh-token`): the Vault injects it as `GH_TOKEN` into `shell` and `process_start` and redacts it from every output. On a machine that reaches GitHub over SSH, reuse a Vault `ssh` entry instead (`*_PRIVATE_KEY_FILE`).
+- **Branch guardrails**: Authenticate `git` through `gh auth setup-git` (or `GIT_ASKPASS`) so clone, fetch, and push use `GH_TOKEN`; keep the Token out of `.git/config` remote URLs and plaintext files. On a fresh Hosted Computer, confirm `git user.name` and `git user.email` before the first commit. Work on an independent feature branch and open a PR or Draft PR; leave the default branch untouched, never force-push, and merge only after the User confirms.
 - Start coding-agent runs with `process_start(background: true, notify_on_exit: true, watch_idle_secs: 180, label: "<tool> · <short task>")` so stalled prompts or hung commands wake you after 3 minutes of silence rather than sitting unnoticed (inside a Subagent, use Run-bound `process_start(background: false)` with `process_read(wait_for_exit: true)`).
 - On a silence wake, check the latest output: if it is still compiling or running tests, renew the watch (`process_read` with `watch_idle_secs: 180`) and answer `NO_REPLY`; if it is waiting on a prompt or stuck, intervene with `process_write` or `process_stop`.
 - Keep session and resume flags in the position the reference specifies (before `-p` for `pi`, `claude`, and `agy`; `codex exec resume <thread_id>` leading for `codex`; `-s`/`--session` on `opencode run`) so the Background Processes panel identifies the tool and offers one-click session copy.
@@ -37,7 +39,7 @@ Load the chosen agent's reference before its first run in the conversation.
 ## 3. Verify and deliver
 
 - Confirm the run truly finished: check structured JSON final status when a CLI exits `0` on model errors, and confirm its build/test checks passed.
-- On a worker-backed Hosted Computer, use the built-in browser (`browser_navigate` to `http://127.0.0.1:<port>`) or Screen to verify web apps live; on a Local Computer, share the `localhost` URL or attach screenshots via File.
+- On a worker-backed Hosted Computer, use the built-in browser (`browser_navigate` to `http://127.0.0.1:<port>`) or Screen to verify web apps live; on a Local Computer, share the `localhost` URL or attach screenshots via File—or, when a Computer-local browser MCP (such as `chrome-devtools` or `playwright`) is configured, use it to verify the web app live.
 - Deliver layered outcomes matched to what the User wants: a concise summary in Chat, a compact `present_card` with a `copy` button for the coding agent's resume command or working directory so it remains one click away even after history compaction, screenshots/artifacts via File, or a saved Page for deep code reviews and multi-file reports. Stay in Chat by default; suggest a Board for multi-track or ongoing work.
 
 ## References
