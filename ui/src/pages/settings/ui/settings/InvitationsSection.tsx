@@ -113,6 +113,7 @@ export default function InvitationsSection(
     status: SettingsReadStatus;
     busy: boolean;
     deployment?: DeploymentConfig | null;
+    spaceName?: string | null;
     onRefresh: () => Promise<void>;
     onInvite: (
       label: string,
@@ -153,6 +154,22 @@ export default function InvitationsSection(
   const deployment = () => props.deployment as InvitationDeployment | null | undefined;
   const directInvitations = () => deployment()?.direct_invitations === true;
   const effectiveKind = (): SpaceInvitationKind => (directInvitations() ? inviteKind() : "link");
+  const space = () => props.spaceName?.trim() ?? "";
+
+  // Leaving the Members section retires the one-time link and QR: returning
+  // must show only the pending list.
+  createEffect(
+    () => ({
+      shown: props.shown,
+      hasCreated: created() !== null,
+      hasArmedRevoke: armedRevoke() !== null,
+    }),
+    (current) => {
+      if (current.shown) return;
+      if (current.hasCreated) setCreated(null);
+      if (current.hasArmedRevoke) setArmedRevoke(null);
+    },
+  );
 
   // The form opens from the header action; the first keystroke belongs to the
   // reader's own note, or to the recipient when the direct mode is chosen.
@@ -514,6 +531,18 @@ export default function InvitationsSection(
             </Show>
           </Show>
 
+          <Show when={page() && space()}>
+            <div class="settings-invites__space">
+              <span class="settings-invites__space-mark" aria-hidden="true">
+                <Icon name="grid" size="lg" />
+              </span>
+              <span class="row__text">
+                <span class="row__name">{space()}</span>
+                <span class="row__meta">{t("settings.people.invite.join")}</span>
+              </span>
+            </div>
+          </Show>
+
           <Show when={props.status === "error"}>
             <Banner
               tone="error"
@@ -630,6 +659,7 @@ export default function InvitationsSection(
                           <span class="row__meta">{meta(known())}</span>
                         </span>
                       </div>
+                      <p class="panel__note">{t("settings.people.invite.once")}</p>
                       <div class="field">
                         <span class="field__label">{t("settings.people.invite.link")}</span>
                         <code
@@ -643,7 +673,6 @@ export default function InvitationsSection(
                           {link()}
                         </code>
                       </div>
-                      <p class="panel__note">{t("settings.people.invite.once")}</p>
                       <div class="invite__actions">
                         <CopyButton
                           value={link()}

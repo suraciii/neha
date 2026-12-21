@@ -119,6 +119,32 @@
     letter-spacing: var(--tracking-tight);
   }
 
+  /* The invitation form and its one-time answer stand on their own page, so
+     they repeat the Space's identity instead of relying on the hidden card. */
+
+  .settings-invites__space {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .settings-invites__space-mark {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .settings-invites__space .row__text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
   /* A pending link stays on one line like the Member rows above it: a 32px
      icon slot lines the words up with the avatars, and the quiet Revoke sits
      at the far end. The armed confirmation takes the next line by itself. */
@@ -178,6 +204,13 @@
     border-radius: var(--r-sm);
     background: var(--sunken);
     color: var(--ink-2);
+  }
+
+  /* The departure preview lists one returned count per line. */
+
+  .settings-members__confirm .inline-confirm__detail {
+    white-space: pre-line;
+    line-height: 1.55;
   }
 
   .settings-invites .invite__details .invite__actions > .inline-confirm {
