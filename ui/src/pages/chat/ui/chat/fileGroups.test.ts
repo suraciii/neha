@@ -310,6 +310,22 @@ describe("grouping documents across Messages", () => {
         second: { handoff: { root: "m1", hop: 1, path: ["b1", "b2"], command: "c" } },
       },
       {
+        label: "automation attribution",
+        second: { automation: { id: "auto1", name: "Daily" } },
+      },
+      {
+        label: "run details and reply entry",
+        second: {
+          run_summary: {
+            run: "r1",
+            action_count: 1,
+            has_reasoning: false,
+            has_details: true,
+          },
+        },
+      },
+      { label: "reply quote", second: { reply_to: "m0" } },
+      {
         label: "created bots",
         second: {
           run_summary: {
@@ -492,6 +508,41 @@ describe("fold state", () => {
     expect(controller.isOpen("g1", true)).toBe(false);
   });
 
+  it("moves a manual choice to the new group identity and keeps it manual", () => {
+    const controller = createFoldController();
+    act(() => controller.toggle("old", true));
+    // The active row may auto-open the new key around the same prepend.
+    act(() => controller.autoExpand("new", true));
+    act(() => controller.adoptState("old", "new"));
+    expect(controller.isOpen("new", true)).toBe(true);
+    expect(controller.isAutoExpanded("new")).toBe(false);
+    expect(controller.isAutoExpanded("old")).toBe(false);
+    expect(act(() => foldAutoExpandedGroups(controller))).toEqual([]);
+    expect(controller.isOpen("new", true)).toBe(true);
+  });
+
+  it("moves a manual close with an automatic hold and folds back to closed on return", () => {
+    const controller = createFoldController();
+    act(() => controller.toggle("old", true));
+    act(() => controller.toggle("old", true));
+    act(() => controller.autoExpand("new", true));
+    act(() => controller.adoptState("old", "new"));
+    expect(controller.isOpen("new", true)).toBe(true);
+    expect(controller.isAutoExpanded("new")).toBe(true);
+    expect(act(() => foldAutoExpandedGroups(controller))).toEqual(["new"]);
+    expect(controller.isOpen("new", true)).toBe(false);
+  });
+
+  it("moves an automatic locate onto the new key without losing its marker", () => {
+    const controller = createFoldController();
+    act(() => controller.autoExpand("old", true));
+    act(() => controller.adoptState("old", "new"));
+    expect(controller.isAutoExpanded("new")).toBe(true);
+    expect(controller.isOpen("old", true)).toBe(false);
+    expect(act(() => foldAutoExpandedGroups(controller))).toEqual(["new"]);
+    expect(controller.isOpen("new", true)).toBe(false);
+  });
+
   it("reducer helpers keep the same transitions", () => {
     const opened = toggleFoldGroup(undefined, true);
     expect(opened).toEqual({ userOpen: true, autoOpen: false });
@@ -502,49 +553,61 @@ describe("fold state", () => {
 
 describe("locating a folded row", () => {
   function fixture() {
+    // One continuous sheet lives in the first Message's article; rows from the
+    // second Message name it through data-source-message.
     document.body.innerHTML = `
       <article data-message="m1">
         <div class="message-docs" data-doc-group="doc:c1:m1:f1" data-foldable="true">
-          <button class="message-docs__head" type="button">View all 4 files</button>
-          <div data-file="f1"><button>f1</button></div>
-          <div data-file="f2"><button>f2</button></div>
-          <div data-file="f3" hidden><button>f3</button></div>
-          <div data-file="f4" hidden><button>f4</button></div>
+          <button class="message-docs__head" type="button">View all 6 files</button>
+          <div data-file="f1" data-source-message="m1"><button>f1</button></div>
+          <div data-file="f2" data-source-message="m1"><button>f2</button></div>
+          <div data-file="f3" data-source-message="m1" hidden><button>f3</button></div>
+          <div data-file="f4" data-source-message="m1" hidden><button>f4</button></div>
+          <div data-file="f5" data-source-message="m2" hidden><button>f5</button></div>
+          <div data-file="f6" data-source-message="m2" hidden><button>f6</button></div>
         </div>
       </article>
-      <article data-message="m2">
-        <div class="message-docs" data-doc-group="doc:c1:m1:f1" data-foldable="true" hidden>
-          <div data-file="f5" hidden><button>f5</button></div>
-          <div data-file="f6" hidden><button>f6</button></div>
-        </div>
-      </article>
+      <article data-message="m2"><div class="chat__body"></div></article>
     `;
   }
 
-  it("finds a row by Message and File id, including a later Message of a cross-Message group", () => {
+  it("finds a row by its original Message and File id, including a row of a cross-Message group in the first sheet", () => {
     fixture();
     const row = locateDocumentRow(document, "m2", "f5");
     expect(row?.dataset.file).toBe("f5");
+    expect(row?.dataset.sourceMessage).toBe("m2");
+    expect(row?.closest("article[data-message]")?.getAttribute("data-message")).toBe("m1");
     expect(locateDocumentRow(document, "m2", "missing")).toBeNull();
     expect(locateDocumentRow(document, "missing", "f1")).toBeNull();
   });
 
-  it("opens a folded group with the automatic marker and leaves scrolling/focus to the caller", () => {
+  it("still finds a row from a caller that only scopes its article", () => {
+    document.body.innerHTML = `
+      <article data-message="m1">
+        <div class="message-docs" data-doc-group="doc:c1:m1:f1" data-foldable="false">
+          <div data-file="f1"><button>f1</button></div>
+        </div>
+      </article>
+    `;
+    expect(locateDocumentRow(document, "m1", "f1")?.dataset.file).toBe("f1");
+  });
+
+  it("opens a folded group with the automatic marker and resolves ready after the commit", async () => {
     fixture();
     const controller = createFoldController();
-    const located = act(() =>
-      revealDocumentFile({
-        root: document,
-        messageId: "m2",
-        fileId: "f5",
-        controller,
-      }),
-    );
+    const located = revealDocumentFile({
+      root: document,
+      messageId: "m2",
+      fileId: "f5",
+      controller,
+    });
     expect(located.row?.dataset.file).toBe("f5");
     expect(located.groupKey).toBe("doc:c1:m1:f1");
     expect(located.foldable).toBe(true);
     expect(located.autoExpanded).toBe(true);
+    await located.ready;
     expect(controller.isAutoExpanded("doc:c1:m1:f1")).toBe(true);
+    expect(controller.isOpen("doc:c1:m1:f1", true)).toBe(true);
     expect(document.activeElement).toBe(document.body);
   });
 });

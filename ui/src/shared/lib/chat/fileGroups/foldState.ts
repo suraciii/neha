@@ -25,6 +25,11 @@ export interface FoldController {
   autoExpand(key: string, foldable?: boolean): boolean;
   // Folds back only a group opened automatically and not touched since.
   collapseAuto(key: string): boolean;
+  // Moves a group's remembered state to its new identity when an earlier
+  // page extends the group backward. A manual choice always wins over an
+  // automatic opening that may already sit on the new key for the active row;
+  // the old key is removed so the state moves exactly once.
+  adoptState(from: string, to: string): void;
   reset(): void;
   snapshot(): FoldSnapshot;
 }
@@ -89,6 +94,23 @@ export function createFoldController(): FoldController {
       if (current?.autoOpen !== true) return false;
       put(key, collapseAutoFoldGroup(current));
       return true;
+    },
+    adoptState(from, to) {
+      if (from === to) return;
+      setStates((previous) => {
+        const source = previous[from];
+        if (!source) return previous;
+        const target = previous[to];
+        const merged: FoldGroupState = { ...(target ?? {}), ...source };
+        if (source.userOpen !== undefined) merged.userOpen = source.userOpen;
+        else if (target?.userOpen !== undefined) merged.userOpen = target.userOpen;
+        const autoOpen = target?.autoOpen === true || source.autoOpen === true;
+        if (merged.userOpen === true) delete merged.autoOpen;
+        else if (autoOpen) merged.autoOpen = true;
+        else delete merged.autoOpen;
+        const { [from]: _moved, ...rest } = previous;
+        return { ...rest, [to]: merged };
+      });
     },
     reset() {
       setStates({});

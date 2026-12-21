@@ -31,6 +31,7 @@ export interface FrozenChat {
   groupWaitingOn: string | null | undefined;
   computer: Computer | null;
   messages: Message[];
+  detachedMessageIds: string[];
   files: Record<string, FileSummary>;
   approvals: Approval[];
   questions: Record<string, QuestionView>;

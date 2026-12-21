@@ -10,7 +10,7 @@ import {
 } from "@/shared/lib/chat";
 import AudioPlayer from "@/shared/ui/AudioPlayer";
 import FileCard from "@/shared/ui/FileCard";
-import FileLightbox from "@/shared/ui/FileLightbox";
+import FileLightbox, { type FileLightboxImage } from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import { documentRowTitle, type FileEntry, messageFileKind, segmentEntries } from "./fileGroups";
 import "./MessageFiles.css";
@@ -43,10 +43,16 @@ type ImageBlockModel = {
 type DocumentBlockModel = {
   kind: "documents";
   key: string;
-  entries: Accessor<FileEntry[]>;
-  setEntries: Setter<FileEntry[]>;
   group: Accessor<MessageDocumentGroup>;
   setGroup: Setter<MessageDocumentGroup>;
+};
+
+type DocumentRowModel = {
+  // Original Message + File identity; the same File can appear in two Messages.
+  key: string;
+  fileId: string;
+  sourceMessageId: string;
+  file: FileSummary | null;
 };
 
 type SingleBlockModel = {
@@ -167,6 +173,7 @@ function ImageGroup(props: {
               class="message-image"
               type="button"
               data-file={entry.id}
+              data-source-message={props.messageId}
               ref={(element) => {
                 props.registerTrigger(entry.id, element);
                 props.registerRow(entry.id, element);
@@ -226,32 +233,50 @@ function ImageGroup(props: {
   );
 }
 
+// One continuous paper sheet for a document group. The first Message of a
+// cross-Message group renders every row of the group here, in original
+// Message then File order, and each row names its source Message; the later
+// Messages keep their own article but render no duplicate sheet.
 function DocumentSheet(props: {
   block: DocumentBlockModel;
   fold: FoldController;
-  messageId: string;
-  registerRow: (id: string, element: HTMLElement) => void;
+  files: Accessor<Record<string, FileSummary>>;
 }) {
   const group = () => props.block.group();
-  const entries = () => props.block.entries();
-  const [activeFileId, setActiveFileId] = createSignal<string | null>(null);
+  const [activeKey, setActiveKey] = createSignal<string | null>(null);
+  let rowCache = new Map<string, DocumentRowModel>();
 
-  const part = createMemo(() => {
+  const rows = createMemo<DocumentRowModel[]>(() => {
     const current = group();
-    return current.parts.find((item) => item.messageId === props.messageId) ?? null;
+    const files = props.files();
+    const nextCache = new Map<string, DocumentRowModel>();
+    const list: DocumentRowModel[] = [];
+    for (const part of current.parts) {
+      for (const fileId of part.fileIds) {
+        const key = `${part.messageId}\u0000${fileId}`;
+        const file = files[fileId] ?? null;
+        const previous = rowCache.get(key);
+        const row =
+          previous && previous.file === file
+            ? previous
+            : { key, fileId, sourceMessageId: part.messageId, file };
+        nextCache.set(key, row);
+        list.push(row);
+      }
+    }
+    rowCache = nextCache;
+    return list;
   });
-  const rowIndex = (fileId: string): number => {
-    const current = part();
-    if (!current) return -1;
-    const local = current.fileIds.indexOf(fileId);
-    return local < 0 ? -1 : current.startIndex + local;
+
+  const activeIndex = () => {
+    const active = activeKey();
+    if (active === null) return -1;
+    return rows().findIndex((row) => row.key === active);
   };
   const activeWouldHide = () => {
     const current = group();
     if (!current.foldable) return false;
-    const active = activeFileId();
-    if (active === null) return false;
-    return rowIndex(active) >= 2;
+    return activeIndex() >= 2;
   };
   const open = () => {
     const current = group();
@@ -276,21 +301,7 @@ function DocumentSheet(props: {
       });
     },
   );
-  const rowHidden = (fileId: string) => {
-    const current = group();
-    if (!current.foldable || open()) return false;
-    return rowIndex(fileId) >= 2;
-  };
-  const showHeader = () => {
-    const current = group();
-    return current.foldable && current.firstMessageId === props.messageId;
-  };
-  const hasVisibleContent = () => {
-    const current = group();
-    if (showHeader()) return true;
-    if (!current.foldable || open()) return entries().length > 0;
-    return entries().some((entry) => rowIndex(entry.id) < 2);
-  };
+  const showHeader = () => group().foldable;
   function toggleGroup(event: MouseEvent) {
     const head = event.currentTarget as HTMLElement;
     const current = group();
@@ -311,7 +322,6 @@ function DocumentSheet(props: {
       class="message-docs"
       data-doc-group={group().key}
       data-foldable={group().foldable ? "true" : "false"}
-      hidden={!hasVisibleContent()}
       onFocusIn={(event) => {
         // Only a focus that actually lands inside this sheet is this group's;
         // a preview dialog renders through a portal and keeps the row active.
@@ -320,8 +330,11 @@ function DocumentSheet(props: {
         }
         const row =
           event.target instanceof Element ? event.target.closest<HTMLElement>("[data-file]") : null;
-        if (row) setActiveFileId(row.dataset.file ?? null);
-        else setActiveFileId(null);
+        if (row) {
+          setActiveKey(`${row.dataset.sourceMessage ?? ""}\u0000${row.dataset.file ?? ""}`);
+        } else {
+          setActiveKey(null);
+        }
       }}
       onFocusOut={(event) => {
         if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) {
@@ -337,9 +350,9 @@ function DocumentSheet(props: {
         // Some engines report no relatedTarget while the preview's initial
         // focus lands in its dialog, so check where focus settled before
         // letting go of the row.
-        const leaving = activeFileId();
+        const leaving = activeKey();
         queueMicrotask(() => {
-          if (activeFileId() !== leaving) return;
+          if (activeKey() !== leaving) return;
           const active = document.activeElement;
           if (
             active instanceof Element &&
@@ -350,7 +363,7 @@ function DocumentSheet(props: {
           // A preview dialog mounts and takes focus around this turn; the row
           // it was opened from stays active for the life of the dialog.
           if (document.querySelector('[role="dialog"]')) return;
-          setActiveFileId(null);
+          setActiveKey(null);
         });
       }}
     >
@@ -373,21 +386,21 @@ function DocumentSheet(props: {
           </span>
         </button>
       </Show>
-      <For each={entries()}>
-        {(entry) => (
+      <For each={rows()}>
+        {(row, index) => (
           <div
             class="message-docs__row"
-            data-file={entry.id}
-            hidden={rowHidden(entry.id)}
-            ref={(element) => props.registerRow(entry.id, element)}
+            data-file={row.fileId}
+            data-source-message={row.sourceMessageId}
+            hidden={group().foldable && !open() && index() >= 2}
           >
             <FileCard
-              id={entry.id}
-              file={entry.file}
+              id={row.fileId}
+              file={row.file}
               variant="document-row"
               shortName={
                 group().topic !== ""
-                  ? documentRowTitle(entry.file?.name ?? "", group().topic)
+                  ? documentRowTitle(row.file?.name ?? "", group().topic)
                   : undefined
               }
             />
@@ -407,7 +420,11 @@ function DocumentSheet(props: {
 export default function MessageFiles(props: MessageFilesProps) {
   const [failedImages, setFailedImages] = createSignal<Record<string, boolean>>({});
   const [pointerReturnId, setPointerReturnId] = createSignal<string | null>(null);
-  const [lightbox, setLightbox] = createSignal<{ id: string } | null>(null);
+  const [lightbox, setLightbox] = createSignal<{
+    id: string;
+    images: FileLightboxImage[];
+    index: number;
+  } | null>(null);
   const localFold = createFoldController();
   const fold = () => props.fold ?? localFold;
   const triggers = new Map<string, HTMLButtonElement>();
@@ -489,24 +506,18 @@ export default function MessageFiles(props: MessageFilesProps) {
           ),
         );
         const group = external ?? localDocumentGroup(segment.entries, messageId, chatId);
-        // Key this Message's rows by its own identity so joining or extending
+        // A cross-Message group is one sheet in its first Message; a later
+        // Message keeps its article but renders no duplicate sheet.
+        if (group.firstMessageId !== messageId) continue;
+        // Key this Message's sheet by its own identity so joining or extending
         // a cross-Message group updates the descriptor without remounting the
         // rows the reader may be using.
         const key = `documents:${chatId}:${messageId}:${segmentIds[0] ?? ""}`;
         let block = blockCache.get(key);
         if (!block || block.kind !== "documents") {
-          const [entriesSignal, setEntries] = createSignal(segment.entries, { ownedWrite: true });
           const [groupSignal, setGroup] = createSignal(group, { ownedWrite: true });
-          block = {
-            kind: "documents",
-            key,
-            entries: entriesSignal,
-            setEntries,
-            group: groupSignal,
-            setGroup,
-          };
+          block = { kind: "documents", key, group: groupSignal, setGroup };
         } else {
-          if (!sameEntryList(block.entries(), segment.entries)) block.setEntries(segment.entries);
           block.setGroup(group);
         }
         nextCache.set(key, block);
@@ -528,12 +539,6 @@ export default function MessageFiles(props: MessageFilesProps) {
     blockCache = nextCache;
     return blocks;
   });
-
-  const lightboxImages = () =>
-    imageEntries().map((entry) => ({
-      id: entry.id,
-      name: entry.file?.name ?? t("chat.files.unknown"),
-    }));
 
   function markFailed(id: string) {
     setFailedImages((current) => ({ ...current, [id]: true }));
@@ -566,7 +571,17 @@ export default function MessageFiles(props: MessageFilesProps) {
     const trigger = triggers.get(id);
     trigger?.focus();
     setPointerReturnId(event.detail > 0 ? id : null);
-    setLightbox({ id });
+    // Snapshot the set at open time: a thumbnail that fails while the viewer
+    // is open must not reshuffle the viewer onto the first image.
+    const images = imageEntries().map((entry) => ({
+      id: entry.id,
+      name: entry.file?.name ?? t("chat.files.unknown"),
+    }));
+    const index = Math.max(
+      0,
+      imageEntries().findIndex((entry) => entry.id === id),
+    );
+    setLightbox({ id, images, index });
   }
 
   function closeImage() {
@@ -659,14 +674,7 @@ export default function MessageFiles(props: MessageFilesProps) {
           );
         }
         if (block.kind === "documents") {
-          return (
-            <DocumentSheet
-              block={block}
-              fold={fold()}
-              messageId={props.messageId ?? ""}
-              registerRow={registerRow}
-            />
-          );
+          return <DocumentSheet block={block} fold={fold()} files={() => props.files} />;
         }
         const entry = () => block.entry();
         return (
@@ -676,6 +684,7 @@ export default function MessageFiles(props: MessageFilesProps) {
               <div
                 class="message-file-item"
                 data-file={entry().id}
+                data-source-message={props.messageId ?? ""}
                 ref={(element) => registerRow(entry().id, element)}
               >
                 <FileCard
@@ -690,6 +699,7 @@ export default function MessageFiles(props: MessageFilesProps) {
             <div
               class="message-file-item"
               data-file={entry().id}
+              data-source-message={props.messageId ?? ""}
               ref={(element) => registerRow(entry().id, element)}
             >
               <AudioPlayer id={entry().id} file={entry().file} />
@@ -700,27 +710,24 @@ export default function MessageFiles(props: MessageFilesProps) {
     </For>
   );
 
+  const hasContent = () =>
+    props.enhanced === true ? enhancedBlocks().length > 0 : props.ids.length > 0;
+
   return (
-    <Show when={props.ids.length > 0}>
+    <Show when={hasContent()}>
       <div class="message-files">
         <Show when={props.enhanced === true} fallback={defaultView()}>
           {enhancedView()}
         </Show>
         <Show when={lightbox()} keyed>
-          {(current) => {
-            const ownerId = current.id;
-            return (
-              <FileLightbox
-                images={lightboxImages()}
-                index={Math.max(
-                  0,
-                  imageEntries().findIndex((entry) => entry.id === ownerId),
-                )}
-                restoreFocus={props.enhanced === true ? () => focusTargetFor(ownerId) : undefined}
-                onClose={closeImage}
-              />
-            );
-          }}
+          {(current) => (
+            <FileLightbox
+              images={current.images}
+              index={current.index}
+              restoreFocus={props.enhanced === true ? () => focusTargetFor(current.id) : undefined}
+              onClose={closeImage}
+            />
+          )}
         </Show>
       </div>
     </Show>

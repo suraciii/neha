@@ -105,6 +105,11 @@ export interface ChatState {
   hasEarlierMessages: boolean;
   // Server cursor (`before_seq`) for fetching the next older page in the active Conversation.
   olderCursor: string | null;
+  // Messages a deep link prepended ahead of the loaded page: unloaded history
+  // may separate them from what follows, so the single-Chat timeline keeps
+  // document grouping broken after them for this Conversation until it opens
+  // or reloads another Conversation.
+  detachedMessageIds: string[];
   // True while an older page is being fetched for the active Conversation.
   loadingEarlierMessages: boolean;
   // Monotonic tick bumped when a live Message arrives in the active Conversation,
@@ -244,6 +249,7 @@ export function emptyChatState(): ChatState {
     messages: [],
     hasEarlierMessages: false,
     olderCursor: null,
+    detachedMessageIds: [],
     loadingEarlierMessages: false,
     groupMessageVersion: 0,
     conversationLoaded: false,

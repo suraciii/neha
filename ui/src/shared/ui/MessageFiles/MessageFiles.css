@@ -14,6 +14,15 @@
     margin-top: 0;
   }
 
+  /* An enhanced image group or document sheet measures the column the Chat
+     gives the Message, not its own content: the container query needs a
+     definite inline size, and a shrink-to-fit parent would hand an
+     inline-size-contained group zero width. */
+  .message-files:has(> .message-images[data-enhanced="true"]),
+  .message-files:has(> .message-docs) {
+    width: 100%;
+  }
+
   .message-images {
     display: grid;
     gap: var(--gap-detail);
@@ -79,7 +88,6 @@
      the container, so folding follows the column the Chat actually gives the
      images rather than the window, a UA, or the image pixels. */
   .message-images[data-enhanced="true"] {
-    container: images / inline-size;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -87,6 +95,13 @@
     width: min(100%, 540px);
     max-width: 100%;
     min-width: 0;
+  }
+
+  /* Only a multi-image group folds; a single image keeps its natural size and
+     must not carry inline-size containment, which would collapse a
+     fit-content width to zero. */
+  .message-images[data-enhanced="true"]:not([data-layout="single"]) {
+    container: images / inline-size;
   }
 
   .message-images[data-enhanced="true"] .message-images__prints {
@@ -227,27 +242,31 @@
   }
 
   @container images (width < 460px) {
-    .message-images[data-enhanced="true"] .message-images__stack {
+    .message-images[data-enhanced="true"]:not([data-layout="single"]) .message-images__stack {
       display: grid;
     }
 
-    .message-images[data-enhanced="true"] .message-images__toggle {
+    .message-images[data-enhanced="true"]:not([data-layout="single"]) .message-images__toggle {
       display: inline-flex;
     }
 
-    .message-images[data-enhanced="true"][data-open="false"] .message-images__prints {
+    .message-images[data-enhanced="true"][data-open="false"]:not([data-layout="single"])
+      .message-images__prints {
       display: none;
     }
 
-    .message-images[data-enhanced="true"][data-open="false"] .message-images__stack {
+    .message-images[data-enhanced="true"][data-open="false"]:not([data-layout="single"])
+      .message-images__stack {
       display: grid;
     }
 
-    .message-images[data-enhanced="true"][data-open="true"] .message-images__stack {
+    .message-images[data-enhanced="true"][data-open="true"]:not([data-layout="single"])
+      .message-images__stack {
       display: none;
     }
 
-    .message-images[data-enhanced="true"][data-open="true"] .message-images__prints {
+    .message-images[data-enhanced="true"][data-open="true"]:not([data-layout="single"])
+      .message-images__prints {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

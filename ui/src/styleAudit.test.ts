@@ -73,6 +73,58 @@ describe("the static style audit", () => {
     expect(new Set(mediaWidthFeatures("(max-width: 900px)").values)).toEqual(new Set([900]));
   });
 
+  it("keeps message image container queries off a single image and gives enhanced Files a definite width", () => {
+    const sheet = readAllSheets().find((entry) =>
+      entry.path.endsWith("shared/ui/MessageFiles/MessageFiles.css"),
+    );
+    expect(sheet).toBeTruthy();
+    if (!sheet) return;
+    // A single image must never be inline-size contained: fit-content width
+    // with containment collapses to the 32px control floor.
+    const containerQueries: { params: string; selector: string }[] = [];
+    sheet.root.walkAtRules("container", (atRule) => {
+      atRule.walkRules((rule) => {
+        containerQueries.push({ params: atRule.params, selector: rule.selector });
+      });
+    });
+    expect(containerQueries.length).toBeGreaterThan(0);
+    for (const { params, selector } of containerQueries) {
+      expect(params).toContain("460px");
+      expect(selector).toContain(':not([data-layout="single"])');
+    }
+    const containerDeclarations: string[] = [];
+    sheet.root.walkDecls("container", (declaration) => {
+      const parent = declaration.parent;
+      if (parent?.type === "rule") containerDeclarations.push(parent.selector);
+    });
+    expect(containerDeclarations.length).toBeGreaterThan(0);
+    for (const selector of containerDeclarations) {
+      expect(selector).toContain(':not([data-layout="single"])');
+    }
+    // The enhanced Message Files wrapper takes the Chat column width instead
+    // of shrinking to an inline-size-contained child's zero intrinsic size.
+    const wrapperRules: string[] = [];
+    sheet.root.walkRules((rule) => {
+      if (!rule.selector.includes(".message-files:has(")) return;
+      const width = rule.nodes.find((node) => node.type === "decl" && node.prop === "width");
+      if (width?.type === "decl") wrapperRules.push(width.value);
+    });
+    expect(wrapperRules).toContain("100%");
+  });
+
+  it("collapses a consumed document-group continuation row without a gap", () => {
+    const rules = findRules(".chat-row--doc-continuation", {
+      path: "pages/chat/ui/ChatView.css",
+    });
+    expect(rules.length).toBeGreaterThan(0);
+    const displays = rules.flatMap((rule) =>
+      (rule.nodes ?? [])
+        .filter((node) => node.type === "decl" && node.prop === "display")
+        .map((node) => (node.type === "decl" ? node.value : "")),
+    );
+    expect(displays).toContain("contents");
+  });
+
   it("keeps component container queries on their local thresholds", () => {
     // Container queries measure a component's own inline size, not the
     // viewport, so they deliberately sit outside the viewport contract. They

@@ -574,6 +574,12 @@ export default function ChatPage(props: ChatPageProps) {
                 publicPagesEnabled={props.shell.publicPagesEnabled()}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
+                detachedMessageIds={
+                  shown(
+                    () => chat.detachedMessageIds,
+                    (values) => values.detachedMessageIds,
+                  )() ?? []
+                }
                 loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
                 onLoadEarlierMessages={retiring() ? undefined : loadEarlierMessages}
                 groupMessageVersion={retiring() ? 0 : chat.groupMessageVersion}

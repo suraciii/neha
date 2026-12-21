@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import type { FileSummary, Message } from "@/shared/api";
 import {
   type FoldController,
@@ -42,6 +43,12 @@ export function isPureDocumentMessage(
   if (message.text.trim() !== "") return false;
   if (message.card) return false;
   if (message.handoff) return false;
+  // Anything the stream would show beside the File rows keeps its Message on
+  // its own: Automation attribution, Run details and its reply entry, and a
+  // reply quote are never swallowed into a folded document group.
+  if (message.automation) return false;
+  if (message.run_summary?.has_details === true) return false;
+  if (message.reply_to) return false;
   if ((message.run_summary?.created_bots?.length ?? 0) > 0) return false;
   if (fileIds.length === 0) return false;
   return fileIds.every((id) => {
@@ -164,10 +171,17 @@ function findArticle(root: ParentNode, messageId: string): HTMLElement | null {
 }
 
 function findFileRow(root: ParentNode, messageId: string, fileId: string): HTMLElement | null {
+  // A cross-Message group renders every row in its first Message's one sheet;
+  // each row names the Message it came from so the original Message + File
+  // identity still locates the real row.
+  for (const row of Array.from(root.querySelectorAll<HTMLElement>("[data-file]"))) {
+    if (row.dataset.file === fileId && row.dataset.sourceMessage === messageId) return row;
+  }
+  // Rows from a caller that only scopes its article keep that fallback.
   const article = findArticle(root, messageId);
   if (!article) return null;
   for (const row of Array.from(article.querySelectorAll<HTMLElement>("[data-file]"))) {
-    if (row.dataset.file === fileId) return row;
+    if (row.dataset.file === fileId && row.dataset.sourceMessage === undefined) return row;
   }
   return null;
 }
@@ -178,11 +192,15 @@ export interface LocatedDocumentFile {
   foldable: boolean;
   // True when locating had to open the group automatically (not a reader's toggle).
   autoExpanded: boolean;
+  // Resolves after Solid commits the automatic-open write (the helper flushes
+  // in a microtask). Await it before measuring layout, scrolling, or focusing
+  // the row; never measure synchronously in the same turn as the call.
+  ready: Promise<void>;
 }
 
-// Finds the real DOM row for a Conversation's Message and File, including a
-// row that belongs to another Message of a cross-Message group. Hidden rows
-// stay in the DOM for this lookup.
+// Finds the real DOM row for a Message + File, including a row that belongs to
+// another Message of a cross-Message group (its data-source-message names that
+// Message). Hidden rows stay in the DOM for this lookup.
 export function locateDocumentRow(
   root: ParentNode,
   messageId: string,
@@ -193,7 +211,10 @@ export function locateDocumentRow(
 
 // Makes a located row visible first: when it belongs to a folded group that is
 // closed, the group opens with the automatic marker (a reader's manual toggle
-// clears that marker). Scrolling and focus stay with the caller.
+// clears that marker). The caller owns scrolling and focus, and must await
+// `ready` before measuring layout or moving to the row; the automatic open is
+// committed after Solid's pending flush rather than synchronously inside the
+// calling event handler.
 export function revealDocumentFile(options: {
   root: ParentNode;
   messageId: string;
@@ -201,7 +222,15 @@ export function revealDocumentFile(options: {
   controller: FoldController;
 }): LocatedDocumentFile {
   const row = findFileRow(options.root, options.messageId, options.fileId);
-  if (!row) return { row: null, groupKey: null, foldable: false, autoExpanded: false };
+  if (!row) {
+    return {
+      row: null,
+      groupKey: null,
+      foldable: false,
+      autoExpanded: false,
+      ready: Promise.resolve(),
+    };
+  }
   const sheet = row.closest<HTMLElement>("[data-doc-group]");
   const groupKey = sheet?.dataset.docGroup ?? null;
   const foldable = sheet?.dataset.foldable === "true";
@@ -209,5 +238,11 @@ export function revealDocumentFile(options: {
   if (groupKey !== null && foldable) {
     autoExpanded = options.controller.autoExpand(groupKey, true);
   }
-  return { row, groupKey, foldable, autoExpanded };
+  const ready = new Promise<void>((resolve) => {
+    queueMicrotask(() => {
+      flush();
+      resolve();
+    });
+  });
+  return { row, groupKey, foldable, autoExpanded, ready };
 }

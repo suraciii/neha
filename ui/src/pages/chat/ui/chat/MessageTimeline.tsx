@@ -104,7 +104,7 @@ type MessageTimelineProps = Pick<
   | "questions"
   | "answerableQuestions"
   | "messages"
-  | "focusMessage"
+  | "detachedMessageIds"
   | "decidingQuestion"
   | "answering"
   | "deciding"
@@ -871,48 +871,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const localFoldController = createFoldController();
   const foldController = () => props.fold ?? localFoldController;
 
-  // A deep link can prepend one older Message to the latest page, leaving
-  // unloaded history between that Message and the page's first Message. The
-  // pair is remembered while both remain adjacent; loading the earlier page
-  // fills the hole and retires the boundary. The pure grouping function takes
-  // the boundary from its caller so tests can inject any gap directly.
-  const [historyGapPairs, setHistoryGapPairs] = createSignal<Record<string, string[]>>({});
-  const recordedGapPairs = new Map<string, Set<string>>();
-  createEffect(
-    () => {
-      if (props.group) return null;
-      const rows = props.timeline.rows();
-      const focus = props.focusMessage;
-      const first = rows[0]?.message;
-      const second = rows[1]?.message;
-      if (!first || !second || !focus || first.id !== focus) return null;
-      return {
-        conversation: props.conversationId,
-        after: first.id,
-        before: second.id,
-      };
-    },
-    (found) => {
-      if (!found) return;
-      let gaps = recordedGapPairs.get(found.conversation);
-      if (!gaps) {
-        gaps = new Set();
-        recordedGapPairs.set(found.conversation, gaps);
-      }
-      const pair = `${found.after}\u0000${found.before}`;
-      if (gaps.has(pair)) return;
-      gaps.add(pair);
-      setHistoryGapPairs((previous) => ({
-        ...previous,
-        [found.conversation]: [...(previous[found.conversation] ?? []), pair],
-      }));
-    },
-  );
-
   // Document groups for the single Chat: consecutive ordinary documents inside
   // one Message, and pure-document Bot Messages from one Run continuing that
   // group only when no time group, Card, activity row, compaction mark, or
-  // recorded history gap separates them.
+  // deep-link history gap separates them.
   const documentGroups = createMemo<{
     groups: MessageDocumentGroup[];
     byMessage: Map<string, MessageDocumentGroup[]>;
@@ -920,7 +882,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (props.group) return { groups: [], byMessage: new Map() };
     const rows = props.timeline.rows();
     const messages = rows.map((row) => row.message);
-    const gapPairs = new Set(historyGapPairs()[props.conversationId] ?? []);
+    const detached = new Set(props.detachedMessageIds ?? []);
     const currentLocale = locale();
     const items = messages.map((message, index) => {
       const before = index > 0 ? messages[index - 1] : undefined;
@@ -930,11 +892,56 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         cardsBefore(index).length > 0 ||
         (heldAnchorId() === message.id && anchoredHeld() !== null) ||
         before.compacted === true ||
-        gapPairs.has(`${before.id}\u0000${message.id}`);
+        // A deep-linked Message prepended ahead of the loaded page cannot
+        // prove continuity with what follows it for this Conversation.
+        detached.has(before.id);
       return { message, fileIds: messageFiles(message), breakBefore };
     });
     return groupDocumentMessages(items, props.files, props.conversationId);
   });
+
+  // When loading an earlier page extends a document group backward, its key
+  // moves from the old first Message to the earlier one. Move the remembered
+  // open/auto state to the new identity before a reader's manual choice could
+  // be misread as an automatic opening of the active row.
+  createEffect(
+    () => {
+      if (props.group) return [];
+      const groups = documentGroups().groups;
+      if (groups.length === 0) return [];
+      const snapshot = foldController().snapshot();
+      const currentKeys = new Set(groups.map((group) => group.key));
+      const plans: [string, string][] = [];
+      for (const group of groups) {
+        let found: string | null = null;
+        for (const part of group.parts) {
+          for (const fileId of part.fileIds) {
+            const candidate = `doc:${group.chatId}:${part.messageId}:${fileId}`;
+            if (candidate === group.key || currentKeys.has(candidate)) continue;
+            if (!(candidate in snapshot)) continue;
+            found = candidate;
+            break;
+          }
+          if (found !== null) break;
+        }
+        if (found !== null) plans.push([found, group.key]);
+      }
+      return plans;
+    },
+    (plans) => {
+      for (const [from, to] of plans) foldController().adoptState(from, to);
+    },
+  );
+
+  // A Message whose only Files are rows of an earlier Message's document sheet
+  // keeps its article but no longer needs a row box of its own: `display:
+  // contents` removes the row gap around the hidden continuation.
+  const docContinuation = (messageId: string) =>
+    !props.group &&
+    (documentGroups()
+      .byMessage.get(messageId)
+      ?.some((group) => group.firstMessageId !== messageId) ??
+      false);
 
   const liveActivities = (): RunActivity[] => {
     const current = activities();
@@ -1468,6 +1475,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
               if (props.group && props.activeThread === message.id)
                 parts.push("chat-row--thread-active");
+              if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
               if (hidden()) parts.push("chat-row--closing");
               return parts.join(" ");
             };
