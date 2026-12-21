@@ -168,7 +168,6 @@ summary warning; review it before you paste it into an issue.
 - File names or File content;
 - display names, passwords, invitation secrets, bearer tokens, cookies,
   headers, or provider keys;
-- the content of an MCP stdio server's stderr;
 - an absolute path outside the diagnostic's own file, except the startup
   report path you must find;
 - a client IP address, outside the sign-in and rate-limit events;

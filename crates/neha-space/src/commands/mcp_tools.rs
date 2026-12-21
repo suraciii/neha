@@ -294,14 +294,10 @@ pub(super) async fn mcp_tools(
     }
     let deployment = context.deployment_plugins().await?;
     let discovered = discover_server_tools(
-        context.state,
-        context.local_plugins,
         context.secrets,
-        Id::new(),
         account.id,
         &view,
         &CommandMcp {
-            blobs: context.blobs,
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment: &deployment.oauth_clients,

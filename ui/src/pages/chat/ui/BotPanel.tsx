@@ -37,6 +37,12 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import {
+  computerDisplayName,
+  mcpConfigErrorText,
+  mcpStateKey,
+  mcpToolsLabel,
+} from "@/shared/lib/computers";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelSourceLabel } from "@/shared/lib/models";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
@@ -196,6 +202,11 @@ interface BotPanelProps {
   onOpenModelsSettings?: () => void;
   // Opens Settings → Personal Models from an empty Model chooser.
   onOpenPersonalModelsSettings?: () => void;
+  // Opens Settings → Personal Computers at the detail page of this Bot's
+  // Computer. Absent where the shell has no Settings route.
+  onOpenComputerSettings?: (computer: string) => void;
+  // Opens the Automations page, the one place an Automation is managed.
+  onOpenAutomations?: () => void;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   // Read-only grants: the folder is readable by the Bot's shell but never
@@ -708,6 +719,18 @@ export default function BotPanel(props: BotPanelProps) {
     (props.bot?.mcps ?? []).map(
       (id) => props.mcps.find((known) => known.server === id)?.name ?? id,
     );
+  // The Computer's own local MCP servers, when its daemon reported any or
+  // refused its configuration. The server rows stay on that machine; Tools
+  // names them quietly beside the Space's own plugins and links to the machine.
+  const computerMcpServers = () => props.computer?.mcp_servers ?? [];
+  const computerMcpError = () => {
+    const error = props.computer?.mcp_error;
+    return error !== undefined && error !== "" ? mcpConfigErrorText(error) : null;
+  };
+  const computerMcpName = () =>
+    props.computer === null ? "" : computerDisplayName(props.computer, props.computers);
+  const hasComputerMcp = () =>
+    props.computer !== null && (computerMcpServers().length > 0 || computerMcpError() !== null);
 
   // Choosing a Model saves at once. The level stays one the new Model accepts:
   // the nearest one it offers to what the panel holds, or the Space's default
@@ -1715,6 +1738,58 @@ export default function BotPanel(props: BotPanelProps) {
                           {t("plugins.managePlugins")}
                         </Button>
                       </Show>
+                      <Show when={hasComputerMcp() && props.computer}>
+                        {(computer) => (
+                          <section
+                            class="bot-tools-computer"
+                            aria-label={t("bot.tools.computer.title", {
+                              computer: computerMcpName(),
+                            })}
+                          >
+                            <h3 class="bot-section__sub">
+                              {t("bot.tools.computer.title", { computer: computerMcpName() })}
+                            </h3>
+                            <Show when={computerMcpServers().length > 0}>
+                              <p class="bot-section__note">{t("bot.tools.computer.note")}</p>
+                              <ul class="bot-tools-computer__list">
+                                <For each={computerMcpServers()}>
+                                  {(server) => (
+                                    <li class="bot-tools-computer__row">
+                                      <span class="bot-tools-computer__name">{server.name}</span>
+                                      <span class={`bot-tools-computer__state is-${server.state}`}>
+                                        {t(mcpStateKey(server.state))}
+                                      </span>
+                                      <span class="bot-tools-computer__tools">
+                                        {mcpToolsLabel(server.tool_count)}
+                                      </span>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                            <Show when={computerMcpError()}>
+                              {(error) => (
+                                <p class="bot-tools-computer__error" role="alert">
+                                  {error()}
+                                </p>
+                              )}
+                            </Show>
+                            <Show when={props.onOpenComputerSettings}>
+                              {(open) => (
+                                <Button
+                                  variant="link"
+                                  class="bot-tools-computer__open"
+                                  onClick={() => open()(computer().id)}
+                                >
+                                  {t("bot.tools.computer.open", {
+                                    computer: computerMcpName(),
+                                  })}
+                                </Button>
+                              )}
+                            </Show>
+                          </section>
+                        )}
+                      </Show>
                     </section>
                     {/* The Vault is read when the page opens, so a page the
                         reader is not looking at asks the Space for nothing. It
@@ -1764,16 +1839,10 @@ export default function BotPanel(props: BotPanelProps) {
                   <Match when={section() === "standing"}>
                     <BotStandingWork
                       bot={bot()}
-                      account={props.account}
                       soloLocal={props.soloLocal}
-                      users={props.users}
                       standing={props.standing}
                       onLoad={props.onStandingLoad}
-                      onHistory={props.onStandingHistory}
-                      onPause={props.onStandingPause}
-                      onRun={props.onStandingRun}
-                      onRemove={props.onStandingRemove}
-                      onEdit={props.onStandingEdit}
+                      onManage={props.onOpenAutomations}
                     />
                   </Match>
                 </Switch>

@@ -33,6 +33,8 @@ export interface FakeContext {
   emit: Emit;
   refuseCommand: (code: string, message: string) => Error;
   command: (name: string, args?: unknown) => Promise<unknown>;
+  /** Pushes the ephemeral Computer change notice the real Space sends after a save. */
+  onComputerChanged: (computer: string) => void;
   botFor: (id: string) => Bot;
   computerFor: (id: string) => Computer;
   canUseBot: (known: Bot) => boolean;

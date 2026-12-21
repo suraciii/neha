@@ -16,12 +16,12 @@ pub(in crate::cli) enum ServiceCommand {
     /// Install or update the systemd service and start it.
     ///
     /// The service runs `neha computer run` with the saved pairing. Pass
-    /// --space to serve one Space or --workspace to override its Workspace.
+    /// --space to serve one Space or --workspace to override its working directory.
     Install {
         /// The Space URL or stable key to serve; defaults to every paired Space.
         #[arg(long, value_name = "URL_OR_KEY")]
         space: Option<String>,
-        /// The Workspace root that holds one folder per Bot.
+        /// The working directory that holds one folder per Bot.
         #[arg(long, value_name = "DIR")]
         workspace: Option<PathBuf>,
         /// Install a system unit under /etc/systemd/system instead of a user unit.
@@ -520,7 +520,7 @@ mod linux {
         }
         if let Some(workspace) = spec.workspace {
             argv.push("--workspace".to_owned());
-            argv.push(absolute_text(workspace, "the Workspace path")?);
+            argv.push(absolute_text(workspace, "the working directory path")?);
         }
         let exec_start = argv
             .iter()
@@ -693,28 +693,32 @@ mod linux {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 let account = account.unwrap_or("the service account");
                 bail!(
-                    "the Workspace {} does not exist; create it as {account} before installing \
-                     the service (an elevated install does not create Workspaces as root)",
+                    "the working directory {} does not exist; create it as {account} before \
+                     installing the service (an elevated install does not create working \
+                     directories as root)",
                     workspace.display()
                 );
             }
             Err(error) => {
                 return Err(anyhow!(
-                    "cannot inspect the Workspace {}: {error}",
+                    "cannot inspect the working directory {}: {error}",
                     workspace.display()
                 ));
             }
         };
         if !metadata.is_dir() {
-            bail!("the Workspace {} is not a directory", workspace.display());
+            bail!(
+                "the working directory {} is not a directory",
+                workspace.display()
+            );
         }
         if let Some((uid, gid)) = account_ids
             && !writable_by(&metadata, uid, gid)
         {
             let account = account.unwrap_or("the service account");
             bail!(
-                "the Workspace {} is not writable by {account}; create it as that account or make \
-                 it writable by it, then run the install again",
+                "the working directory {} is not writable by {account}; create it as that \
+                 account or make it writable by it, then run the install again",
                 workspace.display()
             );
         }
@@ -1948,7 +1952,7 @@ mod linux {
                 .unwrap_err();
                 let error = format!("{error:#}");
                 assert!(
-                    error.contains("unusable Workspace")
+                    error.contains("unusable working directory")
                         && (error.contains("root directory")
                             || error.contains("UNC or device path")),
                     "{bad:?}: {error}"
@@ -2010,7 +2014,7 @@ mod linux {
             .unwrap_err()
             .to_string();
             assert!(
-                error.contains("inside another Space's workspace"),
+                error.contains("inside another Space's working directory"),
                 "{error}"
             );
             assert!(!nested.exists());

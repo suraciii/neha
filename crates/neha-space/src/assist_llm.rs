@@ -1270,7 +1270,6 @@ mod tests {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(crate::config::SpaceConfig::default()),
             local_hosted: None,
-            local_plugins: None,
             blobs: Arc::new(
                 neha_blob::blobs::Blobs::open(&home.blobs_dir(), &crate::config::Storage::Local)
                     .unwrap(),

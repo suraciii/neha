@@ -1549,3 +1549,52 @@ fn credential_wire_values_zeroize_on_drop() {
         "an SshAuthInput clears its credential strings when dropped"
     );
 }
+
+#[test]
+fn computer_mcp_config_commands_carry_the_complete_owner_table() {
+    let computer = Id::new();
+    let get = CommandCall::ComputerMcpConfigGet { computer };
+    let wire = serde_json::to_value(&get).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "name": "computer_mcp_config_get",
+            "args": { "computer": computer },
+        })
+    );
+    assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), get);
+
+    let servers = vec![crate::computer::ComputerMcpServerConfigInput {
+        name: "local".to_owned(),
+        command: "npx".to_owned(),
+        args: vec!["-y".to_owned()],
+        env: std::collections::BTreeMap::from([(
+            "API_TOKEN".to_owned(),
+            "owner-local-value".to_owned(),
+        )]),
+        cwd: Some("/home/ada/work".to_owned()),
+        idle_timeout_secs: Some(600),
+        startup_timeout_secs: Some(30),
+        call_timeout_secs: Some(120),
+    }];
+    let set = CommandCall::ComputerMcpConfigSet {
+        computer,
+        servers: servers.clone(),
+    };
+    let wire = serde_json::to_value(&set).unwrap();
+    assert_eq!(wire["name"], "computer_mcp_config_set");
+    assert_eq!(wire["args"]["servers"][0]["name"], "local");
+    assert_eq!(wire["args"]["servers"][0]["cwd"], "/home/ada/work");
+    assert_eq!(wire["args"]["servers"][0]["idle_timeout_secs"], 600);
+    assert_eq!(wire["args"]["servers"][0]["startup_timeout_secs"], 30);
+    assert_eq!(wire["args"]["servers"][0]["call_timeout_secs"], 120);
+    assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), set);
+    let mut misspelled = serde_json::to_value(&set).unwrap();
+    misspelled["args"]["servers"][0]["envz"] = serde_json::json!({
+        "API_TOKEN": "owner-local-value"
+    });
+    assert!(
+        serde_json::from_value::<CommandCall>(misspelled).is_err(),
+        "a misspelled request field must not clear the stored environment"
+    );
+}

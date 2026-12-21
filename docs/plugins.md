@@ -171,9 +171,10 @@ The package still loads Skills from `skills/` and MCP servers from `mcp.json`;
 either supported `mcp.json` version is accepted for a host manifest. When a host
 manifest is used and the package has no root `mcp.json`, a root `.mcp.json` in
 the Claude/Cursor style is read as data: its `mcpServers` entries use the same
-safe URL/command/argument/environment/header rules and need no `$schema`;
-unknown fields and invalid entries are reported in skipped. Host hooks and
-commands remain reported and are never read or executed. When a
+safe URL and header rules and need no `$schema`; unknown fields and invalid
+entries are reported in skipped, and a `stdio` entry is skipped with the fixed
+migration guidance below. Host hooks and commands remain reported and are never
+read or executed. When a
 root `plugin.json` exists, it wins and a host manifest beside it is reported
 and ignored. A package with no manifest at any of those locations is refused.
 
@@ -194,12 +195,13 @@ directory, external index base, repository source, or directory source.
 | Component | Identity required to keep its id |
 | --- | --- |
 | HTTP server | Same name and URL |
-| stdio server | Same name, command, args, `cwd`, `data_cwd`, and `env` |
 | Skill | Same name |
 
 Matching components keep their Vault credentials, Bot bindings, and Approval
 rules. A source change removes every old component and adds every new component.
-A server whose connection identity changes is also removed and added again.
+A server whose connection identity changes is also removed and added again. A
+historical `stdio` server is never matched by a new package: the new HTTP
+server is a different server and takes a new id.
 
 The old credentials, Bot bindings, and Approval rules do not migrate to
 replacement components. Reconnect the server, enable it for Bots again, and
@@ -316,10 +318,12 @@ confirms it against a fresh directory search; a manual URL does not.
 
 ## What a Plugin brings
 
-Each server in `mcp.json` joins the Space's servers under the name
-`<plugin-name>-<key>`: a `streamable-http` server with the fixed headers the
-Plugin configures, and a `stdio` server as the launch configuration the Space
-keeps. A Plugin carries no credential: an HTTP server that configures a header
+Each `streamable-http` server in `mcp.json` joins the Space's servers under the
+name `<plugin-name>-<key>` with the fixed headers the Plugin configures. Space
+no longer launches `stdio` servers, so an entry that declares `type: "stdio"`
+(or a host `.mcp.json` entry shaped with `command`) is skipped as one server
+and reported with the fixed migration guidance. A Plugin carries no credential:
+an HTTP server that configures a header
 that could carry one (`Authorization`, `Cookie`, `Set-Cookie`, or a name
 holding `auth`, `token`, `key`, `secret`, `password`, or `credential`) is
 skipped with a report, and the rest of the Plugin loads. A header the Space
@@ -339,29 +343,16 @@ signs in from the Plugins view in the browser. A User can connect their own
 credential there. Once attached, the token reaches the server with the
 configured headers and never comes from the Plugin.
 
-A `stdio` server is a program on the Space's machine, and the install keeps its
-launch configuration as the Plugin wrote it: the command, its arguments, the
-environment, and the working directory, with `${PLUGIN_ROOT}` and
-`${PLUGIN_DATA}` left for the launch to expand. An entry the record cannot hold
-is skipped with a report. A server whose `env` names a variable the Space
-reserves (`PLUGIN_ROOT`, `PLUGIN_DATA`, `NEHA_MCP_TOKEN`, `NEHA_HOME`, or
-`NEHA_ALLOW_UNSANDBOXED_MCP`) is skipped with a report. The install creates
-the Plugin's data directory, `<home>/plugin-data/<plugin-name>/`, which
-outlives an update. The Space creates a missing working directory
-the Plugin roots under the data directory when it starts the server; a
-Plugin-rooted one must already exist. The Space starts the program when it
-discovers its tools or calls one, and stops it after: it is not a daemon between
-calls. It runs in a bubblewrap sandbox: the system directories and the Plugin
-are mounted read-only, the Plugin's data directory is writable, the network is
-shared, and no directory of the Space's home is mounted.
-`PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a credential attached in the
-Plugins view or with `neha mcp add <name>` reaches the process as
-`NEHA_MCP_TOKEN`; the Plugin's environment never holds one. A `./` command
-that names a Plugin file is published executable. A call needs no credential: the process decides
-whether it wants one. A Linux machine without bubblewrap cannot run one;
-on Windows one runs unsandboxed only with `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and
-any other platform has no sandbox for it, so the install skips the server with
-a report instead of registering one that can never run.
+A skipped `stdio` entry is never registered, and its report names none of the
+package's command, arguments, environment, or entry key. The report carries the
+same fixed sentence the Space shows for a historical `stdio` server: connect a
+cloud service with a remote HTTP or OAuth MCP server, use Skill scripts for a
+stateless short script, or use Computer MCP for a long-running local tool. A
+Plugin whose `mcp.json` holds only `stdio` entries therefore installs its Skills
+(if any) and no servers. A record that already holds a `stdio` server still
+opens: the server is listed as not connected, its discovery and calls are
+refused with that sentence, and `neha mcp add` requires an HTTP address.
+[Computers](computer.md#computer-local-mcp-servers) covers local tools.
 
 Each Skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
@@ -825,8 +816,9 @@ one of these paths instead:
    Use `https://open.larksuite.com` as `LARK_DOMAIN` for Lark international,
    and narrow `LARK_TOOLS` to the APIs the Bot needs (the tool supports
    presets and `-t` tool lists in its documentation). `neha computer mcp add`
-   writes the command and args for you; add `env` entries by editing
-   `mcp.json` directly, because no CLI flag accepts environment values.
+   writes the command and args for you; add `env` entries on the
+   Computer's Settings page or by editing `mcp.json` directly, because no CLI
+   flag accepts environment values.
    [Computers](computer.md#computer-local-mcp-servers) covers the file path,
    CLI, and timeouts. Only the Computer's owner can see and call its
    Computer-local servers, and they never receive a Space Vault credential.

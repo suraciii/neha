@@ -1316,51 +1316,17 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
 }
 
 #[tokio::test]
-async fn hosted_plugin_settings_refuse_local_sources_and_name_the_effective_source() {
+async fn local_plugin_settings_allow_a_local_source_and_name_the_effective_source() {
     let Seeded {
         _directory,
-        mut hosting,
+        hosting,
         operator,
     } = seeded(example_seed()).await;
     let initial = hosting.cp.plugin_sources().await.expect("plugin sources");
     assert_eq!(initial.plugins, "config");
     assert_eq!(initial.oauth_clients, "config");
 
-    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
-        cp.policy.security.allow_stdio_mcp = false;
-    });
     let cp = &hosting.cp;
-    let refused = cp
-        .update_plugin_settings(
-            &operator,
-            AdminPluginSettings {
-                builtin_index: true,
-                hidden_builtins: Vec::new(),
-                indexes: Vec::new(),
-                sources: vec!["/srv/neha-plugins/".to_owned()],
-                public_directory_kind: None,
-                public_directory_url: None,
-                allow_custom_mcp_urls: true,
-            },
-        )
-        .await
-        .expect_err("a hosted deployment refuses a local source prefix");
-    assert!(
-        matches!(
-            &refused,
-            neha_host::HostingError::Message(message) if message.contains("local directory path")
-        ),
-        "{refused}"
-    );
-    assert_eq!(
-        cp.plugin_settings(&operator)
-            .await
-            .expect("the settings")
-            .source,
-        "config",
-        "a refused update writes nothing"
-    );
-
     let updated = cp
         .update_plugin_settings(
             &operator,

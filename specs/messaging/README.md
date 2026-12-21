@@ -18,6 +18,8 @@ Messaging is the floor of Neha: one calm place where a User talks with a teammat
 - **Notifications respect attention**: Push and native notifications are content-free, honor personal Mutes, and stay quiet while the User is actively viewing that conversation on desktop.
 - **External channels stay bounded**: Each User binds at most one connection per external channel kind; it follows the User's Primary Bot unless the User names another target. It delivers only work and waiting requests the User MAY read or answer, honors platform messaging windows, and never queues silently or exposes a webhook.
 - **Thin push, on-demand pull blackboard**: Coordination writes only a thin, bounded note; each Bot pulls the Canvas, Task Thread, or Library Page it needs when it acts. [Board](board.md) owns the one-handoff-revisit boundary.
+- **Cards are for a glance**: A View Card (`present_card`) summarizes metrics and comparisons with quick actions in the Message stream; an Action Card (`present_action`) only opens a typed page.
+- **Pages, Files, and Canvases are for keeping**: A Page or File is the durable deliverable a Library keeps for rereading, versions, export, and sharing; a View Card only summarizes. A Canvas is the shared document a Group or Board writes together.
 
 ## Non-goals
 

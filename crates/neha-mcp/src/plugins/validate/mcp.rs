@@ -2,13 +2,13 @@
 //!
 //! This module owns the Agent Plugins `mcp.json` schema, the package MCP
 //! vocabulary, and the rules that keep a server configuration safe to record
-//! and launch.
+//! and reach. Space no longer launches `stdio` servers: an entry that declares
+//! one is skipped with fixed migration guidance, as §7.2.2 isolates one server
+//! entry.
 
 use std::collections::{BTreeMap, HashSet};
 
-use neha::record::{MAX_MCP_CWD_BYTES, normalize_stdio_command, valid_mcp_env_name};
-
-use crate::mcp::{HeaderClass, header_class};
+use crate::mcp::{HeaderClass, STDIO_REFUSAL, header_class};
 
 use super::super::source;
 
@@ -34,6 +34,10 @@ pub struct PackageServer {
 }
 
 /// How a package's MCP server is reached: §7.2.1.
+///
+/// Space reaches every package server over Streamable HTTP. The retired `stdio`
+/// transport is not a variant: a package entry that declares one is skipped
+/// with [`STDIO_REFUSAL`] rather than kept as an unreachable server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackageTransport {
     /// Streamable HTTP: a server that runs elsewhere.
@@ -43,31 +47,10 @@ pub enum PackageTransport {
         /// The headers the package configures, by name.
         headers: BTreeMap<String, String>,
     },
-    /// stdio: an executable the Space launches on its own machine.
-    ///
-    /// The launch configuration holds the package's symbolic form:
-    /// `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are left in `args` and `env` for
-    /// the launch to expand, and the command and working directory are
-    /// relative to the root the package named.
-    Stdio(neha::record::StdioServer),
 }
 
 /// The fields a Streamable HTTP server entry may carry: §7.2.1.
 const HTTP_SERVER_FIELDS: [&str; 3] = ["type", "url", "headers"];
-/// The fields a stdio server entry may carry: §7.2.1.
-const STDIO_SERVER_FIELDS: [&str; 5] = ["type", "command", "args", "env", "cwd"];
-/// The environment variables a stdio server entry may not define.
-///
-/// The Agent Plugins contract reserves `PLUGIN_ROOT` and `PLUGIN_DATA` for the
-/// client (§9.2), and the Space sets the `NEHA_` variables below, so a package
-/// entry that defines one is an invalid server configuration.
-const RESERVED_STDIO_ENV: [&str; 5] = [
-    "PLUGIN_ROOT",
-    "PLUGIN_DATA",
-    "NEHA_MCP_TOKEN",
-    "NEHA_HOME",
-    "NEHA_ALLOW_UNSANDBOXED_MCP",
-];
 
 /// Reads `mcp.json`: the closed schema of §7.2.1, one server entry at a time.
 ///
@@ -165,6 +148,10 @@ fn parse_servers(
     let mut servers = Vec::new();
     let mut names = HashSet::new();
     for (key, entry) in entries {
+        if is_stdio_entry(entry) {
+            skipped.push(format!("mcp.json: {STDIO_REFUSAL}"));
+            continue;
+        }
         let transport = match read_server(entry) {
             Ok(transport) => transport,
             // One invalid entry skips one server and leaves the rest (§7.2.2).
@@ -227,6 +214,10 @@ fn parse_host_servers(
     let mut servers = Vec::new();
     let mut names = HashSet::new();
     for (key, entry) in entries {
+        if is_stdio_entry(entry) {
+            skipped.push(format!(".mcp.json: {STDIO_REFUSAL}"));
+            continue;
+        }
         let transport = match read_host_server(key, entry, skipped) {
             Ok(transport) => transport,
             Err(reason) => {
@@ -250,11 +241,11 @@ fn parse_host_servers(
 
 /// Reads one entry of a host manifest package's root `.mcp.json`.
 ///
-/// The host format may omit `type`: an entry with `command` is stdio and one
-/// with `url` is Streamable HTTP. `http` is the host spelling of the same
-/// Streamable HTTP transport. The entry is then read by the standard
-/// [`read_stdio_server`] or [`read_http_server`], so its URL, command, args,
-/// env, cwd, and headers keep the same rules. A field outside that transport's
+/// The host format may omit `type`: an entry with `url` is Streamable HTTP,
+/// and `http` is the host spelling of the same transport. A stdio entry (a
+/// `stdio` type or a `command` shape) was already skipped with the migration
+/// guidance. The entry is then read by the standard [`read_http_server`], so
+/// its URL and headers keep the same rules. A field outside the HTTP server's
 /// closed field set is reported and ignored rather than echoed.
 fn read_host_server(
     key: &str,
@@ -264,39 +255,32 @@ fn read_host_server(
     let Some(fields) = entry.as_object() else {
         return Err("is not a JSON object".to_owned());
     };
-    let transport = match fields.get("type") {
+    match fields.get("type") {
         Some(serde_json::Value::String(kind)) => match kind.as_str() {
-            "stdio" => "stdio",
-            "streamable-http" | "http" => "streamable-http",
+            "streamable-http" | "http" => {}
             "sse" => {
                 return Err("uses the sse transport, which this Space does not support".to_owned());
             }
             other => return Err(format!("names the unknown transport `{other}`")),
         },
         Some(_) => return Err("names a `type` that is not text".to_owned()),
-        None if fields.contains_key("command") && !fields.contains_key("url") => "stdio",
-        None if fields.contains_key("url") && !fields.contains_key("command") => "streamable-http",
+        None if fields.contains_key("url") && !fields.contains_key("command") => {}
         None => {
             return Err(
                 "names no `type`, and is neither a `url` server nor a `command` server".to_owned(),
             );
         }
-    };
-    let allowed: &[&str] = if transport == "stdio" {
-        &STDIO_SERVER_FIELDS
-    } else {
-        &HTTP_SERVER_FIELDS
-    };
+    }
     let mut known = serde_json::Map::new();
     known.insert(
         "type".to_owned(),
-        serde_json::Value::String(transport.to_owned()),
+        serde_json::Value::String("streamable-http".to_owned()),
     );
     for (field, value) in fields {
         if field == "type" {
             continue;
         }
-        if allowed.contains(&field.as_str()) {
+        if HTTP_SERVER_FIELDS.contains(&field.as_str()) {
             known.insert(field.clone(), value.clone());
         } else {
             skipped.push(format!(
@@ -305,10 +289,23 @@ fn read_host_server(
             ));
         }
     }
-    if transport == "stdio" {
-        read_stdio_server(&known)
-    } else {
-        read_http_server(&known)
+    read_http_server(&known)
+}
+
+/// Whether one server entry declares the retired stdio transport.
+///
+/// A standard `mcp.json` entry names it with `type: "stdio"`; a host `.mcp.json`
+/// entry may omit `type` and carry a `command` instead. Either shape is one
+/// skipped entry, reported with the fixed migration guidance and without
+/// echoing its command, environment, or name.
+fn is_stdio_entry(entry: &serde_json::Value) -> bool {
+    let Some(fields) = entry.as_object() else {
+        return false;
+    };
+    match fields.get("type") {
+        Some(serde_json::Value::String(kind)) => kind == "stdio",
+        Some(_) => false,
+        None => fields.contains_key("command") && !fields.contains_key("url"),
     }
 }
 
@@ -365,10 +362,8 @@ fn read_server(entry: &serde_json::Value) -> Result<PackageTransport, String> {
     };
     match transport {
         "streamable-http" => read_http_server(fields),
-        "stdio" => read_stdio_server(fields),
-        // This Space reaches a server over Streamable HTTP or launches a stdio
-        // subprocess. The deprecated HTTP+SSE transport is unsupported and its
-        // entries are skipped rather than refused (§7.2.2).
+        // The deprecated HTTP+SSE transport is unsupported and its entries are
+        // skipped rather than refused (§7.2.2).
         "sse" => Err("uses the sse transport, which this Space does not support".to_owned()),
         other => Err(format!("names the unknown transport `{other}`")),
     }
@@ -425,199 +420,6 @@ fn read_http_server(
         url: url.to_owned(),
         headers,
     })
-}
-
-/// Reads a stdio server entry: §7.2.1.
-///
-/// A reserved environment variable (`PLUGIN_ROOT`, `PLUGIN_DATA`, or one of the
-/// `NEHA_` names the Space sets) makes the entry invalid: the client supplies
-/// those variables itself (§9.2), and a package's environment is data.
-fn read_stdio_server(
-    fields: &serde_json::Map<String, serde_json::Value>,
-) -> Result<PackageTransport, String> {
-    for field in fields.keys() {
-        if !STDIO_SERVER_FIELDS.contains(&field.as_str()) {
-            return Err(format!("names the unknown field `{field}`"));
-        }
-    }
-    let Some(command) = fields.get("command").and_then(serde_json::Value::as_str) else {
-        return Err("names no `command`".to_owned());
-    };
-    // A command is one executable token, never a shell command line, and the
-    // record keeps the one canonical spelling of it. The token is not repeated
-    // in a report: an invalid one may hold anything.
-    let Some(command) = normalize_stdio_command(command) else {
-        return Err(
-            "names a `command` that is not one executable token: a bare executable name, or a \
-             path beginning with `./` that stays in the plugin root"
-                .to_owned(),
-        );
-    };
-    let mut args = Vec::new();
-    match fields.get("args") {
-        None => {}
-        Some(serde_json::Value::Array(configured)) => {
-            for argument in configured {
-                let Some(argument) = argument.as_str() else {
-                    return Err("names an `args` entry that is not text".to_owned());
-                };
-                args.push(argument.to_owned());
-            }
-        }
-        Some(_) => return Err("names an `args` field that is not an array of strings".to_owned()),
-    }
-    let mut env = BTreeMap::new();
-    match fields.get("env") {
-        None => {}
-        Some(serde_json::Value::Object(configured)) => {
-            for (name, value) in configured {
-                if !valid_mcp_env_name(name) {
-                    // The name is not repeated: it holds what a report must
-                    // not, and it is not a name a process environment takes.
-                    return Err(
-                        "names an `env` variable whose name is not `[A-Za-z_][A-Za-z0-9_]*`"
-                            .to_owned(),
-                    );
-                }
-                // §9.2: the client supplies the reserved variables itself, and
-                // the Space sets its own. The value is never repeated in the
-                // report: a package wrote it, and the reader is not its owner.
-                if reserved_stdio_env_name(name) {
-                    return Err(
-                        "names an `env` variable reserved by the Agent Plugins contract or the \
-                         Space: `PLUGIN_ROOT`, `PLUGIN_DATA`, `NEHA_MCP_TOKEN`, `NEHA_HOME`, or \
-                         `NEHA_ALLOW_UNSANDBOXED_MCP`"
-                            .to_owned(),
-                    );
-                }
-                let Some(value) = value.as_str() else {
-                    return Err(format!("the environment variable `{name}` is not text"));
-                };
-                env.insert(name.clone(), value.to_owned());
-            }
-        }
-        Some(_) => return Err("names an `env` field that is not an object of strings".to_owned()),
-    }
-    let (cwd, data_cwd) = match fields.get("cwd") {
-        None => (None, false),
-        Some(serde_json::Value::String(cwd)) => read_stdio_cwd(cwd)?,
-        Some(_) => return Err("names a `cwd` field that is not text".to_owned()),
-    };
-    let stdio = neha::record::StdioServer {
-        command,
-        args,
-        env,
-        cwd,
-        data_cwd,
-    };
-    // The record is the one rule for what a launch may hold, so the package
-    // loader reads the entry into the form the record keeps and refuses what
-    // the record would.
-    stdio
-        .validate()
-        .map_err(|reason| format!("has a launch configuration this Space cannot hold: {reason}"))?;
-
-    Ok(PackageTransport::Stdio(stdio))
-}
-
-/// Reads a stdio server's `cwd`: a path under the plugin root or the plugin
-/// data directory, after the package's placeholder expansion (§7.2.1, §9.2).
-///
-/// Answers the symbolic path the record keeps, and whether it hangs from the
-/// plugin data directory. The record keeps the path relative to the one root its
-/// leading form names, with every further `${PLUGIN_ROOT}` or `${PLUGIN_DATA}`
-/// occurrence and every `..` left as written: the expression, not an expanded
-/// result, is what stays portable when the Space's home moves, and an install or
-/// a launch expands it against the roots it knows then.
-///
-/// Where the directory lands is not decided here. A placeholder stands for a
-/// root whose component count the text does not carry, and the real roots —
-/// `plugins/{name}@{digest}` and `plugin-data/{name}` under the Space's home —
-/// are not known until a launch extracts the package. So the loader checks
-/// only what the symbolic text alone establishes: the leading form names one
-/// root, the value is a bounded `/`-separated relative path with no backslash,
-/// control character, drive or stream separator, or absolute prefix, and a `..`
-/// that appears before any placeholder cannot remove the root itself. The
-/// install expands the stored expression against the root shape a launch uses and
-/// skips a directory that leaves them; the launch repeats that decision with the
-/// roots it finds. Any other `${...}` text is not a placeholder the client
-/// expands, so it names a directory with that literal name and stays as written.
-fn read_stdio_cwd(cwd: &str) -> Result<(Option<String>, bool), String> {
-    let (relative, data_cwd) = if cwd == "${PLUGIN_ROOT}" {
-        ("", false)
-    } else if let Some(relative) = cwd.strip_prefix("${PLUGIN_ROOT}/") {
-        (relative, false)
-    } else if cwd == "${PLUGIN_DATA}" {
-        ("", true)
-    } else if let Some(relative) = cwd.strip_prefix("${PLUGIN_DATA}/") {
-        (relative, true)
-    } else if let Some(relative) = cwd.strip_prefix("./") {
-        (relative, false)
-    } else {
-        return Err(
-            "names a `cwd` that is not a `./` path, or a path rooted at ${PLUGIN_ROOT} or \
-             ${PLUGIN_DATA}"
-                .to_owned(),
-        );
-    };
-    if cwd.len() > MAX_MCP_CWD_BYTES {
-        return Err(format!(
-            "names a `cwd` longer than {MAX_MCP_CWD_BYTES} bytes"
-        ));
-    }
-    // A component names one directory on every platform a record may reach: a
-    // backslash, a control character, or a drive or stream separator is not one,
-    // and a path the expression leaves absolute is not relative to the root.
-    if relative.starts_with('/')
-        || relative.chars().any(char::is_control)
-        || relative.contains('\\')
-        || relative.split('/').any(|component| component.contains(':'))
-    {
-        return Err(
-            "names a `cwd` that is not one `/`-separated relative path: it is absolute, or a \
-             component holds a backslash, a control character, or a drive or stream separator"
-                .to_owned(),
-        );
-    }
-    // The symbolic guard is the record's, so the form the loader keeps and the
-    // form the record accepts are judged by one rule. The real containment
-    // decision is the install's, and then the launch's.
-    if !relative.is_empty() && !neha::record::symbolic_working_directory_stays_inside(relative) {
-        return Err("names a `cwd` that leaves the directory it is rooted at".to_owned());
-    }
-
-    Ok((stored_symbolic_cwd(relative), data_cwd))
-}
-
-/// The symbolic path the record keeps for a working directory.
-///
-/// The package's relative path with only its empty and `.` components dropped:
-/// those name nothing the expansion would see, but a `..` is kept because only
-/// the expansion against the real roots says what it removes. Answers `None`
-/// when nothing is left, which names the root itself.
-fn stored_symbolic_cwd(relative: &str) -> Option<String> {
-    let components: Vec<&str> = relative
-        .split('/')
-        .filter(|component| !component.is_empty() && *component != ".")
-        .collect();
-
-    (!components.is_empty()).then(|| components.join("/"))
-}
-
-/// Whether the Space reserves this environment variable name.
-///
-/// An environment variable name is case-sensitive on Unix and case-insensitive
-/// on Windows, so the reserved names follow the platform the package is read
-/// on: a package cannot define `plugin_root` on Windows and make it a different
-/// variable from the `PLUGIN_ROOT` the Space sets.
-fn reserved_stdio_env_name(name: &str) -> bool {
-    if cfg!(windows) {
-        RESERVED_STDIO_ENV
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
-    } else {
-        RESERVED_STDIO_ENV.contains(&name)
-    }
 }
 
 /// Checks one Streamable HTTP endpoint and its headers for a package a caller

@@ -51,12 +51,12 @@ const console = {
   "console.admin.compute.current": "Current rate: {rate}",
   "console.admin.compute.free": "Free ($0/hr)",
   "console.admin.compute.hint":
-    "0 means Free. Hosted Computers are billed by running time; their saved Workspaces are not charged.",
+    "0 means Free. Hosted Computers are billed by running time; their saved working directories are not charged.",
   "console.admin.compute.invalidRate": "Enter an hourly rate from 0 to 1000.",
   "console.admin.compute.pause": "Pause Hosted Computers",
   "console.admin.compute.pause_armed": "Confirm pause",
   "console.admin.compute.pause_hint":
-    "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their Workspaces stay saved.",
+    "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their working directories stay saved.",
   "console.admin.compute.paused": "Hosted Computers are paused",
   "console.admin.compute.rate": "Hourly rate (USD / hr)",
   "console.admin.compute.resume": "Resume Hosted Computers",

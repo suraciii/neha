@@ -28,7 +28,6 @@ use serde_json::{Value, json};
 use super::{RunRuntime, ssh_runtime};
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
-use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
 use neha_blob::blobs::Blobs;
@@ -129,9 +128,6 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) state: neha_record::state::StateRef<'a>,
     /// The record and its current Vault values.
     pub(crate) store: &'a dyn neha_record_sql::store::RecordBackend,
-    /// The local Package-data root, absent when this deployment refuses
-    /// `stdio` MCP servers.
-    pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
     pub(crate) blobs: &'a Blobs,
     pub(crate) bot: Id,
     pub(crate) run: Id,

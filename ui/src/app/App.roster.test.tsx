@@ -142,7 +142,11 @@ describe("App roster", () => {
     const items = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
       item.textContent?.trim(),
     );
-    expect(items).toEqual(["New Bot", "New Group", "New Board"]);
+    expect(items[0]).toBe("New Bot");
+    expect(items[1]).toContain("New Group");
+    expect(items[1]).toContain("Discussion, handoffs, and shared notes");
+    expect(items[2]).toContain("New Board");
+    expect(items[2]).toContain("Parallel Tasks, documents, and deliverables");
     const newBot = element<HTMLButtonElement>(view, '[role="menuitem"]');
     expect(newBot.getAttribute("aria-keyshortcuts")).toBe("Meta+Alt+N Control+Alt+N");
     // Escape closes the menu and gives the focus back to the plus.
@@ -382,11 +386,12 @@ describe("App roster", () => {
     // New Group is an item of the plus's New menu, not a row of its own.
     expect(view.baseElement.querySelector(".roster__new-group")).toBeNull();
     flush(() => fireEvent.click(element(view, ".roster__new")));
-    expect(
-      [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
-        item.textContent?.trim(),
-      ),
-    ).toEqual(["New Bot", "New Group", "New Board"]);
+    const items = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
+      item.textContent?.trim(),
+    );
+    expect(items[0]).toBe("New Bot");
+    expect(items[1]).toContain("New Group");
+    expect(items[2]).toContain("New Board");
   });
 
   it("scrolls the active Group row into view when a deep link opens it", async () => {

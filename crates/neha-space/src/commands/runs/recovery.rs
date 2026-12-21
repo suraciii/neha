@@ -19,10 +19,8 @@ use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
-use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
 use neha::diagnostics::scrub_error;
-use neha_blob::blobs::Blobs;
 #[cfg(test)]
 use neha_bot::run::PendingRun;
 use neha_bot::run::RunDeps;
@@ -356,10 +354,8 @@ pub(crate) async fn resume_run(
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
-    let blobs: &Blobs = &plane.blobs;
     let blobs_port: &dyn neha_bot::ports::BotBlobPort = deps.plane.blobs.as_ref();
     let picture_computer: &dyn neha_bot::ports::BotComputerPort = deps.plane.computer.as_ref();
-    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
@@ -473,9 +469,7 @@ pub(crate) async fn resume_run(
         let screens_for_run = screens_offered(state, &pending, links);
         let mut offered = offered_tools(
             state,
-            local_plugins,
             store,
-            blobs,
             plane.config.policy.security.clone(),
             &plane.oauth,
             &deployment_oauth_clients,
@@ -576,9 +570,7 @@ pub(crate) async fn resume_run(
         });
     let mut recovered_offered = offered_tools(
         state,
-        local_plugins,
         store,
-        blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
         &deployment_oauth_clients,

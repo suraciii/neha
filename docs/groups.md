@@ -57,7 +57,7 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
-Every Group opens on its Messages. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
+Every Group opens on its Messages. A Group manager opens **Group settings** from the Group header's **…** menu to change its name or description; the roster row's menu keeps the same sheet. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
 
 On a wide workspace, opening a Thread keeps it beside the Group, and the control beside the Thread title expands it while leaving a narrow edge of the Group to return through. When the window or the workspace left for the Chat is too narrow for two panes, the Thread opens in place and Back returns to where you came from. The Group's own composer stays available while a Thread is open; while a Question waits for your answer, that Question takes the Thread's composer spot until it is answered or skipped. Closing or switching a Thread keeps its unsent draft, chosen file, mentions, and quoted Message for this visit.
 

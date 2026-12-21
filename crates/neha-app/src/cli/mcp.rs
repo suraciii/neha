@@ -32,11 +32,7 @@ pub(super) enum McpCommand {
     /// With the token set, the Space connects the server at once; naming an
     /// existing Space server again attaches the credential to it.
     ///
-    /// Without an address, the command attaches the Space's credential to an
-    /// existing package's stdio server of that name; only the Admin may do
-    /// that, and the token is asked for when the environment carries none.
-    ///
-    /// Without the token, an HTTP server is tried anonymously. If it requires
+    /// Without the token, the HTTP server is tried anonymously. If it requires
     /// a credential, the command opens the browser to sign in. The sign-in is
     /// bound to a loopback receiver this command runs, so the browser brings
     /// the answer back to the terminal. Naming an existing server of the same
@@ -45,9 +41,9 @@ pub(super) enum McpCommand {
     Add {
         /// The server's name, unique in the Space: letters, digits, or hyphens.
         name: String,
-        /// The address it speaks Streamable HTTP at; omit it to attach the
-        /// Space credential to a package's existing stdio server of this name.
-        url: Option<String>,
+        /// The address it speaks Streamable HTTP at: https, or http on the
+        /// Space's own loopback.
+        url: String,
         /// Connect it for the signed-in User alone; without it the Space is
         /// the scope, which only the Admin may add to.
         #[arg(long, value_parser = parse_mcp_scope)]
@@ -193,17 +189,14 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
     match command {
         McpCommand::Add { name, url, scope } => {
             let scope = scope.unwrap_or(McpScope::Space);
-            // An omitted address names a package's existing stdio server: no
-            // server is created, and only the Space's own credential can be
-            // attached to it.
-            let url = url.unwrap_or_default();
-            let token = match mcp_credential() {
-                Some(token) => Some(token),
-                // A stdio server has no address to sign in to, so the attach
-                // asks for the token instead of opening a browser.
-                None if url.trim().is_empty() => Some(read_mcp_credential()?),
-                None => None,
-            };
+            let url = url.trim().to_owned();
+            if url.is_empty() {
+                bail!(
+                    "an MCP server's address is required: an https address, or http on the \
+                     Space's own loopback"
+                );
+            }
+            let token = mcp_credential();
             match mcp_add_plan(&name, &url, scope, token) {
                 McpAddPlan::Add(arguments) => {
                     let result: McpAddResult =
@@ -242,9 +235,6 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                             }
                         }
                     }
-                }
-                McpAddPlan::SignIn => {
-                    mcp_sign_in(&credential, &name, &url, scope, None).await?;
                 }
             }
         }
@@ -528,26 +518,21 @@ fn mcp_oauth_scopes_label(scopes: Option<&str>) -> String {
     scopes.map_or_else(|| "discovery default".to_owned(), escape_text)
 }
 
-/// What one `neha mcp add` sends first: a registration, a read-only anonymous
-/// probe, or a browser sign-in when no HTTP probe is available.
+/// What one `neha mcp add` sends first: a registration or a read-only
+/// anonymous probe.
 #[derive(Debug, PartialEq)]
 enum McpAddPlan {
     /// Registers the server with the credential the environment carries.
     Add(McpAdd),
     /// Checks whether an HTTP server accepts an anonymous handshake.
     Probe(McpAdd),
-    /// Starts a browser sign-in bound to the command's loopback receiver.
-    SignIn,
 }
 
 /// Decides how one `neha mcp add` connects its server.
 ///
 /// A credential argument would outlive the command in a shell history and a
-/// process listing, so `NEHA_MCP_TOKEN` (or, for an attach without an address,
-/// the terminal prompt) is its only source. An HTTP address is first probed
-/// without one, so a public server needs no browser. An empty `url` is passed
-/// through: the Space reads it as the existing package stdio server of that
-/// name.
+/// process listing, so `NEHA_MCP_TOKEN` is its only source. An HTTP address is
+/// first probed without one, so a public server needs no browser.
 fn mcp_add_plan(name: &str, url: &str, scope: McpScope, credential: Option<String>) -> McpAddPlan {
     match credential {
         Some(credential) => McpAddPlan::Add(McpAdd {
@@ -557,7 +542,6 @@ fn mcp_add_plan(name: &str, url: &str, scope: McpScope, credential: Option<Strin
             credential: Some(credential),
             probe_only: false,
         }),
-        None if url.trim().is_empty() => McpAddPlan::SignIn,
         None => McpAddPlan::Probe(McpAdd {
             name: name.to_owned(),
             url: url.to_owned(),
@@ -656,18 +640,13 @@ fn mcp_add_lines(result: &McpAddResult) -> Result<Vec<String>> {
     else {
         bail!("the Space answered a probe, not a registered server");
     };
-    // A stdio server has no address: the answer carries an explicit null, and
-    // an answer that predates the field may carry an empty string. Both mean
-    // the credential was attached to an existing server, not that a new one
-    // was added.
-    let url = url.as_deref().filter(|url| !url.is_empty());
-    let mut lines = if let Some(url) = url {
-        vec![format!("Added MCP server {server} ({name}) at {url}.")]
-    } else {
-        vec![format!(
-            "Attached the Space credential to MCP server {server} ({name})."
-        )]
+    // Space no longer records an addressless add; an answer that predates the
+    // retirement may name none, and the command refuses it instead of printing
+    // an attach that no longer exists.
+    let Some(url) = url.as_deref().filter(|url| !url.is_empty()) else {
+        bail!("the Space answered an MCP server with no address");
     };
+    let mut lines = vec![format!("Added MCP server {server} ({name}) at {url}.")];
     lines.push(format!(
         "  scope: {}; {}",
         mcp_scope_text(*scope, *user),
@@ -919,36 +898,13 @@ fn mcp_connection_label(server: &McpServer) -> &'static str {
 /// The credential an `mcp add` sends, which only the environment carries.
 ///
 /// A credential argument would outlive the command in a shell history and a
-/// process listing, so `NEHA_MCP_TOKEN` is its only source. Absent, the command
-/// opens a browser sign-in for the credential instead; an attach without an
-/// address asks for the token on the terminal, because a stdio server has no
-/// address to sign in to.
+/// process listing, so `NEHA_MCP_TOKEN` is its only source. An HTTP add probes
+/// anonymously first; `mcp connect` reads its credential through the shared
+/// secret flags instead.
 fn mcp_credential() -> Option<String> {
     std::env::var("NEHA_MCP_TOKEN")
         .ok()
         .filter(|token| !token.is_empty())
-}
-
-/// The MCP credential an `mcp add` attach asks for when the environment
-/// carries none.
-///
-/// Attaching the Space's credential to a package's stdio server has no address
-/// to sign in to, so the command prompts for the token. A non-interactive run
-/// must set `NEHA_MCP_TOKEN`: a prompt would read nothing and block.
-fn read_mcp_credential() -> Result<String> {
-    if !std::io::stdin().is_terminal() {
-        bail!(
-            "attaching the Space's MCP credential needs NEHA_MCP_TOKEN when stdin is not a \
-             terminal"
-        );
-    }
-    let token = rpassword::prompt_password("MCP access token: ")
-        .context("cannot read the MCP credential")?;
-    let token = token.trim().to_owned();
-    if token.is_empty() {
-        bail!("an MCP server's credential is not empty");
-    }
-    Ok(token)
 }
 
 /// The OAuth client secret a `mcp oauth set` sends, when the client has one.
@@ -1119,21 +1075,10 @@ mod tests {
                 command: McpCommand::Add { name, url, scope },
             } => {
                 assert_eq!(name, "weather");
-                assert_eq!(url.as_deref(), Some("https://mcp.example.com/mcp"));
+                assert_eq!(url, "https://mcp.example.com/mcp");
                 assert_eq!(scope.unwrap_or(McpScope::Space), McpScope::Space);
             }
             _ => panic!("mcp add did not parse"),
-        }
-        // The address is optional: an omitted one names an existing stdio
-        // server the Admin attaches the Space's credential to.
-        match parse(&["mcp", "add", "weather"]) {
-            Top::Mcp {
-                command: McpCommand::Add { name, url, .. },
-            } => {
-                assert_eq!(name, "weather");
-                assert_eq!(url, None);
-            }
-            _ => panic!("mcp add without an address did not parse"),
         }
         match parse(&[
             "mcp",
@@ -1196,6 +1141,7 @@ mod tests {
         }
         for line in [
             vec!["mcp", "remove"],
+            vec!["mcp", "add", "weather"],
             vec![
                 "mcp",
                 "add",
@@ -1357,20 +1303,6 @@ mod tests {
             })
         );
 
-        // An omitted address is passed through empty: the Space reads it as
-        // the existing package stdio server of that name, so the plan names no
-        // address and the command creates nothing.
-        assert_eq!(
-            mcp_add_plan("local", "", McpScope::Space, Some("secret".to_owned())),
-            McpAddPlan::Add(McpAdd {
-                name: "local".to_owned(),
-                url: String::new(),
-                scope: McpScope::Space,
-                credential: Some("secret".to_owned()),
-                probe_only: false,
-            })
-        );
-
         // Without one an HTTP address is probed anonymously. Only an
         // auth_required answer starts the browser sign-in.
         assert_eq!(
@@ -1382,13 +1314,6 @@ mod tests {
                 credential: None,
                 probe_only: true,
             })
-        );
-
-        // An addressless attach still takes the existing sign-in plan when no
-        // credential was supplied; the command itself prompts before this point.
-        assert_eq!(
-            mcp_add_plan("local", "", McpScope::Space, None),
-            McpAddPlan::SignIn
         );
     }
 
@@ -1575,35 +1500,10 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_add_keeps_the_stdio_attach_lines() {
-        let result = McpAddResult::Server {
-            server: Id::new(),
-            name: "local".to_owned(),
-            url: None,
-            scope: McpScope::Space,
-            user: None,
-            by: Id::new(),
-            connected: true,
-            reason: None,
-            oauth: None,
-        };
-        let McpAddResult::Server { server, .. } = result else {
-            unreachable!()
-        };
-        assert_eq!(
-            mcp_add_lines(&result).unwrap(),
-            vec![
-                format!("Attached the Space credential to MCP server {server} (local)."),
-                "  scope: space; connected".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_stdio_add_answer_is_not_mistaken_for_a_probe() {
-        // The Space answers a credential attach with the existing stdio
-        // server's identity and `"url": null`; reading that answer as a typed
-        // server is what keeps `neha mcp add` out of its probe error path.
+    fn an_mcp_add_answer_without_an_address_is_refused() {
+        // A recorded answer from before the stdio retirement still decodes:
+        // its `url` is null. The CLI refuses it instead of printing an attach
+        // that no longer exists.
         let server = Id::new();
         let by = Id::new();
         let result: McpAddResult = serde_json::from_value(serde_json::json!({
@@ -1615,36 +1515,29 @@ mod tests {
             "by": by,
             "connected": true,
         }))
-        .expect("a stdio server answer has no address");
-        assert_eq!(
-            mcp_add_lines(&result).unwrap(),
-            vec![
-                format!("Attached the Space credential to MCP server {server} (local)."),
-                "  scope: space; connected".to_owned(),
-            ]
-        );
+        .expect("a historical attach answer has no address");
+        let error = mcp_add_lines(&result).unwrap_err().to_string();
+        assert!(error.contains("no address"), "{error}");
     }
 
     #[test]
-    fn an_mcp_add_address_is_optional_and_its_help_states_the_attach() {
+    fn an_mcp_add_requires_an_address_and_its_help_states_it() {
         let Top::Mcp {
             command: McpCommand::Add { name, url, .. },
-        } = parse(&["mcp", "add", "local"])
-        else {
-            panic!("`mcp add <name>` parses");
-        };
-        assert_eq!(name, "local");
-        assert_eq!(url, None, "an omitted address is an attach");
-
-        let Top::Mcp {
-            command: McpCommand::Add { url, .. },
         } = parse(&["mcp", "add", "docs", "https://docs.example.com/mcp"])
         else {
             panic!("`mcp add <name> <url>` parses");
         };
-        assert_eq!(url.as_deref(), Some("https://docs.example.com/mcp"));
+        assert_eq!(name, "docs");
+        assert_eq!(url, "https://docs.example.com/mcp");
 
-        // The help says what an omitted address attaches, and who may do it.
+        let error = match Cli::try_parse_from(["neha", "mcp", "add", "local"]) {
+            Ok(_) => panic!("`mcp add` without an address must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("URL"), "{error}");
+
+        // The help says the address is required and never offers an attach.
         let mut cli = Cli::command();
         let mcp = cli.find_subcommand_mut("mcp").expect("an mcp command");
         let add = mcp.find_subcommand_mut("add").expect("an mcp add command");
@@ -1654,17 +1547,12 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        for stated in [
-            "omit it to attach the Space credential",
-            "package's existing stdio server of this name",
-            "only the Admin may do that",
-            "asked for when the environment carries none",
-        ] {
-            assert!(
-                help.contains(stated),
-                "`mcp add --help` does not state {stated:?}:\\n{help}"
-            );
-        }
+        assert!(
+            help.contains("address it speaks Streamable HTTP at"),
+            "{help}"
+        );
+        assert!(!help.contains("stdio"), "{help}");
+        assert!(!help.contains("omit it"), "{help}");
     }
 
     #[test]

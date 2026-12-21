@@ -8,8 +8,7 @@
 //!
 //! The request timeout covers the whole exchange, including reading an event
 //! stream. A failed exchange is returned once: this layer adds no retry. The
-//! parent module owns the protocol types, pagination, and answer decoding
-//! shared with stdio.
+//! parent module owns the protocol types, pagination, and answer decoding.
 
 use std::time::Duration;
 

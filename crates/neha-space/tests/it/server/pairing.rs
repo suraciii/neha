@@ -1007,7 +1007,7 @@ async fn a_pairing_code_with_an_old_unc_workspace_records_no_computer() {
         matches!(
             refused,
             Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("the workspace must use a drive-letter absolute path")
+                if message.contains("the working directory must use a drive-letter absolute path")
         ),
         "{refused:?}"
     );

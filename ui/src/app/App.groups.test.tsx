@@ -171,7 +171,7 @@ function openThreadFromStream(view: View, message?: string): void {
 function chooseNew(view: View, label: string): void {
   flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".roster__new")));
   const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (known) => known.textContent?.trim() === label,
+    (known) => known.textContent?.includes(label),
   );
   if (!item) throw new Error(`no ${label} item in the New menu`);
   flush(() => fireEvent.click(item));
@@ -350,6 +350,38 @@ describe("App Groups", () => {
     await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
+    );
+  });
+
+  it("opens Group settings from the Group header menu", async () => {
+    const view = await openGroup();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__group-more")));
+    const item = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-group-action="settings"]',
+      );
+      if (!found) throw new Error("no Group settings item in the header menu");
+      return found;
+    });
+    expect(item.textContent?.trim()).toBe("Group settings");
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const sheet = groupSettingsSheet();
+    const name = sheet.querySelector<HTMLInputElement>('input[name="group_name"]')!;
+    const description = sheet.querySelector<HTMLInputElement>('input[name="group_description"]')!;
+    flush(() => fireEvent.input(name, { target: { value: "Launch room" } }));
+    flush(() => fireEvent.input(description, { target: { value: "Where launch work happens." } }));
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+    await waitFor(() =>
+      expect(space.groupUpdates.at(-1)).toMatchObject({
+        group: "g1",
+        name: "Launch room",
+        description: "Where launch work happens.",
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch room"),
     );
   });
 

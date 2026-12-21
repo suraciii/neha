@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::channel::ComputerMcpServerConfig;
+
 /// The file inside the Computer's configuration directory that holds its MCP
 /// servers.
 pub const CONFIG_FILE_NAME: &str = "mcp.json";
@@ -20,13 +22,19 @@ pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
 /// of rejecting the whole Computer MCP configuration.
 pub const TIMEOUTS_FILE_NAME: &str = "mcp-timeouts.json";
 /// The most MCP servers one machine may configure.
-pub const MAX_SERVERS: usize = 32;
+pub const MAX_SERVERS: usize = neha::computer::COMPUTER_MCP_MAX_SERVERS;
 /// The longest configured server name a machine can store.
-pub const MAX_NAME_CHARS: usize = 64;
+pub const MAX_NAME_CHARS: usize = neha::computer::COMPUTER_MCP_MAX_NAME_CHARS;
 /// The most arguments one server entry may name.
-pub const MAX_ARGS: usize = 64;
+pub const MAX_ARGS: usize = neha::computer::COMPUTER_MCP_MAX_ARGS;
 /// The most environment entries one server entry may carry.
-pub const MAX_ENV: usize = 64;
+pub const MAX_ENV: usize = neha::computer::COMPUTER_MCP_MAX_ENV;
+/// The longest command line one server entry may name, in bytes.
+const MAX_COMMAND_BYTES: usize = neha::computer::COMPUTER_MCP_MAX_COMMAND_BYTES;
+/// The most argument bytes one server entry may carry.
+const MAX_ARGS_BYTES: usize = neha::computer::COMPUTER_MCP_MAX_ARGS_BYTES;
+/// The most environment bytes one server entry may carry.
+const MAX_ENV_BYTES: usize = neha::computer::COMPUTER_MCP_MAX_ENV_BYTES;
 /// The default idle window before a running server is stopped, in seconds.
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 15 * 60;
 /// The shortest idle window a configuration may ask for, in seconds.
@@ -98,6 +106,37 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Converts one owner-editable wire entry into the local configuration
+    /// model.
+    #[must_use]
+    pub fn from_wire(server: &ComputerMcpServerConfig) -> Self {
+        Self {
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env: server.env.clone(),
+            cwd: server.cwd.clone(),
+            idle_timeout_secs: server.idle_timeout_secs,
+            startup_timeout_secs: server.startup_timeout_secs,
+            call_timeout_secs: server.call_timeout_secs,
+        }
+    }
+
+    /// Converts this server entry to the owner-editable wire model under
+    /// `name`.
+    #[must_use]
+    pub fn to_wire(&self, name: &str) -> ComputerMcpServerConfig {
+        ComputerMcpServerConfig {
+            name: name.to_owned(),
+            command: self.command.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+            cwd: self.cwd.clone(),
+            idle_timeout_secs: self.idle_timeout_secs,
+            startup_timeout_secs: self.startup_timeout_secs,
+            call_timeout_secs: self.call_timeout_secs,
+        }
+    }
+
     /// The startup/handshake budget this server asked for.
     #[must_use]
     pub fn startup_timeout(&self) -> Duration {
@@ -194,7 +233,7 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
         .command
         .chars()
         .any(|character| matches!(character, '\0' | '\r' | '\n' | '"'))
-        || config.command.len() > 4096
+        || config.command.len() > MAX_COMMAND_BYTES
     {
         return Err(format!(
             "the Computer MCP server {name:?} has an unusable command"
@@ -216,9 +255,10 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
             ));
         }
         args_bytes = args_bytes.saturating_add(arg.len()).saturating_add(1);
-        if args_bytes > 64 * 1024 {
+        if args_bytes > MAX_ARGS_BYTES {
             return Err(format!(
-                "the Computer MCP server {name:?} has more than 64 KiB of arguments"
+                "the Computer MCP server {name:?} has more than {} KiB of arguments",
+                MAX_ARGS_BYTES / 1024
             ));
         }
     }
@@ -243,9 +283,10 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
             .saturating_add(key.len())
             .saturating_add(value.len())
             .saturating_add(2);
-        if env_bytes > 64 * 1024 {
+        if env_bytes > MAX_ENV_BYTES {
             return Err(format!(
-                "the Computer MCP server {name:?} has more than 64 KiB of environment entries"
+                "the Computer MCP server {name:?} has more than {} KiB of environment entries",
+                MAX_ENV_BYTES / 1024
             ));
         }
     }
@@ -301,6 +342,59 @@ pub fn validate_config(config: &McpConfig) -> Result<(), String> {
         validate_server(name, server)?;
     }
     Ok(())
+}
+
+/// Converts one owner-editable server table into the local configuration model
+/// and validates it with the same limits a saved `mcp.json` obeys.
+///
+/// The Space command layer runs this before a Set frame leaves the Space, so
+/// an oversized table never reaches a Computer's channel; the daemon runs the
+/// same check before it saves.
+pub fn config_from_servers(servers: &[ComputerMcpServerConfig]) -> Result<McpConfig, String> {
+    if servers.len() > MAX_SERVERS {
+        return Err(format!(
+            "the Computer MCP configuration lists more than {MAX_SERVERS} servers"
+        ));
+    }
+    let mut config = McpConfig::default();
+    for server in servers {
+        if config.servers.contains_key(&server.name) {
+            return Err(format!(
+                "the Computer MCP server {:?} is listed more than once",
+                server.name
+            ));
+        }
+        config
+            .servers
+            .insert(server.name.clone(), ServerConfig::from_wire(server));
+    }
+    validate_config(&config)?;
+    // The saved file omits the timeout overrides (they live in the sidecar);
+    // it must still fit the same byte bound an owner-edited file has.
+    let mut persisted = config.clone();
+    for server in persisted.servers.values_mut() {
+        server.startup_timeout_secs = None;
+        server.call_timeout_secs = None;
+    }
+    let bytes = serde_json::to_vec_pretty(&persisted)
+        .map_err(|error| format!("cannot encode the Computer MCP configuration: {error}"))?;
+    if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
+        ));
+    }
+    Ok(config)
+}
+
+/// Returns the owner-editable configuration for one loaded server table.
+#[cfg(test)]
+#[must_use]
+pub(super) fn config_entries(config: &McpConfig) -> Vec<ComputerMcpServerConfig> {
+    config
+        .servers
+        .iter()
+        .map(|(name, server)| server.to_wire(name))
+        .collect()
 }
 
 /// Reads one owner-private configuration file, bounded by [`MAX_CONFIG_BYTES`].
@@ -472,9 +566,10 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
     Ok(config)
 }
 
-/// Atomically writes one owner-private file with Unix permissions 0600.
+/// Checks that a configuration path may be replaced: it must not be a symbolic
+/// link, and an existing regular file must belong to this user.
 #[allow(unsafe_code)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn check_private_target(path: &Path) -> Result<(), String> {
     if let Ok(metadata) = std::fs::symlink_metadata(path) {
         if metadata.file_type().is_symlink() {
             return Err(format!(
@@ -490,6 +585,14 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
             check_config_owner(path, &metadata, euid)?;
         }
     }
+    Ok(())
+}
+
+/// Writes one owner-private file to a temporary path in its directory and
+/// returns it for a later atomic rename. Nothing at `path` changes yet.
+#[allow(unsafe_code)]
+fn prepare_private_file(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+    check_private_target(path)?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
@@ -504,9 +607,59 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
     }
-    temp.persist(path)
-        .map_err(|error| format!("cannot save {}: {}", path.display(), error.error))?;
-    Ok(())
+    Ok(temp)
+}
+
+/// Copies an existing regular file into an owner-private rollback file.
+///
+/// The live file is never moved away: a crash leaves either the previous
+/// `mcp.json` or the fully written new one in place.
+#[allow(unsafe_code)]
+fn backup_existing_private_file(path: &Path) -> Result<Option<tempfile::NamedTempFile>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut source = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut backup = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("cannot write rollback for {}: {error}", path.display()))?;
+    std::io::copy(&mut source, backup.as_file_mut())
+        .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+    backup
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(backup.path(), std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("cannot protect rollback of {}: {error}", path.display()))?;
+    }
+    Ok(Some(backup))
+}
+
+/// Puts the previous server table back after the sidecar commit failed.
+fn restore_previous_mcp(
+    path: &Path,
+    backup: Option<tempfile::NamedTempFile>,
+) -> Result<(), String> {
+    match backup {
+        Some(backup) => backup
+            .persist(path)
+            .map(|_| ())
+            .map_err(|error| format!("cannot restore {}: {}", path.display(), error.error)),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("cannot remove {}: {error}", path.display())),
+        },
+    }
 }
 
 #[allow(unsafe_code)]
@@ -537,12 +690,21 @@ fn remove_private_file_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Atomically writes a validated `<directory>/mcp.json` with private Unix
-/// permissions.
+/// Replaces the validated Computer MCP configuration: the server table in
+/// `<directory>/mcp.json` and the timeout overrides in its sidecar.
 ///
 /// Per-server timeout overrides live in [`TIMEOUTS_FILE_NAME`] instead of
 /// `mcp.json`, so an older daemon whose schema denies unknown fields can still
 /// read the server list.
+///
+/// Both new files are fully written and synced as temporary files before either
+/// live path changes, and the previous `mcp.json` is copied to a rollback file
+/// rather than moved away. If the sidecar cannot be written, the previous
+/// server table is restored and the error is reported. A process crash between
+/// the two renames cannot lose the server table: it leaves the fully written
+/// new `mcp.json` beside the previous sidecar, whose entries for missing
+/// servers are ignored and whose absent entries use default timeouts; the next
+/// save reconciles the sidecar.
 pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
     validate_config(config)?;
     std::fs::create_dir_all(directory)
@@ -564,7 +726,6 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
             "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
         ));
     }
-    write_private_file(&config_path(directory), &bytes)?;
     let store = TimeoutStore {
         servers: config
             .servers
@@ -579,18 +740,46 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
             })
             .collect(),
     };
+    let mcp_path = config_path(directory);
     let timeouts = timeouts_path(directory);
-    if store.servers.is_empty() {
-        remove_private_file_if_exists(&timeouts)?;
+    let timeout_bytes = if store.servers.is_empty() {
+        None
     } else {
-        let bytes = serde_json::to_vec_pretty(&store)
+        let timeout_bytes = serde_json::to_vec_pretty(&store)
             .map_err(|error| format!("cannot encode {}: {error}", timeouts.display()))?;
-        if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+        if timeout_bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
             return Err(format!(
                 "{TIMEOUTS_FILE_NAME} would be larger than {MAX_CONFIG_BYTES} bytes"
             ));
         }
-        write_private_file(&timeouts, &bytes)?;
+        Some(timeout_bytes)
+    };
+    let mcp_temp = prepare_private_file(&mcp_path, &bytes)?;
+    let timeout_temp = match &timeout_bytes {
+        Some(bytes) => Some(prepare_private_file(&timeouts, bytes)?),
+        None => {
+            check_private_target(&timeouts)?;
+            None
+        }
+    };
+    let backup = backup_existing_private_file(&mcp_path)?;
+    mcp_temp
+        .persist(&mcp_path)
+        .map_err(|error| format!("cannot save {}: {}", mcp_path.display(), error.error))?;
+    let sidecar = match timeout_temp {
+        Some(temp) => temp
+            .persist(&timeouts)
+            .map(|_| ())
+            .map_err(|error| format!("cannot save {}: {}", timeouts.display(), error.error)),
+        None => remove_private_file_if_exists(&timeouts),
+    };
+    if let Err(error) = sidecar {
+        return match restore_previous_mcp(&mcp_path, backup) {
+            Ok(()) => Err(error),
+            Err(restore) => Err(format!(
+                "{error}; additionally the previous mcp.json could not be restored: {restore}"
+            )),
+        };
     }
     Ok(())
 }

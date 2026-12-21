@@ -17,7 +17,7 @@ use crate::config::{
 use crate::home::{Home, HomeLock};
 use crate::identity::PairingAttempts;
 use crate::identity::{Account, Identity};
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
 use neha_blob::blobs::Blobs;
@@ -200,7 +200,6 @@ impl TestSpace {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(config),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
-            local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets,
             channels: None,
@@ -289,14 +288,6 @@ impl TestSpace {
             .await
             .unwrap();
         database.close().await;
-    }
-
-    /// The path root a `stdio` MCP server's data lives in.
-    pub(crate) fn local_plugins(&self) -> &LocalPluginRoot {
-        self.plane
-            .local_plugins
-            .as_ref()
-            .expect("the test Space has a local plugin root")
     }
 
     /// The narrow handles a Run pump holds.

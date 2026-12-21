@@ -598,7 +598,8 @@ fn answer_result(
             "the Computer answered a process request with a working directory answer",
         )),
         crate::computer_link::Answer::McpTools { .. }
-        | crate::computer_link::Answer::McpResult { .. } => Err(ApiError::internal(
+        | crate::computer_link::Answer::McpResult { .. }
+        | crate::computer_link::Answer::McpConfig { .. } => Err(ApiError::internal(
             "the Computer answered a process request with a Computer MCP answer",
         )),
     }

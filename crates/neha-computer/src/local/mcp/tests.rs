@@ -207,6 +207,57 @@ fn timeout_overrides_use_a_sidecar_that_the_older_mcp_schema_accepts() {
 }
 
 #[test]
+fn a_failed_timeout_sidecar_save_restores_the_previous_server_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut old = McpConfig::default();
+    old.servers
+        .insert("old".to_owned(), config_with("node", &["old.js"]));
+    save_config(directory.path(), &old).unwrap();
+    let path = config_path(directory.path());
+    let before = std::fs::read(&path).unwrap();
+    let sidecar = timeouts_path(directory.path());
+    std::fs::create_dir(&sidecar).unwrap();
+
+    let mut next = old.clone();
+    next.servers
+        .insert("new".to_owned(), config_with("node", &["new.js"]));
+    let error = save_config(directory.path(), &next)
+        .expect_err("a directory cannot stand in for the timeout sidecar");
+    assert!(error.contains("mcp-timeouts.json"), "{error}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the previous server table survives a failed two-file save"
+    );
+    let rollbacks = std::fs::read_dir(directory.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".rollback"))
+        .count();
+    assert_eq!(rollbacks, 0, "no staged copy is left behind");
+    std::fs::remove_dir(&sidecar).unwrap();
+}
+
+#[test]
+fn a_failed_sidecar_save_leaves_no_new_server_table_when_none_existed() {
+    let directory = tempfile::tempdir().unwrap();
+    let sidecar = timeouts_path(directory.path());
+    std::fs::create_dir(&sidecar).unwrap();
+    let mut config = McpConfig::default();
+    config
+        .servers
+        .insert("new".to_owned(), config_with("node", &["new.js"]));
+    let error = save_config(directory.path(), &config)
+        .expect_err("a directory cannot stand in for the timeout sidecar");
+    assert!(error.contains("mcp-timeouts.json"), "{error}");
+    assert!(
+        !config_path(directory.path()).exists(),
+        "a first save that cannot finish leaves no server table"
+    );
+    std::fs::remove_dir(&sidecar).unwrap();
+}
+
+#[test]
 fn legacy_inline_timeouts_are_read_and_migrated_to_the_sidecar() {
     let directory = tempfile::tempdir().unwrap();
     let path = config_path(directory.path());
@@ -1092,13 +1143,13 @@ for line in sys.stdin:
             .spawn()
             .unwrap();
         let sentinel_pid = sentinel.id();
-        let slot = Arc::clone(host.inner.slots.get("fake").unwrap());
+        let slot = Arc::clone(host.inner.config.lock().unwrap().slots.get("fake").unwrap());
         let control = Arc::new(ProcessControl::new(sentinel_pid));
         host.inner
             .controls
             .lock()
             .unwrap()
-            .insert("fake".to_owned(), Arc::clone(&control));
+            .insert(slot.id, Arc::clone(&control));
         *slot.control.lock().unwrap() = Some(Arc::clone(&control));
         // An already-reaped child fills the Running slot, as after try_wait.
         let mut exited = Command::new("true")
@@ -1125,7 +1176,9 @@ for line in sys.stdin:
         };
         let mut state = slot.runtime.lock().await;
         *state = RuntimeState::Running(Box::new(running));
-        host.ensure_running(&slot, &mut state, None).await.unwrap();
+        host.ensure_running("fake", &slot, &mut state, None)
+            .await
+            .unwrap();
         drop(state);
         assert!(
             sentinel.try_wait().unwrap().is_none(),
@@ -1615,7 +1668,15 @@ for line in sys.stdin:
             !process_dead(pid),
             "the server settled the timed-out call and stayed alive"
         );
-        let slot = host.inner.slots.get("fake").expect("the configured slot");
+        let slot = Arc::clone(
+            host.inner
+                .config
+                .lock()
+                .unwrap()
+                .slots
+                .get("fake")
+                .expect("the configured slot"),
+        );
         assert!(
             slot.failed.load(Ordering::SeqCst),
             "a kept timeout marks the server failed until a call succeeds"
@@ -1717,6 +1778,190 @@ for line in sys.stdin:
             "reusing the cached list starts no new server process"
         );
         assert_eq!(host.servers()[0].tool_count, Some(listed.len() as u32));
+        host.shutdown().await;
+    }
+
+    fn read_pid(path: &Path) -> i32 {
+        std::fs::read_to_string(path)
+            .expect("the fake server wrote its pid")
+            .trim()
+            .parse()
+            .expect("the fake server wrote a numeric pid")
+    }
+
+    #[tokio::test]
+    async fn hot_reload_keeps_unchanged_servers_and_stops_changed_or_removed_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = write_script(directory.path());
+        let initial = fake_config(directory.path(), &script);
+        let host = McpHost::from_config(directory.path(), initial.clone());
+        let listed = host.list_tools("fake").await.unwrap();
+        let pid_file = directory.path().join("pid");
+        let pid = wait_for_pid_file(&pid_file, "the fake server started").await;
+
+        let mut servers = config_entries(&initial);
+        let mut second = servers[0].clone();
+        second.name = "second".to_owned();
+        servers.push(second);
+        let saved = host.replace_config(&servers).await.unwrap();
+        assert_eq!(saved, servers, "the answer names the effective table");
+        let states = host.servers();
+        assert_eq!(states.len(), 2);
+        let fake = states
+            .iter()
+            .find(|entry| entry.name == "fake")
+            .expect("the unchanged server stays configured");
+        assert_eq!(fake.state, McpServerState::Running);
+        assert_eq!(fake.tool_count, Some(listed.len() as u32));
+        assert_eq!(
+            read_pid(&pid_file),
+            pid,
+            "an unchanged server keeps its live process"
+        );
+        let loaded = load_config(directory.path()).unwrap();
+        assert_eq!(loaded.servers.len(), 2, "the replacement is saved");
+        assert_eq!(loaded.servers["fake"], initial.servers["fake"]);
+
+        // Changing one field retires that server's old process and clears
+        // its cache, while the untouched server keeps its live process.
+        let changed: Vec<_> = servers
+            .iter()
+            .map(|entry| {
+                let mut entry = entry.clone();
+                if entry.name == "fake" {
+                    entry
+                        .env
+                        .insert("API_TOKEN".to_owned(), "changed".to_owned());
+                }
+                entry
+            })
+            .collect();
+        host.replace_config(&changed).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !process_dead(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(process_dead(pid), "the changed server's process stops");
+        let states = host.servers();
+        let fake = states
+            .iter()
+            .find(|entry| entry.name == "fake")
+            .expect("the changed server stays configured");
+        assert_eq!(fake.state, McpServerState::Idle);
+        assert_eq!(
+            fake.tool_count, None,
+            "the changed server's cached tools are cleared"
+        );
+
+        // Removing a server leaves only the untouched one.
+        let trimmed: Vec<_> = changed
+            .iter()
+            .filter(|entry| entry.name != "fake")
+            .cloned()
+            .collect();
+        let saved = host.replace_config(&trimmed).await.unwrap();
+        assert_eq!(
+            saved
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["second"]
+        );
+        assert_eq!(host.servers().len(), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_invalid_replacement_leaves_the_running_configuration_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = load_host(directory.path());
+        let listed = host.list_tools("fake").await.unwrap();
+        let pid_file = directory.path().join("pid");
+        let pid = wait_for_pid_file(&pid_file, "the fake server started").await;
+        let before = host.config_entries().unwrap();
+
+        let mut broken = before.clone();
+        broken[0].command = "   ".to_owned();
+        let error = host.replace_config(&broken).await.unwrap_err();
+        assert!(error.contains("needs a command"), "{error}");
+        assert_eq!(host.config_entries().unwrap(), before);
+        let fake = host
+            .servers()
+            .into_iter()
+            .find(|entry| entry.name == "fake")
+            .expect("the running server stays configured");
+        assert_eq!(fake.state, McpServerState::Running);
+        assert_eq!(fake.tool_count, Some(listed.len() as u32));
+        assert!(
+            !process_dead(pid),
+            "a refused replacement keeps the running server"
+        );
+        assert!(
+            !config_path(directory.path()).exists(),
+            "a refused replacement writes nothing"
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_owner_save_recovers_an_unusable_configuration_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = config_path(directory.path());
+        std::fs::write(&path, r#"{"servers":{"bad":{}}}"#).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let host = McpHost::open(directory.path());
+        let error = host.config_error().expect("an invalid file is refused");
+        assert!(
+            error.contains("is not valid Computer MCP configuration"),
+            "{error}"
+        );
+        assert!(host.config_entries().is_err());
+        let script = write_script(directory.path());
+        let servers = config_entries(&fake_config(directory.path(), &script));
+        let saved = host.replace_config(&servers).await.unwrap();
+        assert_eq!(saved, servers);
+        assert_eq!(host.config_error(), None);
+        assert_eq!(host.servers()[0].name, "fake");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_complete_table_round_trips_cwd_and_timeout_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = ServerConfig {
+            command: "true".to_owned(),
+            args: vec!["--flag".to_owned()],
+            env: BTreeMap::from([("API_TOKEN".to_owned(), "local".to_owned())]),
+            cwd: Some("/home/ada/work".to_owned()),
+            idle_timeout_secs: Some(600),
+            startup_timeout_secs: Some(30),
+            call_timeout_secs: Some(120),
+        };
+        let config = McpConfig {
+            servers: BTreeMap::from([("s".to_owned(), server)]),
+        };
+        let servers = config_entries(&config);
+        let host = McpHost::from_config(directory.path(), config.clone());
+        let saved = host.replace_config(&servers).await.unwrap();
+        assert_eq!(saved, servers);
+        assert_eq!(
+            load_config(directory.path()).unwrap(),
+            config,
+            "cwd and all three timeout overrides survive the save and load"
+        );
+        assert_eq!(
+            host.config_entries().unwrap(),
+            servers,
+            "the live host reports the complete table"
+        );
         host.shutdown().await;
     }
 

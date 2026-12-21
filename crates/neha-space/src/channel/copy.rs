@@ -691,7 +691,7 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
         ChannelLocale::Zh => match scope {
             ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
             ApprovalScope::Files { path } => format!("“{path}”下的文件"),
-            ApprovalScope::Root {} => "Workspace 根目录下的文件".to_owned(),
+            ApprovalScope::Root {} => "工作目录根目录下的文件".to_owned(),
             ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
             ApprovalScope::Script { skill, script } => format!("技能“{skill}”的脚本“{script}”"),
             ApprovalScope::Server { server } => {
@@ -707,7 +707,7 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
         ChannelLocale::En => match scope {
             ApprovalScope::Shell { prefix } => format!("shell commands starting with \"{prefix}\""),
             ApprovalScope::Files { path } => format!("files under \"{path}\""),
-            ApprovalScope::Root {} => "files in the Workspace root".to_owned(),
+            ApprovalScope::Root {} => "files in the working directory root".to_owned(),
             ApprovalScope::Tool { tool } => format!("all actions of tool {tool}"),
             ApprovalScope::Script { skill, script } => {
                 format!("script \"{script}\" in skill \"{skill}\"")

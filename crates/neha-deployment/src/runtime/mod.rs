@@ -99,9 +99,6 @@ pub struct DeploymentRuntime {
     /// passwordless Owner setup, session restore, and browser handoff routes
     /// (`NEHA_DESKTOP_LOCAL_AUTH=1`).
     pub(crate) desktop_local_auth: std::sync::atomic::AtomicBool,
-    /// Credential directories outside the deployment root that a `stdio`
-    /// sandbox must deny, resolved by the caller that knows them.
-    pub(crate) private_roots: neha_space::config::PrivateRoots,
     /// Where Spaces execute and which request planes this process serves.
     pub(crate) placement: SpacePlacement,
     /// Set when a critical background task exits unexpectedly or a fenced
@@ -1842,7 +1839,6 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
-            private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
@@ -1910,27 +1906,6 @@ impl DeploymentRuntime {
         listener: TcpListener,
         role: Role,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_and_private_roots(
-            config,
-            listener,
-            role,
-            neha_space::config::PrivateRoots::default(),
-        )
-        .await
-    }
-
-    /// Opens hosting state for one request plane and adds the credential
-    /// directories a local `stdio` sandbox must deny.
-    ///
-    /// The deployment root is always denied. A caller that knows where this
-    /// machine's Computer and CLI credentials live adds those roots here, so a
-    /// host-native `stdio` server in a Standalone Space cannot read them.
-    pub async fn start_with_role_and_private_roots(
-        config: Config,
-        listener: TcpListener,
-        role: Role,
-        private_roots: neha_space::config::PrivateRoots,
-    ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let domain = (!normalized_domain.is_empty()).then_some(normalized_domain.as_str());
         let mut plan = neha_space::DeploymentPlan::from_env(
@@ -1946,16 +1921,9 @@ impl DeploymentRuntime {
                     "the Worker subsystem cannot be both enabled and disabled".to_owned(),
                 ));
             }
-            let was_supervisor = plan.workers.is_supervisor();
             plan.workers = neha_space::config::WorkerPlan::Supervisor(Box::new(worker_config));
-            if !was_supervisor
-                && !config.multi_space
-                && plan.deployment != neha_space::config::DeploymentMode::Local
-            {
-                plan.policy.security.allow_stdio_mcp = false;
-            }
         }
-        Self::start_with_plan(config, plan, listener, role, private_roots).await
+        Self::start_with_plan(config, plan, listener, role).await
     }
 
     /// Starts a real Hosting listener with an explicit policy for tests.
@@ -2017,7 +1985,6 @@ impl DeploymentRuntime {
             plan,
             listener,
             Role::All,
-            neha_space::config::PrivateRoots::default(),
             auth,
             RuntimeTimers::FOR_TEST,
         )
@@ -2031,14 +1998,12 @@ impl DeploymentRuntime {
         plan: neha_space::DeploymentPlan,
         listener: TcpListener,
         role: Role,
-        private_roots: neha_space::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
         Self::start_with_plan_and_auth(
             config,
             plan,
             listener,
             role,
-            private_roots,
             None,
             RuntimeTimers::PRODUCTION,
         )
@@ -2050,7 +2015,6 @@ impl DeploymentRuntime {
         mut plan: neha_space::DeploymentPlan,
         listener: TcpListener,
         role: Role,
-        private_roots: neha_space::config::PrivateRoots,
         auth: Option<neha_space::config::AuthConfig>,
         timers: RuntimeTimers,
     ) -> Result<RunningHosting, HostingError> {
@@ -2347,7 +2311,6 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             feature_flags,
-            private_roots,
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
@@ -2791,7 +2754,6 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
-            private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),

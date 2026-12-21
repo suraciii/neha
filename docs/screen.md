@@ -2,7 +2,7 @@
 
 A Bot on a worker-backed Hosted Computer has a Screen of its own: a graphical environment and a browser, with that Bot's own browser profile. The Chat shows that Screen in a panel, so you can see what the Bot is doing and take control when it needs you.
 
-Select the Bot's name in the Chat header and choose **Activity** to check the Computer without opening its Screen. The overview opens beside the Chat on a wide screen or as a separate layer on a narrow screen. Expand **Details** for the Workspace and the permissions a Local Computer reports. An `unknown` permission means Neha has not checked its state.
+Select the Bot's name in the Chat header and choose **Activity** to check the Computer without opening its Screen. The overview opens beside the Chat on a wide screen or as a separate layer on a narrow screen. Expand **Details** for the working directory and the permissions a Local Computer reports. An `unknown` permission means Neha has not checked its state.
 
 A Hosted Computer the Space runs inside its own process has no Screen: it has no Worker container to run a graphical session in.
 
@@ -26,13 +26,13 @@ Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot'
 
 While you watch a live Screen and do not hold control, a one-line summary names the Bot's current Screen action, such as **Clicking…** or **Typing…**, and a brief monochrome ring marks the point of a click or other pointer action for up to 600 ms. The panel derives both on your client from the action's kind and, when it names one, its point: for a `screen_act` batch only its first action is named, and typed text, key chords, and Vault entry names or fields never appear. The line and any ring disappear when the action ends, and both signs are hidden while you hold control or open the workbench.
 
-The first time you open a Screen, its display session starts, which takes a few seconds. The panel says it is starting; while a Hosted Computer is restoring its Workspace it says that instead. If the Screen cannot start, the panel says so and offers **Retry**.
+The first time you open a Screen, its display session starts, which takes a few seconds. The panel says it is starting; while a Hosted Computer is restoring its working directory it says that instead. If the Screen cannot start, the panel says so and offers **Retry**.
 
 Close the panel whenever you like. The Screen may stay up for up to a minute after the last viewer leaves, so reopening it is usually immediate; a Screen no one watches stops on its own.
 
 ## Screen workbench
 
-While you watch a live Screen, a compact button in the Screen header opens a workbench that switches between **Screen**, **Processes**, and **Chat files** on a phone and on a wide screen; it appears only when Processes or Chat files have content. The Screen stays live behind them. **Processes** shows the same compact background process list (status, copyable working directory and session/resume info, and Stop authority) as the Computer panel, and **Chat files** lists the Chat's Files, not the Computer's Workspace. A fresh panel shows the Screen, a tab whose content disappears returns to it, and Escape or the workbench button returns to the Screen before the next Escape closes the full-screen panel. The workbench button and its views are hidden while you hold control.
+While you watch a live Screen, a compact button in the Screen header opens a workbench that switches between **Screen**, **Processes**, and **Chat files** on a phone and on a wide screen; it appears only when Processes or Chat files have content. The Screen stays live behind them. **Processes** shows the same compact background process list (status, copyable working directory and session/resume info, and Stop authority) as the Computer panel, and **Chat files** lists the Chat's Files, not the Computer's working directory. A fresh panel shows the Screen, a tab whose content disappears returns to it, and Escape or the workbench button returns to the Screen before the next Escape closes the full-screen panel. The workbench button and its views are hidden while you hold control.
 
 ## Take control
 

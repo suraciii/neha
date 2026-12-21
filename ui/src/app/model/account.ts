@@ -4,7 +4,12 @@
 // and leaving this browser's membership.
 import { untrack } from "solid-js";
 import type { ChatState } from "@/pages/chat";
-import { requestComputerAdd, requestModelConfig, type SettingsSection } from "@/pages/settings";
+import {
+  requestComputerAdd,
+  requestComputerDetail,
+  requestModelConfig,
+  type SettingsSection,
+} from "@/pages/settings";
 import {
   ApiError,
   api,
@@ -205,6 +210,15 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     requestComputerAdd();
   }
 
+  // A Bot's Tools page opens the Settings detail of the Computer the Bot runs
+  // on, so the reader lands on that machine's own page instead of the list.
+  function openComputerSettings(computer: string) {
+    runDetails.close();
+    openSettings();
+    chooseSettingsSection("computers");
+    requestComputerDetail(computer);
+  }
+
   async function openDeviceSessions(): Promise<void> {
     const config = deployment();
     if (config && !isLocalDeployment(config)) {
@@ -305,6 +319,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     openPersonalModelsSettings,
     openApprovalsSettings,
     openComputerPairing,
+    openComputerSettings,
     openDeviceSessions,
     openDeviceEntry,
     signOutEverywhere,

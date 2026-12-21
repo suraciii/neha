@@ -43,7 +43,7 @@ use crate::config::SpaceConfig;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use neha_blob::blobs::Blobs;
 use neha_bot::error::BotError;
 pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json};
@@ -114,7 +114,7 @@ use crate::commands::runs::offered_tools;
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
+pub(crate) use mcp::selected_mcp_credential;
 pub(crate) use neha_record::locks::GroupLocks;
 pub(crate) use neha_record::locks::Locks;
 pub use neha_record::locks::OwnedLockGuard;
@@ -169,6 +169,8 @@ use crate::commands::runs::RunRuntime;
 #[cfg(test)]
 use crate::commands::runs::ScriptCall;
 #[cfg(test)]
+use crate::commands::runs::VaultSelection;
+#[cfg(test)]
 use crate::commands::runs::finish_completion;
 pub(crate) use crate::commands::runs::hot_is_newer;
 #[cfg(test)]
@@ -188,8 +190,6 @@ use crate::commands::runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
     screens_offered_in,
 };
-#[cfg(test)]
-use crate::commands::runs::{McpCallClient, VaultSelection};
 #[cfg(test)]
 use crate::commands::runs::{
     MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
@@ -239,14 +239,13 @@ use chats::{
 pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_execution_policy_set, computer_permission_request, computer_rename,
-    computer_revoke, computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop,
-    computer_update, computer_wake, desktop_usage, list_computers,
+    computer_delete, computer_execution_policy_set, computer_mcp_config_get,
+    computer_mcp_config_set, computer_permission_request, computer_rename, computer_revoke,
+    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
+    computer_wake, desktop_usage, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
-#[cfg(test)]
-use mcp::recorded_working_directory;
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
@@ -387,9 +386,6 @@ pub struct CommandContext<'a> {
     /// The path root for a process-local Hosted Computer sandbox; absent for a
     /// Worker-backed or containerized Space.
     pub(crate) local_hosted: Option<&'a LocalSandboxRoot>,
-    /// The path root a `stdio` MCP server's data lives in; absent when this
-    /// deployment refuses `stdio` servers.
-    pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
     /// The File store.
     pub blobs: &'a Blobs,
     /// The Provider keys.
@@ -779,6 +775,13 @@ async fn execute_inner(
             open_settings,
         } => {
             computer_permission_request(context, account, computer, permission, open_settings).await
+        }
+        CommandCall::ComputerMcpConfigGet { computer } => {
+            computer_mcp_config_get(context, account, computer).await
+        }
+        CommandCall::ComputerMcpConfigSet { computer, servers } => {
+            let servers = servers.into_iter().map(Into::into).collect();
+            computer_mcp_config_set(context, account, computer, servers).await
         }
         CommandCall::ComputerRename { computer, name } => {
             computer_rename(context, account, command_id, fingerprint, computer, name).await

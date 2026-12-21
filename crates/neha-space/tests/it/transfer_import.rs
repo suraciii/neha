@@ -1,6 +1,6 @@
 //! Import tests for the `neha-space-export/1` archive.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -210,7 +210,7 @@ async fn fixture() -> Fixture {
     let mut plugin_files = BTreeMap::new();
     plugin_files.insert("neha-package.json".to_owned(), b"{}".to_vec());
     let plugin_digest = plugins::digest(&plugin_files);
-    let plugin_archive = plugins::encode_stored_archive(&plugin_files, &BTreeSet::new()).unwrap();
+    let plugin_archive = plugins::encode_stored_archive(&plugin_files).unwrap();
     let content_sha = sha256_hex(CONTENT_BYTES);
     let page_sha = sha256_hex(PAGE_BYTES);
     let skill_script_sha = sha256_hex(SKILL_SCRIPT_BYTES);
@@ -2173,7 +2173,7 @@ async fn import_sqlite_archive_rejects_unreferenced_blobs() {
     let mut plugin_files = BTreeMap::new();
     plugin_files.insert("extra.json".to_owned(), b"{}".to_vec());
     let extra_digest = plugins::digest(&plugin_files);
-    let extra_archive = plugins::encode_stored_archive(&plugin_files, &BTreeSet::new()).unwrap();
+    let extra_archive = plugins::encode_stored_archive(&plugin_files).unwrap();
     let mut with_plugin = original.clone();
     with_plugin
         .blobs

@@ -251,7 +251,29 @@ describe("App Tasks and Boards", () => {
     );
     expect(createBtn).toBeTruthy();
     flush(() => fireEvent.click(createBtn!));
-    await waitFor(() => expect(document.querySelector(".board-form")).toBeTruthy());
+    const boardForm = await waitFor(() => {
+      const form = document.querySelector<HTMLElement>(".board-form");
+      if (!form) throw new Error("no Board form");
+      return form;
+    });
+    flush(() =>
+      fireEvent.input(boardForm.querySelector<HTMLInputElement>('input[name="board_name"]')!, {
+        target: { value: "Launch Board" },
+      }),
+    );
+    flush(() => fireEvent.submit(boardForm.querySelector("form")!));
+    await waitFor(() => expect(document.querySelector(".board-form")).toBeNull());
+    await drain();
+    // Creating the first Board returns to the promotion form with that Board
+    // selected; the promotion keeps its context instead of opening the Board.
+    const returned = taskForm();
+    const select = returned.querySelector<HTMLSelectElement>('select[name="task_board"]');
+    expect(select?.value).toBe(space.boards.at(-1)?.board);
+    expect([...select!.options].map((option) => option.textContent?.trim())).toEqual([
+      "Launch Board",
+    ]);
+    expect(view.container.querySelector(".board-view")).toBeNull();
+    expect(returned.textContent).toContain("Needs a Board");
   });
 
   it("lets a Group manager cancel and the Task owner reopen a completed Task", async () => {

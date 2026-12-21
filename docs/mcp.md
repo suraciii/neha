@@ -1,14 +1,14 @@
 # MCP servers
 
 An MCP server gives a Bot tools that the Space calls for it. The Space speaks
-the Streamable HTTP transport of the Model Context Protocol, and launches a
-Plugin's `stdio` server on its own machine. A server reached over the network
-runs elsewhere; the Space sends the request, records the answer as the action's
-result, and keeps the credential in its own Vault.
+the Streamable HTTP transport of the Model Context Protocol and launches no
+`stdio` server of its own. A server reached over the network runs elsewhere; the
+Space sends the request, records the answer as the action's result, and keeps
+the credential in its own Vault.
 
-Computer-local MCP servers are separate: a Computer's owner configures them on
-that machine, and a Bot reaches them over the Computer's channel without any
-Space Vault credential. [Computers](computer.md#computer-local-mcp-servers)
+Computer-local MCP servers are separate: a Computer's owner configures them
+from that Computer's Settings page or on the machine itself, and a Bot reaches
+them over the Computer's channel without any Space Vault credential. [Computers](computer.md#computer-local-mcp-servers)
 covers their configuration, CLI, and ready-to-copy templates.
 
 ## Connect a server
@@ -17,12 +17,12 @@ covers their configuration, CLI, and ready-to-copy templates.
 target/debug/neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp --scope user
-NEHA_MCP_TOKEN=… target/debug/neha mcp add notes
 target/debug/neha mcp list
 ```
 
-The name is unique in the Space, and holds letters, digits, and `-` only. An
-HTTP address is `https`, or `http` on the Space's own loopback.
+The name is unique in the Space, and holds letters, digits, and `-` only. The
+address is required: an HTTP address is `https`, or `http` on the Space's own
+loopback.
 
 A server that needs no credential can be connected without one.
 
@@ -47,16 +47,14 @@ public MCP directory and configured indexes stay available. A directory-sourced
 URL must match an entry a fresh directory search returns, with the same address
 and fixed headers.
 
-`mcp add` with an address connects an HTTP server. With no address it attaches
-the Space's credential to an existing Plugin's `stdio` server of that name,
-which only an Admin may do; the command asks for the token when
-`NEHA_MCP_TOKEN` is unset, because a stdio server has no address to sign in to.
-An Admin adds a Space-wide credential to an HTTP server a Plugin brought by
-naming that server again with `--scope space` (the default) and its address.
-The credential comes from `NEHA_MCP_TOKEN`, a sign-in the command opens in the
-browser, or — for a stdio attach — the terminal prompt; it never comes from the
-command line. The Space seals it on the machine that runs the Space and never
-puts it in the record or a Computer.
+`mcp add` requires an address and connects an HTTP server. An Admin adds a
+Space-wide credential to an HTTP server a Plugin brought by naming that server
+again with `--scope space` (the default) and its address. The credential comes
+from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser; it never
+comes from the command line. The Space seals it on the machine that runs the
+Space and never puts it in the record or a Computer. A Space whose record still
+holds an older `stdio` server lists it as not connected and refuses its
+discovery and calls with the fixed migration guidance below.
 
 When the server advertises an OAuth authorization server, `mcp add` opens the
 browser and Neha keeps the issued credential in the Vault. Neha refreshes that
@@ -66,8 +64,8 @@ sign-in replaces the credential.
 
 A User-scope server is offered to a Bot only while the Bot acts for that User.
 `neha mcp list` prints each server, its scope, who connected it, how the Space
-reaches it, and whether it can: an HTTP server's address, or a stdio server's
-`stdio` and command line.
+reaches it, and whether it can: an HTTP server's address, or — for a historical
+`stdio` row — its recorded command line.
 
 An HTTP server without a credential is connected after a successful handshake,
 unless its package declared that the server needs a sign-in or the Space or
@@ -75,8 +73,8 @@ Deployment configured an OAuth client for it. Publishing protected-resource
 metadata alone does not block an anonymous public server such as Context7. An
 HTTP server with a credential is connected only when its tool list also
 accepts that credential; a token revoked before its recorded expiry therefore
-shows as sign-in required, not connected. A stdio server is connected when the
-Space could launch it, whether or not its process is running.
+shows as sign-in required, not connected. A historical `stdio` server is always
+listed as not connected with the fixed migration guidance.
 `neha mcp remove <server>` disconnects one.
 
 ## OAuth clients
@@ -219,30 +217,22 @@ address and never falls back.
 
 ## Plugin servers
 
-A Plugin may bring a `stdio` server: a program the Space runs on its own
-machine. The Space starts it in a bubblewrap sandbox: the system directories
-and the Plugin are mounted read-only, the Plugin's data directory is
-writable, the network is shared, and no directory of the Space's home is
-mounted. `PLUGIN_ROOT` and `PLUGIN_DATA` are set, and a `${PLUGIN_ROOT}` or
-`${PLUGIN_DATA}` placeholder in the server's arguments, environment, or working
-directory is expanded before it starts.
+A Plugin brings Streamable HTTP MCP servers only. An entry in its `mcp.json`
+that declares `type: "stdio"`, or a host `.mcp.json` entry shaped with
+`command`, is skipped with the fixed migration guidance instead of being
+registered. The sentence names the three supported paths: a cloud service
+connects through a remote HTTP or OAuth MCP server, a stateless short script
+belongs in Skill scripts, and a long-running local tool belongs in Computer MCP.
+The report never repeats the entry's command, arguments, environment, or key,
+and the rest of the Plugin still loads. [Plugins](plugins.md) covers how a
+Plugin brings a server, and
+[Computers](computer.md#computer-local-mcp-servers) covers Computer MCP.
 
-The Space launches the server when it discovers the server's tools and when it
-calls one of them, and stops it after: it is not a daemon between calls. A
-credential attached to it — by an Admin with `neha mcp add <name>` for the
-Space, or in the Plugins view for a User — reaches the process as
-`NEHA_MCP_TOKEN`; the Plugin's own environment is data and never holds one. A
-command the Plugin writes as `./path` names a file the Plugin carries, and
-the install publishes that file executable so the launch can start it.
-
-The sandbox is bubblewrap's, so a Linux machine without a working one cannot run
-a stdio server: bubblewrap may be missing, or the kernel may refuse the user
-namespaces a sandbox needs. On Windows one runs unsandboxed only after the
-administrator sets `NEHA_ALLOW_UNSANDBOXED_MCP=1`, and every other platform has
-no sandbox for one; on such a machine the install skips the server with a
-report instead of registering one that can never run, and a server row that
-outlives its sandbox is listed as not connected. [Plugins](plugins.md) covers
-how a Plugin brings one.
+A record written before the retirement still opens: its `stdio` server appears
+in `neha mcp list` and the Plugins view as not connected with the same fixed
+sentence, and its discovery and calls are refused with that sentence rather than
+launching a process. `neha mcp add` requires an HTTP address, so no command
+attaches a credential to a `stdio` server any more.
 
 ## Give the tools to a Bot
 
@@ -263,8 +253,9 @@ Plugins, and the Bots that use each server. Every signed-in User can browse
 Plugins and read their details.
 
 A server row shows its connection state, who connected it, and where it comes
-from: an HTTP server's address, or a stdio server's command line and working
-directory. Added also lists custom MCP servers and Skills.
+from: an HTTP server's address, or — for a historical `stdio` row — its
+recorded command line and working directory. Added also lists custom MCP servers
+and Skills.
 
 | Reason | Label | Meaning |
 | --- | --- | --- |
@@ -301,9 +292,7 @@ server before an Admin confirms the install; every signed-in member may search.
 settings and adapters.
 
 The token goes to the Space in that one command: the page clears the field,
-never shows the token again, and says whether the Space can reach the server. A
-stdio server has no address to sign in to; a token attached to it reaches the
-process as `NEHA_MCP_TOKEN`.
+never shows the token again, and says whether the Space can reach the server.
 
 An Admin opens a server's OAuth client settings to set or clear the Space's
 client, to read the Redirect URI, and to copy it. A personal server's owner can
@@ -345,7 +334,7 @@ the Model sees, so an Approval rule, a Card, and an Action name one tool the sam
 Text enters the answer as text, an image as a File in the Chat, and anything
 else as JSON text. A server that fails to answer leaves its tools out of the
 run and the other servers and Skills usable. A public HTTP server can be called
-without a credential, while a stdio server launches with or without one.
+without a credential.
 
 A Bot reads an enabled server that discovery could not reach as its name and
 one fixed reason. The Bot asks the user to reconnect it in Plugins and does not

@@ -9,12 +9,15 @@
 //! system variables plus the environment the machine's owner wrote into
 //! `<computer_home>/mcp.json`.
 //!
-//! The configuration file is the owner's local authority. Nothing in the
-//! Space or on a remote channel can write it; the channel exposes only
-//! listing tools and calling them. Its schema is deliberately closed
-//! (`deny_unknown_fields`) and its Unix mode must stay private to the owner
-//! (`0600`), so a loose file or a Space-shaped credential field is refused
-//! before any process starts.
+//! The configuration file is the owner's local authority. Only the owner can
+//! read or replace it over the owner-only channel (channel version 27): the
+//! daemon on the machine validates the complete table, saves it atomically
+//! with owner-private permissions, and hot-reloads the servers. The Space
+//! never writes the file itself and never records its contents. Its schema is
+//! deliberately closed (`deny_unknown_fields`) and its Unix mode must stay
+//! private to the owner (`0600`), so a loose file or a Space-shaped credential
+//! field is refused before any process starts. No Space Vault credential ever
+//! travels to this host or into a server's environment.
 
 mod config;
 mod process;
@@ -25,7 +28,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,15 +38,18 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
 
-use crate::channel::{McpServerInfo, McpServerState, McpToolInfo, McpToolResult};
+use crate::channel::{
+    ComputerMcpServerConfig, McpServerInfo, McpServerState, McpToolInfo, McpToolResult,
+};
 
 pub use config::{
     CONFIG_FILE_NAME, DEFAULT_CALL_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS,
     DEFAULT_STARTUP_TIMEOUT_SECS, HANDSHAKE_TIMEOUT, MAX_ARGS, MAX_CALL_TIMEOUT_SECS,
     MAX_CONFIG_BYTES, MAX_ENV, MAX_IDLE_TIMEOUT_SECS, MAX_MCP_CALL_TIMEOUT, MAX_NAME_CHARS,
     MAX_SERVERS, MAX_STARTUP_TIMEOUT_SECS, MCP_CALL_TIMEOUT, MIN_IDLE_TIMEOUT_SECS, McpConfig,
-    ServerConfig, TIMEOUTS_FILE_NAME, add_server, config_path, load_config, remove_server,
-    save_config, timeouts_path, validate_config, validate_server, validate_server_name,
+    ServerConfig, TIMEOUTS_FILE_NAME, add_server, config_from_servers, config_path, load_config,
+    remove_server, save_config, timeouts_path, validate_config, validate_server,
+    validate_server_name,
 };
 pub use rpc::{
     MAX_INPUT_SCHEMA_BYTES, MAX_RESULT_IMAGES, MAX_RESULT_TEXT_BYTES, MAX_RPC_LINE_BYTES,
@@ -97,7 +103,16 @@ struct RunningServer {
 
 /// One configured server's slot.
 struct ServerSlot {
+    /// Identifies this slot's process control, so retiring a changed server
+    /// can never touch a replacement slot that reuses its name.
+    id: u64,
     config: ServerConfig,
+    /// Whether a configuration replacement removed or changed this slot.
+    ///
+    /// A request that already took this slot's handle checks it before
+    /// starting or using a process, so a removed server cannot be revived
+    /// after the owner's save.
+    retired: AtomicBool,
     runtime: AsyncMutex<RuntimeState>,
     control: Mutex<Option<Arc<ProcessControl>>>,
     running: AtomicBool,
@@ -108,6 +123,20 @@ struct ServerSlot {
     /// discovery reuse the list without starting an idle-stopped server
     /// (such as a cold `npx`) again; only a real `tools/call` starts it.
     tools: Mutex<Option<Vec<McpToolInfo>>>,
+}
+
+fn new_slot(id: u64, config: ServerConfig) -> Arc<ServerSlot> {
+    Arc::new(ServerSlot {
+        id,
+        config,
+        retired: AtomicBool::new(false),
+        runtime: AsyncMutex::new(RuntimeState::Idle),
+        control: Mutex::new(None),
+        running: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+        tool_count: AtomicU32::new(u32::MAX),
+        tools: Mutex::new(None),
+    })
 }
 
 /// A cancellation token for one in-flight request.
@@ -168,8 +197,12 @@ struct HostInner {
     /// Never the configuration directory itself, which holds the machine's
     /// pairing credentials.
     default_cwd: PathBuf,
-    config_error: Option<String>,
-    slots: BTreeMap<String, Arc<ServerSlot>>,
+    /// The current server table and the refusal of the last load or save.
+    ///
+    /// The owner may replace the table at any time over the owner-only
+    /// channel, so every reader takes this lock briefly and releases it before
+    /// awaiting a server process.
+    config: Mutex<ConfigState>,
     /// Request registration and early cancellation share one lock: `cancel`
     /// and `begin_request` are linearized so a cancellation that arrives
     /// while a request is being registered can never fall between them.
@@ -177,8 +210,16 @@ struct HostInner {
     /// Cancelled once by `shutdown`; every RPC read and write selects on it,
     /// so a blocked frame write or line read stops with the host.
     shutdown_token: CancelToken,
-    controls: Mutex<HashMap<String, Arc<ProcessControl>>>,
+    /// Live server process controls by slot id, so a replacement slot that
+    /// reuses a retired server's name never shares its control entry.
+    controls: Mutex<HashMap<u64, Arc<ProcessControl>>>,
     shutdown: AtomicBool,
+    next_slot_id: AtomicU64,
+}
+
+struct ConfigState {
+    config_error: Option<String>,
+    slots: BTreeMap<String, Arc<ServerSlot>>,
 }
 
 #[derive(Default)]
@@ -345,6 +386,15 @@ impl Drop for HostInner {
     }
 }
 
+/// Returns the owner-editable configuration for one server table.
+#[must_use]
+fn wire_entries(slots: &BTreeMap<String, Arc<ServerSlot>>) -> Vec<ComputerMcpServerConfig> {
+    slots
+        .iter()
+        .map(|(name, slot)| slot.config.to_wire(name))
+        .collect()
+}
+
 /// The Computer-local MCP host of one daemon connection or CLI test.
 #[derive(Clone)]
 pub struct McpHost {
@@ -396,34 +446,29 @@ impl McpHost {
     }
 
     fn from_config_inner(directory: PathBuf, default_cwd: PathBuf, config: McpConfig) -> Self {
+        let mut next_slot_id = 0_u64;
         let slots = config
             .servers
             .into_iter()
             .map(|(name, server)| {
-                (
-                    name,
-                    Arc::new(ServerSlot {
-                        config: server,
-                        runtime: AsyncMutex::new(RuntimeState::Idle),
-                        control: Mutex::new(None),
-                        running: AtomicBool::new(false),
-                        failed: AtomicBool::new(false),
-                        tool_count: AtomicU32::new(u32::MAX),
-                        tools: Mutex::new(None),
-                    }),
-                )
+                let id = next_slot_id;
+                next_slot_id += 1;
+                (name, new_slot(id, server))
             })
             .collect();
         Self {
             inner: Arc::new(HostInner {
                 directory,
                 default_cwd,
-                config_error: None,
-                slots,
+                config: Mutex::new(ConfigState {
+                    config_error: None,
+                    slots,
+                }),
                 requests: Mutex::new(Requests::default()),
                 shutdown_token: CancelToken::new(),
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
+                next_slot_id: AtomicU64::new(next_slot_id),
             }),
         }
     }
@@ -433,12 +478,15 @@ impl McpHost {
             inner: Arc::new(HostInner {
                 directory,
                 default_cwd,
-                config_error: Some(error),
-                slots: BTreeMap::new(),
+                config: Mutex::new(ConfigState {
+                    config_error: Some(error),
+                    slots: BTreeMap::new(),
+                }),
                 requests: Mutex::new(Requests::default()),
                 shutdown_token: CancelToken::new(),
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
+                next_slot_id: AtomicU64::new(0),
             }),
         }
     }
@@ -451,8 +499,13 @@ impl McpHost {
 
     /// Why `mcp.json` was refused, when it was.
     #[must_use]
-    pub fn config_error(&self) -> Option<&str> {
-        self.inner.config_error.as_deref()
+    pub fn config_error(&self) -> Option<String> {
+        self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .config_error
+            .clone()
     }
 
     /// The configured servers and their current state.
@@ -461,8 +514,14 @@ impl McpHost {
     /// argument, working directory, or environment value.
     #[must_use]
     pub fn servers(&self) -> Vec<McpServerInfo> {
-        self.inner
+        let slots = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .slots
+            .clone();
+        slots
             .iter()
             .map(|(name, slot)| {
                 let state = if slot.running.load(Ordering::SeqCst) {
@@ -479,6 +538,109 @@ impl McpHost {
                     tool_count: (count != u32::MAX).then_some(count),
                 }
             })
+            .collect()
+    }
+
+    /// Returns the complete owner-editable configuration this host serves.
+    ///
+    /// # Errors
+    ///
+    /// Returns the readable configuration refusal when the last load failed,
+    /// so Settings can show why instead of an empty server table.
+    pub fn config_entries(&self) -> Result<Vec<ComputerMcpServerConfig>, String> {
+        let config = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(error) = &config.config_error {
+            return Err(error.clone());
+        }
+        Ok(wire_entries(&config.slots))
+    }
+
+    /// Replaces the owner's Computer MCP servers, saves them atomically, and
+    /// hot-reloads the running servers.
+    ///
+    /// A validation or save failure leaves the current table, its running
+    /// processes, and any configuration error untouched. On success an
+    /// unchanged server keeps its live process and cached tools; a removed or
+    /// changed server is retired and its process group stopped; a new or
+    /// changed entry starts idle on its first request.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable reason when the table fails validation, when this
+    /// host has no writable configuration directory, when the host is shutting
+    /// down, or when the atomic save fails.
+    pub async fn replace_config(
+        &self,
+        servers: &[ComputerMcpServerConfig],
+    ) -> Result<Vec<ComputerMcpServerConfig>, String> {
+        if self.inner.shutdown.load(Ordering::SeqCst) {
+            return Err("this Computer is shutting down".to_owned());
+        }
+        if self.inner.directory.as_os_str().is_empty() {
+            return Err(
+                "this Computer has no configuration directory to store its MCP servers".to_owned(),
+            );
+        }
+        let config = config_from_servers(servers)?;
+        save_config(&self.inner.directory, &config)?;
+        let retired = self.install_config(config);
+        for slot in retired {
+            retire_slot(&self.inner, &slot).await;
+        }
+        self.config_entries()
+    }
+
+    /// Swaps one validated server table into the host, returning the slots it
+    /// retired so the caller can stop their processes.
+    fn install_config(&self, config: McpConfig) -> Vec<Arc<ServerSlot>> {
+        let mut state = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut previous = std::mem::take(&mut state.slots);
+        let mut next = BTreeMap::new();
+        let mut retired = Vec::new();
+        for (name, server) in config.servers {
+            match previous.remove(&name) {
+                Some(existing) if existing.config == server => {
+                    next.insert(name, existing);
+                }
+                Some(existing) => {
+                    existing.retired.store(true, Ordering::SeqCst);
+                    retired.push(existing);
+                    let id = self.inner.next_slot_id.fetch_add(1, Ordering::SeqCst);
+                    next.insert(name, new_slot(id, server));
+                }
+                None => {
+                    let id = self.inner.next_slot_id.fetch_add(1, Ordering::SeqCst);
+                    next.insert(name, new_slot(id, server));
+                }
+            }
+        }
+        for (_, slot) in previous {
+            slot.retired.store(true, Ordering::SeqCst);
+            retired.push(slot);
+        }
+        state.slots = next;
+        state.config_error = None;
+        retired
+    }
+
+    /// A stable snapshot of the current slots, taken under the configuration
+    /// lock and released before any process is awaited.
+    fn slot_snapshot(&self) -> Vec<Arc<ServerSlot>> {
+        self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .slots
+            .values()
+            .cloned()
             .collect()
     }
 
@@ -531,6 +693,11 @@ impl McpHost {
     ) -> Result<Vec<McpToolInfo>, String> {
         self.ready()?;
         let slot = self.slot(server)?;
+        if slot.retired.load(Ordering::SeqCst) {
+            return Err(format!(
+                "the Computer MCP server {server:?} is no longer configured"
+            ));
+        }
         let token = match request_id {
             Some(id) => Some(self.begin_request(id)?),
             None => None,
@@ -574,7 +741,7 @@ impl McpHost {
             // group. Cancellation while waiting for the lock above never arms.
             guard.armed = true;
             let started = match self
-                .ensure_running(&slot, &mut state, token.as_deref())
+                .ensure_running(server, &slot, &mut state, token.as_deref())
                 .await
             {
                 Ok(started) => started,
@@ -621,7 +788,7 @@ impl McpHost {
                         attach_stderr(&slot.config, failure.into_message(), tail.as_deref());
                     *slot.tools.lock().unwrap_or_else(|error| error.into_inner()) = None;
                     if kills {
-                        stop_running(&self.inner, server, &slot, state).await;
+                        stop_running(&self.inner, &slot, state).await;
                         slot.tool_count.store(u32::MAX, Ordering::SeqCst);
                         if !cancelled {
                             slot.failed.store(true, Ordering::SeqCst);
@@ -661,6 +828,11 @@ impl McpHost {
             return Err("the Computer MCP tool arguments are larger than 1 MiB".to_owned());
         }
         let slot = self.slot(server)?;
+        if slot.retired.load(Ordering::SeqCst) {
+            return Err(format!(
+                "the Computer MCP server {server:?} is no longer configured"
+            ));
+        }
         let token = self.begin_request(request_id)?;
         let mut guard = CallGuard {
             host: self,
@@ -692,7 +864,10 @@ impl McpHost {
                 return Err("the MCP call was cancelled".to_owned());
             }
             guard.armed = true;
-            if let Err(error) = self.ensure_running(&slot, &mut state, Some(&token)).await {
+            if let Err(error) = self
+                .ensure_running(server, &slot, &mut state, Some(&token))
+                .await
+            {
                 drop(state);
                 guard.armed = false;
                 return Err(error);
@@ -733,7 +908,7 @@ impl McpHost {
                     let message =
                         attach_stderr(&slot.config, failure.into_message(), tail.as_deref());
                     if kills {
-                        stop_running(&self.inner, server, &slot, state).await;
+                        stop_running(&self.inner, &slot, state).await;
                         if !cancelled {
                             slot.failed.store(true, Ordering::SeqCst);
                         }
@@ -751,7 +926,7 @@ impl McpHost {
 
     /// Stops servers whose idle window has elapsed.
     pub async fn reap_idle(&self, now: Instant) {
-        for (name, slot) in &self.inner.slots {
+        for slot in self.slot_snapshot() {
             let Ok(state) = slot.runtime.try_lock() else {
                 continue;
             };
@@ -763,7 +938,7 @@ impl McpHost {
                 RuntimeState::Idle => false,
             };
             if idle {
-                stop_running(&self.inner, name, slot, state).await;
+                stop_running(&self.inner, &slot, state).await;
             }
         }
     }
@@ -802,10 +977,10 @@ impl McpHost {
         for token in tokens {
             token.cancel();
         }
-        for (name, slot) in &self.inner.slots {
+        for slot in self.slot_snapshot() {
             let state = slot.runtime.lock().await;
             if matches!(&*state, RuntimeState::Running(_)) {
-                stop_running(&self.inner, name, slot, state).await;
+                stop_running(&self.inner, &slot, state).await;
             }
         }
         let controls: Vec<Arc<ProcessControl>> = self
@@ -822,7 +997,7 @@ impl McpHost {
     }
 
     fn ready(&self) -> Result<(), String> {
-        if let Some(error) = &self.inner.config_error {
+        if let Some(error) = self.config_error() {
             let detail = format!("this Computer's mcp.json is not usable: {error}");
             return Err(if detail.len() > MAX_RESULT_TEXT_BYTES {
                 MCP_CONFIG_ERROR_OMITTED.to_owned()
@@ -838,6 +1013,9 @@ impl McpHost {
 
     fn slot(&self, server: &str) -> Result<Arc<ServerSlot>, String> {
         self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .slots
             .get(server)
             .cloned()
@@ -874,11 +1052,17 @@ impl McpHost {
     /// reused (so tool discovery on it starts with a fresh startup budget).
     async fn ensure_running(
         &self,
+        server: &str,
         slot: &Arc<ServerSlot>,
         state: &mut RuntimeState,
         cancel: Option<&CancelToken>,
     ) -> Result<bool, String> {
         self.ready()?;
+        if slot.retired.load(Ordering::SeqCst) {
+            return Err(format!(
+                "the Computer MCP server {server:?} is no longer configured"
+            ));
+        }
         if stopped(cancel, &self.inner.shutdown_token) {
             return Err("the MCP call was cancelled".to_owned());
         }
@@ -894,7 +1078,7 @@ impl McpHost {
         };
         if exited {
             if let RuntimeState::Running(stale) = std::mem::replace(state, RuntimeState::Idle) {
-                forget_exited_server(&self.inner, &slot_name(&self.inner, slot), slot, *stale);
+                forget_exited_server(&self.inner, slot, *stale);
             }
         } else if let RuntimeState::Running(_) = state {
             let dirty = slot
@@ -906,7 +1090,7 @@ impl McpHost {
             if dirty {
                 let stale = std::mem::replace(state, RuntimeState::Idle);
                 if let RuntimeState::Running(running) = stale {
-                    stop_server(&self.inner, &slot_name(&self.inner, slot), *running).await;
+                    stop_server(&self.inner, slot, None, *running).await;
                 }
             } else {
                 return Ok(false);
@@ -922,12 +1106,11 @@ impl McpHost {
                     return Err(redact_failure(&slot.config, error));
                 }
             };
-        let name = slot_name(&self.inner, slot);
         self.inner
             .controls
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(name.clone(), Arc::clone(&control));
+            .insert(slot.id, Arc::clone(&control));
         *slot
             .control
             .lock()
@@ -936,12 +1119,17 @@ impl McpHost {
         // active request before taking this slot's lock, which this task
         // still holds. Check both here so a server never outlives the start
         // that spawned it.
-        if self.inner.shutdown.load(Ordering::SeqCst) || stopped(cancel, &self.inner.shutdown_token)
+        let retired = slot.retired.load(Ordering::SeqCst);
+        if self.inner.shutdown.load(Ordering::SeqCst)
+            || retired
+            || stopped(cancel, &self.inner.shutdown_token)
         {
             let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
-            abort_started(&self.inner, &name, slot, &control, running).await;
+            abort_started(&self.inner, slot, &control, running).await;
             return Err(if shutdown {
                 "this Computer is shutting down".to_owned()
+            } else if retired {
+                format!("the Computer MCP server {server:?} is no longer configured")
             } else {
                 "the MCP call was cancelled".to_owned()
             });
@@ -955,7 +1143,7 @@ impl McpHost {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .clone();
-            abort_started(&self.inner, &name, slot, &control, running).await;
+            abort_started(&self.inner, slot, &control, running).await;
             if !matches!(&error, RpcFailure::Cancelled { .. }) {
                 slot.failed.store(true, Ordering::SeqCst);
             }
@@ -968,12 +1156,17 @@ impl McpHost {
         }
         // The handshake may have completed while shutdown or a cancel was
         // racing it; do not publish a Running server in that case.
-        if self.inner.shutdown.load(Ordering::SeqCst) || stopped(cancel, &self.inner.shutdown_token)
+        let retired = slot.retired.load(Ordering::SeqCst);
+        if self.inner.shutdown.load(Ordering::SeqCst)
+            || retired
+            || stopped(cancel, &self.inner.shutdown_token)
         {
             let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
-            abort_started(&self.inner, &name, slot, &control, running).await;
+            abort_started(&self.inner, slot, &control, running).await;
             return Err(if shutdown {
                 "this Computer is shutting down".to_owned()
+            } else if retired {
+                format!("the Computer MCP server {server:?} is no longer configured")
             } else {
                 "the MCP call was cancelled".to_owned()
             });
@@ -988,7 +1181,6 @@ impl McpHost {
 /// Kills a server whose start was abandoned before it became `Running`.
 async fn abort_started(
     inner: &HostInner,
-    name: &str,
     slot: &Arc<ServerSlot>,
     control: &Arc<ProcessControl>,
     mut running: RunningServer,
@@ -1000,7 +1192,7 @@ async fn abort_started(
         .controls
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .remove(name);
+        .remove(&slot.id);
     *slot
         .control
         .lock()
@@ -1041,35 +1233,37 @@ impl Drop for CallGuard<'_> {
     }
 }
 
-fn slot_name(inner: &HostInner, slot: &Arc<ServerSlot>) -> String {
-    inner
-        .slots
-        .iter()
-        .find(|(_, candidate)| Arc::ptr_eq(candidate, slot))
-        .map(|(name, _)| name.clone())
-        .unwrap_or_default()
-}
-
 /// Stops one running server while its runtime lock is held.
 async fn stop_running(
     inner: &HostInner,
-    name: &str,
     slot: &Arc<ServerSlot>,
     mut state: tokio::sync::MutexGuard<'_, RuntimeState>,
 ) {
     let previous = std::mem::replace(&mut *state, RuntimeState::Idle);
     if let RuntimeState::Running(running) = previous {
-        stop_server(inner, name, *running).await;
+        stop_server(inner, slot, None, *running).await;
     }
     slot.running.store(false, Ordering::SeqCst);
 }
 
-async fn stop_server(inner: &HostInner, name: &str, mut running: RunningServer) {
-    let control = inner
-        .controls
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(name);
+/// Stops one running server's process group.
+///
+/// `control` carries a control handle the caller already took out of the
+/// host's table (a retiring slot does that before killing the group); `None`
+/// takes the slot's own entry.
+async fn stop_server(
+    inner: &HostInner,
+    slot: &Arc<ServerSlot>,
+    control: Option<Arc<ProcessControl>>,
+    mut running: RunningServer,
+) {
+    let control = control.or_else(|| {
+        inner
+            .controls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&slot.id)
+    });
     // Reaped leaders never get signalled: their process-group id may have
     // been reused. A live leader keeps its group until this process reaps it.
     let exited = matches!(running.child.try_wait(), Ok(Some(_)));
@@ -1084,20 +1278,19 @@ async fn stop_server(inner: &HostInner, name: &str, mut running: RunningServer) 
         let _ = running.child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
     }
+    *slot
+        .control
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
 }
 
 /// Drops an already-reaped server without signalling its old process group.
-fn forget_exited_server(
-    inner: &HostInner,
-    name: &str,
-    slot: &Arc<ServerSlot>,
-    running: RunningServer,
-) {
+fn forget_exited_server(inner: &HostInner, slot: &Arc<ServerSlot>, running: RunningServer) {
     let control = inner
         .controls
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .remove(name);
+        .remove(&slot.id);
     if let Some(control) = control {
         control.forget_sync();
     }
@@ -1107,4 +1300,42 @@ fn forget_exited_server(
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
     slot.running.store(false, Ordering::SeqCst);
+}
+
+/// Retires one slot a configuration replacement removed or changed.
+///
+/// The process group is killed synchronously first, so an in-flight call that
+/// holds the slot's runtime lock cannot keep the old server alive while this
+/// replacement returns. An idle or settled slot is then stopped and reaped in
+/// place; a busy slot's own failure path reaps its child and drops the
+/// control handle.
+async fn retire_slot(inner: &HostInner, slot: &Arc<ServerSlot>) {
+    slot.retired.store(true, Ordering::SeqCst);
+    let control = inner
+        .controls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&slot.id);
+    if let Some(control) = &control {
+        control.kill_sync();
+    }
+    if let Ok(mut state) = slot.runtime.try_lock() {
+        let previous = std::mem::replace(&mut *state, RuntimeState::Idle);
+        if let RuntimeState::Running(running) = previous {
+            stop_server(inner, slot, control, *running).await;
+        } else {
+            slot.running.store(false, Ordering::SeqCst);
+        }
+        *slot
+            .control
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    } else {
+        // An in-flight call holds the runtime lock. Its process group is
+        // already killed above; the call's own guard reaps the child.
+        slot.running.store(false, Ordering::SeqCst);
+    }
+    *slot.tools.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    slot.tool_count.store(u32::MAX, Ordering::SeqCst);
+    slot.failed.store(false, Ordering::SeqCst);
 }

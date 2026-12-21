@@ -123,16 +123,16 @@ A Bot's actions run on a Hosted Computer or on a Local Computer a User controls;
 
 ### S6 · A Bot that starts working on this PC
 
-As a User at my PC, I want to create a Bot on the Local Computer, so that I can ask for a report, a script, or a local repair without setting up a Workspace first.
+As a User at my PC, I want to create a Bot on the Local Computer, so that I can ask for a report, a script, or a local repair without setting up a working directory first.
 
-The Bot starts in its own Workspace on the machine.
+The Bot starts in its own folder in the machine's working directory.
 
 - Exercises:
   - Bot
   - Computer
-  - Workspace
+  - Working directory
   - File
 - Starter:
   - "Create a Bot on this PC, then write this up as a one-page report and send it to me as a File."
-  - "Make a script that sorts the files in your Workspace."
+  - "Make a script that sorts the files in your working directory."
   - "Show me where you keep your files."

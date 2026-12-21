@@ -26,14 +26,14 @@ interface BoardFormSheetProps {
   onCreated: (board: string) => void;
 }
 
-// The create Board form: a name, the Users and Bots who join with Post, the
-// Bots that may claim Tasks, its labels, and whether every User can read it.
+// The create Board form: a name, the Users and Bots who join with Post, its
+// labels, and whether every User can read it. A chosen Bot joins and claims
+// ready Tasks by default; Board settings turns that claiming off per Bot.
 export default function BoardFormSheet(props: BoardFormSheetProps) {
   const [name, setName] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [users, setUsers] = createSignal<string[]>([]);
   const [bots, setBots] = createSignal<string[]>([]);
-  const [claimants, setClaimants] = createSignal<string[]>([]);
   const [tags, setTags] = createSignal("");
   const [shared, setShared] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -82,25 +82,6 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
     set(list().includes(id) ? list().filter((known) => known !== id) : [...list(), id]);
   }
 
-  // A claimant claims ready Tasks, so naming one also grants it Post. Removing
-  // its Grant removes the claim too.
-  function toggleClaimant(id: string) {
-    if (claimants().includes(id)) {
-      setClaimants(claimants().filter((known) => known !== id));
-      return;
-    }
-    setClaimants([...claimants(), id]);
-    if (!bots().includes(id)) setBots([...bots(), id]);
-  }
-
-  function toggleBot(id: string) {
-    const granted = bots().includes(id);
-    toggle(bots, setBots, id);
-    // Removing a Bot's grant removes its claim too: a claimant that is not a
-    // member never schedules anything.
-    if (granted) setClaimants(claimants().filter((known) => known !== id));
-  }
-
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy() || name().trim() === "") return;
@@ -112,7 +93,8 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
         ...(description().trim() === "" ? {} : { description: description().trim() }),
         users: solo() ? [] : users(),
         bots: bots(),
-        claimants: claimants(),
+        // A Bot chosen here joins with Post and claims ready Tasks by default.
+        claimants: bots(),
         tags: taskTags(tags()),
         public: solo() ? false : shared(),
       });
@@ -184,18 +166,23 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
       <fieldset class="board-form__choices">
         <legend class="field__label">{t("boards.form.bots")}</legend>
         <span class="field__hint">{t("boards.form.botsHint")}</span>
-        <For each={props.bots}>
-          {(bot) => (
-            <Checkbox
-              class="board-form__choice"
-              name={`board_bot_${bot.id}`}
-              checked={bots().includes(bot.id)}
-              onChange={() => toggleBot(bot.id)}
-            >
-              <span>{botLabel(bot)}</span>
-            </Checkbox>
-          )}
-        </For>
+        <Show
+          when={props.bots.length > 0}
+          fallback={<p class="field__hint">{t("boards.form.noBots")}</p>}
+        >
+          <For each={props.bots}>
+            {(bot) => (
+              <Checkbox
+                class="board-form__choice"
+                name={`board_bot_${bot.id}`}
+                checked={bots().includes(bot.id)}
+                onChange={() => toggle(bots, setBots, bot.id)}
+              >
+                <span>{botLabel(bot)}</span>
+              </Checkbox>
+            )}
+          </For>
+        </Show>
       </fieldset>
       <Show when={!solo() && localBotSelected() && sharedWithOthers()}>
         <p class="field__hint" data-local-bot-note>
@@ -242,28 +229,6 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
           )}
         </For>
       </Show>
-
-      <fieldset class="board-form__choices">
-        <legend class="field__label">{t("boards.claimants")}</legend>
-        <span class="field__hint">{t("boards.claimantsHint")}</span>
-        <Show
-          when={props.bots.length > 0}
-          fallback={<p class="field__hint">{t("boards.form.noBots")}</p>}
-        >
-          <For each={props.bots}>
-            {(bot) => (
-              <Checkbox
-                class="board-form__choice"
-                name={`board_claimant_${bot.id}`}
-                checked={claimants().includes(bot.id)}
-                onChange={() => toggleClaimant(bot.id)}
-              >
-                <span>{botLabel(bot)}</span>
-              </Checkbox>
-            )}
-          </For>
-        </Show>
-      </fieldset>
 
       <Field label={t("boards.tags")} hint={t("boards.tagsHint")}>
         <Input

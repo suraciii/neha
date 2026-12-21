@@ -793,6 +793,7 @@ export function standingWorkOf(overrides: Partial<StandingWorkView> = {}): Stand
     next_due: "2026-01-09T09:00:00.000Z",
     failures: 0,
     seq: "1",
+    can_manage: true,
     ...overrides,
   };
 }

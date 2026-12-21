@@ -277,8 +277,52 @@ describe("TaskFormSheet", () => {
     expect(action.classList.contains("btn--quiet")).toBe(true);
     expect(action.getAttribute("type")).toBe("button");
     fireEvent.click(action);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    // The form stays mounted while the Board form covers it, so the draft
+    // survives and the reader returns here.
+    expect(onClose).not.toHaveBeenCalled();
     expect(onCreateBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to promotion on the Board it just created and keeps its root context", () => {
+    const [boards, setBoards] = createSignal<BoardView[]>([]);
+    const onClose = vi.fn();
+    let finish: ((created: string | null) => void) | undefined;
+    const onCreateBoard = vi.fn((onFinished: (created: string | null) => void) => {
+      finish = onFinished;
+    });
+    render(() => (
+      <TaskFormSheet
+        mode="promote"
+        group={group}
+        boards={boards()}
+        onCreateBoard={onCreateBoard}
+        rootMessage={{ id: "m1", text: "Ship the launch", chat: "g1" } as Message}
+        onClose={onClose}
+        tasks={[]}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: vi.fn(async () => []) } as unknown as Commands}
+        onSaved={() => {}}
+      />
+    ));
+
+    const action = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === "New Board",
+    );
+    if (!action) throw new Error("no New Board button");
+    flush(() => fireEvent.click(action));
+    expect(document.querySelector(".task-form")).toBeNull();
+
+    flush(() => setBoards([boardOf("board-new", "Launch Board")]));
+    flush(() => finish?.("board-new"));
+    const select = document.querySelector<HTMLSelectElement>('select[name="task_board"]');
+    if (!select) throw new Error("no Board picker after creating the Board");
+    expect(select.value).toBe("board-new");
+    expect([...select.options].map((option) => option.textContent?.trim())).toEqual([
+      "Launch Board",
+    ]);
+    // The promoted root never leaves the form while the Board is created.
+    expect(document.querySelector(".task-form__root")?.textContent).toBe("Ship the launch");
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

@@ -11,6 +11,8 @@ import type {
   CatalogModelMatch,
   CatalogPreview,
   Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -1340,6 +1342,34 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // A Computer's local MCP servers are read and replaced whole on the owner's
+  // machine. A read returns the complete table so the editor can preserve the
+  // fields it does not show; a successful save puts the refreshed inventory
+  // into the shared list at once so the detail page and Bot panel follow.
+  async function getComputerMcpConfig(computer: Computer): Promise<ComputerMcpConfigResult> {
+    return await commands.command("computer_mcp_config_get", { computer: computer.id });
+  }
+
+  async function setComputerMcpConfig(
+    computer: Computer,
+    servers: ComputerMcpServerConfig[],
+  ): Promise<ComputerMcpConfigResult> {
+    const answer = await commands.command("computer_mcp_config_set", {
+      computer: computer.id,
+      servers,
+    });
+    if (answer.error === undefined) {
+      const known = new Map((computer.mcp_servers ?? []).map((server) => [server.name, server]));
+      const mcp_servers = answer.servers.map(
+        (server) => known.get(server.name) ?? { name: server.name, state: "idle" as const },
+      );
+      const updated: Computer = { ...computer, mcp_servers };
+      delete updated.mcp_error;
+      deps.onComputerUpdated?.(updated);
+    }
+    return answer;
+  }
+
   async function createComputer(input: {
     name: string;
     sharing: Computer["sharing"];
@@ -1679,6 +1709,8 @@ export function createSettings(deps: SettingsDeps) {
     resetComputer,
     setComputerExecutionPolicy,
     setComputerWorkspace,
+    getComputerMcpConfig,
+    setComputerMcpConfig,
     requestComputerPermission,
     setComputerScreenGeometry,
     addComputer,

@@ -1022,9 +1022,9 @@ function createComputer({ ctx, electron, lib }) {
   function daemonStartFailure(error) {
     if (
       /** @type {{ message?: string }} */ (error)?.message ===
-      "its Workspace overlaps another Space's"
+      "its working directory overlaps another Space's"
     ) {
-      return localStartFailure("This computer's Workspace overlaps another Space's.", true);
+      return localStartFailure("This computer's working directory overlaps another Space's.", true);
     }
     return localStartFailure("The Local Computer could not start.", true);
   }
@@ -1342,7 +1342,7 @@ function createComputer({ ctx, electron, lib }) {
     const saved = ctx.pairingFor(controller);
     const workspace = saved === null ? ctx.computerWorkspaceFor(controller) : saved.workspace;
     if (ctx.workspaceConflict(controller, workspace)) {
-      throw new Error("its Workspace overlaps another Space's");
+      throw new Error("its working directory overlaps another Space's");
     }
     const args = ["computer", "run", "--space", key];
     if (saved === null) {
@@ -1759,7 +1759,7 @@ function createComputer({ ctx, electron, lib }) {
     const workspace = ctx.computerWorkspaceFor(controller);
     if (!ctx.requestIsLive(request)) throw ctx.stalePairing();
     if (ctx.workspaceConflict(controller, workspace)) {
-      throw new Error("this Space's Workspace would overlap another Space's");
+      throw new Error("this Space's working directory would overlap another Space's");
     }
     // Check the Workspace and its mount point before creating anything; a
     // disconnected drive must not get a ghost directory.
