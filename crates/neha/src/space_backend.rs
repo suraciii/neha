@@ -39,8 +39,9 @@ pub struct DepartureImpact {
     /// Open Tasks the Member owns in shared containers whose workspaces they
     /// leave when they go; the departure cancels these rather than leaving
     /// them permanently unclaimable.
-    #[serde(default)]
-    pub open_tasks_to_cancel: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub open_tasks_to_cancel: Option<usize>,
 }
 
 /// The offline directory facts the hosting layer reconciles.

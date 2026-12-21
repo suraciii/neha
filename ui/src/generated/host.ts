@@ -809,7 +809,7 @@ groups_needing_successor: number,
  * leave when they go; the departure cancels these rather than leaving
  * them permanently unclaimable.
  */
-open_tasks_to_cancel: number, };
+open_tasks_to_cancel?: number, };
 
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.

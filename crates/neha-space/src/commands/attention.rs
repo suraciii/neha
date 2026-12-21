@@ -211,15 +211,38 @@ pub(crate) async fn outcome_candidates(
     floor: Option<Seq>,
 ) -> Result<Vec<OutcomeCandidate>, ApiError> {
     // The projection narrows to this User's terminal Tasks above the digest
-    // cursor; the readable-container check below still owns access, so a
-    // shared Board's results reach every reader who may still open it.
+    // cursor; the readable containers are named in the query, so private
+    // Boards cannot make every attention read scan their whole Task table.
+    let readable = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut readable = Vec::new();
+        for (id, board) in &state.boards {
+            if !board.archived && state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        for id in state.groups.keys() {
+            if state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        readable.sort_unstable();
+        readable.dedup();
+        readable
+    };
+    if readable.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut candidates = Vec::new();
     let mut after: Option<(Seq, Id)> = None;
     loop {
         let tasks = context
             .store
             .reader()
-            .terminal_tasks_page(floor, after, OUTCOME_TASK_BATCH_ROWS)
+            .terminal_tasks_page(readable.clone(), floor, after, OUTCOME_TASK_BATCH_ROWS)
             .await
             .map_err(store_error)?;
         let page_len = tasks.len();

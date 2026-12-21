@@ -272,10 +272,23 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
         .unwrap();
     assert!(state.used_bot_workspace_dirs_by_computer[&third].contains("scout"));
     assert!(!state.bots.contains_key(&one));
+    // A deleted Bot's folder stays reserved against a same-named Bot moving
+    // in from another Computer.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::BotMoved,
+                Author::User(owner),
+                serde_json::json!({"bot": two, "from": second, "to": third}),
+                9,
+            ))
+            .is_err(),
+        "a move must not reuse a deleted Bot's folder tombstone"
+    );
 }
 
 #[test]
-fn an_old_record_without_per_computer_tombstones_keeps_the_flat_names() {
+fn a_hydrated_record_keeps_unclaimed_legacy_tombstones_per_computer() {
     let owner = Id::new();
     let computer = Id::new();
     let other = Id::new();
@@ -312,19 +325,33 @@ fn an_old_record_without_per_computer_tombstones_keeps_the_flat_names() {
             3,
         ))
         .unwrap();
-    // A record from before per-Computer tracking has only the flat names.
-    state.used_bot_workspace_dirs_by_computer.clear();
+    // Hydration backfills the live Bot into the per-Computer map. A legacy
+    // flat name no map claims is still a reservation on every Computer; a
+    // name the map does claim belongs only to its Computer. This is also the
+    // shape an N-1 writer leaves when it adds only the flat key.
     state.used_bot_workspace_dirs.insert("old-bot".to_owned());
     assert!(
         state
             .used_bot_workspace_dirs_for_computer(other)
             .contains("old-bot"),
-        "a record with no per-Computer map keeps the old Space-wide rules"
+        "a hydrated record keeps legacy names no map claims"
     );
     assert!(
         state
             .used_bot_workspace_dirs_for_computer(computer)
             .contains(&bot.to_string())
+    );
+    assert!(
+        !state
+            .used_bot_workspace_dirs_for_computer(other)
+            .contains("scout"),
+        "a name claimed by one Computer's map is free on another Computer"
+    );
+    assert!(
+        !state
+            .used_bot_workspace_dirs_for_computer(other)
+            .contains(&bot.to_string()),
+        "the live Bot's folder stays with its own Computer"
     );
 }
 

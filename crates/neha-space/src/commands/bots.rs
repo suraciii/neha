@@ -1077,6 +1077,14 @@ pub(crate) async fn bot_move(
                 "another Bot on that Computer already uses this Bot's folder",
             ));
         }
+        if state
+            .used_bot_workspace_dirs_for_computer(computer)
+            .contains(&bot_view.effective_workspace_dir().to_ascii_lowercase())
+        {
+            return Err(ApiError::invalid_argument(
+                "a deleted Bot's folder on that Computer still reserves this Bot's folder",
+            ));
+        }
     }
     if to_view.sharing == ComputerSharing::Exclusive {
         let state = context

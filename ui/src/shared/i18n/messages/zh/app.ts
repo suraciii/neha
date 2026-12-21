@@ -2029,6 +2029,8 @@ const app: Record<AppKey, string> = {
   "search.kind.page": "页面",
   "search.loading": "搜索中…",
   "search.loadMore": "加载更多",
+  "search.more": "还有更早的结果没有显示。",
+  "search.older": "显示更早的结果",
   "search.open": "搜索",
   "search.placeholder": "搜索",
   "search.recent": "最近访问",

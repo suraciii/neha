@@ -107,12 +107,10 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
             .any(|(granted, bot)| *granted == data.to && *bot != data.bot);
     // Two Computers may each hold a folder with the same name, but one
     // Computer's Workspace never holds two Bots in one folder: a move would
-    // otherwise make two Bots share their files.
-    if state.bots().any(|bot| {
-        bot.computer == data.to
-            && bot.id != data.bot
-            && bot.effective_workspace_dir().eq_ignore_ascii_case(&folder)
-    }) {
+    // otherwise make two Bots share their files. A deleted Bot keeps its
+    // folder reserved, and a legacy flat name that no per-Computer map claims
+    // is a conservative reservation on every Computer.
+    if used_workspace_dirs_for_computer(state, data.to).contains(&folder) {
         return Err("a moved Bot's folder must be free on its new Computer".to_owned());
     }
     let exclusive = target.sharing == ComputerSharing::Exclusive;
@@ -482,22 +480,13 @@ impl State {
     ///
     /// The answer combines the recorded per-Computer tombstones, the folders
     /// its live Bots hold, and — for a record written before per-Computer
-    /// tracking — the flat Space-wide names, so an older record keeps its
-    /// collision rules until it is rewritten.
+    /// tracking — the flat Space-wide names that no per-Computer map claims.
+    /// Those legacy names are conservative reservations on every Computer; a
+    /// name already claimed by any Computer's map belongs only to that
+    /// Computer, so two Computers can still hold same-named Bots.
     #[must_use]
     pub fn used_bot_workspace_dirs_for_computer(&self, computer: Id) -> BTreeSet<String> {
-        let mut used = self
-            .used_bot_workspace_dirs_by_computer
-            .get(&computer)
-            .cloned()
-            .unwrap_or_default();
-        for bot in self.bots.values().filter(|bot| bot.computer == computer) {
-            used.insert(bot.effective_workspace_dir().to_ascii_lowercase());
-        }
-        if self.used_bot_workspace_dirs_by_computer.is_empty() {
-            used.extend(self.used_bot_workspace_dirs.iter().cloned());
-        }
-        used
+        used_workspace_dirs_for_computer(self, computer)
     }
 
     /// Returns a Bot the User owns.
@@ -590,4 +579,23 @@ impl State {
             .get(&run)
             .is_some_and(|run| run.status.is_active())
     }
+}
+
+fn used_workspace_dirs_for_computer<S: StateAccess>(state: &S, computer: Id) -> BTreeSet<String> {
+    let by_computer = state.used_bot_workspace_dirs_by_computer();
+    let mut used = by_computer.get(&computer).cloned().unwrap_or_default();
+    let mut claimed: BTreeSet<String> = by_computer.values().flatten().cloned().collect();
+    for bot in state.bots() {
+        let folder = bot.effective_workspace_dir().to_ascii_lowercase();
+        claimed.insert(folder.clone());
+        if bot.computer == computer {
+            used.insert(folder);
+        }
+    }
+    for legacy in state.used_bot_workspace_dirs() {
+        if !claimed.contains(&legacy) {
+            used.insert(legacy);
+        }
+    }
+    used
 }

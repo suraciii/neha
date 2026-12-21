@@ -256,10 +256,11 @@ impl CommandPlane {
                 crate::space_backend::departure_orphan_task_containers(&state, account),
             )
         };
-        impact.open_tasks_to_cancel =
+        impact.open_tasks_to_cancel = Some(
             crate::space_backend::count_departing_orphan_tasks(&reader, &containers, account)
                 .await
-                .map_err(crate::commands::store_error)?;
+                .map_err(crate::commands::store_error)?,
+        );
         Ok(impact)
     }
 

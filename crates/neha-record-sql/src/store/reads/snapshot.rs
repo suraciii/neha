@@ -364,18 +364,22 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::OutcomeTasks {
+            groups,
             floor,
             after,
             limit,
         } => {
             let limit = read_limit(Some(limit))?
                 .ok_or_else(|| corrupt("outcome task page limit is missing"))?;
+            let group_ids = id_strings(&sorted_unique_ids(groups));
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
                 .push(" FROM tasks WHERE ")
                 .where_space()
-                .push("state IN ('completed', 'failed')");
+                .push("group_id ")
+                .in_strings(&group_ids)
+                .push(" AND state IN ('completed', 'failed')");
             if let Some(floor) = floor {
                 q.push(" AND changed_seq > ").bind(floor.as_i64());
             }

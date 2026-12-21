@@ -128,6 +128,43 @@ describe("the command palette", () => {
     expect(rowTexts()[0]).not.toContain("budget report");
   });
 
+  it("keeps the legacy older-results control when an older Space names no cursor", async () => {
+    const legacy: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: true,
+          results: [{ id: "m1", title: "Budget report", snippet: "budget report" }],
+        },
+      ],
+    };
+    const wider: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            { id: "m1", title: "Budget report", snippet: "budget report" },
+            { id: "m2", title: "Older budget", snippet: "older budget" },
+          ],
+        },
+      ],
+    };
+    const onSearch = vi.fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>(
+      async (_query, filters) => (filters.older ? wider : legacy),
+    );
+    const { type } = openSearch({ onSearch });
+    type("budget");
+    await vi.runAllTimersAsync();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Show older results" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenLastCalledWith("budget", expect.objectContaining({ older: true }));
+    expect(rowTexts()).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Show older results" })).toBeNull();
+  });
+
   it("ignores a late answer that belongs to an earlier query", async () => {
     let finishForecast: (() => void) | undefined;
     const onSearch = vi

@@ -68,9 +68,9 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
               when={hasImpact()}
               fallback={<p class="dialog__text">{t("console.departure_impact.empty")}</p>}
             >
-              <For each={departureImpactFields.filter(({ key }) => impact()[key] > 0)}>
+              <For each={departureImpactFields.filter(({ key }) => (impact()[key] ?? 0) > 0)}>
                 {(field) => (
-                  <p class="dialog__text">{t(field.label, { count: impact()[field.key] })}</p>
+                  <p class="dialog__text">{t(field.label, { count: impact()[field.key] ?? 0 })}</p>
                 )}
               </For>
             </Show>

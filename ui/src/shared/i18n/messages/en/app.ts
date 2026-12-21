@@ -2106,6 +2106,8 @@ const app = {
   "search.kind.page": "Pages",
   "search.loading": "Searching…",
   "search.loadMore": "Load more",
+  "search.more": "Older matches exist beyond the results shown.",
+  "search.older": "Show older results",
   "search.open": "Search",
   "search.placeholder": "Search",
   "search.recent": "Recent visits",

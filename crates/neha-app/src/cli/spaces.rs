@@ -977,7 +977,7 @@ pub(super) fn write_departure_impact(
     )?;
     write_departure_count(
         output,
-        impact.open_tasks_to_cancel,
+        impact.open_tasks_to_cancel.unwrap_or(0),
         "Unfinished Task to cancel",
         "Unfinished Tasks to cancel",
     )
@@ -1336,7 +1336,7 @@ mod tests {
             shared_pages_to_archive: 1,
             private_pages_deleted: 3,
             groups_needing_successor: 1,
-            open_tasks_to_cancel: 2,
+            open_tasks_to_cancel: Some(2),
         };
         let mut output = Vec::new();
         super::write_departure_impact(&mut output, &impact).unwrap();

@@ -1277,7 +1277,8 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
         neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
             .await;
     assert_eq!(
-        impact.open_tasks_to_cancel, 2,
+        impact.open_tasks_to_cancel,
+        Some(2),
         "only the Member's unfinished Tasks in containers where they lose Post count: {impact:?}"
     );
 

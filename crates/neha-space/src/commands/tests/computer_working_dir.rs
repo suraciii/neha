@@ -487,7 +487,7 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     }
 
     // Moving one onto the other's folder would make two Bots share files.
-    let refused = refused(
+    let refused_live = refused(
         execute(
             &context,
             &fixture.owner,
@@ -500,8 +500,54 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
         )
         .await,
     );
-    assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
-    assert!(refused.message().contains("already uses this Bot's folder"));
+    assert_eq!(refused_live.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        refused_live
+            .message()
+            .contains("already uses this Bot's folder")
+    );
+
+    // Deleting the target's Bot keeps its folder reserved: a same-named Bot
+    // from another Computer must not move into a directory that may still
+    // hold the deleted Bot's files.
+    let second_id: Id = second.result["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotDelete { bot: second_id },
+    )
+    .await
+    .unwrap();
+    let refused_after_delete = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BotMove {
+                bot: first_id,
+                computer: fixture.second_laptop,
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        refused_after_delete.code(),
+        neha::error::ErrorCode::InvalidArgument
+    );
+    assert!(
+        refused_after_delete
+            .message()
+            .contains("a deleted Bot's folder on that Computer still reserves"),
+        "a deleted Bot's folder tombstone must refuse a same-named move: {}",
+        refused_after_delete.message()
+    );
 }
 
 #[tokio::test]

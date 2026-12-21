@@ -82,6 +82,8 @@ export interface SearchFilters {
   since: string | null;
   /** Continues older matches with the cursor the previous answer named. */
   before?: SearchCursor;
+  /** Legacy fallback for an older Space that names no cursor. */
+  older?: boolean;
 }
 
 /** One result the reader opened from the surface, kept for this visit. */
@@ -259,6 +261,9 @@ export default function SearchDialog(props: SearchDialogProps) {
   const [range, setRange] = createSignal<SearchRange>("any");
   const [loading, setLoading] = createSignal(false);
   const [loadingMore, setLoadingMore] = createSignal(false);
+  // An older Space answers with `more` but no cursor. Remember that the
+  // reader asked for the wider search so it does not look like a fresh query.
+  const [legacyOlder, setLegacyOlder] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<SearchResults | null>(null);
   // The cursor the shown answer named for older matches; absent when the
@@ -322,6 +327,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       setAnswer(found);
       setNextCursor(found.next_cursor ?? null);
       setAnsweredQuery(words);
+      setLegacyOlder(false);
       setError(null);
       setLoading(false);
       setActive(0);
@@ -342,6 +348,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     generation += 1;
     setError(null);
     setLoadingMore(false);
+    setLegacyOlder(false);
     setActive(0);
     if (composing || query().trim() === "") {
       setLoading(false);
@@ -399,6 +406,44 @@ export default function SearchDialog(props: SearchDialogProps) {
       setError(messageFor(reason));
     } finally {
       if (current === generation) setLoadingMore(false);
+    }
+  }
+
+  // An older Space has no cursor: re-run the answered query with `older` to
+  // widen each group, then leave the reader the old "more results" notice.
+  async function loadLegacyOlder() {
+    const words = answeredQuery();
+    if (
+      legacyOlder() ||
+      loading() ||
+      loadingMore() ||
+      words === "" ||
+      words !== query().trim() ||
+      !(answer()?.groups.some((group) => group.more) ?? false)
+    ) {
+      return;
+    }
+    const current = generation;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const found = await props.onSearch(words, {
+        ...scopeFilters(),
+        file: fileOnly(),
+        since: since(),
+        older: true,
+      });
+      if (current !== generation) return;
+      setAnswer(found);
+      setNextCursor(found.next_cursor ?? null);
+      setAnsweredQuery(words);
+      setLegacyOlder(true);
+      setLoadingMore(false);
+      setActive(0);
+    } catch (reason) {
+      if (current !== generation) return;
+      setError(messageFor(reason));
+      setLoadingMore(false);
     }
   }
 
@@ -896,6 +941,25 @@ export default function SearchDialog(props: SearchDialogProps) {
               >
                 {loadingMore() ? t("common.loading") : t("search.loadMore")}
               </Button>
+            </Show>
+            <Show
+              when={
+                nextCursor() === null && (answer()?.groups.some((group) => group.more) ?? false)
+              }
+            >
+              <Show
+                when={!legacyOlder()}
+                fallback={<p class="search__state search__state-text">{t("search.more")}</p>}
+              >
+                <Button
+                  variant="quiet"
+                  class="search__older"
+                  disabled={loading() || loadingMore()}
+                  onClick={() => void loadLegacyOlder()}
+                >
+                  {loadingMore() ? t("common.loading") : t("search.older")}
+                </Button>
+              </Show>
             </Show>
             {/* One reset per surface: with matches it closes the list, and
                 without any the empty state holds it instead. */}

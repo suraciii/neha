@@ -196,6 +196,19 @@ describe("MembersSection", () => {
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
   });
 
+  it("shows zero unfinished Tasks when an older preview omits the field", async () => {
+    const legacyImpact = {
+      ...impact,
+      open_tasks_to_cancel: undefined,
+    } as unknown as DepartureImpact;
+    const view = renderSection({ onRemoveImpact: async () => legacyImpact });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    expect(view.getByText(/Unfinished Tasks: 0 will be canceled/)).toBeTruthy();
+  });
+
   it("confirms a promotion before granting Admin abilities", async () => {
     const onSetRole = vi.fn(async () => true);
     const view = renderSection({ onSetRole });

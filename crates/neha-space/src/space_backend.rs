@@ -634,10 +634,11 @@ impl SpaceBackend for SqliteSpaceBackend {
                         .map_err(crate::space_backend::store)?;
                     let containers = departure_orphan_task_containers(&state, account.id);
                     let mut impact = tally.finish(&state);
-                    impact.open_tasks_to_cancel =
+                    impact.open_tasks_to_cancel = Some(
                         count_departing_orphan_tasks(&reader, &containers, account.id)
                             .await
-                            .map_err(crate::space_backend::store)?;
+                            .map_err(crate::space_backend::store)?,
+                    );
                     Ok(impact)
                 }
                 HydratedProjectionTrust::CatchUp { state, from_seq } => {
@@ -652,10 +653,11 @@ impl SpaceBackend for SqliteSpaceBackend {
                         .map_err(crate::space_backend::store)?;
                     let containers = departure_orphan_task_containers(&state, account.id);
                     let mut impact = tally.finish(&state);
-                    impact.open_tasks_to_cancel =
+                    impact.open_tasks_to_cancel = Some(
                         count_departing_orphan_tasks(&reader, &containers, account.id)
                             .await
-                            .map_err(crate::space_backend::store)?;
+                            .map_err(crate::space_backend::store)?,
+                    );
                     Ok(impact)
                 }
                 HydratedProjectionTrust::Rebuild(reason) => {
@@ -1181,7 +1183,7 @@ where
         shared_pages_to_archive,
         private_pages_deleted,
         groups_needing_successor,
-        open_tasks_to_cancel,
+        open_tasks_to_cancel: Some(open_tasks_to_cancel),
     }
 }
 

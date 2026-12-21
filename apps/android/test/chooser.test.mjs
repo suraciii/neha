@@ -858,9 +858,7 @@ test("forgetting a non-active Space refreshes UnifiedPush rows and removes the f
 test("the chooser merges a Hosted catalog sync without changing the active Space", async () => {
   const local = {
     origin: "https://team.example.com",
-    spaces: [
-      { origin: "https://team.example.com", label: "team.example.com", active: true },
-    ],
+    spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
     active: "https://team.example.com",
     limit: 20,
   };
@@ -891,9 +889,7 @@ test("an offline catalog sync keeps the locally saved list", async () => {
   const chooser = openChooser(undefined, {
     state: {
       origin: "https://team.example.com",
-      spaces: [
-        { origin: "https://team.example.com", label: "team.example.com", active: true },
-      ],
+      spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
       active: "https://team.example.com",
       limit: 20,
     },
@@ -913,9 +909,7 @@ test("an older shell without catalog sync still loads the saved list", async () 
     oldShell: true,
     state: {
       origin: "https://team.example.com",
-      spaces: [
-        { origin: "https://team.example.com", label: "team.example.com", active: true },
-      ],
+      spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
       active: "https://team.example.com",
       limit: 20,
     },

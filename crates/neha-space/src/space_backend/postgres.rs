@@ -1910,7 +1910,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
-            open_tasks_to_cancel: 0,
+            open_tasks_to_cancel: Some(0),
         };
         let mut tally = {
             let shared_state = fixture.projected.shared_state();
@@ -2359,7 +2359,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
-            open_tasks_to_cancel: 0,
+            open_tasks_to_cancel: Some(0),
         };
         let last_seq = fixture.projected.seq().as_i64();
         set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
@@ -2491,7 +2491,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
-            open_tasks_to_cancel: 0,
+            open_tasks_to_cancel: Some(0),
         };
         // Break pre-marker history so any accidental fallback to full event
         // replay fails loudly instead of masking a direct-read regression.
@@ -2550,7 +2550,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
-            open_tasks_to_cancel: 0,
+            open_tasks_to_cancel: Some(0),
         };
         break_history_before_marker(&fixture.admin, fixture.space).await;
         let writer = {

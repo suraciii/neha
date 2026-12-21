@@ -11815,7 +11815,10 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
     let mut collected = Vec::new();
     let mut after = None;
     loop {
-        let page = reader.terminal_tasks_page(None, after, 2).await.unwrap();
+        let page = reader
+            .terminal_tasks_page(vec![group], None, after, 2)
+            .await
+            .unwrap();
         assert!(page.len() <= 2);
         if page.is_empty() {
             break;
@@ -11844,7 +11847,10 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
     assert_eq!(unique, expected_terminal);
 
     let floor = Some(collected[2].0);
-    let floored = reader.terminal_tasks_page(floor, None, 32).await.unwrap();
+    let floored = reader
+        .terminal_tasks_page(vec![group], floor, None, 32)
+        .await
+        .unwrap();
     assert_eq!(
         floored.iter().map(|task| task.task).collect::<Vec<_>>(),
         collected[..2]

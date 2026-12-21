@@ -892,12 +892,14 @@ impl StoreReader {
     /// every reader who may still open it.
     pub async fn terminal_tasks_page(
         &self,
+        groups: Vec<Id>,
         floor: Option<Seq>,
         after: Option<(Seq, Id)>,
         limit: usize,
     ) -> Result<Vec<TaskView>, StoreError> {
         self.backend
             .projection_read(ReadRequest::OutcomeTasks {
+                groups,
                 floor,
                 after,
                 limit,
@@ -1592,6 +1594,8 @@ pub enum ReadRequest {
         limit: Option<usize>,
     },
     OutcomeTasks {
+        /// The readable containers to search; an empty list reads nothing.
+        groups: Vec<Id>,
         floor: Option<Seq>,
         /// The last `(changed_seq, task)` of the previous page.
         after: Option<(Seq, Id)>,
