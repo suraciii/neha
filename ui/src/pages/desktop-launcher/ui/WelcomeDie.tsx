@@ -258,7 +258,7 @@ export default function WelcomeDie(props: { active: boolean }) {
       images = { roll: rollImage };
     } else {
       if (!restCell || !tapImage) return false;
-      images = { roll: restCell, tap: tapImage };
+      images = { rest: restCell, tap: tapImage };
     }
     try {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -277,9 +277,9 @@ export default function WelcomeDie(props: { active: boolean }) {
       rollImage = null;
       settleIntro();
     } else {
-      // Release the click atlas while idle; a focus, hover or click loads it
-      // again on demand. Only the single rest cell stays in memory.
-      releaseTap();
+      // Keep the click atlas while the pointer or keyboard focus stays on the
+      // die so repeated presses start immediately; leaving releases it.
+      releaseIdleTap();
     }
   }
 

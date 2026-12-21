@@ -103,6 +103,24 @@ function fakeContext(): CanvasRenderingContext2D {
     setTransform: () => undefined,
     clearRect: () => undefined,
     drawImage: (...args: unknown[]) => {
+      const image = args[0] as { width?: number; height?: number } | undefined;
+      const sourceX = Number(args[1] ?? 0);
+      const sourceY = Number(args[2] ?? 0);
+      const sourceWidth = Number(args[3] ?? 0);
+      const sourceHeight = Number(args[4] ?? 0);
+      if (
+        image !== undefined &&
+        typeof image.width === "number" &&
+        typeof image.height === "number" &&
+        (sourceX >= image.width ||
+          sourceY >= image.height ||
+          sourceX + sourceWidth <= 0 ||
+          sourceY + sourceHeight <= 0)
+      ) {
+        // The browser clips a source rectangle wholly outside the image away,
+        // so an out-of-bounds cell must not count as drawn.
+        return;
+      }
       drawCalls.push(args);
     },
     createRadialGradient: () => ({ addColorStop: () => undefined }),
@@ -259,10 +277,11 @@ describe("the welcome die", () => {
     expect(button.getAttribute("aria-label")).toBe(t("desktop.welcome.die"));
     expect(drawCalls.length).toBeGreaterThan(0);
     const first = drawCalls[0];
-    expect(first?.[1]).toBe(((WELCOME_DIE_ROLL_FRAMES.length - 1) % 10) * WELCOME_DIE_CELL_PX);
-    expect(first?.[2]).toBe(
-      Math.floor((WELCOME_DIE_ROLL_FRAMES.length - 1) / 10) * WELCOME_DIE_CELL_PX,
-    );
+    expect(first?.[1]).toBe(0);
+    expect(first?.[2]).toBe(0);
+    expect(first?.[3]).toBe(WELCOME_DIE_CELL_PX);
+    expect(first?.[4]).toBe(WELCOME_DIE_CELL_PX);
+    expect((first?.[0] as { width?: number } | undefined)?.width).toBe(WELCOME_DIE_CELL_PX);
 
     const drawsAtPress = drawCalls.length;
     flush(() => fireEvent.click(button));
@@ -385,6 +404,58 @@ describe("the welcome die", () => {
     expect(button.disabled).toBe(false);
     expect(drawCalls.length).toBe(0);
   });
+
+  it("falls back to the static front view when the click atlas fails to decode", async () => {
+    const view = await startFirstRun();
+    advance(1600);
+    const button = dieButton(view.container);
+    FakeImage.reject.add(WELCOME_DIE_TAP_SRC);
+
+    flush(() => fireEvent.focus(button));
+    await flushPromises();
+    expect(button.dataset.motion).toBe("rest");
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-hidden")).toBe("true");
+    expect(dieLayer(view.container).style.display).toBe("none");
+    expect(FakeImage.created.filter((entry) => entry.src === WELCOME_DIE_TAP_SRC)).toHaveLength(1);
+
+    flush(() => fireEvent.click(button));
+    await flushPromises();
+    expect(FakeImage.created.filter((entry) => entry.src === WELCOME_DIE_TAP_SRC)).toHaveLength(1);
+    expect(button.disabled).toBe(true);
+  });
+
+  it("stops a tap when the welcome goes inactive and stays at rest on return", async () => {
+    const [active, setActive] = createSignal(true);
+    const view = render(() => <Harness active={active()} />);
+    flush();
+    await flushPromises();
+    advance(1600);
+    const button = dieButton(view.container);
+    flush(() => fireEvent.focus(button));
+    await flushPromises();
+    flush(() => fireEvent.click(button));
+    expect(button.dataset.motion).toBe("tap");
+
+    flush(() => setActive(false));
+    expect(button.dataset.motion).toBe("rest");
+    flush(() => setActive(true));
+    await flushPromises();
+    expect(button.dataset.motion).toBe("rest");
+    expect(button.disabled).toBe(false);
+    advance(400);
+    expect(button.dataset.motion).toBe("rest");
+  });
+
+  it("cancels the frame clock and releases the layer when unmounted mid-roll", async () => {
+    const view = await startFirstRun();
+    const draws = drawCalls.length;
+    expect(dieButton(view.container).dataset.motion).toBe("roll");
+
+    cleanup();
+    advance(1600);
+    expect(drawCalls.length).toBe(draws);
+  });
 });
 
 describe("the calibrated welcome motion", () => {
@@ -398,8 +469,11 @@ describe("the calibrated welcome motion", () => {
   it("draws the rest cell for roll[83], tap[0] and tap[68] and never addresses a tail cell", () => {
     const rest = { sheet: "roll", index: WELCOME_DIE_ROLL_FRAMES.length - 1 };
     expect(welcomeDieCell("roll", WELCOME_DIE_ROLL_FRAMES.length - 1)).toEqual(rest);
-    expect(welcomeDieCell("tap", 0)).toEqual(rest);
-    expect(welcomeDieCell("tap", WELCOME_DIE_TAP_FRAMES.length - 1)).toEqual(rest);
+    expect(welcomeDieCell("tap", 0)).toEqual({ sheet: "rest", index: 0 });
+    expect(welcomeDieCell("tap", WELCOME_DIE_TAP_FRAMES.length - 1)).toEqual({
+      sheet: "rest",
+      index: 0,
+    });
     expect(welcomeDieCell("tap", 10)).toEqual({ sheet: "tap", index: 10 });
     expect(welcomeDieCell("roll", 10)).toEqual({ sheet: "roll", index: 10 });
   });

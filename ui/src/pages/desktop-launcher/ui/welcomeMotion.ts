@@ -214,19 +214,23 @@ export function welcomeDieFrameIndex(clip: WelcomeDieClip, elapsedMs: number): n
 }
 
 export interface WelcomeDieCell {
-  sheet: WelcomeDieClip;
+  sheet: WelcomeDieClip | "rest";
   index: number;
 }
 
 /**
- * roll[83], tap[0], and tap[68] all draw the last roll cell; blank trailing
- * cells in either atlas are never addressed.
+ * roll[83] draws the last roll cell. tap[0] and tap[68] draw the cropped rest
+ * sheet (roll[83]'s cell) so compression differences between the atlases
+ * cannot show a seam, and blank trailing cells are never addressed.
  */
 export function welcomeDieCell(clip: WelcomeDieClip, index: number): WelcomeDieCell {
   const end = CLIP_FRAMES[clip].length - 1;
   const n = Math.min(end, Math.max(0, Math.trunc(index)));
-  if (n === end || (clip === "tap" && n === 0)) {
-    return { sheet: "roll", index: WELCOME_DIE_ROLL_FRAMES.length - 1 };
+  if (clip === "roll" && n === end) {
+    return { sheet: "roll", index: end };
+  }
+  if (clip === "tap" && (n === 0 || n === end)) {
+    return { sheet: "rest", index: 0 };
   }
   return { sheet: clip, index: n };
 }
@@ -393,7 +397,9 @@ export function welcomeDieStage(input: WelcomeDieStageInput): WelcomeDieStage | 
 }
 
 export interface WelcomeDieImages {
-  roll: CanvasImageSource;
+  /** The cropped 328 px rest cell (roll[83]'s cell). */
+  rest?: CanvasImageSource;
+  roll?: CanvasImageSource;
   tap?: CanvasImageSource;
 }
 
@@ -461,13 +467,15 @@ export function paintWelcomeDie(
   );
   const sourceX = (pose.cell.index % WELCOME_DIE_COLUMNS) * WELCOME_DIE_CELL_PX;
   const sourceY = Math.floor(pose.cell.index / WELCOME_DIE_COLUMNS) * WELCOME_DIE_CELL_PX;
+  const cellX = pose.cell.sheet === "rest" ? 0 : sourceX;
+  const cellY = pose.cell.sheet === "rest" ? 0 : sourceY;
   ctx.save();
   ctx.translate(pose.offsetX, offsetY);
   if (pose.rotation !== 0) ctx.rotate(pose.rotation);
   ctx.drawImage(
     sheet,
-    sourceX,
-    sourceY,
+    cellX,
+    cellY,
     WELCOME_DIE_CELL_PX,
     WELCOME_DIE_CELL_PX,
     -WELCOME_DIE_SPRITE_PX / 2,
