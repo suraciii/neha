@@ -811,13 +811,28 @@ async fn bot_handoff(fixture: &GroupFixture, token: &str, to: Id, text: &str) ->
         .unwrap()
 }
 
-fn run_token(fixture: &GroupFixture, bot: Id) -> Option<String> {
-    fixture
-        .running
-        .bot_tokens_for_test()
-        .iter()
-        .find(|(_, token)| token.bot == bot && token.chat == fixture.group)
-        .map(|(token, _)| token.clone())
+/// Waits for one Bot's active Run in the fixture Group to issue its live Run
+/// token. `RunStarted` transitions status to `"running"` before the pump task
+/// reaches `bot_environment`, so callers cannot assume the token exists as soon
+/// as `group_run(..., "running")` returns.
+async fn wait_run_token(fixture: &GroupFixture, bot: Id) -> String {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(token) = fixture
+            .running
+            .bot_tokens_for_test()
+            .iter()
+            .find(|(_, token)| token.bot == bot && token.chat == fixture.group)
+            .map(|(token, _)| token.clone())
+        {
+            return token;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Bot {bot} never issued a run token"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 // ---- Bot handoff (M7-C) ----
