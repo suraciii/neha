@@ -88,6 +88,61 @@ pub(super) fn vault_delivery_refusal(
     ))
 }
 
+/// The name of the built-in read-only Office Skill.
+const OFFICE_SKILL: &str = "office";
+
+/// Returns the embedded Office Skill's body or one of its declared references.
+///
+/// The package files are compiled into the binary, so reading them touches no
+/// blob, Computer, or approval. `Ok(None)` means this build embeds no `office`
+/// package or no `SKILL.md` for it; a reference resolves only to a declared
+/// file under `references/`, and an unknown one is an error.
+fn builtin_office_skill_text(reference: Option<&str>) -> Result<Option<String>, String> {
+    let Some(package) = neha::builtin_plugins::find(OFFICE_SKILL) else {
+        return Ok(None);
+    };
+    let read = |path: &str| {
+        package
+            .files
+            .iter()
+            .find(|(candidate, _)| *candidate == path)
+            .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+    };
+    let skill_path = format!("skills/{OFFICE_SKILL}/SKILL.md");
+    let Some(skill_text) = read(&skill_path) else {
+        return Ok(None);
+    };
+    if let Some(reference) = reference {
+        let path = format!("skills/{OFFICE_SKILL}/references/{reference}");
+        return read(&path)
+            .map(|text| Some(text.to_owned()))
+            .ok_or_else(|| {
+                format!("the skill {OFFICE_SKILL:?} has no reference named {reference:?}")
+            });
+    }
+    let document = crate::skills::parse(skill_text)
+        .map_err(|error| format!("the built-in {OFFICE_SKILL} skill is invalid: {error}"))?;
+    let prefix = format!("skills/{OFFICE_SKILL}/references/");
+    let mut references = package
+        .files
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix(&prefix))
+        .collect::<Vec<_>>();
+    references.sort_unstable();
+    let mut text = format!(
+        "# {}\n\n{}\n\n{}",
+        document.name, document.description, document.body
+    );
+    if !references.is_empty() {
+        text.push_str("\n\nReferences:");
+        for reference in references {
+            text.push_str("\n- ");
+            text.push_str(reference);
+        }
+    }
+    Ok(Some(text))
+}
+
 impl RedactingRuntime<'_> {
     /// Returns what the Model sees when it loads a skill or one reference.
     pub(crate) async fn skill_text(
@@ -95,16 +150,24 @@ impl RedactingRuntime<'_> {
         name: &str,
         reference: Option<&str>,
     ) -> Result<String, String> {
-        let skill = {
+        let (skill, implicit_office) = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| "the Space state is locked".to_owned())?;
-            state.skill_named(self.bot, name).cloned()
+            let skill = state.skill_named(self.bot, name).cloned();
+            let implicit_office = skill.is_none()
+                && name == OFFICE_SKILL
+                && state.offers_implicit_office_skill(self.bot);
+            (skill, implicit_office)
         };
         // A user Skill keeps its name; only when it is absent does the
-        // read-only embedded guide with the same reserved name answer.
+        // read-only built-in Office Skill, then the embedded guide with the
+        // same reserved name, answer.
         let Some(skill) = skill else {
+            if implicit_office && let Some(text) = builtin_office_skill_text(reference)? {
+                return Ok(text);
+            }
             let (guide, visible) = {
                 let state = self
                     .state

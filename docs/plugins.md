@@ -15,18 +15,24 @@ and removing it leaves the record's history as it was.
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
 Coding, Context7, draw.io, Email, Excalidraw, Fastmail, Gmail, Linear, Notion,
-and Sentry.
+Office, and Sentry.
 
 Each entry is an official first-party package: a remote Streamable HTTP MCP
-server, or a pure Skill package with no server. Coding and Email are pure
-Skill packages. Coding is in the Development category and adds the `coding`
-Skill for installing, configuring, and running local coding-agent CLIs. Email
-is in the Communication category and adds the `email` Skill with `mail-read`
-and `mail-send` scripts for any IMAP/SMTP mailbox through `himalaya`; its
-`mail-send` calls always ask and use the editable outgoing draft card. draw.io
-and Excalidraw are in the Design category. Built-in entries use the same validation, digest,
-preview, and installation path as external entries. They need no network request, and external archive
-rules do not apply to them.
+server, or a pure Skill package with no server. Coding, Email, and Office are
+pure Skill packages. Coding is in the Development category and adds the
+`coding` Skill for installing, configuring, and running local coding-agent
+CLIs. Email is in the Communication category and adds the `email` Skill with
+`mail-read` and `mail-send` scripts for any IMAP/SMTP mailbox through
+`himalaya`; its `mail-send` calls always ask and use the editable outgoing
+draft card. Office is in the Productivity category and adds the `office` Skill
+with `pptx.md`, `docx.md`, `xlsx.md`, and `pdf.md` references for creating,
+editing, and validating Word, PowerPoint, Excel, and PDF files with Python.
+Before the Office package is installed, a Bot still sees the read-only
+`office` Skill on demand unless an enabled Skill has the same name; installing
+the package takes over, and disabling it hides the Skill. draw.io and
+Excalidraw are in the Design category. Built-in entries use the same
+validation, digest, preview, and installation path as external entries. They
+need no network request, and external archive rules do not apply to them.
 
 An Operator manages a Deployment's catalog in **Console → Administration →
 Plugins** or with `neha operator plugins`. The same settings can seed a

@@ -983,6 +983,153 @@ async fn a_built_in_guide_loads_through_the_skill_tool() {
     running.shutdown().await;
 }
 
+/// The read-only built-in Office Skill answers through the `skill` tool
+/// before anyone installs the package; installing and disabling the package
+/// takes over and hides it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_implicit_office_skill_loads_until_the_plugin_is_installed() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+    let package = neha_space::builtin_plugins::find("office")
+        .expect("the built-in official directory offers Office");
+    let files = neha_space::builtin_plugins::files(package);
+    let skill_document = neha_space::skills::parse(
+        std::str::from_utf8(&files["skills/office/SKILL.md"]).expect("the Skill is text"),
+    )
+    .expect("the package's Skill parses");
+    let reference = std::str::from_utf8(&files["skills/office/references/pptx.md"])
+        .expect("the reference is text")
+        .to_owned();
+    let reference_names = ["docx.md", "pdf.md", "pptx.md", "xlsx.md"];
+
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "office"})),
+        tool("skill", json!({"name": "office", "reference": "pptx.md"})),
+        tool(
+            "skill",
+            json!({"name": "office", "reference": "unknown.md"}),
+        ),
+        text("done"),
+        tool("skill", json!({"name": "office"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    assert!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .offers_implicit_office_skill(bot),
+        "a fresh Space offers the read-only Office Skill"
+    );
+
+    let queued = submit(&mut socket, chat, "make a deck", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        let names = tool_names(&requests[0]);
+        assert!(names.iter().any(|name| name == "skill"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name == "run_skill_script"),
+            "a Skill without scripts offers no script runner: {names:?}"
+        );
+        let body = *tool_results(&requests[1])
+            .last()
+            .expect("the Office Skill body tool result");
+        let mut expected = format!(
+            "# office\n\n{}\n\n{}",
+            skill_document.description, skill_document.body
+        );
+        expected.push_str("\n\nReferences:");
+        for name in reference_names {
+            expected.push_str("\n- ");
+            expected.push_str(name);
+        }
+        assert_eq!(body, expected.as_str());
+        assert_eq!(
+            tool_results(&requests[2]).last().copied(),
+            Some(reference.as_str()),
+            "the skill tool returns the pptx reference"
+        );
+        let unknown = tool_results(&requests[3]).join("\n");
+        assert!(
+            unknown.contains("the skill \"office\" has no reference named \"unknown.md\""),
+            "{unknown}"
+        );
+    }
+
+    // Installing the office package takes over explicitly, and disabling it
+    // leaves the built-in hidden instead of bringing it back.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "office".to_owned(),
+        },
+    )
+    .await;
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "office".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert!(
+        !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .offers_implicit_office_skill(bot),
+        "installing the Office package takes over the built-in Skill"
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginDisable { plugin },
+    )
+    .await;
+    assert!(
+        !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .offers_implicit_office_skill(bot),
+        "disabling the installed package leaves the built-in hidden"
+    );
+
+    let queued = submit(&mut socket, chat, "again", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        let refused = tool_results(&requests[5])
+            .last()
+            .copied()
+            .expect("the refused Office Skill tool result");
+        assert!(
+            refused.contains("the Bot has no skill named \"office\""),
+            "the installed package stops the implicit Office Skill: {refused}"
+        );
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_primary_bot_reference_needs_the_primary_bot_scene() {
     let (_dir, running, invite) = running().await;

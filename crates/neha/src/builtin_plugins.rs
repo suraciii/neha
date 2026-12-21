@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 11]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -329,6 +329,58 @@ static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
                 (
                     "skills/email/scripts/mail-send.ps1",
                     include_bytes!("../data/plugins/email/skills/email/scripts/mail-send.ps1"),
+                ),
+            ],
+        ),
+        package(
+            "office",
+            "1.0.0",
+            "Use whenever a task needs a Word, PowerPoint, Excel, or PDF file created, read, edited, converted, or validated, then deliver the finished file in chat.",
+            "productivity",
+            &[
+                "office",
+                "word",
+                "docx",
+                "excel",
+                "xlsx",
+                "powerpoint",
+                "pptx",
+                "pdf",
+                "document",
+                "documents",
+                "presentation",
+                "spreadsheet",
+                "lesson-plan",
+            ],
+            include_bytes!("../data/plugins/office/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/office/plugin.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/office/assets/icon.svg"),
+                ),
+                (
+                    "skills/office/SKILL.md",
+                    include_bytes!("../data/plugins/office/skills/office/SKILL.md"),
+                ),
+                (
+                    "skills/office/references/pptx.md",
+                    include_bytes!("../data/plugins/office/skills/office/references/pptx.md"),
+                ),
+                (
+                    "skills/office/references/docx.md",
+                    include_bytes!("../data/plugins/office/skills/office/references/docx.md"),
+                ),
+                (
+                    "skills/office/references/xlsx.md",
+                    include_bytes!("../data/plugins/office/skills/office/references/xlsx.md"),
+                ),
+                (
+                    "skills/office/references/pdf.md",
+                    include_bytes!("../data/plugins/office/skills/office/references/pdf.md"),
                 ),
             ],
         ),

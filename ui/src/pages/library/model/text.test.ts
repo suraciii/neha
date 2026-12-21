@@ -17,6 +17,8 @@ describe("plugin text", () => {
     expect(categoryLabel("knowledge", "en-US")).toBe("Knowledge");
     expect(categoryLabel("development", "zh-CN")).toBe("开发");
     expect(categoryLabel("development", "en-US")).toBe("Development");
+    expect(categoryLabel("productivity", "zh-CN")).toBe("办公");
+    expect(categoryLabel("productivity", "en-US")).toBe("Productivity");
   });
 
   it("localizes a built-in description but keeps another package's own words", () => {
@@ -30,6 +32,11 @@ describe("plugin text", () => {
       "Read, edit, and verify software through local coding agents, or install and configure them",
     );
     expect(packageDescription("drawio", "English manifest", "zh-CN")).toContain("白板");
+    expect(packageDescription("office", "English manifest", "zh-CN")).toContain("Word");
+    expect(packageDescription("office", "English manifest", "zh-CN")).toContain("PDF");
+    expect(packageDescription("office", "English manifest", "en-US")).toBe(
+      "Create, edit, and check Word, PowerPoint, Excel, and PDF files",
+    );
     expect(packageDescription("private-index", "English manifest", "zh-CN")).toBe(
       "English manifest",
     );
@@ -46,6 +53,7 @@ describe("plugin text", () => {
         "gmail",
         "linear",
         "notion",
+        "office",
         "sentry",
       ].map((name) => packageName(name)),
     ).toEqual([
@@ -57,12 +65,15 @@ describe("plugin text", () => {
       "Gmail",
       "Linear",
       "Notion",
+      "Office",
       "Sentry",
     ]);
     expect(packageName("coding", "en-US")).toBe("Coding");
     expect(packageName("coding", "zh-CN")).toBe("编程");
     expect(packageName("email", "en-US")).toBe("Email");
     expect(packageName("email", "zh-CN")).toBe("邮箱");
+    expect(packageName("office", "en-US")).toBe("Office");
+    expect(packageName("office", "zh-CN")).toBe("办公文档");
     expect(packageName("private-index")).toBe("private-index");
     expect(packageName("Private-Index")).toBe("Private-Index");
     expect(packageName("")).toBe("");
@@ -72,6 +83,8 @@ describe("plugin text", () => {
     expect(displayPackageName("coding", "builtin://official", "zh-CN")).toBe("编程");
     expect(displayPackageName("coding", "builtin://official", "en-US")).toBe("Coding");
     expect(displayPackageName("coding", "https://example.com/coding.zip", "zh-CN")).toBe("coding");
+    expect(displayPackageName("office", "builtin://official", "zh-CN")).toBe("办公文档");
+    expect(displayPackageName("office", "builtin://official", "en-US")).toBe("Office");
   });
 
   it("does not read an inherited object key as a known package", () => {
@@ -128,6 +141,21 @@ describe("plugin text", () => {
     );
     expect(packageKeywords("linear", "zh-CN")).toEqual(expect.arrayContaining(["任务", "项目"]));
     expect(packageKeywords("sentry", "zh-CN")).toEqual(expect.arrayContaining(["错误", "监控"]));
+    expect(packageKeywords("office", "zh-CN")).toEqual(
+      expect.arrayContaining(["办公", "文档", "PPT", "Word", "Excel", "PDF", "课件", "教案"]),
+    );
+    expect(packageKeywords("office", "en-US")).toEqual(
+      expect.arrayContaining([
+        "office",
+        "word",
+        "excel",
+        "powerpoint",
+        "pdf",
+        "document",
+        "presentation",
+        "spreadsheet",
+      ]),
+    );
     expect(packageKeywords("constructor", "zh-CN")).toEqual([]);
     expect(packageKeywords("private-index", "zh-CN")).toEqual([]);
   });

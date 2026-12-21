@@ -112,6 +112,20 @@ Skill cannot take the guide's name: skill names allow only lowercase letters,
 digits, and hyphens, so the `neha:` prefix is reserved for the built-in guide,
 and references are plain names rather than Skills of their own.
 
+## Built-in Office Skill
+
+Every binary also embeds the read-only `office` Skill from the official Office
+package. A Bot sees one `office` line in its Skills index even before anyone
+installs the package, unless the Space installed a package named `office`, that
+package is disabled, or an enabled Skill has the same name. Loading it returns
+its body and the four reference names (`pptx.md`, `docx.md`, `xlsx.md`, and
+`pdf.md`); loading a reference returns that text. It carries no scripts, so the
+Bot needs no script approval to read it.
+
+Installing the Office package takes over with the recorded Skill, and disabling
+the package hides the Skill instead of falling back to the built-in entry. The
+guide `neha:doc` stays separate and unchanged.
+
 ## Plugin reference files
 
 A Skill brought by a Plugin may carry read-only `references/` and `assets/`

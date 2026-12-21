@@ -299,6 +299,33 @@ enum GroupReply {
     CallWithText(String, Value, String),
 }
 
+/// Whether one Group reply calls an Automation tool.
+fn group_reply_calls_automation(reply: &GroupReply) -> bool {
+    match reply {
+        GroupReply::Call(name, _) | GroupReply::CallWithText(name, _, _) => {
+            neha_loop::tools::is_automation(name)
+        }
+        _ => false,
+    }
+}
+
+/// Inserts the loader step that loads the Automation tools before each
+/// scripted Automation call, as its own Model turn.
+fn with_group_automation_loader(script: Vec<GroupReply>) -> Vec<GroupReply> {
+    let names = neha_loop::tools::AUTOMATION_NAMES;
+    let mut loaded = Vec::with_capacity(script.len() + 1);
+    for reply in script {
+        if group_reply_calls_automation(&reply) {
+            loaded.push(GroupReply::Call(
+                "load_tools".to_owned(),
+                json!({"tools": names}),
+            ));
+        }
+        loaded.push(reply);
+    }
+    loaded
+}
+
 struct GroupProvider {
     task: tokio::task::JoinHandle<()>,
     gates: Vec<tokio::sync::watch::Sender<bool>>,
@@ -332,6 +359,7 @@ async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
     use axum::response::Response;
     use axum::routing::post;
 
+    let script = with_group_automation_loader(script);
     let requests = Arc::new(AtomicUsize::new(0));
     let script = Arc::new(std::sync::Mutex::new(script));
     let mut gates = Vec::new();

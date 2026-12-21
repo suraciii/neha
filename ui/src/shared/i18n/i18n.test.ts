@@ -285,8 +285,12 @@ describe("i18n", () => {
       "MCP",
       "Markdown",
       "OAuth",
-      // A printout's file format, beside HTML.
+      // Office file formats and their product names.
+      "Excel",
       "PDF",
+      "PowerPoint",
+      "PPT",
+      "Word",
       "Passkey",
       "Passkeys",
       "QR",

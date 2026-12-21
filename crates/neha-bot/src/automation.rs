@@ -199,6 +199,17 @@ fn trigger_event_version(trigger: &StandingTrigger) -> u16 {
     }
 }
 
+/// Returns the result sentence that tells the Bot what saving an Automation
+/// means: it runs at `next_due`, or after the administrator resumes paused
+/// Automations.
+fn saved_message(space_paused: bool) -> &'static str {
+    if space_paused {
+        "Saved; all Automations are paused, so it will run automatically after resuming."
+    } else {
+        "Saved; it will run automatically at next_due."
+    }
+}
+
 #[cfg(test)]
 mod version_tests {
     use super::trigger_event_version;
@@ -231,6 +242,21 @@ mod version_tests {
     }
 }
 
+#[cfg(test)]
+mod saved_message_tests {
+    use super::saved_message;
+
+    #[test]
+    fn a_saved_automation_says_when_it_runs() {
+        let running = saved_message(false);
+        assert!(running.contains("next_due"), "{running}");
+        assert!(running.starts_with("Saved"), "{running}");
+        let paused = saved_message(true);
+        assert!(paused.contains("paused"), "{paused}");
+        assert!(paused.contains("after resuming"), "{paused}");
+    }
+}
+
 impl<'a> StandingOps<'a> {
     /// Whether one Bot's Computer is ready for a scheduled firing.
     ///
@@ -249,7 +275,9 @@ impl<'a> StandingOps<'a> {
     ///
     /// While the Space's administrator paused every Automation, the result
     /// carries `space_paused: true` so the Bot tells the User the saved item
-    /// runs only after they resume Automations.
+    /// runs only after they resume Automations. The result also carries a
+    /// `message` sentence so the Bot confirms the saved schedule and ends its
+    /// turn instead of test-running the work.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
@@ -325,7 +353,8 @@ impl<'a> StandingOps<'a> {
         let mut result = json!({
             "user": creator,
             "work": data.work,
-            "next_due": next_due
+            "next_due": next_due,
+            "message": saved_message(space_paused)
         });
         if space_paused {
             result["space_paused"] = json!(true);

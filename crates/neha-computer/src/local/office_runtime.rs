@@ -159,6 +159,22 @@ fn office_runtime_enabled_for(value: Option<&OsStr>) -> bool {
     !value.is_some_and(|value| value.to_str().is_some_and(|value| value.trim() == "0"))
 }
 
+/// Returns the verified managed office interpreter for the machine user.
+///
+/// This is the single authoritative discovery for a daemon-computed
+/// `NEHA_OFFICE_PYTHON`: the runtime must be enabled, the machine user's home
+/// must be known, and [`office_python`] must verify the receipt under it.
+/// Every caller — the Computer greeting and a Local shell's environment —
+/// goes through this probe, so `NEHA_OFFICE_RUNTIME=0` hides an earlier
+/// install everywhere at once.
+#[must_use]
+pub fn managed_office_python() -> Option<PathBuf> {
+    if !office_runtime_enabled() {
+        return None;
+    }
+    office_python(&super::machine_home()?)
+}
+
 /// Reads the receipt only as a small regular file.
 ///
 /// A symbolic link, a directory, a device, or a document over
@@ -505,6 +521,49 @@ mod tests {
         assert!(
             office_runtime_enabled_for(Some(OsStr::from_bytes(b"\xff0"))),
             "invalid UTF-8 is not the switch"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_office_python_requires_the_switch_the_home_and_a_verified_receipt() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let (_fixture, home) = home_fixture();
+        let office = home.join(OFFICE_RUNTIME_DIR);
+        let interpreter = python(&office);
+        std::fs::write(&interpreter, "#!/bin/sh\n").unwrap();
+        executable(&interpreter);
+        write_receipt(&home, &valid_receipt(PYTHON_REL_PATH));
+
+        env.set("HOME", home.to_str().unwrap());
+        env.remove("NEHA_OFFICE_RUNTIME");
+        assert_eq!(
+            super::managed_office_python(),
+            Some(std::path::absolute(&interpreter).unwrap()),
+            "an enabled runtime, a machine home, and a verified receipt report the interpreter"
+        );
+
+        env.set("NEHA_OFFICE_RUNTIME", "0");
+        assert_eq!(
+            super::managed_office_python(),
+            None,
+            "NEHA_OFFICE_RUNTIME=0 hides an installed runtime"
+        );
+        env.remove("NEHA_OFFICE_RUNTIME");
+
+        write_receipt(&home, "not-json");
+        assert_eq!(
+            super::managed_office_python(),
+            None,
+            "a corrupt receipt reports no interpreter"
+        );
+        write_receipt(&home, &valid_receipt(PYTHON_REL_PATH));
+
+        env.remove("HOME");
+        assert_eq!(
+            super::managed_office_python(),
+            None,
+            "an unknown machine home reports no interpreter"
         );
     }
 

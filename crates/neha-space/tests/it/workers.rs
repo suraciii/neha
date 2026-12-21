@@ -6071,6 +6071,10 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let watch_command = "printf baseline";
     let (provider, _provider_task) = fake_scripted_provider(vec![
         provider_tool_reply(
+            "load_tools",
+            json!({"tools": neha_loop::tools::AUTOMATION_NAMES}),
+        ),
+        provider_tool_reply(
             "automation_create",
             json!({
                 "name": "watch baseline",

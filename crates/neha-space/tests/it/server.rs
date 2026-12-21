@@ -268,6 +268,43 @@ enum ScriptedReply {
     },
 }
 
+/// Whether one scripted reply calls an Automation tool.
+fn reply_calls_automation_tool(reply: &ScriptedReply) -> bool {
+    let is_automation = neha_loop::tools::is_automation;
+    match reply {
+        ScriptedReply::Tool { name, .. }
+        | ScriptedReply::ToolWithUsage { name, .. }
+        | ScriptedReply::ToolWithId { name, .. }
+        | ScriptedReply::HoldTool { name, .. }
+        | ScriptedReply::RawTool { name, .. }
+        | ScriptedReply::TruncatedTool { name, .. }
+        | ScriptedReply::TruncatedToolWithUsage { name, .. } => is_automation(name),
+        ScriptedReply::Tools(calls) | ScriptedReply::HoldTools(calls) => {
+            calls.iter().any(|(name, _)| is_automation(name))
+        }
+        _ => false,
+    }
+}
+
+/// Inserts the loader step that loads the Automation tools before each
+/// scripted Automation call.
+///
+/// An ordinary conversation opens without the `automation_*` tools and loads
+/// them through `load_tools`. A fresh Run after another Run needs its own
+/// load, so the step sits before each Automation call, as its own Model turn:
+/// a reply's calls are all checked against the offer it started with.
+fn with_automation_loader_step(script: Vec<ScriptedReply>) -> Vec<ScriptedReply> {
+    let names = neha_loop::tools::AUTOMATION_NAMES;
+    let mut loaded = Vec::with_capacity(script.len() + 1);
+    for reply in script {
+        if reply_calls_automation_tool(&reply) {
+            loaded.push(tools(&[("load_tools", json!({"tools": names}))]));
+        }
+        loaded.push(reply);
+    }
+    loaded
+}
+
 /// A scripted Provider whose replies run in order; a `Hold` reply waits
 /// for the test to open the returned gate, so a test can keep a run in
 /// flight without sleeping.
@@ -579,6 +616,9 @@ async fn subagent_gated_provider_with_script(
     use axum::Router;
     use axum::routing::post;
 
+    // Only a main Run may load the Automation group; a Subagent's script is
+    // never given a loader step.
+    let parent_script = with_automation_loader_step(parent_script);
     let (parent_gates, parent_waits) = build_script_gates(&parent_script);
     let (child_gates, child_waits) = build_script_gates(&child_script);
     let parent_waits = Arc::new(parent_waits);
@@ -663,6 +703,7 @@ async fn gated_provider_with_script(
     use axum::Router;
     use axum::routing::post;
 
+    let script = with_automation_loader_step(script);
     let (gates, waits) = build_script_gates(&script);
     let waits = Arc::new(waits);
     let script = Arc::new(std::sync::Mutex::new(script));

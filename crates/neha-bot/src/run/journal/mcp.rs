@@ -2,8 +2,9 @@
 //!
 //! The catalog holds each on-demand MCP server's tools as its own group, and
 //! the built-in `neha` group of Primary Bot Space-management tools when the
-//! Run may manage the Space. MCP entries keep their server identity; a
-//! built-in entry is a plain schema with no server.
+//! Run may manage the Space plus the built-in `automation` group every main
+//! Run may load. MCP entries keep their server identity; a built-in entry is
+//! a plain schema with no server.
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +39,13 @@ pub const NEHA_GROUP: &str = "neha";
 /// The single summary line that stands for the built-in `neha` group.
 const NEHA_GROUP_SUMMARY: &str =
     "Primary Bot tools for Space info, Bots, Computers, Groups, and Boards";
+
+/// The name of the built-in Automation tool group.
+pub const AUTOMATION_GROUP: &str = "automation";
+
+/// The single summary line that stands for the built-in `automation` group.
+const AUTOMATION_GROUP_SUMMARY: &str =
+    "Create, list, update, pause, delete, and run this Bot's Automations";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -159,10 +167,33 @@ pub struct McpCatalog {
     by_identity: HashMap<(Id, String), String>,
     /// The catalog name a Model may pass to `load_tools`, by model name.
     catalog_of: HashMap<String, String>,
-    /// The built-in `neha` group's schemas, empty unless offered.
-    builtin: Vec<neha_loop::ToolSpec>,
+    /// The built-in groups offered on demand, in display order.
+    groups: Vec<BuiltinGroup>,
     /// Configured Computer MCP servers not loaded yet, loadable on demand.
     pending_computer: Vec<PendingComputerMcp>,
+}
+
+/// One built-in tool group a Run loads on demand through `load_tools`.
+#[derive(Clone, Debug)]
+struct BuiltinGroup {
+    /// The group name a Model searches for in `load_tools`.
+    name: &'static str,
+    /// The one-line summary the catalog shows instead of tool lines.
+    summary: &'static str,
+    /// The schemas loading this group adds to the Run's tool list.
+    specs: Vec<neha_loop::ToolSpec>,
+}
+
+impl BuiltinGroup {
+    /// The single summary line standing for this group in the catalog.
+    fn line(&self) -> String {
+        format!(
+            "- {} ({} tools): {}",
+            self.name,
+            self.specs.len(),
+            self.summary
+        )
+    }
 }
 
 /// The unified tool catalog a Run offers through `load_tools`.
@@ -173,7 +204,7 @@ pub type ToolCatalog = McpCatalog;
 pub enum CatalogTool<'a> {
     /// A tool an MCP server gives the Bot.
     Mcp(&'a ExposedMcpTool),
-    /// A built-in `neha` tool.
+    /// A built-in tool from the `neha` or `automation` group.
     Builtin(&'a neha_loop::ToolSpec),
 }
 
@@ -312,7 +343,7 @@ impl McpCatalog {
             by_name,
             by_identity,
             catalog_of,
-            builtin: Vec::new(),
+            groups: Vec::new(),
             pending_computer: Vec::new(),
         }
     }
@@ -492,9 +523,33 @@ impl McpCatalog {
     /// The caller decides whether the Run may manage the Space: a Subagent
     /// never gets this group, even when its parent Bot is the Primary Bot.
     pub fn with_neha_group(mut self) -> Self {
-        self.builtin = neha_loop::tools::space_management_specs();
-        self.builtin.push(neha_loop::tools::present_action_spec());
+        let mut specs = neha_loop::tools::space_management_specs();
+        specs.push(neha_loop::tools::present_action_spec());
+        self.set_group(BuiltinGroup {
+            name: NEHA_GROUP,
+            summary: NEHA_GROUP_SUMMARY,
+            specs,
+        });
         self
+    }
+
+    /// Adds the built-in `automation` group to the catalog.
+    ///
+    /// Every non-Subagent main Run may load this group; a Subagent removes it
+    /// in `offer_subagent_tools`, even when its parent Run may load it.
+    pub fn with_automation_group(mut self) -> Self {
+        self.set_group(BuiltinGroup {
+            name: AUTOMATION_GROUP,
+            summary: AUTOMATION_GROUP_SUMMARY,
+            specs: neha_loop::tools::automation_specs(),
+        });
+        self
+    }
+
+    /// Replaces one built-in group in place, keeping the group order stable.
+    fn set_group(&mut self, group: BuiltinGroup) {
+        self.groups.retain(|known| known.name != group.name);
+        self.groups.push(group);
     }
 
     /// Removes the built-in `neha` group from the catalog.
@@ -502,12 +557,27 @@ impl McpCatalog {
     /// A Subagent never reaches the Space-management tools, even when its
     /// parent Bot is the Primary Bot.
     pub fn remove_neha_group(&mut self) {
-        self.builtin.clear();
+        self.groups.retain(|group| group.name != NEHA_GROUP);
     }
 
-    /// Whether the catalog carries the built-in `neha` group.
+    /// Removes the built-in `automation` group from the catalog.
+    ///
+    /// A Subagent never reaches the Automation tools, even when its parent
+    /// Run may load them.
+    pub fn remove_automation_group(&mut self) {
+        self.groups.retain(|group| group.name != AUTOMATION_GROUP);
+    }
+
+    /// Whether the catalog carries any built-in group.
     pub fn has_builtin(&self) -> bool {
-        !self.builtin.is_empty()
+        !self.groups.is_empty()
+    }
+
+    /// Whether the catalog carries the built-in `automation` group.
+    pub fn has_automation_group(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.name == AUTOMATION_GROUP)
     }
 
     /// Whether the Run needs the `load_tools` loader for this catalog.
@@ -518,7 +588,12 @@ impl McpCatalog {
     /// The number of tools the catalog offers.
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.by_name.len() + self.builtin.len()
+        self.by_name.len()
+            + self
+                .groups
+                .iter()
+                .map(|group| group.specs.len())
+                .sum::<usize>()
     }
 
     /// Whether the MCP catalog is large enough to load on demand.
@@ -559,8 +634,9 @@ impl McpCatalog {
         {
             return Some(CatalogTool::Mcp(tool));
         }
-        self.builtin
+        self.groups
             .iter()
+            .flat_map(|group| group.specs.iter())
             .find(|spec| spec.name == name)
             .map(CatalogTool::Builtin)
     }
@@ -613,9 +689,9 @@ impl McpCatalog {
 
     /// Returns the search hits across every group, and how many matched.
     ///
-    /// A built-in tool matches the `neha` group name, its canonical tool
-    /// name, and its description, with the same ranking and tie order an MCP
-    /// tool's search uses.
+    /// A built-in tool matches its group name, its canonical tool name, and
+    /// its description, with the same ranking and tie order an MCP tool's
+    /// search uses.
     fn search_hits(&self, query: &str) -> SearchHits {
         let terms = query_terms(query);
         if terms.is_empty() {
@@ -628,15 +704,17 @@ impl McpCatalog {
         for (rank, name, tool) in self.ranked_hits(&terms) {
             hits.push((rank, name, self.summary(tool)));
         }
-        for spec in &self.builtin {
-            let names = format!("{NEHA_GROUP} {}", spec.name).to_lowercase();
-            let description = spec.description.to_lowercase();
-            if let Some(rank) = match_rank(&terms, &names, &description) {
-                hits.push((
-                    rank,
-                    spec.name.clone(),
-                    description_summary(&spec.description),
-                ));
+        for group in &self.groups {
+            for spec in &group.specs {
+                let names = format!("{} {}", group.name, spec.name).to_lowercase();
+                let description = spec.description.to_lowercase();
+                if let Some(rank) = match_rank(&terms, &names, &description) {
+                    hits.push((
+                        rank,
+                        spec.name.clone(),
+                        description_summary(&spec.description),
+                    ));
+                }
             }
         }
         hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
@@ -654,43 +732,61 @@ impl McpCatalog {
     /// Returns the compact catalog paragraph for the system prompt.
     ///
     /// A direct MCP catalog renders no paragraph of its own, and a catalog
-    /// with no built-in group adds no tokens. The built-in `neha` group is
-    /// one summary line and never its tool lines. An on-demand MCP catalog
-    /// lists one summary line per tool while it fits the detail bounds, and
-    /// falls back to per-server counts above either bound.
+    /// with no built-in group adds no tokens. Each built-in group is one
+    /// summary line and never its tool lines. An on-demand MCP catalog lists
+    /// one summary line per tool while it fits the detail bounds, and falls
+    /// back to per-server counts above either bound.
     pub fn prompt_catalog(&self) -> String {
-        let neha = self.neha_group_line();
         let pending = self.pending_computer_prompt();
         if self.is_on_demand() {
             let reserved = pending.len()
-                + neha
-                    .as_ref()
-                    .map_or(0, |line| line.len() + NEHA_GROUP.len() + 5);
+                + self
+                    .groups
+                    .iter()
+                    .map(|group| group.line().len() + group.name.len() + 5)
+                    .sum::<usize>();
             let mut text = self.mcp_prompt_catalog(reserved);
             if !pending.is_empty() {
                 text.push_str("\n\n");
                 text.push_str(&pending);
             }
-            if let Some(line) = neha {
-                // The built-in group is a section of its own: appending its
+            for group in &self.groups {
+                // Each built-in group is a section of its own: appending its
                 // line to the last MCP server would read as that server's tool.
-                text.push_str(&format!("\n\n[{NEHA_GROUP}]\n{line}"));
+                text.push_str("\n\n[");
+                text.push_str(group.name);
+                text.push_str("]\n");
+                text.push_str(&group.line());
             }
             return text;
         }
+        let lines: Vec<String> = self.groups.iter().map(BuiltinGroup::line).collect();
         if pending.is_empty() {
-            return neha.map_or_else(String::new, |line| {
-                format!(
-                    "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}"
-                )
-            });
+            if lines.is_empty() {
+                return String::new();
+            }
+            let mut text = String::from(
+                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
+            );
+            for line in lines {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            return text;
         }
-        match neha {
-            Some(line) => format!(
-                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}\n\n{pending}"
-            ),
-            None => pending,
+        if lines.is_empty() {
+            return pending;
         }
+        let mut text = String::from(
+            "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
+        );
+        for line in lines {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text.push_str("\n\n");
+        text.push_str(&pending);
+        text
     }
 
     /// Returns the paragraph naming Computer MCP servers that were not loaded
@@ -709,14 +805,23 @@ impl McpCatalog {
         text
     }
 
-    /// The one summary line that stands for the built-in `neha` group.
-    fn neha_group_line(&self) -> Option<String> {
-        self.has_builtin().then(|| {
-            format!(
-                "- {NEHA_GROUP} ({} tools): {NEHA_GROUP_SUMMARY}",
-                self.builtin.len()
-            )
-        })
+    /// Returns the phrase naming the built-in groups in the MCP catalog header.
+    fn builtin_group_phrase(&self) -> Option<String> {
+        match self.groups.as_slice() {
+            [] => None,
+            [one] => Some(format!("the built-in `{}` group", one.name)),
+            [first, second] => Some(format!(
+                "the built-in `{}` and `{}` groups",
+                first.name, second.name
+            )),
+            many => Some(format!(
+                "the built-in {} groups",
+                many.iter()
+                    .map(|group| format!("`{}`", group.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     /// Returns the compact MCP catalog paragraph, ignoring the built-in group.
@@ -748,12 +853,11 @@ impl McpCatalog {
 
     /// Renders one summary line per tool, grouped by server.
     fn detailed_catalog(&self, tools: &[&ExposedMcpTool]) -> String {
-        let mut text = if self.has_builtin() {
-            format!(
-                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including the built-in `{NEHA_GROUP}` group, before using them."
-            )
-        } else {
-            "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search before using them.".to_owned()
+        let mut text = match self.builtin_group_phrase() {
+            Some(groups) => format!(
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including {groups}, before using them."
+            ),
+            None => "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search before using them.".to_owned(),
         };
         let mut server: Option<&str> = None;
         for tool in tools {
@@ -784,18 +888,17 @@ impl McpCatalog {
                 _ => servers.push((tool.server_name.as_str(), 1)),
             }
         }
-        let mut text = if self.has_builtin() {
-            format!(
-                "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load, including the built-in `{NEHA_GROUP}` group.",
+        let mut text = match self.builtin_group_phrase() {
+            Some(groups) => format!(
+                "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load, including {groups}.",
                 tools.len(),
                 servers.len()
-            )
-        } else {
-            format!(
+            ),
+            None => format!(
                 "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load.",
                 tools.len(),
                 servers.len()
-            )
+            ),
         };
         for (name, count) in servers {
             text.push_str(&format!("\n- {name} ({count} tools)"));
@@ -857,7 +960,11 @@ impl McpCatalog {
         if let Some(tool) = self.by_name.get(name) {
             return Some(CatalogTool::Mcp(tool).spec());
         }
-        self.builtin.iter().find(|spec| spec.name == name).cloned()
+        self.groups
+            .iter()
+            .flat_map(|group| group.specs.iter())
+            .find(|spec| spec.name == name)
+            .cloned()
     }
 
     /// Renders the JSON answer one `load_tools` call returns.
@@ -937,7 +1044,9 @@ impl McpCatalog {
     /// Returns a hint that names a few catalog names to search for.
     fn search_hint(&self) -> String {
         let mut names: Vec<String> = self.catalog_of.values().cloned().collect();
-        names.extend(self.builtin.iter().map(|spec| spec.name.clone()));
+        for group in &self.groups {
+            names.extend(group.specs.iter().map(|spec| spec.name.clone()));
+        }
         names.sort();
         let examples = names
             .into_iter()
@@ -956,8 +1065,14 @@ impl McpCatalog {
 
     /// Returns guidance for a search whose matches exceed [`SEARCH_MAX_HITS`].
     fn truncation_hint(&self, total: usize) -> String {
-        let narrowing = if self.has_builtin() {
+        let has_neha = self.groups.iter().any(|group| group.name == NEHA_GROUP);
+        let has_automation = self.has_automation_group();
+        let narrowing = if has_neha && has_automation {
+            "more specific terms (for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\"; for the built-in `automation` group: \"automation\", \"schedule\", or \"work\")"
+        } else if has_neha {
             "more specific terms (for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\")"
+        } else if has_automation {
+            "more specific terms (for the built-in `automation` group: \"automation\", \"schedule\", or \"work\")"
         } else {
             "more specific terms"
         };
@@ -1151,9 +1266,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CatalogTool, ComputerMcpSource, DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool,
-        LOAD_MAX_PER_CALL, McpCatalog, PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp,
-        SEARCH_MAX_HITS, description_summary,
+        AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
+        DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
+        PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp, SEARCH_MAX_HITS, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -1637,6 +1752,14 @@ mod tests {
         )
     }
 
+    /// The exact one-line summary of the built-in Automation group.
+    fn automation_line() -> String {
+        format!(
+            "- {AUTOMATION_GROUP} ({} tools): {AUTOMATION_GROUP_SUMMARY}",
+            neha_loop::tools::AUTOMATION_NAMES.len()
+        )
+    }
+
     #[test]
     fn only_the_neha_group_renders_one_summary_line_and_no_tool_lines() {
         let catalog = neha_only();
@@ -1897,6 +2020,179 @@ mod tests {
         assert_eq!(answer["loaded"], json!([]));
         assert_eq!(answer["not_found"], json!(["space_info"]));
         assert!(loaded.specs.is_empty());
+    }
+
+    #[test]
+    fn the_automation_group_renders_one_summary_line_and_needs_the_loader() {
+        let catalog = McpCatalog::default().with_automation_group();
+        assert!(catalog.needs_loader());
+        assert!(!catalog.is_on_demand(), "no MCP server is on demand");
+        assert!(catalog.has_builtin());
+        assert!(catalog.has_automation_group());
+        assert_eq!(catalog.len(), neha_loop::tools::AUTOMATION_NAMES.len());
+        assert!(catalog.specs().is_empty(), "no MCP schema is direct");
+        let prompt = catalog.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "the opening is a short header and one group line: {prompt}"
+        );
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], automation_line(), "{prompt}");
+        assert!(
+            !prompt.contains("automation_create"),
+            "no individual Automation tool line enters the prompt: {prompt}"
+        );
+    }
+
+    #[test]
+    fn search_and_load_reach_the_automation_group() {
+        let catalog = McpCatalog::default().with_automation_group();
+        let searched = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("automation".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).expect("JSON answer");
+        assert_eq!(answer["loaded"], json!([]), "a query loads nothing");
+        assert!(searched.specs.is_empty());
+        assert!(answer.get("total").is_none(), "{answer}");
+        let mut matched: Vec<&str> = answer["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|hit| hit["name"].as_str().expect("a match name"))
+            .collect();
+        matched.sort_unstable();
+        let mut expected = neha_loop::tools::AUTOMATION_NAMES.to_vec();
+        expected.sort_unstable();
+        assert_eq!(matched, expected, "the group query finds all six tools");
+
+        let names: Vec<String> = neha_loop::tools::AUTOMATION_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: names.clone(),
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).expect("JSON answer");
+        assert_eq!(answer["loaded"], json!(names), "all six load in one call");
+        assert_eq!(loaded.specs, neha_loop::tools::automation_specs());
+        assert_eq!(
+            loaded.model_names, names,
+            "built-ins keep their canonical names"
+        );
+        assert_eq!(
+            catalog.spec(neha_loop::tools::AUTOMATION_CREATE),
+            neha_loop::tools::automation_specs()
+                .into_iter()
+                .find(|spec| spec.name == neha_loop::tools::AUTOMATION_CREATE),
+            "the loaded schema is the Automation create schema"
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_the_automation_group_never_resolves_an_automation_tool() {
+        let absent = McpCatalog::default();
+        assert!(!absent.needs_loader());
+        assert!(!absent.has_automation_group());
+        assert!(
+            absent
+                .resolve(neha_loop::tools::AUTOMATION_CREATE)
+                .is_none()
+        );
+
+        let neha_only = neha_only();
+        assert!(!neha_only.has_automation_group());
+        assert!(
+            neha_only
+                .resolve(neha_loop::tools::AUTOMATION_CREATE)
+                .is_none(),
+            "the neha group never exposes an Automation tool"
+        );
+        assert!(
+            !neha_only.prompt_catalog().contains("automation"),
+            "no Automation line enters a catalog without the group"
+        );
+        let loaded = neha_only.load(&LoadToolsCall {
+            tools: vec![neha_loop::tools::AUTOMATION_CREATE.to_owned()],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(answer["loaded"], json!([]));
+        assert_eq!(
+            answer["not_found"],
+            json!([neha_loop::tools::AUTOMATION_CREATE])
+        );
+        assert!(loaded.specs.is_empty());
+    }
+
+    #[test]
+    fn both_built_in_groups_render_together_and_a_subagent_removes_only_automation() {
+        let both = McpCatalog::default()
+            .with_neha_group()
+            .with_automation_group();
+        assert!(both.needs_loader());
+        assert_eq!(
+            both.len(),
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+                + 1
+                + neha_loop::tools::AUTOMATION_NAMES.len()
+        );
+        let prompt = both.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(lines.len(), 3, "one header and two group lines: {prompt}");
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], neha_line(), "{prompt}");
+        assert_eq!(lines[2], automation_line(), "{prompt}");
+        assert!(
+            !prompt.contains("automation_create"),
+            "the group stays one summary line: {prompt}"
+        );
+
+        let on_demand = catalog("docs", 21)
+            .with_neha_group()
+            .with_automation_group();
+        let prompt = on_demand.prompt_catalog();
+        assert!(
+            prompt.starts_with(
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including the built-in `neha` and `automation` groups, before using them."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!(
+                "\n\n[neha]\n{}\n\n[{AUTOMATION_GROUP}]\n{}",
+                neha_line(),
+                automation_line()
+            )),
+            "each built-in group is its own section: {prompt}"
+        );
+        assert!(
+            prompt.ends_with(&format!("\n[{AUTOMATION_GROUP}]\n{}", automation_line())),
+            "{prompt}"
+        );
+
+        let mut subagent = both.clone();
+        subagent.remove_automation_group();
+        assert!(subagent.has_builtin());
+        assert!(!subagent.has_automation_group());
+        assert!(
+            subagent.resolve(neha_loop::tools::SPACE_INFO).is_some(),
+            "removing automation keeps the neha group"
+        );
+        assert!(
+            subagent
+                .resolve(neha_loop::tools::AUTOMATION_CREATE)
+                .is_none()
+        );
+        let mut none = both;
+        none.remove_neha_group();
+        none.remove_automation_group();
+        assert!(!none.has_builtin());
+        assert!(!none.needs_loader());
+        assert_eq!(none.prompt_catalog(), "");
     }
 
     #[test]
