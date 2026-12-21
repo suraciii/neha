@@ -98,7 +98,13 @@ async fn invalidate_restored_credentials_inner(
         .await
         .map_err(|error| StoreError::Corrupt(error.to_string()))
     };
-    let loaded = secrets.map(|_| ());
+    let loaded = match secrets {
+        Ok(secrets) => {
+            drop(secrets);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    };
     let invalidated = store.invalidate_restored_credentials().await;
     let store = Arc::try_unwrap(store).map_err(|_| StoreError::WriterGone)?;
     let closed = store.close().await;
