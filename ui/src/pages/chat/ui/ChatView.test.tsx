@@ -1155,6 +1155,40 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".composer__switch-model")).toBeNull();
   });
 
+  it("warns when attaching an image in a Group whose member Bot uses a text-only Model", () => {
+    const textBot = { ...bot, id: "b-text", name: "TextBot", model: "m1" };
+    const visionBot = { ...bot, id: "b-vision", name: "VisionBot", model: "m2" };
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Teachers",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b-text" }, role: "post" },
+        { member: { kind: "bot", id: "b-vision" }, role: "post" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    const screen = view({
+      group,
+      bots: [textBot, visionBot],
+      models: modelChoices,
+      providers: modelProviders,
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@TextBot please grade this" } }));
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "essay.png", { type: "image/png" })] },
+      }),
+    );
+    expect(screen.container.querySelector(".composer__image-warning")).not.toBeNull();
+    expect(screen.container.textContent).toContain("TextBot uses a text-only model");
+  });
+
   it("ties the visually hidden keyboard hint to the field", () => {
     const screen = view();
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");

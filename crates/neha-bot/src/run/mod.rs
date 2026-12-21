@@ -96,8 +96,9 @@ pub use prompt::run_tools_and_skills;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
 pub use prompt::{
-    HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,
-    history_messages_from_snapshot, load_history_snapshot, subagent_history_from_snapshot,
+    HistoryCursor, append_interrupted_handoff, build_history_from_snapshot,
+    history_cursors_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
+    load_interrupted_handoff, subagent_history_from_snapshot,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{

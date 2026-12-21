@@ -1050,6 +1050,9 @@ where
     // Provider's context-too-large refusal. One never spends the other.
     let mut compacted = false;
     let mut overflow_compacted = false;
+    // Truncated tool calls and empty truncated replies get bounded in-run
+    // self-recovery retries so the Model can split large writes into chunks.
+    let mut truncation_retries = 0u8;
     // A run that resumes after a User held its screen observes the screen
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
@@ -1101,6 +1104,7 @@ where
                     anchor: &mut anchor,
                     compacted: &mut compacted,
                     overflow_compacted: &mut overflow_compacted,
+                    truncation_retries: &mut truncation_retries,
                     continuation: &mut continuation,
                 };
                 match request_step(runtime, model, recorder, config, state).await? {

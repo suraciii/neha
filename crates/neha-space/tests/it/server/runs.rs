@@ -1937,10 +1937,64 @@ async fn a_failed_retry_keeps_every_attempt_usage() {
     let run: Id = serde_json::from_value(result["run"].clone()).unwrap();
     let shown = show_run(&mut socket, run).await;
     assert_eq!(shown["status"], "failed");
-    assert_eq!(shown["usage"]["uncached_input"], 48);
-    assert_eq!(shown["usage"]["output"], 14);
+    assert_eq!(shown["usage"]["uncached_input"], 64);
+    assert_eq!(shown["usage"]["output"], 18);
     let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert!(!workspace.join("never.txt").exists());
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continuing_after_a_failed_run_carries_its_completed_work_and_plan() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "plan",
+            json!({"entries": [
+                {"title": "Update lesson docx", "state": "done"},
+                {"title": "Build slides", "state": "doing"}
+            ]}),
+        ),
+        tool(
+            "write_file",
+            json!({"path": "lesson.md", "content": "draft"}),
+        ),
+        // Three truncated tool attempts exhaust in-run retries and end the Run
+        // as Failed so the follow-up "continue" turn must inherit the handoff.
+        truncated_tool("write_file", json!({"path": "slides.py", "content": "cut"})),
+        truncated_tool("write_file", json!({"path": "slides.py", "content": "cut"})),
+        truncated_tool("write_file", json!({"path": "slides.py", "content": "cut"})),
+        text("resumed from lesson.md and finished slides"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    let first = send(&mut socket, chat, "prepare lesson and slides").await;
+    assert_eq!(first["status"], "failed", "{first}");
+
+    let second = send(&mut socket, chat, "继续").await;
+    assert_eq!(second["status"], "succeeded", "{second}");
+    assert_eq!(second["text"], "resumed from lesson.md and finished slides");
+
+    let requests = recorded.lock().unwrap().clone();
+    let continuation_request = requests.last().unwrap()["messages"].as_array().unwrap();
+    let last_user = continuation_request
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    assert!(
+        last_user.contains("previous interrupted run")
+            && last_user.contains("lesson.md")
+            && last_user.contains("Update lesson docx")
+            && last_user.contains("Build slides"),
+        "the continuation turn sees the previous failed Run's plan and written file: {last_user}"
+    );
+
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

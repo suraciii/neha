@@ -432,7 +432,7 @@ impl SshRuntime {
         }
     }
 
-    async fn write_file(&self, path: &str, content: &str) -> ActionResult {
+    async fn write_file(&self, path: &str, content: &str, append: bool) -> ActionResult {
         if self.is_stale() {
             return ActionResult::failed(CHANGED_AFTER_START);
         }
@@ -457,14 +457,19 @@ impl SshRuntime {
             Err(_) => return unknown(write_timed_out_text(self.timeout)),
         };
         let path = self.path(path);
-        let result =
-            tokio::time::timeout_at(deadline, self.write_path(&lease, &path, content.as_bytes()))
-                .await;
+        let result = tokio::time::timeout_at(
+            deadline,
+            self.write_path(&lease, &path, content.as_bytes(), append),
+        )
+        .await;
         match result {
-            Ok(Ok(())) => ActionResult::succeeded(ToolOutput::full(format!(
-                "wrote {} bytes to {path}",
-                content.len()
-            ))),
+            Ok(Ok(())) => {
+                let verb = if append { "appended" } else { "wrote" };
+                ActionResult::succeeded(ToolOutput::full(format!(
+                    "{verb} {} bytes to {path}",
+                    content.len()
+                )))
+            }
             Ok(Err(ByteError::Lost(message))) => unknown(message),
             Ok(Err(ByteError::TimedOut(message))) => timed_out(message),
             Ok(Err(error)) => ActionResult::failed(error.to_string()),
@@ -488,18 +493,20 @@ impl SshRuntime {
         lease: &SshLease,
         path: &str,
         bytes: &[u8],
+        append: bool,
     ) -> Result<(), ByteError> {
         let session = self
             .raw_sftp(lease)
             .await
             .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
         create_parents(lease, &session, path).await?;
+        let flags = if append {
+            OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::APPEND
+        } else {
+            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
+        };
         let handle = session
-            .open(
-                path,
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-                FileAttributes::empty(),
-            )
+            .open(path, flags, FileAttributes::empty())
             .await
             // The request that creates or truncates the file left this
             // process, so a lost answer leaves its side effect unknown; a
@@ -509,7 +516,21 @@ impl SshRuntime {
                 byte_after_send("write", path, &error)
             })?
             .handle;
-        let mut offset = 0;
+        let mut offset = if append {
+            match session.fstat(handle.clone()).await {
+                Ok(attrs) => attrs.attrs.size.unwrap_or(0),
+                Err(error) => {
+                    if !evict_on_sftp_failure(lease, &error)
+                        && let Err(close_error) = session.close(handle).await
+                    {
+                        evict_on_sftp_failure(lease, &close_error);
+                    }
+                    return Err(byte_after_send("write", path, &error));
+                }
+            }
+        } else {
+            0
+        };
         for chunk in bytes.chunks(MAX_SFTP_WRITE) {
             match session.write(handle.clone(), offset, chunk.to_vec()).await {
                 Ok(_) => offset += chunk.len() as u64,
@@ -689,7 +710,12 @@ impl ComputerRuntime for SshRuntime {
             match action {
                 Action::Shell { command } => self.shell(&command).await,
                 Action::ReadFile { path } => self.read_file(&path).await,
-                Action::WriteFile { path, content } => self.write_file(&path, &content).await,
+                Action::WriteFile { path, content } => {
+                    self.write_file(&path, &content, false).await
+                }
+                Action::AppendFile { path, content } => {
+                    self.write_file(&path, &content, true).await
+                }
                 Action::ListFiles { path } => self.list_files(&path).await,
                 Action::RunScript {
                     content, arguments, ..
@@ -762,7 +788,8 @@ impl ComputerRuntime for SshRuntime {
                 Err(_) => return Err(ByteError::Lost(write_timed_out_text(self.timeout))),
             };
             let result =
-                tokio::time::timeout_at(deadline, self.write_path(&lease, &path, &bytes)).await;
+                tokio::time::timeout_at(deadline, self.write_path(&lease, &path, &bytes, false))
+                    .await;
             match result {
                 Ok(result) => result,
                 Err(_) => {

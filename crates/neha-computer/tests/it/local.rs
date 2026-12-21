@@ -346,6 +346,70 @@ async fn refuses_to_write_through_a_dangling_symlink() {
 }
 
 #[tokio::test]
+async fn appends_to_a_file_and_refuses_symlinks_and_hidden_roots() {
+    let (directory, runtime) = runtime();
+
+    let first = runtime
+        .execute(Action::AppendFile {
+            path: "slides/build.py".to_owned(),
+            content: "part-1\n".to_owned(),
+        })
+        .await;
+    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
+    let second = runtime
+        .execute(Action::AppendFile {
+            path: "slides/build.py".to_owned(),
+            content: "part-2\n".to_owned(),
+        })
+        .await;
+    assert_eq!(second.status, ActionStatus::Succeeded, "{second:?}");
+    assert_eq!(
+        std::fs::read_to_string(runtime.workspace().join("slides/build.py")).unwrap(),
+        "part-1\npart-2\n"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside = directory.path().join("outside-append.txt");
+        std::os::unix::fs::symlink(&outside, runtime.workspace().join("append-escape")).unwrap();
+        let dangling = runtime
+            .execute(Action::AppendFile {
+                path: "append-escape".to_owned(),
+                content: "pwned".to_owned(),
+            })
+            .await;
+        assert_eq!(dangling.status, ActionStatus::Failed, "{dangling:?}");
+        assert!(dangling.output.text.contains("symlink"), "{dangling:?}");
+        assert!(!outside.exists(), "append followed a dangling symlink");
+
+        let root = directory.path().join("bot-machine");
+        let hidden = directory.path().join("hidden-secret");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&hidden).unwrap();
+        let hidden_file = hidden.join("credential.json");
+        let machine = file_runtime(&root, &hidden);
+        let denied = machine
+            .execute(Action::AppendFile {
+                path: hidden_file.to_string_lossy().into_owned(),
+                content: "secret".to_owned(),
+            })
+            .await;
+        assert_eq!(denied.status, ActionStatus::Failed, "{denied:?}");
+        assert!(
+            denied
+                .output
+                .text
+                .contains("the path is hidden from this Computer"),
+            "{denied:?}"
+        );
+        assert!(
+            !hidden_file.exists(),
+            "append created a file in a hidden root"
+        );
+    }
+}
+
+#[tokio::test]
 async fn bytes_are_written_and_read_with_parent_directories() {
     let (_dir, runtime) = runtime();
     let bytes = vec![0_u8, 1, 2, 255];

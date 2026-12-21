@@ -20,6 +20,7 @@ type ComposerProps = Pick<
   | "account"
   | "group"
   | "bot"
+  | "bots"
   | "models"
   | "providers"
   | "vendors"
@@ -152,16 +153,15 @@ export default function Composer(props: ComposerProps) {
     }
     return t("chat.composer.unknown");
   };
-  const currentModel = () => {
-    const bot = props.bot;
+  const modelOf = (bot: ChatViewProps["bot"]) => {
     const models = props.models;
     if (!bot || !models) return undefined;
     return bot.model === null
       ? models.find((model) => model.is_default)
       : models.find((model) => model.id === bot.model);
   };
-  const imagesMayBeIgnored = () =>
-    currentModel()?.reads_images === false &&
+  const currentModel = () => modelOf(props.bot);
+  const hasImageAttachment = () =>
     composer.attachments().some((attachment) => isImageFile(attachment.file));
   const currentModelProvider = () => {
     const model = currentModel();
@@ -181,6 +181,72 @@ export default function Composer(props: ComposerProps) {
     if (model.scope === "personal") return Boolean(props.allowPersonalProviders);
     return props.account.is_admin;
   };
+  const hasMentionToken = (text: string, token: string): boolean => {
+    const needle = `@${token.toLowerCase()}`;
+    const haystack = text.toLowerCase();
+    let offset = 0;
+    while (offset < haystack.length) {
+      const index = haystack.indexOf(needle, offset);
+      if (index < 0) return false;
+      const before = index > 0 ? haystack[index - 1] : undefined;
+      const after = haystack[index + needle.length];
+      const beforeOk = before === undefined || /[\s([{,，。：:;；!?！？]/.test(before);
+      const afterOk = after === undefined || /[\s)\]},，。：:;；!?！？]/.test(after);
+      if (beforeOk && afterOk) return true;
+      offset = index + 1;
+    }
+    return false;
+  };
+  // In a 1:1 Chat we check the Chat's Bot; in a Group or Group Thread we check
+  // any explicitly @-mentioned Bot (or all Bots on `@all` / when there is only
+  // one or every Bot in the Group uses a text-only Model).
+  const imageWarningText = (): string | null => {
+    if (!hasImageAttachment()) return null;
+    if (!props.group && props.bot) {
+      if (currentModel()?.reads_images !== false) return null;
+      return imagesUnknownMetadata()
+        ? t("chat.attachments.imagesIgnoredUnknown")
+        : t("chat.attachments.imagesIgnored");
+    }
+    if (!props.group || !props.bots || !props.models) return null;
+    const memberBots = props.group.members
+      .filter((member) => member.member.kind === "bot")
+      .map((member) => props.bots?.find((entry) => entry.id === member.member.id))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+    if (memberBots.length === 0) return null;
+    const mentionsAll = hasMentionToken(props.draft, "all");
+    const mentioned = mentionsAll
+      ? memberBots
+      : memberBots.filter((entry) => hasMentionToken(props.draft, entry.name));
+    const targets = mentioned.length > 0 ? mentioned : memberBots;
+    const textOnly = targets.filter((entry) => modelOf(entry)?.reads_images === false);
+    if (textOnly.length === 0) return null;
+    if (mentioned.length === 0 && memberBots.length > 1 && textOnly.length < memberBots.length) {
+      return null;
+    }
+    const sole = textOnly[0];
+    if (textOnly.length === 1 && sole) {
+      return t("chat.attachments.imagesIgnoredBot", { name: sole.name });
+    }
+    return t("chat.attachments.imagesIgnored");
+  };
+  const hasVisionModel = () => {
+    const providerById = new Map(
+      (props.providers ?? []).map((provider) => [provider.id, provider]),
+    );
+    return (props.models ?? []).some((model) => {
+      if (!model.reads_images) return false;
+      if (model.overrides?.enabled === false) return false;
+      if (model.tools === false) return false;
+      const provider = providerById.get(model.provider);
+      if (provider && provider.enabled === false) return false;
+      if ((model.scope ?? "space") === "personal") {
+        if (props.allowPersonalProviders === false || !privateBot()) return false;
+        if (provider?.owner != null && provider.owner !== props.account.id) return false;
+      }
+      return true;
+    });
+  };
   // A reader who cannot use the Model chooser gets the note without a button
   // that would do nothing: only the Bot's owner can change its Model, and only
   // while the view hands the composer a chooser to open.
@@ -188,6 +254,22 @@ export default function Composer(props: ComposerProps) {
     props.bot?.owner === props.account.id &&
     modelValue() !== undefined &&
     props.modelPicker !== undefined;
+  const canAddVisionModel = () => {
+    if (!props.bot || props.bot.owner !== props.account.id || hasVisionModel()) return false;
+    if (props.account.is_admin && props.onOpenModelsSettings) return true;
+    return (
+      props.allowPersonalProviders === true &&
+      privateBot() &&
+      props.onOpenPersonalModelsSettings !== undefined
+    );
+  };
+  const openVisionModelSettings = () => {
+    if (props.account.is_admin && props.onOpenModelsSettings) {
+      props.onOpenModelsSettings();
+    } else {
+      props.onOpenPersonalModelsSettings?.();
+    }
+  };
 
   return (
     <form
@@ -251,22 +333,23 @@ export default function Composer(props: ComposerProps) {
           </For>
         </ul>
       </Show>
-      <Show when={composer.attachmentNotice() || imagesMayBeIgnored()}>
-        <div class="composer__status">
-          <Show when={composer.attachmentNotice()}>
-            {(text) => (
-              <p class="composer__pending" role="status">
-                {text()}
-              </p>
-            )}
-          </Show>
-          <Show when={imagesMayBeIgnored()}>
+      <Show when={composer.attachmentNotice()}>
+        {(text) => (
+          <div class="composer__status">
             <p class="composer__pending" role="status">
-              {imagesUnknownMetadata()
-                ? t("chat.attachments.imagesIgnoredUnknown")
-                : t("chat.attachments.imagesIgnored")}
+              {text()}
             </p>
-            <Show when={imagesUnknownMetadata() && canConfigureCurrentModel()}>
+          </div>
+        )}
+      </Show>
+      <Show when={imageWarningText()}>
+        {(warning) => (
+          <div class="composer__image-warning" role="status">
+            <p class="composer__image-warning-text">
+              <Icon name="info" size="sm" />
+              <span>{warning()}</span>
+            </p>
+            <Show when={!props.group && imagesUnknownMetadata() && canConfigureCurrentModel()}>
               <Button
                 variant="link"
                 size="sm"
@@ -278,18 +361,35 @@ export default function Composer(props: ComposerProps) {
                 {t("chat.attachments.enableImages")}
               </Button>
             </Show>
-            <Show when={canSwitchModel()}>
+            <Show
+              when={
+                canAddVisionModel() &&
+                !(!props.group && imagesUnknownMetadata() && canConfigureCurrentModel())
+              }
+              fallback={
+                <Show when={canSwitchModel()}>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="composer__switch-model"
+                    onClick={() => props.modelPicker?.open?.()}
+                  >
+                    {t("chat.attachments.switchModel")}
+                  </Button>
+                </Show>
+              }
+            >
               <Button
                 variant="link"
                 size="sm"
                 class="composer__switch-model"
-                onClick={() => props.modelPicker?.open?.()}
+                onClick={openVisionModelSettings}
               >
-                {t("chat.attachments.switchModel")}
+                {t("chat.attachments.addVisionModel")}
               </Button>
             </Show>
-          </Show>
-        </div>
+          </div>
+        )}
       </Show>
       <Show when={statusLine()}>
         <div class="composer__status">

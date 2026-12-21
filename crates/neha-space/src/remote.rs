@@ -25,7 +25,7 @@ use neha_record::wait_window::WaitWindow;
 use crate::workers::{RunDemandGuard, WorkerRuntime};
 #[allow(unused_imports)]
 pub(crate) use neha::computer::{
-    browser_cdp_version_refusal, horizontal_scroll_version_refusal,
+    append_file_version_refusal, browser_cdp_version_refusal, horizontal_scroll_version_refusal,
     process_background_version_refusal, process_call_version_refusal, process_cwd_version_refusal,
     process_peek_version_refusal, process_version_refusal, process_wait_for_exit_version_refusal,
     secret_screen_version_refusal, write_working_dir_version_refusal,
@@ -1065,6 +1065,11 @@ impl RemoteRuntime {
                 ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
                 {
                     zeroize_action_secret(&mut action);
+                    return ActionResult::failed(reason);
+                }
+                if matches!(&action, Action::AppendFile { .. })
+                    && let Some(reason) = append_file_version_refusal(link.channel_version())
+                {
                     return ActionResult::failed(reason);
                 }
                 // A daemon that predates Hosted browser tools or the horizontal

@@ -878,10 +878,13 @@ const app = {
   "chat.attachments.label": "Attachments",
   "chat.attachments.limit": "You can attach up to 10 files at a time.",
   "chat.attachments.imagesIgnored":
-    "This model works with text only, so images may not be understood.",
+    "This model works with text only, so attached images will not be seen.",
   "chat.attachments.imagesIgnoredUnknown":
     "This model's specs are unknown, so images may not be understood unless you enable image reading.",
   "chat.attachments.enableImages": "Model settings",
+  "chat.attachments.imagesIgnoredBot":
+    "{name} uses a text-only model, so attached images will not be seen.",
+  "chat.attachments.addVisionModel": "Add a vision model",
   "chat.attachments.switchModel": "Switch model",
   "chat.attachment.remove": "Remove {name}",
   "chat.back": "Back to Chats",

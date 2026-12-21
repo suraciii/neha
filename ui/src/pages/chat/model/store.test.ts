@@ -88,4 +88,23 @@ describe("forgetting one Run's attention", () => {
     expect(value.attention.questions.q2).toBeUndefined();
     expect(value.attention.questions.q3).toBe("h1");
   });
+
+  it("clears hydrated undecided approvals whose decided field is null when their Run ends", () => {
+    const { value, set } = state();
+    const hydrated = (approval: string, run: string, decided: boolean | null): Approval =>
+      ({ ...card(), approval, run, decided, seq: approval }) as Approval;
+    value.approvals = [
+      hydrated("a-wait", "r1", null),
+      hydrated("a-done", "r1", true),
+      hydrated("a-other", "r2", null),
+    ];
+    value.groupApprovals.g1 = [hydrated("g-wait", "r1", null), hydrated("g-done", "r1", false)];
+    value.attention.approvals["a-wait"] = "h1";
+    value.attention.approvals["g-wait"] = "g1";
+    forgetRunAttention(set, "r1");
+    expect(value.approvals.map((entry) => entry.approval)).toEqual(["a-done", "a-other"]);
+    expect(value.groupApprovals.g1.map((entry) => entry.approval)).toEqual(["g-done"]);
+    expect(value.attention.approvals["a-wait"]).toBeUndefined();
+    expect(value.attention.approvals["g-wait"]).toBeUndefined();
+  });
 });

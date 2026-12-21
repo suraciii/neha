@@ -193,6 +193,7 @@ pub(super) async fn chat_completions(
                             usage,
                             reported_cost_micro_usd,
                             partial_text: None,
+                            truncated_tool_call: false,
                         });
                     }
                     "content_filter" => {
@@ -224,10 +225,12 @@ pub(super) async fn chat_completions(
                 usage: reported,
                 reported_cost_micro_usd: cost,
                 partial_text: kept,
+                truncated_tool_call,
             } => {
                 *reported = usage;
                 *cost = reported_cost_micro_usd;
                 *kept = super::partial_text(text);
+                *truncated_tool_call = !calls.is_empty();
             }
             ModelError::Filtered {
                 usage: reported,

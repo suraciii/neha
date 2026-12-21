@@ -849,13 +849,12 @@ async fn a_large_write_is_still_inspectable() {
 async fn a_truncated_tool_call_does_not_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        truncated_tool(
-            "write_file",
-            json!({"path": "truncated.txt", "content": "never written"}),
-        ),
-        text("unused"),
-    ])
+    // Every attempt truncates so in-run recovery exhausts cleanly without
+    // ever executing the cut tool call.
+    let (base, provider_task) = scripted_provider(vec![truncated_tool(
+        "write_file",
+        json!({"path": "truncated.txt", "content": "never written"}),
+    )])
     .await;
     let (bot, chat, computer) = tool_bot(&mut socket, base).await;
 
@@ -870,10 +869,40 @@ async fn a_truncated_tool_call_does_not_run() {
     let run: Id = serde_json::from_value(result["run"].clone()).unwrap();
     let shown = show_run(&mut socket, run).await;
     assert_eq!(shown["status"], "failed");
-    assert_eq!(shown["usage"]["uncached_input"], 40);
-    assert_eq!(shown["usage"]["output"], 12);
+    assert_eq!(shown["usage"]["uncached_input"], 120);
+    assert_eq!(shown["usage"]["output"], 36);
     let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert!(!workspace.join("truncated.txt").exists());
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn write_file_append_builds_a_file_in_chunks_across_steps() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "write_file",
+            json!({"path": "chunked.txt", "content": "part 1\n"}),
+        ),
+        tool(
+            "write_file",
+            json!({"path": "chunked.txt", "content": "part 2\n", "append": true}),
+        ),
+        text("wrote in two chunks"),
+    ])
+    .await;
+    let (bot, chat, computer) = tool_bot(&mut socket, base).await;
+
+    let result = send(&mut socket, chat, "write two parts").await;
+    assert_eq!(result["status"], "succeeded", "{result}");
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("chunked.txt")).unwrap(),
+        "part 1\npart 2\n"
+    );
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

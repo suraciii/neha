@@ -842,10 +842,12 @@ const app: Record<AppKey, string> = {
   "chat.attach": "添加附件",
   "chat.attachments.label": "附件",
   "chat.attachments.limit": "一次最多添加 10 个文件。",
-  "chat.attachments.imagesIgnored": "当前模型只处理文字，图片可能不会被理解。",
+  "chat.attachments.imagesIgnored": "当前模型只处理文字，发送后不会识别图片内容。",
   "chat.attachments.imagesIgnoredUnknown":
     "当前模型规格未知，默认只处理文字；如支持读取图片可在模型设置中开启。",
   "chat.attachments.enableImages": "打开模型设置",
+  "chat.attachments.imagesIgnoredBot": "{name} 当前使用的模型只处理文字，发送后不会识别图片内容。",
+  "chat.attachments.addVisionModel": "添加支持看图的模型",
   "chat.attachments.switchModel": "切换模型",
   "chat.attachment.remove": "移除 {name}",
   "chat.back": "返回聊天列表",

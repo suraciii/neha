@@ -532,12 +532,13 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: WRITE_FILE.to_owned(),
-            description: "Write a file in the Bot's Computer workspace.".to_owned(),
+            description: "Write or append to a file in the Bot's Computer workspace.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "The path inside the workspace."},
-                    "content": {"type": "string", "description": "The full file content."}
+                    "content": {"type": "string", "description": "The content to write, or to append when append is true."},
+                    "append": {"type": "boolean", "description": "When true, append content to the file instead of overwriting it. Defaults to false."}
                 },
                 "required": ["path", "content"],
                 "additionalProperties": false
@@ -3505,10 +3506,17 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
                     "the content is larger than {MAX_WRITE_BYTES} bytes"
                 ));
             }
-            Ok(Action::WriteFile {
-                path: arguments.path,
-                content: arguments.content,
-            })
+            if arguments.append {
+                Ok(Action::AppendFile {
+                    path: arguments.path,
+                    content: arguments.content,
+                })
+            } else {
+                Ok(Action::WriteFile {
+                    path: arguments.path,
+                    content: arguments.content,
+                })
+            }
         }
         LIST_FILES => {
             let arguments: PathArguments =
@@ -4107,6 +4115,8 @@ struct PathArguments {
 struct WriteArguments {
     path: String,
     content: String,
+    #[serde(default)]
+    append: bool,
 }
 
 #[derive(Deserialize)]

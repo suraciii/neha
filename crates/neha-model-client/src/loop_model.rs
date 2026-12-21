@@ -180,6 +180,18 @@ fn truncated_text(error: &ModelError) -> Option<String> {
     }
 }
 
+/// Returns whether a truncated reply cut off a tool call.
+fn truncated_tool_call(error: &ModelError) -> bool {
+    match error {
+        ModelError::Truncated {
+            truncated_tool_call,
+            ..
+        } => *truncated_tool_call,
+        ModelError::Retried { source, .. } => truncated_tool_call(source),
+        _ => false,
+    }
+}
+
 impl neha::model::Model for SpaceModel<'_> {
     // The trait promises a `Send` future; `async fn` would not state that.
     #[allow(clippy::manual_async_fn)]
@@ -330,6 +342,7 @@ impl neha::model::Model for SpaceModel<'_> {
                         usage: failure_usage,
                         context_too_large: error.context_too_large(),
                         budget_exceeded: error.is_budget_exceeded(),
+                        truncated_tool_call: truncated_tool_call(&error),
                     });
                 }
             };
@@ -805,6 +818,7 @@ mod tests {
                     usage,
                     reported_cost_micro_usd: None,
                     partial_text: Some("partial".to_owned()),
+                    truncated_tool_call: false,
                 },
                 Some(RunFailureCode::Truncated),
             ),

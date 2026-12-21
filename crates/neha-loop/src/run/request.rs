@@ -10,11 +10,15 @@ use crate::model::{
 
 use super::calls::{model_calls, step_calls};
 use super::projection::{
-    Anchor, chars_of, context_threshold, fingerprinted, may_compact, project_for_request,
-    prompt_tokens, retain_tokens, wire_max_output, with_system,
+    Anchor, chars_of, context_threshold, estimate_tokens, fingerprinted, may_compact,
+    project_for_request, prompt_tokens, retain_tokens, wire_max_output, with_system,
 };
 use super::resume::PreparedStep;
 use super::{CompactionMode, LoopError, Recorder, RunOutcome, Runtime};
+
+/// The maximum automatic retries inside one Run when a reply is cut off at the
+/// single-response output limit before completing a tool call or producing text.
+const MAX_TRUNCATED_RETRIES: u8 = 2;
 
 /// The inputs one fresh Model request uses.
 pub(super) struct RequestConfig<'a> {
@@ -38,6 +42,8 @@ pub(super) struct RequestState<'a> {
     pub(super) compacted: &'a mut bool,
     /// Whether this Run already tried the passive `ContextTooLong` recovery.
     pub(super) overflow_compacted: &'a mut bool,
+    /// How many automatic output-truncation recovery retries this Run has spent.
+    pub(super) truncation_retries: &'a mut u8,
     pub(super) continuation: &'a mut Option<Continuation>,
 }
 
@@ -77,6 +83,7 @@ where
         anchor,
         compacted,
         overflow_compacted,
+        truncation_retries,
         continuation,
     } = state;
 
@@ -151,6 +158,9 @@ where
     // The reply this request produces is bound to the observation the run holds
     // now, before any of its actions runs.
     runtime.begin_decision();
+    // Keep the unretried projection so a second truncation retry replaces its
+    // own hint instead of duplicating hints or stacking consecutive User turns.
+    let mut truncation_base: Option<Vec<Message>> = None;
     let reply = loop {
         // Compaction and a context-too-large retry can both wait on the record.
         // Recheck immediately before every request, including the retried one,
@@ -224,9 +234,32 @@ where
                         candidate.messages.push(Message::user(note));
                     }
                     if chars_of(&candidate.messages) < chars_of(&projection.messages) {
+                        truncation_base = None;
                         projection = candidate;
                         continue;
                     }
+                }
+                // A truncated tool call (or empty truncated reply, e.g. from
+                // thinking hitting max_output) executed nothing and leaves no
+                // usable answer. Give the Model up to two in-run retries with
+                // a factual hint so it can split large scripts or files into
+                // smaller steps. Keep `continuation` intact so a tool round's
+                // signed thinking blocks survive the retry, and merge onto a
+                // trailing User turn so strict role-alternation Providers never
+                // see consecutive `user` messages.
+                if failure.error_code == Some(RunFailureCode::Truncated)
+                    && (failure.truncated_tool_call || failure.partial_text.is_none())
+                    && *truncation_retries < MAX_TRUNCATED_RETRIES
+                {
+                    *truncation_retries += 1;
+                    *usage += failure.usage;
+                    let base = truncation_base
+                        .get_or_insert_with(|| projection.messages.clone())
+                        .clone();
+                    let hint = truncation_retry_hint(wire_output, tools);
+                    projection.messages = with_truncation_hint(base, &hint);
+                    projection.estimate = estimate_tokens(&projection.messages, tools);
+                    continue;
                 }
                 return Ok(RequestStep::Finished(failure_outcome(&failure, *usage)));
             }
@@ -338,6 +371,45 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
             error: None,
         }
     }
+}
+
+/// Builds the factual recovery hint appended when a reply is cut off before
+/// completing its tool call or producing reply text.
+fn truncation_retry_hint(wire_output: Option<u32>, tools: &[ToolSpec]) -> String {
+    let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
+    let limit = wire_output.map_or_else(String::new, |tokens| format!(" ({tokens} tokens)"));
+    if has_write_file {
+        format!(
+            "Your previous reply was cut off at the single-response output limit{limit} \
+             before completing, so nothing from it was executed. Split large files, scripts, \
+             or deliverables into smaller steps (for example, write a file in parts with \
+             `write_file(..., append: true)`) and continue."
+        )
+    } else {
+        format!(
+            "Your previous reply was cut off at the single-response output limit{limit} \
+             before completing, so nothing from it was executed. Break the work into smaller \
+             steps and continue."
+        )
+    }
+}
+
+/// Attaches a truncation retry hint to `messages`, merging into a trailing
+/// `User` message so consecutive `user` turns are never emitted.
+fn with_truncation_hint(mut messages: Vec<Message>, hint: &str) -> Vec<Message> {
+    if let Some(last) = messages
+        .last_mut()
+        .filter(|message| message.role == crate::model::Role::User)
+    {
+        let content = last.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(hint);
+    } else {
+        messages.push(Message::user(hint));
+    }
+    messages
 }
 
 fn failure_outcome(failure: &ModelFailure, usage: Usage) -> RunOutcome {
