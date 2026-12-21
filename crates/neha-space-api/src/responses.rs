@@ -2946,7 +2946,7 @@ pub enum McpAddResult {
         server: Id,
         /// Its name.
         name: String,
-        /// Its address; null for a stdio server.
+        /// Its address; null for a historical stdio server.
         #[serde(default)]
         url: Option<String>,
         /// Its scope.

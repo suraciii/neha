@@ -1,11 +1,9 @@
-//! Tool access, MCP clients (Streamable HTTP, OAuth 2.1, sandboxed stdio),
-//! Agent Plugin packages, package indexes, skills, egress filtering, and secret
-//! redaction.
+//! Tool access, MCP clients (Streamable HTTP and OAuth 2.1), Agent Plugin
+//! packages, package indexes, skills, egress filtering, and secret redaction.
 
 pub mod auth_state;
 pub mod discovery;
 mod host_suffix;
-pub mod local;
 pub mod mcp;
 pub mod net;
 pub mod oauth;
@@ -14,7 +12,6 @@ pub mod plugins;
 pub mod public_directory;
 pub mod redact;
 pub mod skills;
-pub mod stdio;
 pub mod telemetry;
 
 pub use neha::builtin_plugins;

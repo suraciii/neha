@@ -205,12 +205,8 @@ async fn catalog_cache_follows_deployment_mode_at_public_entry() {
     }
 }
 
-/// The real startup entry separates Worker backing from containerization.
-///
-/// A Local Space keeps its host-native `stdio` sandbox when a Supervisor
-/// supplies its Hosted Computers; a containerized Space refuses `stdio` even
-/// with its Workers disabled; a disabled Worker subsystem leaves no in-process
-/// sandbox a Hosted Computer could use.
+/// The real startup entry creates the process-local Hosted Computer root only
+/// when this process runs the Hosted Computers itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn deployment_policy_separates_worker_backing_from_containerization() {
     const CHILD: &str = "NEHA_TEST_POLICY_CHILD";
@@ -221,57 +217,33 @@ async fn deployment_policy_separates_worker_backing_from_containerization() {
         // test, decides which local roots a deployment creates.
         let home = neha_space::Home::resolve(directory.path()).unwrap();
         let server = SpaceServer::open(home).await.unwrap();
-        let stdio = neha_space::test_support::server::stdio_allowed_for_test(&server);
         let worker = neha_space::test_support::server::worker_runtime_for_test(&server);
-        let (hosted, plugins) = neha_space::test_support::server::local_roots_for_test(&server);
         let workspaces = directory.path().join("workspaces");
-        let plugin_data = directory.path().join("plugin-data");
         match case.as_str() {
             "local" => {
                 assert!(!worker);
-                assert!(stdio);
-                assert!(hosted, "the process-local Hosted Computer root exists");
-                assert!(plugins);
-                assert!(workspaces.is_dir());
-                assert!(plugin_data.is_dir());
+                assert!(
+                    workspaces.is_dir(),
+                    "the process-local Hosted Computer root exists"
+                );
             }
-            "local-supervisor" => {
+            "local-supervisor" | "standalone-supervisor" => {
                 assert!(worker);
-                assert!(stdio, "a Local Space keeps its host-native stdio sandbox");
-                assert!(!hosted, "the Supervisor owns the Workspace");
-                assert!(plugins);
-                assert!(!workspaces.exists());
-                assert!(plugin_data.is_dir());
-            }
-            "standalone-supervisor" => {
-                assert!(worker);
-                assert!(!stdio, "a Worker-backed Hosted Space refuses stdio servers");
-                assert!(!hosted);
-                assert!(!plugins);
-                assert!(!workspaces.exists());
-                assert!(!plugin_data.exists());
+                assert!(!workspaces.exists(), "the Supervisor owns the Workspace");
             }
             "standalone-disabled" => {
                 assert!(!worker);
-                assert!(stdio);
                 assert!(
-                    !hosted,
+                    !workspaces.exists(),
                     "a disabled Worker subsystem leaves no in-process sandbox"
                 );
-                assert!(plugins);
-                assert!(!workspaces.exists());
-                assert!(plugin_data.is_dir());
             }
             "containerized-disabled" => {
                 assert!(!worker);
                 assert!(
-                    !stdio,
-                    "the container boundary refuses stdio even without Workers"
+                    !workspaces.exists(),
+                    "the container boundary creates no in-process Workspace root"
                 );
-                assert!(!hosted);
-                assert!(!plugins);
-                assert!(!workspaces.exists());
-                assert!(!plugin_data.exists());
             }
             other => panic!("unknown policy case: {other}"),
         }
@@ -1703,7 +1675,6 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         database_plan: None,
         clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(neha_space::presence::SystemClock),
-        private_roots: neha_space::PrivateRoots::default(),
         delegated: Some(neha_space::server::DelegatedSpaceOptions {
             authority: Arc::new(StubRootAuthority {
                 root_origin: Ok(None),
@@ -1804,7 +1775,6 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         database_plan: Some(neha_space::DatabasePlan::Sqlite),
         clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(neha_space::presence::SystemClock),
-        private_roots: neha_space::PrivateRoots::default(),
         delegated: Some(neha_space::server::DelegatedSpaceOptions {
             authority: Arc::new(StubRootAuthority {
                 root_origin: Ok(Some("https://neha.example.com".to_owned())),
@@ -1871,7 +1841,6 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             database_plan: Some(neha_space::DatabasePlan::Sqlite),
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
-            private_roots: neha_space::PrivateRoots::default(),
             delegated: Some(neha_space::server::DelegatedSpaceOptions {
                 authority: Arc::new(StubRootAuthority {
                     root_origin: missing,

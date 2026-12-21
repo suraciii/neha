@@ -314,7 +314,6 @@ pub(super) fn vault_runtime<'a>(
         computer,
         state: &space.plane.state,
         store: space.plane.store.as_ref(),
-        local_plugins: Some(space.local_plugins()),
         blobs: &space.plane.blobs,
         bot,
         run,

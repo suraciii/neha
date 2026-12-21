@@ -1720,7 +1720,7 @@ server: string,
  */
 name: string,
 /**
- * Its address; null for a stdio server.
+ * Its address; null for a historical stdio server.
  */
 url: string | null,
 /**

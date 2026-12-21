@@ -2237,11 +2237,7 @@ mod tests {
             ("skills/hello/SKILL.md".to_owned(), b"# Hello\n".to_vec()),
         ]);
         let plugin_digest = crate::plugins::digest(&plugin_files);
-        let plugin_archive = crate::plugins::encode_stored_archive(
-            &plugin_files,
-            &std::collections::BTreeSet::new(),
-        )
-        .unwrap();
+        let plugin_archive = crate::plugins::encode_stored_archive(&plugin_files).unwrap();
         let plugin_path = blobs_dir
             .join("plugins")
             .join(format!("{plugin_digest}.tar.gz"));
@@ -4178,11 +4174,7 @@ mod tests {
                 br#"{"$schema":"https://agent-plugins.org/schemas/1.1.0/plugin.json","name":"fixture"}"#.to_vec(),
             )]);
             let plugin_digest = crate::plugins::digest(&plugin_files);
-            let archive = crate::plugins::encode_stored_archive(
-                &plugin_files,
-                &std::collections::BTreeSet::new(),
-            )
-            .unwrap();
+            let archive = crate::plugins::encode_stored_archive(&plugin_files).unwrap();
             blobs
                 .put_plugin_archive(&plugin_digest, &archive)
                 .await

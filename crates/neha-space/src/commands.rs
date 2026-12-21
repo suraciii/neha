@@ -43,7 +43,7 @@ use crate::config::SpaceConfig;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use neha_blob::blobs::Blobs;
 use neha_bot::error::BotError;
 pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json};
@@ -113,7 +113,7 @@ use crate::commands::runs::offered_tools;
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
+pub(crate) use mcp::selected_mcp_credential;
 pub(crate) use neha_record::locks::GroupLocks;
 pub(crate) use neha_record::locks::Locks;
 pub use neha_record::locks::OwnedLockGuard;
@@ -168,6 +168,8 @@ use crate::commands::runs::RunRuntime;
 #[cfg(test)]
 use crate::commands::runs::ScriptCall;
 #[cfg(test)]
+use crate::commands::runs::VaultSelection;
+#[cfg(test)]
 use crate::commands::runs::finish_completion;
 pub(crate) use crate::commands::runs::hot_is_newer;
 #[cfg(test)]
@@ -187,8 +189,6 @@ use crate::commands::runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
     screens_offered_in,
 };
-#[cfg(test)]
-use crate::commands::runs::{McpCallClient, VaultSelection};
 #[cfg(test)]
 use crate::commands::runs::{
     MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
@@ -244,8 +244,6 @@ use computers::{
 };
 #[cfg(test)]
 use mcp::mcp_view;
-#[cfg(test)]
-use mcp::recorded_working_directory;
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
@@ -386,9 +384,6 @@ pub struct CommandContext<'a> {
     /// The path root for a process-local Hosted Computer sandbox; absent for a
     /// Worker-backed or containerized Space.
     pub(crate) local_hosted: Option<&'a LocalSandboxRoot>,
-    /// The path root a `stdio` MCP server's data lives in; absent when this
-    /// deployment refuses `stdio` servers.
-    pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
     /// The File store.
     pub blobs: &'a Blobs,
     /// The Provider keys.

@@ -20,8 +20,6 @@ mod summary;
 pub(crate) use self::execution::offered_tools;
 pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
-pub(crate) use self::mcp::McpCallClient;
-#[cfg(test)]
 pub(crate) use self::mcp::discover_computer_mcp;
 #[cfg(test)]
 pub(crate) use self::mcp::{
@@ -29,8 +27,8 @@ pub(crate) use self::mcp::{
     declaration_carries, mcp_declaration_fits, run_may_manage_space,
 };
 pub(crate) use self::mcp::{
-    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, StdioSpecFuture,
-    discover_server_tools, discover_tools, mcp_tool_fits_run, server_secret_set,
+    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, discover_server_tools,
+    discover_tools, mcp_tool_fits_run, server_secret_set,
 };
 pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 #[cfg(not(test))]

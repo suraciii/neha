@@ -1833,9 +1833,8 @@ name: string,
 /**
  * The address the server speaks Streamable HTTP at.
  *
- * Empty (or absent) names no new server: it attaches the Space's
- * credential to the existing stdio server of this name, which a package
- * brought, and which only the Admin may do.
+ * An empty address is refused: Space reaches every MCP server over
+ * Streamable HTTP and no longer launches a `stdio` server.
  */
 url: string,
 /**
@@ -2306,7 +2305,7 @@ server: string | null,
  */
 name: string,
 /**
- * `streamable-http` or `stdio`.
+ * `streamable-http`, or `stdio` for a historical server row.
  */
 transport: string,
 /**
@@ -2314,7 +2313,7 @@ transport: string,
  */
 url: string | null,
 /**
- * The executable a `stdio` server launches.
+ * The executable a historical `stdio` server launched.
  */
 command: string | null, };
 

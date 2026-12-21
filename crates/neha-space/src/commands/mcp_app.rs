@@ -24,9 +24,7 @@ use crate::mcp::{
 };
 use neha_record::state::McpServerView;
 
-use super::mcp::{
-    STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec_with_credential,
-};
+use super::mcp::selected_mcp_credential;
 use super::mcp_tools::{CachedTool, cached_tool};
 use super::{CommandContext, Outcome, ensure_result_size};
 use crate::commands::runs::CommandMcp;
@@ -51,7 +49,7 @@ enum RelayFailure {
     AuthRequired,
     /// The server refused the caller's authority; a refresh cannot fix it.
     Forbidden,
-    /// The server is unreachable, refused the launch, or broke the protocol.
+    /// The server is unreachable, refuses its transport, or broke the protocol.
     Unavailable,
 }
 
@@ -348,14 +346,10 @@ async fn app_tools(
     // it only when nothing changes before the insert.
     let generation = context.mcp_tools.generation();
     let discovered = discover_server_tools(
-        context.state,
-        context.local_plugins,
         context.secrets,
-        Id::new(),
         account.id,
         view,
         &CommandMcp {
-            blobs: context.blobs,
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment,
@@ -383,9 +377,8 @@ async fn app_tools(
             Ok(AppTools::Ready { tools, credential })
         }
         Err(McpDiscoveryFailure::AuthRequired) => Ok(AppTools::AuthRequired),
-        // A discovery that could not read the credential, reach the server,
-        // or launch the process is one fixed sentence: the reason can name a
-        // path, a package, or an address.
+        // A discovery that could not read the credential or reach the server
+        // is one fixed sentence: the reason can name a package or an address.
         Err(_) => Err(ApiError::unavailable(MCP_APP_UNAVAILABLE)),
     }
 }
@@ -423,26 +416,9 @@ async fn relay_call(
                 Err(error) => Err(error),
             }
         }
-        McpTransport::Stdio => {
-            // One budget covers the launch, the handshake, and the call: a
-            // server cannot spend one action's time more than once.
-            let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
-            let called = deadline
-                .run(async {
-                    let mut client = stdio_client(context, view, credential.token()).await?;
-                    client.open().await.map_err(|_| RelayFailure::Unavailable)?;
-                    client
-                        .call(tool, arguments.clone())
-                        .await
-                        .map_err(|_| RelayFailure::Unavailable)
-                })
-                .await;
-            match called {
-                Ok(Ok(answer)) => Ok((answer, credential.clone())),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(RelayFailure::Unavailable),
-            }
-        }
+        // Space no longer runs stdio servers: a historical Card's server is
+        // unavailable like one that cannot be reached.
+        McpTransport::Stdio => Err(RelayFailure::Unavailable),
     }
 }
 
@@ -477,26 +453,9 @@ async fn relay_resource(
                 Err(error) => Err(error),
             }
         }
-        McpTransport::Stdio => {
-            // The same one budget a call gets: a read launched past the
-            // deadline never starts a process.
-            let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
-            let read = deadline
-                .run(async {
-                    let mut client = stdio_client(context, view, credential.token()).await?;
-                    client.open().await.map_err(|_| RelayFailure::Unavailable)?;
-                    client
-                        .read_resource(uri)
-                        .await
-                        .map_err(|_| RelayFailure::Unavailable)
-                })
-                .await;
-            match read {
-                Ok(Ok(resource)) => Ok((resource, credential.clone())),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(RelayFailure::Unavailable),
-            }
-        }
+        // Space no longer runs stdio servers: a historical Card's server is
+        // unavailable like one that cannot be reached.
+        McpTransport::Stdio => Err(RelayFailure::Unavailable),
     }
 }
 
@@ -538,27 +497,6 @@ async fn http_read(
     let mut client = http_client(context, view, credential)?;
     client.open().await.map_err(http_failure)?;
     client.read_resource(uri).await.map_err(http_failure)
-}
-
-/// Starts the stdio client one relayed request uses.
-async fn stdio_client(
-    context: &CommandContext<'_>,
-    view: &McpServerView,
-    credential: Option<&str>,
-) -> Result<crate::stdio::StdioClient, RelayFailure> {
-    let spec = stdio_spec_with_credential(
-        context.state,
-        context.local_plugins,
-        context.blobs,
-        context.config.policy.security.allow_stdio_mcp,
-        credential.map(str::to_owned),
-        view,
-    )
-    .await
-    .map_err(|_| RelayFailure::Unavailable)?;
-    crate::stdio::StdioClient::start(spec)
-        .await
-        .map_err(|_| RelayFailure::Unavailable)
 }
 
 /// Classifies one HTTP client failure.

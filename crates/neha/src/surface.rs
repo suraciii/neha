@@ -1939,9 +1939,8 @@ pub struct McpAdd {
     pub name: String,
     /// The address the server speaks Streamable HTTP at.
     ///
-    /// Empty (or absent) names no new server: it attaches the Space's
-    /// credential to the existing stdio server of this name, which a package
-    /// brought, and which only the Admin may do.
+    /// An empty address is refused: Space reaches every MCP server over
+    /// Streamable HTTP and no longer launches a `stdio` server.
     #[serde(default)]
     pub url: String,
     /// Where the credential touches the record.

@@ -250,7 +250,7 @@ The env values above are defaults. An Admin can override the per-User and per-Sp
 
 ## Container MCP servers over internal TLS
 
-A containerized Hosted Space accepts no `stdio` MCP servers. The Space container has no supported local-process sandbox, and a process started beside the Space would not be the Worker that runs the Bot. Configure every MCP server as `streamable-http`.
+Space runs no `stdio` MCP servers in any deployment, including a containerized Hosted Space. A process started beside the Space would not be the Worker that runs the Bot, and Space itself no longer keeps a local-process sandbox. Configure every MCP server as `streamable-http`; [MCP](mcp.md#plugin-servers) names the other supported paths for script and machine-local tools.
 
 An MCP endpoint must still be HTTPS, or HTTP on the Space container's own loopback. The standard pattern runs the MCP server in its own container behind a **dedicated TLS proxy with no published ports**, and attaches that proxy only to private Docker networks. Do not add the MCP site to the public Caddy from `compose.yml`: that Caddy publishes ports 80 and 443 on every host interface, and `tls internal` chooses a signing CA — it authenticates no client and does not hide a listener. A site added there is reachable from the internet even though its certificate is private.
 

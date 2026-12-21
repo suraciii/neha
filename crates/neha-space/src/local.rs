@@ -1,15 +1,12 @@
-//! The path roots used only by a host-native Space.
+//! The path root used only by a host-native Space.
 //!
-//! Startup owns the Home and constructs these values after it has opened the
-//! record. A Worker-backed or containerized deployment receives no
-//! [`LocalSandboxRoot`], so its command surface and Run pumps hold no local
-//! Workspace path; a deployment that may not run `stdio` MCP servers receives
-//! no [`LocalPluginRoot`], so its command surface holds no package-data path.
+//! Startup owns the Home and constructs [`LocalSandboxRoot`] after it has
+//! opened the record. A Worker-backed or containerized deployment receives
+//! none, so its command surface and Run pumps hold no local Workspace path.
 
 use std::path::{Path, PathBuf};
 
 use neha::id::Id;
-pub use neha_mcp::local::LocalPluginRoot;
 use neha_record::state::BotView;
 
 use crate::home::Home;
@@ -48,38 +45,5 @@ impl LocalSandboxRoot {
     pub(crate) fn bot_workspace_dir(&self, computer: Id, bot: &BotView) -> PathBuf {
         self.workspace_dir(computer)
             .join(bot.effective_workspace_dir().as_ref())
-    }
-}
-
-/// Constructs [`LocalPluginRoot`] from a Space [`Home`] and its local
-/// configuration directory.
-#[must_use]
-pub(crate) fn local_plugin_root(home: &Home) -> LocalPluginRoot {
-    LocalPluginRoot::from_space_home(
-        home.root().to_path_buf(),
-        crate::identity::ticket::configuration_directory(home),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::local_plugin_root;
-    use crate::home::Home;
-
-    #[test]
-    fn from_home_denies_the_space_home_and_configuration_directory() {
-        let directory = tempfile::tempdir().unwrap();
-        let space = directory.path().join("space");
-        let configuration = directory.path().join("config").join("neha");
-        std::fs::create_dir_all(&configuration).unwrap();
-        let home = Home::open_with_ticket_directory(&space, &configuration).unwrap();
-        let configuration = std::fs::canonicalize(&configuration).unwrap();
-
-        let root = local_plugin_root(&home);
-        assert_eq!(
-            root.private_roots(),
-            &[home.root().to_path_buf(), configuration],
-            "the Space home comes first and the configuration directory follows"
-        );
     }
 }

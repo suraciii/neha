@@ -378,9 +378,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             let server = &loaded.servers[0];
             assert_eq!(server.key, "mcp");
             assert_eq!(server.name, format!("{}-mcp", package.name));
-            let PackageTransport::Http { url, headers } = &server.transport else {
-                panic!("{} is not an HTTP MCP package", package.name);
-            };
+            let PackageTransport::Http { url, headers } = &server.transport;
             assert!(headers.is_empty());
             let address = reqwest::Url::parse(url).unwrap();
             assert_eq!(address.scheme(), "https");
@@ -423,9 +421,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
     );
     let loaded = validate(&package_files).expect("the MCP App package validates");
     assert_eq!(loaded.servers.len(), 1, "drawio brings one endpoint");
-    let PackageTransport::Http { url, headers } = &loaded.servers[0].transport else {
-        panic!("drawio is an HTTP MCP package");
-    };
+    let PackageTransport::Http { url, headers } = &loaded.servers[0].transport;
     assert!(
         url.starts_with("https://"),
         "drawio reaches an HTTPS endpoint"

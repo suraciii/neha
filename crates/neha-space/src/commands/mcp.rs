@@ -2,13 +2,7 @@
 //! and letting a Bot call their tools.
 //!
 //! A server belongs to the Space or to the User who connected it, and its
-//! credential lives in the Vault rather than in the record. The stdio launch
-//! specification lives here too, so discovery, a listing, and a call resolve a
-//! package's roots by one rule.
-
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+//! credential lives in the Vault rather than in the record.
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpTransport};
@@ -16,13 +10,10 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::local::LocalPluginRoot;
 use crate::mcp::{
     McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
 };
-use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
-use neha_blob::blobs::Blobs;
 use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use super::{
@@ -75,144 +66,6 @@ fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
     .to_owned()
 }
 
-/// The budget one stdio call gets for starting its server, shaking hands, and
-/// calling the tool.
-///
-/// An HTTP call spends its budget on one request; a stdio call spends the same
-/// budget on one use of a freshly started client.
-pub(crate) const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The one deadline a stdio action's call and app read share.
-///
-/// A stdio action starts a server, shakes hands, calls the tool, and then may
-/// read the tool's app from the same client. One action gets one budget: the
-/// deadline is computed once, before the start, and the app read gets only what
-/// the call left of it. An HTTP action keeps its own client's budget.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StdioDeadline(tokio::time::Instant);
-
-impl StdioDeadline {
-    /// The deadline an action started now gets.
-    pub(crate) fn after(budget: Duration) -> Self {
-        Self(tokio::time::Instant::now() + budget)
-    }
-
-    /// Runs one phase of an action within what is left of its budget.
-    pub(crate) async fn run<F: std::future::Future>(
-        self,
-        phase: F,
-    ) -> Result<F::Output, tokio::time::error::Elapsed> {
-        tokio::time::timeout_at(self.0, phase).await
-    }
-}
-
-/// The recorded launch configuration and the Package that owns it.
-struct StdioLocations {
-    recorded: neha::record::StdioServer,
-    name: String,
-    digest: String,
-}
-
-/// Finds the installed Package that owns one projected stdio server.
-fn stdio_locations(
-    state: neha_record::state::StateRef<'_>,
-    server: &McpServerView,
-) -> Result<StdioLocations, String> {
-    let recorded = server
-        .stdio()
-        .ok_or_else(|| "the MCP server is not a stdio server".to_owned())?;
-    let plugin = server
-        .plugin
-        .ok_or_else(|| "the MCP server does not belong to an installed package".to_owned())?;
-    let (name, digest) = {
-        let state = state
-            .read()
-            .map_err(|_| "the Space state is locked".to_owned())?;
-        let view = state
-            .plugins
-            .iter()
-            .find(|view| view.plugin == plugin)
-            .ok_or_else(|| "the MCP server's package is no longer installed".to_owned())?;
-        (view.name.clone(), view.digest.clone())
-    };
-
-    Ok(StdioLocations {
-        recorded,
-        name,
-        digest,
-    })
-}
-
-/// Reads one installed Package and extracts the copy one launch will use.
-///
-/// The archive stays in the File store. The temporary root and its ownership
-/// guard travel with the specification into the stdio client, which drops the
-/// process before the copy.
-async fn installed_stdio_package(
-    state: neha_record::state::StateRef<'_>,
-    blobs: &Blobs,
-    allow_stdio: bool,
-    server: &McpServerView,
-) -> Result<(StdioLocations, PathBuf, Arc<PackageExtraction>), String> {
-    if !allow_stdio {
-        return Err(crate::mcp::STDIO_REFUSAL.to_owned());
-    }
-    let locations = stdio_locations(state, server)?;
-    let files = super::plugins::read_installed_archive(blobs, &locations.digest)
-        .await
-        .map_err(|error| error.to_string())?;
-    let package = crate::plugins::validate(&files)
-        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
-    if package.manifest.name != locations.name {
-        return Err("the installed copy of the package names another package".to_owned());
-    }
-    let (root, guard) = materialize_package(&files, &package_executable_paths(&package.servers))
-        .map_err(|_| "the installed copy of the package cannot be prepared".to_owned())?;
-
-    Ok((locations, root, guard))
-}
-
-/// Where one recorded stdio server starts.
-///
-/// The record keeps the working directory symbolic: a `/`-separated path
-/// relative to the one root its `data_cwd` bit names, with any further
-/// `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` text left as the package wrote it and
-/// with the `..` components its meaning needs. This expands the two recognized
-/// placeholders once against the Space's own roots, normalizes the expanded
-/// path, and requires it to stay in that root. The expression is resolved only
-/// here, against the real roots: what a `..` removes is not known while the
-/// record is read.
-///
-/// The install runs this before registering a package's stdio server, with the
-/// root shape a launch will use, and skips a server whose directory leaves it: the
-/// loader kept the expression because it could not know those roots. The launch
-/// runs it again for the server it is about to start. A missing data-rooted
-/// directory is the first launch's to create safely; the launch refuses a
-/// missing package-rooted one, because the launch extraction did not create it.
-///
-/// # Errors
-///
-/// Returns the launch's fixed reason when the expansion leaves the root the
-/// record names.
-pub(super) fn recorded_working_directory(
-    recorded: &neha::record::StdioServer,
-    plugin_root: &Path,
-    plugin_data: &Path,
-) -> Result<PathBuf, String> {
-    let root = if recorded.data_cwd {
-        plugin_data
-    } else {
-        plugin_root
-    };
-    crate::stdio::resolve_launch_cwd(
-        root,
-        recorded.cwd.as_deref().unwrap_or_default(),
-        plugin_root,
-        plugin_data,
-    )
-    .map_err(|error| error.to_string())
-}
-
 /// The credential a call by `acting` would find for one server.
 ///
 /// The acting User's personal credential wins over the Space's. A static token
@@ -231,171 +84,10 @@ pub(crate) async fn selected_mcp_credential(
     resolve_mcp_bearer(secrets, oauth, server, acting, security, deployment).await
 }
 
-/// The bearer a stdio server receives as `NEHA_MCP_TOKEN`.
-///
-/// A stdio launch does not run an authorization flow, so it sends the stored
-/// token as it is. An OAuth envelope still contributes its access token, and a
-/// corrupt slot is refused before the process starts.
-async fn selected_stdio_credential(
-    secrets: &Secrets,
-    server: Id,
-    acting: Id,
-) -> Result<Option<String>, String> {
-    let stored = match secrets.stored_mcp_credential(server, Some(acting)).await {
-        Ok(Some(stored)) => Some(stored),
-        Ok(None) => secrets
-            .stored_mcp_credential(server, None)
-            .await
-            .map_err(|_| "the MCP server's credential cannot be read")?,
-        Err(_) => return Err("the MCP server's credential cannot be read".to_owned()),
-    };
-    Ok(stored.map(|stored| stored.bearer().to_owned()))
-}
-
-/// Resolves one stdio server's launch specification against the local package root.
-///
-/// The record keeps the package's symbolic form: the command is resolved
-/// against the temporary directory extracted for this launch, and the two
-/// roots replace the placeholders in the arguments and the environment.
-/// Nothing is cached: a discovery and a call each resolve from the stored
-/// archive, the record, and the Vault as they are now. The specification is one
-/// use of one client.
-///
-/// The credential is the one a call would find: the acting User's personal one
-/// wins over the Space's. A credential that cannot be read is not an absent
-/// one, so the specification is refused instead of launching as another
-/// account. A machine whose sandbox cannot start a process refuses the launch
-/// here too, before it reaches a client.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn stdio_spec(
-    state: neha_record::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
-    blobs: &Blobs,
-    allow_stdio: bool,
-    secrets: &Secrets,
-    _bot: Id,
-    acting: Id,
-    server: &McpServerView,
-) -> Result<crate::stdio::StdioSpec, String> {
-    let credential = selected_stdio_credential(secrets, server.server, acting).await?;
-    stdio_spec_with_credential(state, local_plugins, blobs, allow_stdio, credential, server).await
-}
-
-/// Resolves one stdio server's launch with the credential the caller already
-/// selected.
-///
-/// A relayed request reads the caller's credential once and uses that same one
-/// for the discovery, the launch, and the redaction of the answer: a Vault
-/// write between those steps cannot make the server receive one token while
-/// the response is scrubbed with another.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn stdio_spec_with_credential(
-    state: neha_record::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
-    blobs: &Blobs,
-    allow_stdio: bool,
-    credential: Option<String>,
-    server: &McpServerView,
-) -> Result<crate::stdio::StdioSpec, String> {
-    let local_plugins = local_plugins.ok_or_else(|| crate::mcp::STDIO_REFUSAL.to_owned())?;
-    let (locations, plugin_root, guard) =
-        installed_stdio_package(state, blobs, allow_stdio, server).await?;
-    let plugin_data = local_plugins.plugin_data_dir(&locations.name);
-    let StdioLocations { recorded, .. } = locations;
-    let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
-        .map_err(|error| error.to_string())?;
-    // A launch is refused before it starts anything when this machine's sandbox
-    // cannot start a process: the fixed reason names the sandbox, never the
-    // package or a credential.
-    if !crate::stdio::sandbox_smoke() {
-        return Err(crate::stdio::sandbox_unavailable_reason().to_owned());
-    }
-    let args = recorded
-        .args
-        .iter()
-        .map(|argument| crate::stdio::expand_placeholders(argument, &plugin_root, &plugin_data))
-        .collect();
-    let env = recorded
-        .env
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.clone(),
-                crate::stdio::expand_placeholders(value, &plugin_root, &plugin_data),
-            )
-        })
-        .collect();
-    // The working directory hangs from one of the two roots the sandbox
-    // mounts. A data-rooted directory is the package's own, and a first launch
-    // may name one that does not exist yet: the launcher creates it safely,
-    // one component at a time, when it starts the server. The package root is
-    // extracted for this launch and must already be there.
-    let cwd = recorded_working_directory(&recorded, &plugin_root, &plugin_data)?;
-
-    Ok(crate::stdio::StdioSpec {
-        command,
-        args,
-        env,
-        cwd,
-        plugin_root,
-        plugin_data,
-        space_home: local_plugins.space_home().to_path_buf(),
-        private_roots: local_plugins.private_roots().to_vec(),
-        credential,
-        package_guard: Some(guard),
-    })
-}
-
-/// Whether one stdio server could be launched, without starting its process.
-///
-/// The answer comes from the launch's own checks before it runs anything: the
-/// package directory is there, the recorded command is one this machine may
-/// execute, the sandbox can start a process, and the launch configuration is
-/// runnable. The checks are the launch's, minus creation: a data-rooted working
-/// directory may not exist yet (the first launch creates it safely), so a
-/// listing checks the components that are already there and writes nothing. A
-/// component that exists but is not a directory inside the data root leaves the
-/// row unconnected with the launch's fixed reason.
-async fn stdio_launchable(
-    context: &CommandContext<'_>,
-    server: &McpServerView,
-) -> Result<(), String> {
-    let local_plugins = context
-        .local_plugins
-        .ok_or_else(|| crate::mcp::STDIO_REFUSAL.to_owned())?;
-    let (locations, plugin_root, guard) = installed_stdio_package(
-        context.state,
-        context.blobs,
-        context.config.policy.security.allow_stdio_mcp,
-        server,
-    )
-    .await?;
-    let plugin_data = local_plugins.plugin_data_dir(&locations.name);
-    let StdioLocations { recorded, .. } = locations;
-    let command = crate::stdio::resolve_command(&recorded.command, &plugin_root)
-        .map_err(|error| error.to_string())?;
-    if !crate::stdio::sandbox_smoke() {
-        return Err(crate::stdio::sandbox_unavailable_reason().to_owned());
-    }
-    let probe = crate::stdio::StdioSpec {
-        command,
-        args: Vec::new(),
-        env: std::collections::BTreeMap::new(),
-        cwd: recorded_working_directory(&recorded, &plugin_root, &plugin_data)?,
-        plugin_root,
-        plugin_data,
-        space_home: local_plugins.space_home().to_path_buf(),
-        private_roots: local_plugins.private_roots().to_vec(),
-        credential: None,
-        package_guard: Some(guard),
-    };
-    crate::stdio::check_launch(&probe).map_err(|error| error.to_string())
-}
-
 /// Whether the Space could reach one projected server with one credential.
 ///
-/// A stdio server is never started to answer this: its launch is checked, and
-/// a call starts it. An HTTP server is asked over the network, as before.
+/// A historical stdio server is never started: the Space no longer runs one,
+/// so it is not reachable. An HTTP server is asked over the network.
 async fn mcp_view_reachable(
     context: &CommandContext<'_>,
     server: &McpServerView,
@@ -414,7 +106,7 @@ async fn mcp_view_reachable(
             .is_ok(),
             None => false,
         },
-        McpTransport::Stdio => stdio_launchable(context, server).await.is_ok(),
+        McpTransport::Stdio => false,
     }
 }
 
@@ -626,6 +318,10 @@ pub(super) async fn bot_mcp(
     })
 }
 
+/// The fixed answer an `mcp add` without an address gives.
+const EMPTY_MCP_ADDRESS: &str =
+    "an MCP server's address is required: an https address, or http on the Space's own loopback";
+
 /// Connects an MCP server for the Space or one User.
 pub(super) async fn mcp_add(
     context: &CommandContext<'_>,
@@ -652,28 +348,9 @@ pub(super) async fn mcp_add(
             "an MCP probe needs an HTTP server address",
         ));
     }
-    // An empty address names no HTTP endpoint: it names the existing stdio
-    // server of that name, whose credential belongs to the Space. `mcp add`
-    // still registers HTTP servers, and every other empty address is refused
-    // before anything is read or written.
+    // An MCP server is reached over HTTP; an address is never optional.
     if arguments.url.trim().is_empty() {
-        // A stdio attach changes the Vault and the record, so it takes the
-        // library lock and rechecks a retry that finished while it waited.
-        let _library = context.locks.library().await;
-        if let Some(outcome) =
-            replay_owned(context.store, command_id, &fingerprint, account).await?
-        {
-            return Ok(outcome);
-        }
-        return mcp_attach_space_credential(
-            context,
-            account,
-            command_id,
-            fingerprint,
-            &name,
-            arguments,
-        )
-        .await;
+        return Err(ApiError::invalid_argument(EMPTY_MCP_ADDRESS));
     }
     let url = arguments.url.trim().to_owned();
     if !neha::record::McpServerAdded::valid_url(&url) {
@@ -787,9 +464,9 @@ pub(super) async fn mcp_add(
     // custom URLs off, no account registers one through this direct path,
     // whether for the Space or personally. Attaching a credential to a server
     // the Space already holds under this exact name and address is not adding
-    // a URL and stays available; the stdio attach above is untouched. Only a
-    // Space server is exempt here: a personal server is not something this
-    // write path may reuse or reveal, even for its owner.
+    // a URL and stays available. Only a Space server is exempt here: a personal
+    // server is not something this write path may reuse or reveal, even for
+    // its owner.
     if !deployment.plugins.allow_custom_mcp_urls
         && !existing.as_ref().is_some_and(|server| {
             server.scope == neha::record::McpScope::Space
@@ -985,125 +662,6 @@ pub(super) async fn mcp_add(
     })
 }
 
-/// The fixed answer an `mcp add` without an address gives when it names no
-/// existing package stdio server.
-const EMPTY_MCP_ADDRESS: &str = concat!(
-    "an MCP server's address is required unless the name is an installed ",
-    "package's stdio server"
-);
-
-/// Attaches the Space's credential to a package's existing stdio server.
-///
-/// `mcp add` without an address reaches this instead of registering a server: a
-/// stdio server is one only a package brings, so the name must be one the
-/// Space already holds as a stdio server, and the credential is the Space's,
-/// which only the Admin may attach. It appends the update event an HTTP Space
-/// attach appends, so the projection and the event stream see one shape, and a
-/// retry replays the recorded answer instead of attaching twice.
-async fn mcp_attach_space_credential(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    name: &str,
-    arguments: neha::surface::McpAdd,
-) -> Result<Outcome, ApiError> {
-    if !context.config.policy.security.allow_stdio_mcp {
-        return Err(ApiError::invalid_argument(
-            "this deployment does not allow stdio MCP servers",
-        ));
-    }
-    if !account.is_admin {
-        return Err(ApiError::forbidden(
-            "only the Admin attaches the Space's credential to a package's stdio server",
-        ));
-    }
-    if arguments.scope != neha::record::McpScope::Space {
-        return Err(ApiError::invalid_argument(EMPTY_MCP_ADDRESS));
-    }
-    let existing = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.mcp_named(name).cloned()
-    };
-    // The address stays required for every other server: a name the Space does
-    // not hold, or an HTTP server under it, is not a stdio server to attach to.
-    let Some(existing) = existing.filter(|server| server.transport() == McpTransport::Stdio) else {
-        return Err(ApiError::invalid_argument(EMPTY_MCP_ADDRESS));
-    };
-    // An empty token attaches nothing: a launch must either carry the Space's
-    // credential or none.
-    let Some(credential) = arguments
-        .credential
-        .filter(|credential| !credential.trim().is_empty())
-    else {
-        return Err(ApiError::invalid_argument(
-            "attaching the Space's credential to a stdio server needs one",
-        ));
-    };
-    // The same rule every registration applies: a token holds only what a
-    // bearer token takes.
-    if !neha::record::McpServerAdded::valid_credential(&credential) {
-        return Err(ApiError::invalid_argument(
-            "an MCP credential holds only the characters a bearer token takes",
-        ));
-    }
-    // The Space's slot: a package's server belongs to the Space, and this
-    // command writes only the credential the Admin gives it.
-    let user = None;
-    let secret_writes = context
-        .secrets
-        .seal_static_mcp_credential_writes(existing.server, user, &credential)
-        .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
-    let connected = mcp_view_reachable(context, &existing, &credential).await;
-    let draft = EventDraft::new(
-        EventKind::McpServerUpdated,
-        Author::User(account.id),
-        json!({
-            "server": existing.server,
-            "url": null,
-            "credential": true,
-            "by": account.id,
-            // A Space credential's change is the Space's: the event carries the
-            // server's own scope, as an HTTP Space attach does.
-            "scope": existing.scope,
-        }),
-    );
-    let result = json!({
-        "server": existing.server,
-        "name": existing.name,
-        "url": existing.url,
-        "scope": "space",
-        // The command's owner, not the server's: a recorded answer is replayed
-        // only to the account whose command it was.
-        "user": account.id,
-        "by": existing.by,
-        "connected": connected,
-    });
-    let appended = append_with_secrets(
-        context.store,
-        command_id,
-        fingerprint,
-        vec![draft],
-        Some(result.clone()),
-        secret_writes,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-
-    context.mcp_tools.invalidate();
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
-}
-
 /// Which credential slots a call by `reader` would find for one server.
 ///
 /// The personal slot wins over the Space's, the order a call takes. The kind
@@ -1232,9 +790,9 @@ async fn mcp_reader_connection_with(
             }
             None => Err("failed".to_owned()),
         },
-        // A stdio server needs no credential to run: the process decides
-        // whether it wants one, and the Vault's is passed when it holds one.
-        McpTransport::Stdio => stdio_launchable(context, server).await,
+        // Space no longer runs a stdio server: a historical row is refused with
+        // the fixed migration guidance instead of being connected.
+        McpTransport::Stdio => Err(crate::mcp::STDIO_REFUSAL.to_owned()),
     };
     let reason = connection.as_ref().err().cloned();
     let found = resolved.token().map(str::to_owned);

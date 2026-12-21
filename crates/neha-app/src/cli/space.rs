@@ -143,12 +143,6 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     if role == Role::Gateway {
         return run_gateway(port, stop).await;
     }
-    // The local `stdio` sandbox must deny this machine's Computer credentials
-    // even though they live outside the Space home. The Computer module owns
-    // the resolution, so `neha-space` never depends on `neha-app`; a partial
-    // resolution is carried through as incomplete, and a host-native stdio
-    // policy refuses to start rather than run with a narrower fence.
-    let private_roots = crate::computer::credential_private_roots();
     let current_dir = std::env::current_dir().ok();
     let current_exe = std::env::current_exe().ok();
     let ui = resolve_ui_dir(
@@ -324,15 +318,10 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         worker_config: plan.workers.supervisor().cloned(),
         mailer,
     };
-    let mut running = neha_deployment::Hosting::start_with_plan(
-        config,
-        plan,
-        listener,
-        hosting_role,
-        private_roots.clone(),
-    )
-    .await
-    .context("the deployment cannot start")?;
+    let mut running =
+        neha_deployment::Hosting::start_with_plan(config, plan, listener, hosting_role)
+            .await
+            .context("the deployment cannot start")?;
     let running_since = Instant::now();
     println!("Neha is listening on http://{addr}");
     if multi_space {
@@ -581,9 +570,7 @@ mod tests {
     use neha::deployment::DeploymentMode;
     use neha_host::Config;
     use neha_net::proxy::ProxyConfig;
-    use neha_space::config::{
-        DatabasePlan, DeploymentPlan, DeploymentPolicy, PrivateRoots, Storage, WorkerPlan,
-    };
+    use neha_space::config::{DatabasePlan, DeploymentPlan, DeploymentPolicy, Storage, WorkerPlan};
 
     use super::{Role, deployment_origins, mailer_from_lookup};
     use crate::cli::{Cli, Top};
@@ -646,7 +633,6 @@ mod tests {
             local_plan(),
             listener,
             neha_host::Role::All,
-            PrivateRoots::default(),
         )
         .await
         {
@@ -677,7 +663,6 @@ mod tests {
             local_plan(),
             listener,
             neha_host::Role::All,
-            PrivateRoots::default(),
         )
         .await
         {

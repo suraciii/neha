@@ -722,7 +722,6 @@ function mockHostApi(options: {
         workers_enabled: options.workersEnabled ?? false,
         workers_always_on: false,
         allow_private_endpoints: false,
-        allow_stdio_mcp: false,
         outbound_proxy_configured: false,
         max_spaces: 50,
       });

@@ -486,7 +486,6 @@ pub struct AdminSystemView {
     pub workers_enabled: bool,
     pub workers_always_on: bool,
     pub allow_private_endpoints: bool,
-    pub allow_stdio_mcp: bool,
     pub outbound_proxy_configured: bool,
     pub max_spaces: Option<u32>,
 }
